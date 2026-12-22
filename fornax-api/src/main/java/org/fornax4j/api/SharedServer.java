@@ -6,6 +6,7 @@ import org.fornax4j.api.SharedServerException.NotInstalled;
 import org.fornax4j.api.SharedServerException.NotRunning;
 import org.fornax4j.api.SharedServerException.ServerStartFailed;
 import org.fornax4j.api.SharedServerException.StartTimedOut;
+import org.fornax4j.api.internal.InstallRecord;
 import org.fornax4j.api.internal.Json;
 import org.fornax4j.api.internal.StrictModes;
 
@@ -48,9 +49,9 @@ import java.util.concurrent.TimeoutException;
  *       its proof that it holds the token), if there is one; its version is then checked
  *       ({@link Options.Builder#versions}).
  *   <li>If there is none, and {@link Options.Builder#start} allows, a launcher: {@value #SERVER_COMMAND_ENV} (an
- *       override, for tests and operators), else the one Fornax4j's installer put in place ({@link #installPaths}),
- *       else {@link Options.Builder#serverCommand}, an app's own bundled one, for a machine where Fornax4j isn't
- *       installed. Never one found on {@code PATH}: a {@code fornax} there may be another program of that name, which
+ *       override, for tests and operators), else the one Fornax4j's installer recorded in its install record
+ *       ({@code install.json} in the install home), else the one it put in place ({@link #installPaths}), else
+ *       {@link Options.Builder#serverCommand}, an app's own bundled one, for a machine where Fornax4j isn't installed. Never one found on {@code PATH}: a {@code fornax} there may be another program of that name, which
  *       would be run with the user's environment.
  *   <li>{@code <launcher> server --detach --wait <seconds left>}, with {@code --data-dir} when
  *       {@link Options.Builder#dataDir} was given. {@code --detach} chooses how the server leaves this process (a
@@ -177,8 +178,9 @@ public final class SharedServer {
 
     /**
      * The launcher to start the server with, the first of: {@value #SERVER_COMMAND_ENV}, an override for tests and
-     * operators; the install record; the first of {@link #installPaths} that is an executable file reached by a path
-     * no one else may change ({@link #untrusted}); and last {@code named} ({@link Options.Builder#serverCommand}), the
+     * operators; the one the install record names ({@link #installRecord}); the first of {@link #installPaths} that is
+     * an executable file reached by a path no one else may change ({@link #untrusted}), for an install from before the
+     * record; and last {@code named} ({@link Options.Builder#serverCommand}), the
      * app's own bundled launcher, for a machine where Fornax4j isn't installed. An installed launcher comes before the
      * app's, as every app that bundles one would otherwise start the server of its own bundled version, and the user's
      * install, which they keep up to date, would serve only apps that bundle none. One named, by the variable or the
@@ -196,9 +198,9 @@ public final class SharedServer {
                 throw new NotInstalled(SERVER_COMMAND_ENV + " is no path: " + fromEnv, List.of(fromEnv));
             }
         }
-        Optional<Path> recorded = installRecord(env);
-        if (recorded.isPresent()) return recorded.get();
         List<String> searched = new ArrayList<>(), refused = new ArrayList<>();
+        Optional<Path> recorded = installRecord(env, searched, refused);
+        if (recorded.isPresent()) return recorded.get();
         for (Path p : installPaths(env)) {
             searched.add(p.toString());
             if (!launchable(p)) continue;
@@ -270,12 +272,50 @@ public final class SharedServer {
     private static boolean launchable(Path p) { return Files.isRegularFile(p) && Files.isExecutable(p); }
 
     /**
-     * The launcher an install recorded for itself (#1189, not built yet): where the installer, or an app that bundles
-     * Fornax4j, says its launcher is, so that a launcher anywhere is found without a path list. Empty until then.
+     * The launcher the install record names ({@link InstallRecord}, {@code <install home>/install.json}, which
+     * install.sh writes), when it is one to run: the record, its folder and the folders above taken only when no one
+     * else could change them ({@link InstallRecord#read}), of a format this code reads, naming a launcher by its full
+     * path that is an executable file and passes {@link #untrusted} as the installed paths do. A record that isn't
+     * taken, for any of those reasons, is passed over for {@link #installPaths}, and why is added to {@code refused}
+     * for the failure should nothing else be found; its path is added to {@code searched} either way. None is read on
+     * Windows, which has no installer yet.
+     *
+     * <p>The record's {@code version} and {@code line} aren't checked against {@link Options.Builder#versions}: a
+     * record of another line is still the one run, and the server it starts is refused by its version after, as any
+     * running one is, with the version found and the range wanted. Passing it over would find the same install again
+     * at {@code current}, or else start the app's bundled launcher in place of the user's install, which every other
+     * app would then share at the bundled version; and the server's own word on its version, over the connection
+     * connect attested, is the one to check, not a file's.
      */
-    static Optional<Path> installRecord(Environment env) {
-        // #1189: read the install record here, before the known paths
-        return Optional.empty();
+    static Optional<Path> installRecord(Environment env, List<String> searched, List<String> refused) {
+        Optional<Path> home = InstallRecord.home(env::get, env.osName(), env.home());
+        if (home.isEmpty()) return Optional.empty();
+        Path file = home.get().resolve(InstallRecord.FILE);
+        searched.add(file.toString());
+        InstallRecord record;
+        try {
+            Optional<InstallRecord> read = InstallRecord.read(file);
+            if (read.isEmpty()) return Optional.empty();
+            record = read.get();
+        } catch (IllegalArgumentException e) {
+            refused.add("the install record " + file + " as it " + e.getMessage());
+            return Optional.empty();
+        } catch (IOException | UnsupportedOperationException | SecurityException e) {
+            refused.add("the install record " + file + " as it couldn't be read (" + e.getMessage() + ")");
+            return Optional.empty();
+        }
+        Path launcher = record.launcher();
+        if (!launchable(launcher)) {
+            refused.add("the install record " + file + " as the launcher it names, " + launcher + ", isn't an "
+                    + "executable file");
+            return Optional.empty();
+        }
+        String why = untrusted(launcher);
+        if (why != null) {
+            refused.add("the launcher the install record " + file + " names, " + launcher + ", " + why);
+            return Optional.empty();
+        }
+        return Optional.of(launcher);
     }
 
     /**
@@ -286,26 +326,10 @@ public final class SharedServer {
      * as {@link ServerDiscovery#defaultDataDir} takes {@code XDG_DATA_HOME}.
      */
     static List<Path> installPaths(Environment env) {
-        Path home = Path.of(env.home());
-        Path versions = absolute(env.get("FORNAX_HOME"));
-        if (versions == null) {
-            Path xdg = absolute(env.get("XDG_DATA_HOME"));
-            versions = (xdg != null ? xdg : home.resolve(".local").resolve("share")).resolve("fornax");
-        }
-        Path bin = absolute(env.get("FORNAX_BIN_DIR"));
-        if (bin == null) bin = home.resolve(".local").resolve("bin");
+        Path versions = InstallRecord.installHome(env::get, env.home());
+        Path bin = InstallRecord.absolute(env.get("FORNAX_BIN_DIR"));
+        if (bin == null) bin = Path.of(env.home()).resolve(".local").resolve("bin");
         return List.of(versions.resolve("current").resolve("bin").resolve("fornax"), bin.resolve("fornax"));
-    }
-
-    /** {@code s} as a path if it is a full one; else null. */
-    private static Path absolute(String s) {
-        if (s == null) return null;
-        try {
-            Path p = Path.of(s);
-            return p.isAbsolute() ? p : null;
-        } catch (InvalidPathException e) {
-            return null;
-        }
     }
 
     // ---- starting one ----

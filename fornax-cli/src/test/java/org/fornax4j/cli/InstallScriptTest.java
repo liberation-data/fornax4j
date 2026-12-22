@@ -188,6 +188,76 @@ class InstallScriptTest {
         assertTrue(Files.isRegularFile(data().resolve("current/lib/fornax-cli-" + VERSION + ".jar")));
     }
 
+    /** The install record (#1189) in folder, as JSON, after checking it is a file others may read but not write. */
+    static Map<String, Object> record(Path folder) throws Exception {
+        Path file = folder.resolve("install.json");
+        assertTrue(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS), "no install record in " + folder);
+        assertEquals("rw-r--r--", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)));
+        return org.fornax4j.api.internal.Json.map(org.fornax4j.api.internal.Json.parse(Files.readString(file)));
+    }
+
+    /**
+     * It records the install: format 1, the installed version's own launcher by its real path (never current, which
+     * the next update swaps), the version, its line by CompatibilityLine's rule, install.sh, and when. 0644, as
+     * nothing in it is secret; written by a rename, so no temporary file is left. Fornax4j's own reader takes it, in
+     * every shell the script runs in.
+     */
+    @Test
+    void recordsTheInstallForAppsToFind() throws Exception {
+        for (String s : SHELLS.stream().filter(s -> shellThere(s.split(" ")[0])).toList()) {
+            shell = s;
+            Run r = install();
+            assertEquals(0, r.code(), s + ": " + r.output());
+            Path launcher = data().toRealPath().resolve("fornax-cli-" + VERSION + "/bin/fornax");
+            Map<String, Object> rec = record(data());
+            assertEquals(List.of("format", "launcher", "version", "line", "installedBy", "installedAt"),
+                    List.copyOf(rec.keySet()), s);
+            assertEquals(1L, rec.get("format"), s);
+            assertEquals(launcher.toString(), rec.get("launcher"), s);
+            assertEquals(VERSION, rec.get("version"), s);
+            assertEquals(org.fornax4j.api.CompatibilityLine.of(VERSION).orElse(null), rec.get("line"), s);
+            assertEquals("install.sh", rec.get("installedBy"), s);
+            java.time.Instant at = java.time.Instant.parse((String) rec.get("installedAt"));
+            long minutes = java.time.Duration.between(at, java.time.Instant.now()).toMinutes();
+            assertTrue(Math.abs(minutes) < 10, s + ": " + at);
+            assertTrue(Files.isExecutable(launcher), s);
+            var read = org.fornax4j.api.internal.InstallRecord.read(data().resolve("install.json")).orElseThrow();
+            assertEquals(launcher, read.launcher(), s);
+            assertEquals("install.sh", read.installedBy(), s);
+            try (Stream<Path> files = Files.list(data())) {
+                assertEquals(List.of(), files.filter(f -> !f.getFileName().toString().matches(
+                        "install\\.json|current|fornax-cli-.*")).toList(), s + ": a temporary file left behind");
+            }
+        }
+    }
+
+    /**
+     * An update replaces the record with one naming the new version; a refused one leaves the record as it was, along
+     * with the install it names. FORNAX_HOME moves it with the versions.
+     */
+    @Test
+    void anUpdateReplacesTheRecordAndARefusedOneKeepsIt() throws Exception {
+        Files.createDirectories(data());
+        Files.writeString(data().resolve("install.json"), "{\"format\": 1, \"launcher\": \"/old/bin/fornax\"}");
+        assertEquals(0, install().code());
+        assertEquals(data().toRealPath().resolve("fornax-cli-" + VERSION + "/bin/fornax").toString(),
+                record(data()).get("launcher"));
+        String before = Files.readString(data().resolve("install.json"));
+
+        String sums = Files.readString(dist.resolve("SHA256SUMS")).replaceAll("(?m)^[0-9a-f]{64}", "0".repeat(64));
+        Files.writeString(dist.resolve("SHA256SUMS"), sums);
+        assertEquals(1, install().code());
+        assertEquals(before, Files.readString(data().resolve("install.json")));
+
+        Path where = tmp.resolve("opt/fornax");
+        Files.writeString(dist.resolve("SHA256SUMS"), sums.replace("0".repeat(64) + "  fornax-cli", sha256(ZIP)
+                + "  fornax-cli"));
+        Run r = install(Map.of("FORNAX_HOME", where.toString(), "FORNAX_BIN_DIR", tmp.resolve("bin").toString()));
+        assertEquals(0, r.code(), r.output());
+        assertEquals(where.toRealPath().resolve("fornax-cli-" + VERSION + "/bin/fornax").toString(),
+                record(where).get("launcher"));
+    }
+
     @Test
     void refusesAZipThatDoesntMatchItsChecksum() throws Exception {
         String sums = Files.readString(dist.resolve("SHA256SUMS")).replaceAll("(?m)^[0-9a-f]{64}", "0".repeat(64));

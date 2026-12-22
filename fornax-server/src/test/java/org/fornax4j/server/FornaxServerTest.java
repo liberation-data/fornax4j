@@ -183,15 +183,29 @@ class FornaxServerTest {
     @Test void infoForAVersionAndPlugins() {
         var plugins = List.of(Json.obj("name", "echo", "version", "1.2.3", "url", "http://127.0.0.1:5000"),
                 Json.obj("name", "quiet", "version", null, "url", null));
-        var released = FornaxServer.info("0.4.7", plugins);
+        var released = FornaxServer.info("0.4.7", plugins, "unknown");
         assertEquals("0.4.7", released.get("version"));
         assertEquals("0.4", released.get("line"));
         assertEquals(List.of(Json.obj("name", "echo", "version", "1.2.3"), Json.obj("name", "quiet", "version", null)),
                 released.get("plugins"), "without the listener's URL; a version a jar doesn't say is null");
-        assertEquals("0.4", FornaxServer.info("0.4.8-SNAPSHOT", List.of()).get("line"));
-        var dev = FornaxServer.info("dev", List.of());
+        assertEquals("0.4", FornaxServer.info("0.4.8-SNAPSHOT", List.of(), "unknown").get("line"));
+        var dev = FornaxServer.info("dev", List.of(), "unknown");
         assertTrue(dev.containsKey("line") && dev.get("line") == null, "said absent, not left out: " + dev);
         assertEquals("unknown", dev.get("installed"));
+        assertEquals("install.sh", FornaxServer.info("0.4.7", List.of(), "install.sh").get("installed"));
+    }
+
+    /**
+     * {@code installed}, which {@code fornax server} sets from the install record (#1189): an installer's short name,
+     * or null for {@code unknown}; anything else is refused rather than said to clients.
+     */
+    @Test void installedIsAnInstallersNameOrUnknown() {
+        var b = FornaxServer.builder();
+        assertSame(b, b.installed("install.sh"));
+        b.installed(null);
+        b.installed("dnf");
+        for (String bad : List.of("", "Install.sh", "a b", "x".repeat(33), "-x", "../x"))
+            assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().installed(bad), bad);
     }
 
     /** A server whose engine library can't be loaded still answers /health, with no devices. */

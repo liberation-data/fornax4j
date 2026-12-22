@@ -368,20 +368,24 @@ class SharedServerTest {
 
     // ---- the launcher ----
 
-    /** Where it looked, said, when nothing is installed and none named: install.sh's two places, never PATH. */
+    /**
+     * Where it looked, said, when nothing is installed and none named: install.sh's record, then its two places,
+     * never PATH.
+     */
     @Test void notInstalledSaysWhereItLooked() {
         var e = assertThrows(NotInstalled.class, () -> SharedServer.connect(options().build(), env()));
-        assertEquals(List.of(home() + "/.local/share/fornax/current/bin/fornax", home() + "/.local/bin/fornax"),
-                e.searched());
+        assertEquals(List.of(home() + "/.local/share/fornax/install.json",
+                home() + "/.local/share/fornax/current/bin/fornax", home() + "/.local/bin/fornax"), e.searched());
         for (String p : e.searched()) assertTrue(e.getMessage().contains(p), e.getMessage());
         // FORNAX_HOME, XDG_DATA_HOME and FORNAX_BIN_DIR move them, as they move install.sh's
         var moved = assertThrows(NotInstalled.class, () -> SharedServer.connect(options().build(),
                 env(Map.of("FORNAX_HOME", "/opt/fx", "FORNAX_BIN_DIR", "/opt/bin"))));
-        assertEquals(List.of("/opt/fx/current/bin/fornax", "/opt/bin/fornax"), moved.searched());
+        assertEquals(List.of("/opt/fx/install.json", "/opt/fx/current/bin/fornax", "/opt/bin/fornax"),
+                moved.searched());
         var xdg = assertThrows(NotInstalled.class, () -> SharedServer.connect(options().build(),
                 env(Map.of("XDG_DATA_HOME", "/xdg", "FORNAX_BIN_DIR", "relative"))));
-        assertEquals(List.of("/xdg/fornax/current/bin/fornax", home() + "/.local/bin/fornax"), xdg.searched(),
-                "one that isn't a full path is unset");
+        assertEquals(List.of("/xdg/fornax/install.json", "/xdg/fornax/current/bin/fornax",
+                home() + "/.local/bin/fornax"), xdg.searched(), "one that isn't a full path is unset");
     }
 
     /** A fornax on PATH may be another program: it is never run, nor looked for. */
@@ -457,8 +461,8 @@ class SharedServerTest {
         Files.delete(link);
         var e = assertThrows(NotInstalled.class,
                 () -> SharedServer.connect(options().serverCommand(plain).build(), env()));
-        assertEquals(List.of(home() + "/.local/share/fornax/current/bin/fornax", link.toString(), plain.toString()),
-                e.searched());
+        assertEquals(List.of(home() + "/.local/share/fornax/install.json",
+                home() + "/.local/share/fornax/current/bin/fornax", link.toString(), plain.toString()), e.searched());
         assertTrue(e.getMessage().contains("serverCommand") && e.getMessage().contains("isn't an executable file"),
                 e.getMessage());
     }
@@ -522,6 +526,210 @@ class SharedServerTest {
                 () -> SharedServer.connect(options().clientVersion("0.4.7").serverCommand(l).build(), env()));
         assertEquals("0.5.1", e.found());
         assertTrue(ran(l));
+    }
+
+    // ---- the install record ----
+
+    /** install.sh's install home, where its record is: ~/.local/share/fornax under the test's home. */
+    Path installHome() { return home().resolve(".local/share/fornax"); }
+
+    /** The install record, {@code json}, put in place as install.sh writes it: 0644, in the install home. */
+    Path record(String json) throws IOException {
+        Path file = Files.createDirectories(installHome()).resolve("install.json");
+        Files.writeString(file, json);
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r--r--"));
+        return file;
+    }
+
+    /** A format 1 record naming {@code launcher}, of {@code version}, with a field of a later writer's. */
+    Path record(Path launcher, String version, String line) throws IOException {
+        return record("{\"format\": 1, \"launcher\": \"" + launcher + "\", \"version\": \"" + version + "\", "
+                + "\"line\": \"" + line + "\", \"installedBy\": \"install.sh\", "
+                + "\"installedAt\": \"2026-12-23T01:02:03Z\", \"later\": {\"x\": [1]}}");
+    }
+
+    /** The versioned launcher install.sh records: in fornax-cli-VERSION, never current. */
+    Path installed(String version) throws IOException {
+        return launcher(installHome().resolve("fornax-cli-" + version + "/bin/fornax"), serves(0));
+    }
+
+    /**
+     * The launcher the record names is run, ahead of install.sh's plain paths and the app's own, and a field the
+     * reader doesn't know is passed over.
+     */
+    @Test void theRecordedLauncherIsRun() throws Exception {
+        Path recorded = installed("0.4.7");
+        record(recorded, "0.4.7", "0.4");
+        Path current = launcher(installHome().resolve("current/bin/fornax"), serves(0));
+        Path link = launcher(home().resolve(".local/bin/fornax"), serves(0));
+        Path option = launcher(tmp.resolve("app/fornax"), serves(0));
+        SharedServer.connect(options().serverCommand(option).build(), env());
+        assertTrue(ran(recorded));
+        assertFalse(ran(current) || ran(link) || ran(option));
+        // FORNAX_HOME moves the record as it moves the versions
+        Path moved = Files.createDirectories(tmp.resolve("fx"));
+        Files.move(installHome().resolve("install.json"), moved.resolve("install.json"));
+        assertEquals(current, SharedServer.launcher(option, env()));
+        assertEquals(recorded, SharedServer.launcher(option, env(Map.of("FORNAX_HOME", moved.toString()))));
+    }
+
+    /**
+     * FORNAX_SERVER_COMMAND, then the record, then install.sh's current and link, then the app's serverCommand: each
+     * found once those before it are gone.
+     */
+    @Test void theRecordComesAfterTheVariableAndBeforeEveryOther() throws Exception {
+        Path variable = launcher(tmp.resolve("var/fornax"), serves(0));
+        Path recorded = installed("0.4.7");
+        Path file = record(recorded, "0.4.7", "0.4");
+        Path current = launcher(installHome().resolve("current/bin/fornax"), serves(0));
+        Path link = launcher(home().resolve(".local/bin/fornax"), serves(0));
+        Path option = launcher(tmp.resolve("app/fornax"), serves(0));
+        assertEquals(variable, SharedServer.launcher(option,
+                env(Map.of(SharedServer.SERVER_COMMAND_ENV, variable.toString()))));
+        assertEquals(recorded, SharedServer.launcher(option, env()));
+        Files.delete(file);
+        assertEquals(current, SharedServer.launcher(option, env()));
+        Files.delete(current);
+        assertEquals(link, SharedServer.launcher(option, env()));
+        Files.delete(link);
+        assertEquals(option, SharedServer.launcher(option, env()));
+    }
+
+    /**
+     * A record that can't be read as one (not JSON, not an object, no format, no full path for the launcher, a field
+     * of the wrong kind) or of a format this reader doesn't know is no record: install.sh's plain paths are looked at
+     * next, and with none, the failure says why the record was passed over.
+     */
+    @Test void aRecordOfAnUnknownFormatOrMalformedIsPassedOver() throws Exception {
+        Path recorded = installed("0.4.7");
+        Path link = launcher(home().resolve(".local/bin/fornax"), serves(0));
+        Map<String, String> cases = Map.of(
+                "{\"format\": 2, \"launcher\": \"" + recorded + "\"}", "is of format 2",
+                "{\"format\": 1, \"launcher\": ", "isn't JSON",
+                "[1]", "isn't a JSON object",
+                "{\"launcher\": \"" + recorded + "\"}", "says no format",
+                "{\"format\": \"1\", \"launcher\": \"" + recorded + "\"}", "says no format",
+                "{\"format\": 1, \"launcher\": \"bin/fornax\"}", "names no launcher by its full path",
+                "{\"format\": 1}", "names no launcher by its full path",
+                "{\"format\": 1, \"launcher\": \"" + recorded + "\", \"version\": 47}", "has a version that isn't");
+        for (var c : cases.entrySet()) {
+            Path file = record(c.getKey());
+            assertEquals(link, SharedServer.launcher(null, env()), c.getKey());
+            Files.delete(link);
+            var e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env()), c.getKey());
+            assertTrue(e.getMessage().contains("refused the install record " + file + " as it " + c.getValue()),
+                    e.getMessage());
+            launcher(link, serves(0));
+        }
+        record("x".repeat(20_000));
+        assertEquals(link, SharedServer.launcher(null, env()), "one far longer than a record");
+    }
+
+    /**
+     * A record others could change is refused, as an installed launcher is: written by group or others, in a folder
+     * they may write, or another user's. So is one that is a FIFO, not a file.
+     */
+    @Test void aRecordOthersCouldChangeIsRefused() throws Exception {
+        Path recorded = installed("0.4.7");
+        Path file = record(recorded, "0.4.7", "0.4");
+        Path link = launcher(home().resolve(".local/bin/fornax"), serves(0));
+        assertEquals(recorded, SharedServer.launcher(null, env()));
+
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-rw-r--"));
+        assertEquals(link, SharedServer.launcher(null, env()), "group may write it");
+        Files.delete(link);
+        var e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env()));
+        assertTrue(e.getMessage().contains("refused the install record " + file + " as it can be written by group"),
+                e.getMessage());
+        launcher(link, serves(0));
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r--rw-"));
+        assertEquals(link, SharedServer.launcher(null, env()), "others may write it");
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r--r--"));
+        assertEquals(recorded, SharedServer.launcher(null, env()));
+
+        // its folder, the install home, or one further up
+        for (Path dir : List.of(installHome(), installHome().getParent())) {
+            Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwxrwxrwx"));
+            assertEquals(link, SharedServer.launcher(null, env()), dir + " may be written by others");
+            Files.delete(link);
+            e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env()));
+            assertTrue(e.getMessage().contains("refused the install record " + file + " as it has a directory on its "
+                    + "path, " + dir.toRealPath()), e.getMessage());
+            launcher(link, serves(0));
+            Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
+
+        // a link to a record in a folder others may write
+        Path shared = Files.createDirectories(tmp.resolve("shared"));
+        Path elsewhere = Files.move(file, shared.resolve("install.json"));
+        Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString("rwxrwxrwx"));
+        Files.createSymbolicLink(file, elsewhere);
+        assertEquals(link, SharedServer.launcher(null, env()), "through a link into a shared folder");
+        Files.delete(file);
+        Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString("rwxr-xr-x"));
+
+        // a FIFO, whose open would wait for a writer, is no file
+        Process mkfifo = new ProcessBuilder("mkfifo", file.toString()).inheritIO().start();
+        assertEquals(0, mkfifo.waitFor());
+        Files.delete(link);
+        e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env()));
+        assertTrue(e.getMessage().contains("refused the install record " + file + " as it isn't a regular file"),
+                e.getMessage());
+    }
+
+    /**
+     * The launcher a record names has to be one to run: there, executable, and reached by a path no one else may
+     * change, as an installed one is; else it is passed over for install.sh's plain paths, saying why with none.
+     */
+    @Test void aRecordedLauncherThatIsMissingNotExecutableOrSharedIsPassedOver() throws Exception {
+        Path recorded = installed("0.4.7");
+        Path file = record(recorded, "0.4.7", "0.4");
+        Path link = launcher(home().resolve(".local/bin/fornax"), serves(0));
+
+        Files.setPosixFilePermissions(recorded, PosixFilePermissions.fromString("rw-------"));
+        assertEquals(link, SharedServer.launcher(null, env()), "not executable");
+        Files.delete(link);
+        var e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env()));
+        assertTrue(e.getMessage().contains("refused the install record " + file + " as the launcher it names, "
+                + recorded + ", isn't an executable file"), e.getMessage());
+        Files.delete(recorded);
+        e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env()));
+        assertTrue(e.getMessage().contains(recorded + ", isn't an executable file"), "missing: " + e.getMessage());
+
+        launcher(recorded, serves(0));
+        Files.setPosixFilePermissions(recorded, PosixFilePermissions.fromString("rwxrwx---"));
+        e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env()));
+        assertTrue(e.getMessage().contains("refused the launcher the install record " + file + " names, " + recorded
+                + ", as group can write it"), e.getMessage());
+        Path app = launcher(tmp.resolve("app/fornax"), serves(0));
+        assertEquals(app, SharedServer.launcher(app, env()), "the app's own in its place");
+        assertFalse(ran(recorded));
+    }
+
+    /**
+     * A record of another line than the client wants is still the one run, not passed over for the app's bundled
+     * launcher: the server it starts is then refused by its own version, as a running one of that version would be.
+     */
+    @Test void aRecordOfAnotherLineIsRunAndItsServerRefused() throws Exception {
+        infoVersion = "0.5.1";
+        Path recorded = installed("0.5.1");
+        record(recorded, "0.5.1", "0.5");
+        Path option = launcher(tmp.resolve("app/fornax"), serves(0));
+        var e = assertThrows(IncompatibleServer.class, () -> SharedServer.connect(
+                options().clientVersion("0.4.7").serverCommand(option).build(), env()));
+        assertEquals("0.5.1", e.found());
+        assertTrue(ran(recorded));
+        assertFalse(ran(option), "the app's bundled launcher isn't run in the install's place");
+    }
+
+    /** Windows has no installer yet, so no record is looked for there. */
+    @Test void noRecordIsLookedForOnWindows() throws Exception {
+        record(installed("0.4.7"), "0.4.7", "0.4");
+        List<String> searched = new java.util.ArrayList<>(), refused = new java.util.ArrayList<>();
+        var windows = new Environment(Map.of(), "Windows 11", home().toString());
+        assertTrue(SharedServer.installRecord(windows, searched, refused).isEmpty());
+        assertEquals(List.of(), searched);
+        assertEquals(List.of(), refused);
     }
 
     // ---- elsewhere ----

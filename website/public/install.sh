@@ -12,8 +12,10 @@
 #   2. downloads SHA256SUMS and fornax-cli-<version>-<platform>.zip from a Fornax release on GitHub
 #      (https://github.com/liberation-data/fornax4j/releases): the latest, or the one FORNAX_VERSION names;
 #   3. checks the zip's SHA-256 against SHA256SUMS, and stops if they differ;
-#   4. unpacks it into ~/.local/share/fornax/fornax-cli-<version>, points ~/.local/share/fornax/current at it,
-#      deletes the versions it installed there before, and links ~/.local/bin/fornax to current/bin/fornax;
+#   4. unpacks it into ~/.local/share/fornax/fornax-cli-<version>, records it in ~/.local/share/fornax/install.json
+#      (the launcher's path, the version and its compatibility line, so apps that start the shared Fornax4j server
+#      find it), points ~/.local/share/fornax/current at it, deletes the versions it installed there before, and links
+#      ~/.local/bin/fornax to current/bin/fornax;
 #   5. looks for Java 22 or newer, which fornax runs on, and if there is none says how to get one. It installs no Java;
 #   6. on Linux, looks which GPU this is and whether its driver is there, and says what is missing. It installs no
 #      driver;
@@ -26,8 +28,8 @@
 #
 # It needs no root, writes only into those two folders, changes no other folder's mode than in 7, and edits no shell
 # startup file: when ~/.local/bin isn't on PATH, it prints the line to add. Run it again to update fornax. To uninstall,
-# delete ~/.local/share/fornax (or the FORNAX_HOME below) and ~/.local/bin/fornax; on macOS, also
-# ~/Library/Application Support/fornax, where `fornax server` saves its pins.
+# delete ~/.local/share/fornax (or the FORNAX_HOME below), which holds the install record too, and ~/.local/bin/fornax;
+# on macOS, also ~/Library/Application Support/fornax, where `fornax server` saves its pins.
 #
 #   FORNAX_VERSION   the release to install, such as 0.4.7 (default: the latest)
 #   FORNAX_HOME      the folder the versions go in (default: $XDG_DATA_HOME/fornax, else ~/.local/share/fornax)
@@ -230,6 +232,50 @@ check_gpu() {
     done
 }
 
+# json_string S: S as a JSON string, quotes included. Fails on a control character (a newline in a folder's name), which
+# would need escapes this doesn't write, so no record is better than a broken one.
+json_string() {
+    # tr rather than a [[:cntrl:]] pattern, which not every sh this runs in (mksh) takes
+    [ "$(printf '%s' "$1" | tr -d '\001-\037\177')" = "$1" ] || return 1
+    printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+}
+
+# The compatibility line of version $1, as CompatibilityLine.java has it: 0.y before 1.0, else the major version
+# alone; nothing for one with a leading zero (0.04.1), which that reads as no line.
+compat_line() {
+    line_major=${1%%.*}
+    line_minor=${1#*.}
+    line_minor=${line_minor%%[!0-9]*}
+    case "$line_major.$line_minor" in 0[0-9]* | *.0[0-9]*) return 0 ;; esac
+    if [ "$line_major" = 0 ]; then echo "0.$line_minor"; else echo "$line_major"; fi
+}
+
+# write_record HOME VERSION WORK: HOME/install.json, the install record (InstallRecord.java), naming the launcher of
+# HOME/fornax-cli-VERSION by its real path, never current, which the next update swaps: so the record and what it
+# names change together. Written in WORK, which is in HOME, then renamed into place, so a reader sees the old record or
+# the new one, never half of one. 0644: nothing in it is secret, and apps take it only when no one else could change
+# it or a folder above it. Skipped, with a warning, for a folder whose name JSON would need escapes for.
+write_record() {
+    if ! record_launcher=$(json_string "$1/fornax-cli-$2/bin/fornax"); then
+        warn "wrote no install record, as $1 has a control character in its name; apps look in $1/current too"
+        return 0
+    fi
+    record_line=$(compat_line "$2")
+    if [ -n "$record_line" ]; then record_line="\"$record_line\""; else record_line=null; fi
+    {
+        printf '{\n'
+        printf '  "format": 1,\n'
+        printf '  "launcher": %s,\n' "$record_launcher"
+        printf '  "version": "%s",\n' "$2"
+        printf '  "line": %s,\n' "$record_line"
+        printf '  "installedBy": "install.sh",\n'
+        printf '  "installedAt": "%s"\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        printf '}\n'
+    } > "$3/install.json"
+    chmod 644 "$3/install.json"
+    mv -f "$3/install.json" "$1/install.json"
+}
+
 # fix_folder DIR NAME: takes group and others' write off DIR, one of the default discovery folders, which messages call
 # NAME, when it is a real folder (not a link), this user's and not setgid; it says what it changed, or why it left DIR
 # as it is. Fails when DIR isn't a real folder, is someone else's (root's is fine when nothing needs changing), or is
@@ -357,6 +403,7 @@ main() {
     target=$home/fornax-cli-$version
     rm -rf "$target"
     mv "$dist" "$target"
+    write_record "$home" "$version" "$work"
     ln -sfn "fornax-cli-$version" "$home/current"
     for old in "$home"/fornax-cli-*; do
         if [ -d "$old" ] && [ "$old" != "$target" ]; then rm -rf "$old"; fi

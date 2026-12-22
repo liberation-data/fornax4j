@@ -507,10 +507,18 @@ How it goes:
    token; a server from before that route answers 404, and the version in its `server.json` is taken.
 2. **If none runs**, a launcher, the first of:
    - `FORNAX_SERVER_COMMAND`, a full path: an override, for tests and operators;
-   - where the installer puts it: `$FORNAX_HOME/current/bin/fornax` (`FORNAX_HOME` is `$XDG_DATA_HOME/fornax`, or
-     `~/.local/share/fornax`, by default), then `$FORNAX_BIN_DIR/fornax` (`~/.local/bin/fornax`). One that someone
-     else could change is refused, as sshd's StrictModes would: every folder on its path, every link to it and the
-     file itself must be root's or the user's, and written by no one else;
+   - the launcher the install record names: `$FORNAX_HOME/install.json` (`FORNAX_HOME` is `$XDG_DATA_HOME/fornax`,
+     or `~/.local/share/fornax`, by default, on Linux and macOS alike; Windows has no installer, so no record, yet),
+     which install.sh writes at each install and update. The record, the folders above it and the launcher it names
+     are taken only as an installed launcher is (below). A record of a format this version doesn't read, or one that
+     isn't valid JSON, is passed over, as is one naming a launcher that is missing or not executable. A record whose
+     version is on another line than the app wants is still the one run: the server it starts is then refused by its
+     own version, as an `IncompatibleServer`, rather than the app's bundled launcher starting a shared server of
+     another version for every app;
+   - where the installer puts it, for an install from before the record: `$FORNAX_HOME/current/bin/fornax`, then
+     `$FORNAX_BIN_DIR/fornax` (`~/.local/bin/fornax`). One that someone else could change is refused, as sshd's
+     StrictModes would: every folder on its path, every link to it and the file itself must be root's or the user's,
+     and written by no one else;
    - `serverCommand(path)`, the fallback: an app that bundles Fornax4j names its own bundled `fornax` here, so the
      server starts on a machine where Fornax4j isn't installed. An installed one comes first, so that the user's
      install, which they keep up to date, serves every app, rather than whichever app's bundled version started first.
@@ -555,8 +563,9 @@ for the server it finds to prove itself and say its version. `start(false)`, to 
 **When it fails,** each is a `SharedServerException` (an `IllegalStateException`), whose message never has the token:
 
 - `NotRunning`: none runs, and `start(false)` said not to start one; `dataDir()` says where it looked.
-- `NotInstalled`: none runs, and no launcher was found (an installed one others could change is refused, and the
-  message says why), or the one named isn't an executable file; `searched()` lists where it looked.
+- `NotInstalled`: none runs, and no launcher was found (an install record or an installed launcher others could change
+  is refused, and the message says why), or the one named isn't an executable file; `searched()` lists where it
+  looked, the install record first.
 - `IncompatibleServer`: the server's version isn't in the range; `found()`, `wanted()`, `url()` and `pid()`.
 - `ServerStartFailed`: the launcher didn't start one. `exitCode()` is 1 for a server that exited before serving, 2
   for a usage mistake (a launcher from before `--detach`, likely), or any other code it exited with (-1 where it

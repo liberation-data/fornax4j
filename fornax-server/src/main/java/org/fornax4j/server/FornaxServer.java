@@ -85,6 +85,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 /**
  * An OpenAI-compatible HTTP server over Fornax's engines, on the JDK's {@code com.sun.net.httpserver} with no framework
@@ -251,6 +252,8 @@ public final class FornaxServer implements AutoCloseable {
     private final Discovery discovery;
     /** Whether a discovery file that can't be written stops the start ({@link Builder#requireDiscovery}). */
     private final boolean discoveryRequired;
+    /** How it was installed, as {@code GET /v1/info} says it ({@link Builder#installed}). */
+    private final String installed;
     /** What the discovery file's {@code started} is read from. */
     private final java.time.InstantSource clock;
     private final long maxBody;
@@ -295,6 +298,7 @@ public final class FornaxServer implements AutoCloseable {
         this.log = b.log;
         this.discovery = discovery;
         this.discoveryRequired = b.requireDiscovery;
+        this.installed = b.installed;
         this.clock = b.clock;
         this.pluginAudio = new PluginAudio(log);
         // a test's own ProviderEngines (TestEngines): its runtime's settings, not the builder's, as /health says them
@@ -757,7 +761,8 @@ public final class FornaxServer implements AutoCloseable {
                     "devices", deviceList(engines), "video", engines.makesVideo(), "detection", engines.detects(),
                     "budget", budget.json(),
                     "plugins", plugins.list(), "gpu", gpuGates())) : null;
-        if (path.equals("/v1/info")) return get ? ex -> json(ex, 200, info(version(), plugins.list())) : null;
+        if (path.equals("/v1/info"))
+            return get ? ex -> json(ex, 200, info(version(), plugins.list(), installed)) : null;
         if (path.equals("/v1/models")) return get ? this::models : null;
         if (path.startsWith("/v1/models/")) {
             String rest = path.substring("/v1/models/".length());
@@ -1179,6 +1184,12 @@ public final class FornaxServer implements AutoCloseable {
 
     // ---- /v1/info ----
 
+    /** {@code GET /v1/info}'s {@code installed} for a server that can't say how it was installed. */
+    static final String UNKNOWN_INSTALL = "unknown";
+
+    /** What {@link Builder#installed} takes: an installer's short name. */
+    private static final Pattern INSTALLER = Pattern.compile("[a-z0-9][a-z0-9.+-]{0,31}");
+
     /**
      * This server's version, as its jar's manifest says it ({@code Implementation-Version}), else {@code dev}, a build
      * from source run without a jar: what {@code server.json} and {@code GET /v1/info} both say, so a client that read
@@ -1199,19 +1210,20 @@ public final class FornaxServer implements AutoCloseable {
      *       rule can't read ({@code dev}), as a line guessed for it would claim a compatibility nothing checked;</li>
      *   <li>{@code plugins}, each one's {@code name} and {@code version} (null where its jar doesn't say one), as
      *       {@code /health} lists them, without the URL of its listener, which a version check has no use for;</li>
-     *   <li>{@code installed}, how it was installed: {@code unknown} until an install records it (#1189), rather than a
-     *       guess from where its jar is, which a client would then trust. Said as {@code unknown}, not left out, so a
-     *       client has one case for a server that can't say, now and once a record exists. That record will add other
-     *       values, so the guide tells clients to read a value they don't know as {@code unknown}.</li>
+     *   <li>{@code installed}, how it was installed, as {@link Builder#installed} says: {@code install.sh} for a
+     *       server run by the launcher the install record names (#1189), else {@code unknown}, rather than a guess
+     *       from where its jar is, which a client would then trust. Said as {@code unknown}, not left out, so a client
+     *       has one case for a server that can't say. Installers to come (#1060) will add other values, so the guide
+     *       tells clients to read a value they don't know as {@code unknown}.</li>
      * </ul>
      * Behind the same checks as every route (its keys, the discovery file's token). Nothing in it is secret: no key or
      * token, and no path, which would name the user's home folder.
      */
-    static Map<String, Object> info(String version, List<Map<String, Object>> plugins) {
+    static Map<String, Object> info(String version, List<Map<String, Object>> plugins, String installed) {
         List<Map<String, Object>> named = plugins.stream()
                 .map(p -> Json.obj("name", p.get("name"), "version", p.get("version"))).toList();
         return Json.obj("version", version, "line", CompatibilityLine.of(version).orElse(null), "plugins", named,
-                "installed", "unknown");
+                "installed", installed);
     }
 
     // ---- /v1/models ----
@@ -2740,6 +2752,7 @@ public final class FornaxServer implements AutoCloseable {
         private Duration discoveryWait = Discovery.WAIT;
         /** The machine's name for the discovery folder; null for {@link org.fornax4j.api.ServerDiscovery#hostName()}. */
         private String discoveryHost;
+        private String installed = UNKNOWN_INSTALL;
 
         private Builder() {}
 
@@ -2830,6 +2843,23 @@ public final class FornaxServer implements AutoCloseable {
          * @throws IllegalArgumentException at {@link #build}, when {@link #discovery} isn't on
          */
         public Builder requireDiscovery(boolean on) { this.requireDiscovery = on; return this; }
+
+        /**
+         * How this server was installed, as {@code GET /v1/info}'s {@code installed} says it: the installer's name, as
+         * the install record ({@code install.json}) gives it, such as {@code install.sh}, for a server whose launcher
+         * is the one the record names; null or unset for {@code unknown}. {@code fornax server} sets it; an app that
+         * runs a server of its own leaves it unset. A name a client could trust as more than a word is refused.
+         *
+         * @throws IllegalArgumentException for a name that isn't 1 to 32 lower-case letters, digits, {@code .},
+         *                                  {@code +} or {@code -}
+         */
+        public Builder installed(String how) {
+            if (how != null && !INSTALLER.matcher(how).matches())
+                throw new IllegalArgumentException("installed must be an installer's name, such as install.sh, not "
+                        + how);
+            this.installed = how == null ? UNKNOWN_INSTALL : how;
+            return this;
+        }
 
         /** How long {@link #build} waits for the server holding the lock to write its file ({@link #discovery}): tests. */
         Builder discoveryWait(Duration wait) { this.discoveryWait = Objects.requireNonNull(wait, "wait"); return this; }

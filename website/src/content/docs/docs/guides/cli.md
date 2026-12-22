@@ -51,12 +51,29 @@ fornax video ltx-2.5-distilled "a fox in the snow at dusk"   # a clip with sound
   looks to be missing, and installs neither. It also fixes the folders `fornax server` keeps its
   [discovery file](/docs/guides/openai-server/#find-the-running-server-serverjson) in by default, which older versions
   made under your umask: `fornax` and `fornax/server` lose group and others' write, and it says which it changed.
-  It touches nothing inside `server`: the server makes `hosts` and each machine's folder in it `700` itself. Run it
-  again to update;
+  It touches nothing inside `server`: the server makes `hosts` and each machine's folder in it `700` itself. It
+  records the install in `~/.local/share/fornax/install.json`, so that apps starting the
+  [shared server](/docs/guides/fornax-api/#join-the-shared-server) find it, and the server says
+  `"installed": "install.sh"` in `GET /v1/info`:
+
+  ```json
+  {
+    "format": 1,
+    "launcher": "/home/jo/.local/share/fornax/fornax-cli-0.4.7/bin/fornax",
+    "version": "0.4.7",
+    "line": "0.4",
+    "installedBy": "install.sh",
+    "installedAt": "2026-12-23T01:02:03Z"
+  }
+  ```
+
+  The launcher is the installed version's own, by its real path, not `current`. The file is `644`, as nothing in it
+  is secret; apps take it only when no one else could change it or a folder above it. Run it again to update, which
+  rewrites the record;
   `FORNAX_VERSION=0.4.7` installs that release, and `FORNAX_HOME` and `FORNAX_BIN_DIR` move the two folders
   (`XDG_DATA_HOME`, if set, moves the first to `$XDG_DATA_HOME/fornax`). To uninstall, delete those two:
-  `~/.local/share/fornax` and `~/.local/bin/fornax` (on macOS, also `~/Library/Application Support/fornax`, where
-  `fornax server` saves its pins).
+  `~/.local/share/fornax`, the record with it, and `~/.local/bin/fornax` (on macOS, also
+  `~/Library/Application Support/fornax`, where `fornax server` saves its pins).
 - **With Fornax4j Studio:** choose **Install fornax command** from Studio's menu.
   Studio writes a `fornax` launcher into a folder on your `PATH` (`~/.local/bin` on Linux; `/usr/local/bin`, or
   `~/.local/bin`, on macOS). That `fornax` runs on Studio's own Java and engines, so it needs nothing else installed.
