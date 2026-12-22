@@ -26,9 +26,10 @@ import static org.junit.jupiter.api.Assertions.*;
  * {@code SharedServer.connect()} (#939) against the real launcher: the installed distribution's bin/fornax
  * ({@code installDist}, which the test task runs first), named as an app names its bundled one, in an app whose home
  * has nothing installed so that it is the one used, starting a real {@code fornax server --detach} on the CPU,
- * offline with an empty cache (no model, so no engine loads) and a data directory under tmp. Each app is a JVM of its own ({@link ConnectMain}) that quits once connected. Every launcher
- * is reached through a wrapper that adds {@code --port=0}, so a server on the default port (a real one, on a
- * developer's machine) is never in the way, and counts its runs. The route is a session of its own
+ * offline with an empty cache (no model, so no engine loads) and a data directory under tmp. Each app is a JVM of its
+ * own ({@link ConnectMain}) that quits once connected. Every launcher is reached through a wrapper that adds
+ * {@code --port=0}, so a server on the default port (a real one, on a developer's machine) is never in the way, and
+ * counts its runs. The route is a session of its own
  * ({@code -Dfornax.detach.route=session} in {@code JAVA_OPTS}), so no test touches the user's systemd. Every server a
  * test starts is stopped after it.
  */

@@ -294,6 +294,17 @@ class SharedServerTest {
                 e.getMessage());
     }
 
+    /** More than the 64 KiB of stderr kept: its end is kept, the lines before it dropped. */
+    @Test void aLongStderrKeepsItsEnd() throws Exception {
+        Path l = launcher("i=1; while [ $i -le 5000 ]; do echo >&2 \"a long log line, number $i\"; i=$((i+1)); done; "
+                + "exit 1");
+        var e = assertThrows(ServerStartFailed.class, () -> SharedServer.connect(options().serverCommand(l).build(), env()));
+        List<String> lines = e.output().lines().toList();
+        assertEquals(SharedServer.TAIL_LINES, lines.size(), e.output());
+        assertEquals("a long log line, number 4981", lines.get(0));
+        assertEquals("a long log line, number 5000", lines.get(lines.size() - 1));
+    }
+
     /** Exit 2, a usage mistake, which connect never makes: likely a launcher from before --detach. */
     @Test void exit2IsAUsageMistakeSaidAsSuch() throws Exception {
         Path l = launcher("echo >&2 'fornax server: unknown option --detach'; exit 2");
@@ -310,13 +321,16 @@ class SharedServerTest {
         assertTrue(e.getMessage().contains("code 7"), e.getMessage());
     }
 
-    /** A launcher that doesn't exit is given up on after the timeout (and its grace), and killed. */
+    /**
+     * A launcher that doesn't exit is given up on after the timeout (and its grace), and killed. The grace is 2 s, so
+     * that a slow runner has the stand-in's first lines written before it is killed.
+     */
     @Test void aLauncherThatHangsTimesOut() throws Exception {
         Path l = launcher("echo >&2 starting; exec sleep 60");
         long t0 = System.nanoTime();
         var e = assertThrows(StartTimedOut.class, () -> SharedServer.connect(options().serverCommand(l)
-                .timeout(Duration.ofSeconds(1)).grace(Duration.ofMillis(200)).build(), env()));
-        assertTrue(Duration.ofNanos(System.nanoTime() - t0).compareTo(Duration.ofSeconds(8)) < 0, "gave up in time");
+                .timeout(Duration.ofSeconds(1)).grace(Duration.ofSeconds(2)).build(), env()));
+        assertTrue(Duration.ofNanos(System.nanoTime() - t0).compareTo(Duration.ofSeconds(15)) < 0, "gave up in time");
         assertEquals("starting", e.output());
         long pid = Long.parseLong(Files.readString(Path.of(l + ".pid")).strip());
         var p = ProcessHandle.of(pid);

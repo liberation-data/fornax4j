@@ -93,9 +93,10 @@ public final class Fornax implements AutoCloseable {
      * its calls under way, as on any server, and leaves the server and its models to the next app; models nobody
      * pinned unload once idle.
      *
-     * @throws SharedServerException when there is no server to join, as {@link SharedServer#connect(SharedServer.Options)}
-     *                               says
-     * @throws UnsupportedOperationException on Windows with no server running, as starting one isn't available there yet
+     * @throws SharedServerException         when there is no server to join, as
+     *                                       {@link SharedServer#connect(SharedServer.Options)} says
+     * @throws UnsupportedOperationException on Windows with no server running, as starting one isn't available
+     *                                       there yet
      */
     public static Fornax shared() { return shared(SharedServer.Options.defaults()); }
 
