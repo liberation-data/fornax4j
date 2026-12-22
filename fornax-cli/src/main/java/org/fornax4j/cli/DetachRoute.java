@@ -166,8 +166,9 @@ final class DetachRoute {
      * The transient unit's name for the data directory {@code data}: {@code fornax4j-<line>-<8 hex digits of the
      * directory's SHA-256>.service}, {@code dev} for the line of a build without one. One name per data directory, not
      * per start: the server's own lock already allows one server for a directory, and the name makes a second start
-     * meanwhile join the first, as starting an active unit does ({@link SystemdRunStart#exited}), rather than wait for
-     * the lock only to exit 3; and the same {@code systemctl --user stop} stops it each time. A stopped or failed one
+     * meanwhile join the first ({@link SystemdRunStart#exited}) and wait for its server, then exit 3 naming it, as a
+     * second session's start does, rather than start a server only for the lock to refuse it; and the same
+     * {@code systemctl --user stop} stops it each time. A stopped or failed one
      * leaves no unit behind to collide with, as it is started with {@code --collect}. Never the installed unit's name,
      * which has no hash.
      */
@@ -311,6 +312,27 @@ final class DetachRoute {
     }
 
     /**
+     * The names in the user's manager's environment, {@code systemctl --user show-environment}'s {@code out}, that
+     * aren't among {@code passed} ({@link #passedOn}): to unset, as systemd starts a unit with its manager's
+     * environment under the variables it is given, and the manager's is often a desktop session's, imported whole. A
+     * variable this command doesn't have, or has dropped ({@link Detach#CLEARED}), would reach the server from there
+     * where a session's child wouldn't have it: a {@code FORNAX_API_KEY} the caller left unset, say. But not
+     * {@link #SYSTEMD_OWN}'s, which systemd sets for the service itself, and an unset would take away.
+     */
+    static List<String> unset(String out, List<String> passed) {
+        Set<String> names = new TreeSet<>();
+        for (String l : out.lines().toList()) {
+            int eq = l.indexOf('=');
+            if (eq <= 0) continue;
+            String name = l.substring(0, eq);
+            if (!ENV_NAME.matcher(name).matches() || passed.contains(name) || SYSTEMD_OWN.contains(name)
+                    || SYSTEMD_OWN_PREFIXES.stream().anyMatch(name::startsWith)) continue;
+            names.add(name);
+        }
+        return List.copyOf(names);
+    }
+
+    /**
      * {@code systemd-run} for the server's command {@code server} ({@link Detach#serverCommand}), as the transient unit
      * {@code unit}:
      * <ul>
@@ -321,6 +343,8 @@ final class DetachRoute {
      *   <li>{@code --collect}: unloaded once it stops, failed or not, so it leaves nothing for the next start's name
      *       to collide with;
      *   <li>{@code --same-dir}, the working directory a relative path among the options is read against;
+     *   <li>{@code UnsetEnvironment=} of {@code unset} ({@link #unset}), the manager's variables the server isn't
+     *       given;
      *   <li>{@code --setenv=NAME} for each of {@link #passedOn}, a name alone, which systemd-run takes the value of
      *       from its own environment: no value, {@code FORNAX_API_KEY}'s included, is on any command line. They reach
      *       the manager over the user's own bus, and the unit's settings in {@code $XDG_RUNTIME_DIR/systemd/transient},
@@ -337,12 +361,13 @@ final class DetachRoute {
      * an option's value with one must reach the server as it was given.
      */
     static List<String> systemdRun(Path systemdRun, String unit, Path log, Path data, List<String> envNames,
-            List<String> server) {
+            List<String> unset, List<String> server) {
         List<String> cmd = new ArrayList<>(List.of(systemdRun.toString(), "--user", "--wait", "--collect", "--quiet",
                 "--same-dir", "--unit=" + unit, "--description=Fornax4j server for " + data
                         + " (fornax server --detach)",
                 "-p", "Type=exec", "-p", "SuccessExitStatus=143", "-p", "KillMode=mixed",
                 "-p", "StandardOutput=append:" + log, "-p", "StandardError=inherit"));
+        if (!unset.isEmpty()) cmd.addAll(List.of("-p", "UnsetEnvironment=" + String.join(" ", unset)));
         for (String n : envNames) cmd.add("--setenv=" + n);
         cmd.add("--");
         for (String s : server) cmd.add(s.replace("$", "$$"));
@@ -422,6 +447,9 @@ final class DetachRoute {
         /** What this start wrote to its log, its last lines, for a failure. */
         String tail();
 
+        /** Whether it joined a unit another start made, so the server is that start's. */
+        default boolean joined() { return false; }
+
         /** Its route's words for the message once it serves: empty for a session, else {@code as <unit>}. */
         default String as() { return ""; }
     }
@@ -491,7 +519,8 @@ final class DetachRoute {
      * One started through {@code systemd-run --user --wait} ({@link #systemdRun}): {@code systemd-run} is this
      * command's child, and ends with the server's code when the server ends. If it ends while a unit by its name runs,
      * its start was refused for that name, taken by a start meanwhile for the same data directory; this one then
-     * joins that unit, as {@code systemctl start} of an active unit does, and waits for its server.
+     * joins that unit and waits for its server, which is that start's, with that start's options: once it serves, it
+     * is one running already ({@link #joined}), as for a second session's start.
      */
     static final class SystemdRunStart implements Started {
         private final Process systemdRun;
@@ -537,6 +566,13 @@ final class DetachRoute {
         @Override public String tail() { return Detach.tail(log, from, Detach.TAIL_LINES); }
 
         @Override public String as() { return " as " + unit; }
+
+        /**
+         * Joined once {@link #exited} found the unit another's, or once {@code systemd-run} has ended at all, even
+         * before {@link #exited} is asked (the wait looks for the server first): with {@code --wait} it runs for as
+         * long as the server it started, so a server in the unit with it ended is another start's.
+         */
+        @Override public boolean joined() { return joined || !systemdRun.isAlive(); }
     }
 
     /**
@@ -593,15 +629,17 @@ final class DetachRoute {
         }
 
         @Override public boolean isServer(long pid) {
-            return Long.toString(pid).equals(agentState(label, h).get("pid"));
+            var s = agentState(label, h);
+            return s != null && Long.toString(pid).equals(s.get("pid"));
         }
 
         @Override public OptionalInt exited() {
             var s = agentState(label, h);
-            if (s.isEmpty()) return OptionalInt.of(-1);   // unloaded meanwhile
+            if (s == null) return OptionalInt.of(-1);   // unloaded meanwhile
             if ("running".equals(s.get("state")) || runs(s) <= runsBefore) return OptionalInt.empty();
-            try { return OptionalInt.of(Integer.parseInt(s.getOrDefault("last exit code", "-1"))); }
-            catch (NumberFormatException e) { return OptionalInt.empty(); }   // "(never exited)": not yet
+            // "1", or with its meaning, "78: EX_CONFIG"; "(never exited)", or none in words it doesn't know: not yet
+            Matcher m = LEADING_INT.matcher(s.getOrDefault("last exit code", ""));
+            return m.lookingAt() ? OptionalInt.of(Integer.parseInt(m.group())) : OptionalInt.empty();
         }
 
         @Override public void pause() throws InterruptedException { Thread.sleep(POLL.toMillis()); }
@@ -619,14 +657,22 @@ final class DetachRoute {
         @Override public String as() { return " as the launchd agent " + label; }
     }
 
-    /** {@code launchctl print}'s top-level properties for {@code label}; empty when it isn't loaded. */
+    /**
+     * {@code launchctl print}'s top-level properties for {@code label}; null when it isn't loaded, which its code says.
+     * Empty when it is, in words not read here, so that a launchctl that words them otherwise waits for the server
+     * rather than fails it.
+     */
     static Map<String, String> agentState(String label, Host h) {
         Done d = h.run(List.of(LAUNCHCTL.toString(), "print", "gui/" + h.uid() + "/" + label));
-        return d.code() == 0 ? launchdProperties(d.out()) : Map.of();
+        return d.code() == 0 ? launchdProperties(d.out()) : null;
     }
 
-    /** The agent's {@code runs}, 0 when it doesn't say. */
+    /** A number at the start: launchd's codes, with or without their meaning after them. */
+    private static final Pattern LEADING_INT = Pattern.compile("-?\\d{1,9}");
+
+    /** The agent's {@code runs}, 0 when it doesn't say, or isn't loaded ({@code state} null). */
     static long runs(Map<String, String> state) {
+        if (state == null) return 0;
         try { return Long.parseLong(state.getOrDefault("runs", "0")); }
         catch (NumberFormatException e) { return 0; }
     }
@@ -656,8 +702,13 @@ final class DetachRoute {
                 return new AgentStart(r.name(), before, h);
             }
             case SYSTEMD_RUN -> {
-                var pb = new ProcessBuilder(systemdRun(first(SYSTEMD_RUN, h), r.name(), log, data, passedOn(env),
-                        server))
+                List<String> names = passedOn(env);
+                // a manager that can't be asked, which systemd-run then can't start a unit with either, unsets none
+                Path systemctl = first(SYSTEMCTL, h);
+                Done manager = systemctl == null ? new Done(127, "")
+                        : h.run(List.of(systemctl.toString(), "--user", "show-environment"));
+                var pb = new ProcessBuilder(systemdRun(first(SYSTEMD_RUN, h), r.name(), log, data, names,
+                        manager.code() == 0 ? unset(manager.out(), names) : List.of(), server))
                         .redirectInput(ProcessBuilder.Redirect.from(new File("/dev/null")))
                         // its own words, a refused start's, go in the log the tail of a failure shows
                         .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile())).redirectErrorStream(true);

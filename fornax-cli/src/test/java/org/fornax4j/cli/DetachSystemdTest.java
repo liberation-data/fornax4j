@@ -9,6 +9,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
@@ -51,6 +52,12 @@ class DetachSystemdTest {
         String key = "sk-systemd-test-1193";
         var pb = ChildJvm.builder(tmp, Main.class.getName());   // the route as the machine has it, not forced
         pb.command().addAll(List.of("server", "--port", "0", "--detach", "--api-key=" + key));
+        // one of the user's systemd's own variables, which this starter hasn't: the unit mustn't take it from there
+        String managers = systemctl("show-environment").out().lines().map(l -> l.substring(0, Math.max(0,
+                l.indexOf('=')))).filter(n -> n.matches("[A-Z][A-Z0-9_]*") && !Set.of("HOME", "PATH", "LANG", "USER",
+                "LOGNAME", "SHELL", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS").contains(n)).findFirst()
+                .orElse(null);
+        if (managers != null) pb.environment().remove(managers);
         Path errFile = tmp.resolve("stderr.txt");
         pb.redirectErrorStream(false).redirectError(errFile.toFile())
                 .redirectOutput(tmp.resolve("stdout.txt").toFile());
@@ -74,6 +81,12 @@ class DetachSystemdTest {
         assertFalse(cmdline.contains(key), cmdline);
         List<String> env = List.of(Files.readString(Path.of("/proc", Long.toString(s.pid()), "environ")).split("\0"));
         assertTrue(env.contains("FORNAX_API_KEY=" + key));
+        if (managers != null)
+            assertTrue(env.stream().noneMatch(e -> e.startsWith(managers + "=")), managers + " came from the manager");
+        // the starter let go of its systemd-run with SIGTERM as it exited, and that left the unit running
+        Thread.sleep(1000);
+        assertEquals("active", systemctl("show", "-p", "ActiveState", "--value", unit).out().strip());
+        assertEquals(s.pid(), ServerDiscovery.find(data()).orElseThrow().pid());
         // its output in server.log, as a session's
         Path log = ServerDiscovery.hostDir(data().toAbsolutePath()).resolve(Detach.LOG_NAME);
         assertTrue(Files.readString(log).contains("serving an OpenAI-compatible API"), Files.readString(log));

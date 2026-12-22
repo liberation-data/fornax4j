@@ -141,6 +141,29 @@ class DetachTest {
     }
 
     @Test
+    @EnabledOnOs(value = OS.LINUX, disabledReason = "systemd-run is Linux's")
+    void aSystemdRunThatJoinedAnotherStartsUnitExits3NamingItsServer() throws Exception {
+        // another --detach for the data directory, with options of its own, took the unit's name first: its server
+        // isn't this command's, so it is said to be running already, as a session's second start says it
+        Run first = fornax("server", "--port", "0", "--detach");
+        assertEquals(0, first.code(), first::toString);
+        var s = ServerDiscovery.find(data()).orElseThrow();
+        String unit = "fornax4j-0.4-0123abcd.service";
+        var h = new DetachRouteTest.FakeHost();
+        h.executables.add(Path.of("/usr/bin/systemctl"));
+        h.answers = c -> new DetachRoute.Done(0, c.contains("show -p ActiveState --value") ? "active\n" : "");
+        h.cgroups.put(Long.toString(s.pid()), "0::/user.slice/user@1000.service/app.slice/" + unit + "\n");
+        var joined = new DetachRoute.SystemdRunStart(new DetachRouteTest.Exited(1), unit, tmp.resolve("log"), 0, h);
+        var out = new ByteArrayOutputStream();
+        var e = assertThrows(Main.Failure.class, () -> Detach.await(joined, data(), java.time.Duration.ofSeconds(10),
+                new PrintStream(out, true, StandardCharsets.UTF_8), new PrintStream(new ByteArrayOutputStream())));
+        assertEquals(Server.ALREADY_RUNNING, e.code, e.getMessage());
+        assertEquals("a Fornax4j server is already running at " + s.url() + " (pid " + s.pid() + ")",
+                e.getMessage());
+        assertEquals("", out.toString(StandardCharsets.UTF_8), "no URL: it isn't this command's server");
+    }
+
+    @Test
     void theLogIsOwnerOnlyAndAppendedTo() throws Exception {
         Path hostDir = ServerDiscovery.hostDir(data().toAbsolutePath());
         Files.createDirectories(hostDir);

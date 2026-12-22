@@ -1602,9 +1602,11 @@ these routes, and waits, exits and fails the same way on each:
    app that started it doesn't stop it. The serving line names the unit. Its output is appended to `server.log`, as
    below. `systemctl --user stop <unit>` stops it, as `kill PID` does, and the unit is gone once the server stops,
    failed or not. A second `--detach` for the same data directory while the first is still starting waits for the
-   same unit. The server gets this command's whole environment, passed by name alone, so that no value, the API key's
-   included, is on a command line: the values reach the user's systemd over the user's own bus, and stay in the unit's
-   settings, under `$XDG_RUNTIME_DIR`, which only the user can read.
+   same unit, then exits 3 naming its server, as when one runs already. The server gets this command's whole
+   environment, passed by name alone, so that no value, the API key's included, is on a command line: the values
+   reach the user's systemd over the user's own bus, and stay in the unit's settings, under `$XDG_RUNTIME_DIR`, which
+   only the user can read. The variables of the user's systemd that this command hasn't (a desktop session's,
+   imported into it) are unset for the unit, so the server's environment is the same as on the next route.
 3. **A session of its own** everywhere else: macOS without the agent, and Linux without the user's systemd (a
    container, say) or with an older one. The server runs with SIGHUP ignored and stdin from `/dev/null`, so a closed
    terminal doesn't stop it. On Linux it stays in its starter's cgroup scope, so stopping a desktop app's scope

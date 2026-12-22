@@ -278,6 +278,8 @@ final class Detach {
             while (true) {
                 var found = ServerDiscovery.find(data);
                 if (found.isPresent() && s.isServer(found.get().pid())) {
+                    // another start's, with its own options: running already, as a second session's start says
+                    if (s.joined()) throw alreadyRunning(found.get());
                     long pid = found.get().pid();
                     err.println("[fornax] serving at " + found.get().openAiBase() + " (pid " + pid + "), detached"
                             + s.as() + "; " + s.log() + "; " + s.stop(pid) + " stops it");

@@ -44,7 +44,14 @@ class DetachRouteTest {
             ran.add(c);
             return answers.apply(c);
         }
-        @Override public Process start(ProcessBuilder pb) { throw new UnsupportedOperationException(); }
+        /** What {@link #start} was given, and the process it gives back: one that has exited with code 1. */
+        final List<ProcessBuilder> startedWith = new ArrayList<>();
+        Process process = new Exited(1);
+
+        @Override public Process start(ProcessBuilder pb) {
+            startedWith.add(pb);
+            return process;
+        }
         @Override public String cgroup(long pid) { return cgroups.getOrDefault(Long.toString(pid), ""); }
         @Override public int uid() { return 501; }
 
@@ -60,6 +67,32 @@ class DetachRouteTest {
                     ? new DetachRoute.Done(0, "not-found\n") : new DetachRoute.Done(1, "");
             return h;
         }
+    }
+
+    /** A process that has exited with {@code code}: a systemd-run that has ended. */
+    static final class Exited extends Process {
+        private final int code;
+
+        Exited(int code) { this.code = code; }
+
+        @Override public java.io.OutputStream getOutputStream() { return java.io.OutputStream.nullOutputStream(); }
+        @Override public java.io.InputStream getInputStream() { return java.io.InputStream.nullInputStream(); }
+        @Override public java.io.InputStream getErrorStream() { return java.io.InputStream.nullInputStream(); }
+        @Override public int waitFor() { return code; }
+        @Override public int exitValue() { return code; }
+        @Override public boolean isAlive() { return false; }
+        @Override public void destroy() {}
+    }
+
+    /** A process still running: a systemd-run waiting for its server. */
+    static final class Running extends Process {
+        @Override public java.io.OutputStream getOutputStream() { return java.io.OutputStream.nullOutputStream(); }
+        @Override public java.io.InputStream getInputStream() { return java.io.InputStream.nullInputStream(); }
+        @Override public java.io.InputStream getErrorStream() { return java.io.InputStream.nullInputStream(); }
+        @Override public int waitFor() { throw new UnsupportedOperationException(); }
+        @Override public int exitValue() { throw new IllegalThreadStateException(); }
+        @Override public boolean isAlive() { return true; }
+        @Override public void destroy() {}
     }
 
     static final Path DATA = Path.of("/home/me/.local/share/fornax/server");
@@ -197,7 +230,8 @@ class DetachRouteTest {
         assertEquals(List.of("FORNAX_API_KEY", "FORNAX_DATA_DIR", "HF_HUB_OFFLINE", "JAVA_OPTS", "TABBED"), names);
         Path log = Path.of("/d/hosts/box/server.log");
         List<String> cmd = DetachRoute.systemdRun(Path.of("/usr/bin/systemd-run"), "fornax4j-0.4-0123abcd.service",
-                log, Path.of("/d"), names, List.of("/opt/fornax/bin/fornax", "server", "--port=0", "--model=a$b"));
+                log, Path.of("/d"), names, List.of(), List.of("/opt/fornax/bin/fornax", "server", "--port=0",
+                        "--model=a$b"));
         assertEquals(List.of("/usr/bin/systemd-run", "--user", "--wait", "--collect", "--quiet", "--same-dir",
                 "--unit=fornax4j-0.4-0123abcd.service"), cmd.subList(0, 7));
         assertTrue(cmd.containsAll(List.of("Type=exec", "SuccessExitStatus=143", "KillMode=mixed",
@@ -314,6 +348,77 @@ class DetachRouteTest {
         assertFalse(s.isServer(98));
         print[0] = "x = {\n\tstate = not running\n\truns = 5\n\tlast exit code = 3\n}\n";
         assertEquals(OptionalInt.of(3), s.exited());
+    }
+
+    @Test
+    void systemdRunUnsetsTheManagersVariablesThisCommandHasnt() throws IOException {
+        // the user's manager hands a unit its own environment, a desktop session's imported: what this command
+        // doesn't have, or has dropped (JAVA_TOOL_OPTIONS), mustn't reach the server from there
+        var h = FakeHost.systemd(262);
+        var rest = h.answers;
+        h.answers = c -> c.equals("/usr/bin/systemctl --user show-environment") ? new DetachRoute.Done(0, """
+                HOME=/home/me
+                EDITOR=vi
+                JAVA_TOOL_OPTIONS=-agentlib:jdwp=transport=dt_socket
+                FORNAX_API_KEY=sk-from-the-manager
+                MULTI=$'a\\nb'
+                INVOCATION_ID=abc
+                """) : rest.apply(c);
+        var r = new DetachRoute.Route(DetachRoute.Kind.SYSTEMD_RUN, "fornax4j-0.4-0123abcd.service");
+        Map<String, String> env = Map.of("HOME", "/home/me", "PATH", "/usr/bin", "EDITOR", "nano");
+        DetachRoute.start(r, List.of("/opt/fornax/bin/fornax", "server"), env, Path.of("/d"),
+                Path.of("/d/server.log"), 0, h);
+        var pb = h.startedWith.getFirst();
+        List<String> cmd = pb.command();
+        int unset = cmd.indexOf("UnsetEnvironment=FORNAX_API_KEY JAVA_TOOL_OPTIONS MULTI");
+        assertTrue(unset > 0 && cmd.get(unset - 1).equals("-p") && unset < cmd.indexOf("--"), cmd.toString());
+        assertTrue(cmd.containsAll(List.of("--setenv=EDITOR", "--setenv=HOME", "--setenv=PATH")), cmd.toString());
+        assertEquals(env, pb.environment(), "systemd-run's own environment, its --setenv=NAME's values");
+
+        // a manager that can't be asked, or has nothing more: nothing unset
+        for (var answer : List.of(new DetachRoute.Done(1, "Failed to connect to bus"),
+                new DetachRoute.Done(0, "HOME=/home/me\nPATH=/bin\n"))) {
+            h.answers = c -> c.endsWith("show-environment") ? answer : rest.apply(c);
+            h.startedWith.clear();
+            DetachRoute.start(r, List.of("/opt/fornax/bin/fornax", "server"), env, Path.of("/d"),
+                    Path.of("/d/server.log"), 0, h);
+            assertTrue(h.startedWith.getFirst().command().stream().noneMatch(a -> a.startsWith("UnsetEnvironment")),
+                    answer.toString());
+        }
+    }
+
+    @Test
+    void aSystemdRunRefusedForATakenNameJoinsTheUnitThatHasIt() {
+        var h = FakeHost.systemd(262);
+        String[] active = {"active"};
+        h.answers = c -> c.contains("show -p ActiveState --value") ? new DetachRoute.Done(0, active[0] + "\n")
+                : c.contains("show -p LoadState,ActiveState")
+                ? new DetachRoute.Done(0, "LoadState=loaded\nActiveState=failed\nSubState=failed\nExecMainStatus=2\n")
+                : new DetachRoute.Done(1, "");
+        String unit = "fornax4j-0.4-0123abcd.service";
+        var waiting = new DetachRoute.SystemdRunStart(new Running(), unit, Path.of("/d/server.log"), 0, h);
+        assertFalse(waiting.joined(), "its systemd-run waits for the server it started");
+        var s = new DetachRoute.SystemdRunStart(new Exited(1), unit, Path.of("/d/server.log"), 0, h);
+        assertTrue(s.joined(), "its systemd-run has ended, so a server in the unit isn't the one it started");
+        assertEquals(OptionalInt.empty(), s.exited(), "the unit by its name runs: another start's");
+        assertTrue(s.joined());
+        assertEquals(OptionalInt.of(2), s.exited(), "then the joined unit's end is the one waited for");
+        active[0] = "inactive";   // nothing by its name: its own start failed
+        var t = new DetachRoute.SystemdRunStart(new Exited(1), unit, Path.of("/d/server.log"), 0, h);
+        assertEquals(OptionalInt.of(1), t.exited());
+    }
+
+    @Test
+    void aLaunchdExitCodeWithItsMeaningIsReadAndWordsItCantReadArentAnExit() {
+        var h = new FakeHost();
+        String[] print = {"x = {\n\tstate = not running\n\truns = 5\n\tlast exit code = 78: EX_CONFIG\n}\n"};
+        h.answers = c -> new DetachRoute.Done(0, print[0]);
+        var s = new DetachRoute.AgentStart("org.fornax4j.server-0.4", 4, h);
+        assertEquals(OptionalInt.of(78), s.exited());
+        print[0] = "words launchctl never said before\n";
+        assertEquals(OptionalInt.empty(), s.exited(), "loaded, as print exited 0: not gone");
+        h.answers = c -> new DetachRoute.Done(113, "Could not find service");
+        assertEquals(OptionalInt.of(-1), s.exited(), "unloaded meanwhile");
     }
 
     @Test
