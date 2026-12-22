@@ -667,7 +667,7 @@ kept_by() {
     pro_keep=' CANARY_KEEP ' CANARY_KEEP=1 CANARY_X=1 PATHX=1 XPWD=1 GH_TOKEN2=1 CENTRAL_PORTAL=1 HTTPS_PROXY=http://127.0.0.1:9 \
     BASH_ENV=/dev/null TMPDIR="$d" ALL_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 NO_PROXY='*' \
     CURL_CA_BUNDLE=/dev/null CURL_HOME="$d" SSL_CERT_FILE=/dev/null SSL_CERT_DIR=/dev/null SSLKEYLOGFILE=/dev/null \
-    'BASH_FUNC_jq%%=() { :; }' \
+    BASHOPTS=nocasematch SHELLOPTS=noglob IFS=x 'BASH_FUNC_jq%%=() { :; }' \
     'BASH_FUNC_compgen%%=() { :; }' 'BASH_FUNC_unset%%=() { :; }' 'BASH_FUNC_exit%%=() { :; }' \
     'BASH_FUNC_exec%%=() { :; }' \
     "$1" exists org.example thing 1.0 > /dev/null 2>&1 || true
