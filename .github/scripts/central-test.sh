@@ -639,32 +639,48 @@ run "say: the sanitiser" 0 - "::warning::a : :error: : b # #[c" -- say warning $
 # one host each: nothing in central.sh names another route to Maven Central
 urls=$(grep -v '^[[:space:]]*#' "$here/central.sh" | grep -oE 'https://[A-Za-z0-9./-]+' | sort -u | tr '\n' ' ')
 [ "$urls" = "https://api.github.com https://central.sonatype.com https://repo1.maven.org/maven2 " ] && echo "ok: three hosts" || bad "hosts: $urls"
-# The variables the clean re-exec keeps, pinned: the list is matched as " NAME ", so a formatter that strips trailing
-# spaces (spotlessApply) or rewraps it must not change what it keeps. Its lines as central.sh has them, run alone.
-keep_lines=$(grep -E '^pro_keep\+?=' "$here/central.sh" || true)
+# The variables the clean re-exec keeps, pinned, by what the re-exec'd process has: so whatever a formatter
+# (spotlessApply stripping the list's trailing spaces) or an edit does to the list or its matching, the set central.sh
+# runs with can't change unseen. A stand-in curl reads its parent's /proc/<pid>/environ: the environment the clean bash
+# was started with (its own, and curl's, have the tokens unset by then). It writes names only, never values. The run
+# is off Actions (CENTRAL_TEST_PATH is ignored there), so a widening only on Actions would go unseen here.
 pinned='CENTRAL_BUDGET CENTRAL_BACKOFF CENTRAL_BACKOFF_MAX CENTRAL_POLL CENTRAL_PORTAL_URL REPO1_URL GITHUB_API_URL
   CENTRAL_DRY_RUN GITHUB_ACTIONS GITHUB_EVENT_NAME GITHUB_OUTPUT GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_REPOSITORY GH_TOKEN
   CENTRAL_PORTAL_USERNAME CENTRAL_PORTAL_PASSWORD RUNNER_TEMP CENTRAL_TEST_PATH PATH LC_ALL PWD OLDPWD SHLVL'
-# (run after a value from the caller, which a list that opens with += or reads $pro_keep would keep)
-kept=$(PINNED=$pinned bash --noprofile --norc -c 'pro_keep=" FROM_THE_CALLER "'$'\n'"$keep_lines"'
-  for n in $PINNED; do [[ $pro_keep == *" $n "* ]] || echo "missing $n"; done
-  all=" ${PINNED//[[:space:]]/ } "; for n in $pro_keep; do [[ $all == *" $n "* ]] || echo "extra $n"; done
-  echo end' 2>&1) || kept="the check didn't run: $kept"
-# a write the grep above can't see (indented, in a branch, after &&, or unset, read, printf -v) would change the list
-# unchecked: any non-comment use of the name but a $pro_keep read and those lines fails the pin
-unseen=$(grep -v '^[[:space:]]*#' "$here/central.sh" | grep -E '(^|[^$A-Za-z0-9_])pro_keep([^A-Za-z0-9_]|$)' \
-  | grep -vE '^pro_keep\+?=' || true)
-[ -z "$unseen" ] || kept="a pro_keep line the pin doesn't run: $unseen"
-# and they run as one block before the list is first read: a line after it, or apart from the others, may not run there
-apart=$(awk '!/^[[:space:]]*#/ && /(^|[^A-Za-z0-9_])pro_keep([^A-Za-z0-9_]|$)/ {
-  if (!/^pro_keep\+?=/) { read = 1; next } if (read || (at && NR != at + 1)) print NR ": " $0; at = NR }' "$here/central.sh")
-[ -z "$apart" ] || kept="a pro_keep line after the list's first read or apart from the rest: $apart"
-[ -n "$keep_lines" ] && [ "$kept" = end ] && echo "ok: the kept variables are exactly the pinned list, each matched" \
-  || bad "the kept-variable list: ${kept:-no pro_keep lines in central.sh}"
-# and the match itself: a name at a line's end, with no space after it, is what spotless would leave
-bash --noprofile --norc -c 'pro_keep=" A B
- C "; [[ $pro_keep == *" B "* ]]' && bad "a name before a newline matched: the pin above wouldn't catch spotless" \
-  || echo "ok: a name before a newline doesn't match, so the pin catches a stripped space"
+want_kept=$(tr -s '[:space:]' '\n' <<< "$pinned" | grep . | sort)
+mkdir "$d/envbin" "$d/mut"
+printf '#!/bin/sh\ncase "$(tr "\\0" " " < /proc/$PPID/cmdline)" in *--noprofile*) tr "\\0" "\\n" < /proc/$PPID/environ | cut -d= -f1 | sort > "%s/kept" ;; esac\nexec "%s/bin/curl" "$@"\n' "$d" "$d" > "$d/envbin/curl"
+chmod +x "$d/envbin/curl"
+# kept_by <central.sh>: the names the clean re-exec that runs curl started with, every pinned one set and canaries
+# beside them: a value for the list itself, near-miss names (a substring match would keep them), the settings the
+# re-exec is there to drop, and an exported function. (A list that takes the caller's value keeps its names one
+# re-exec only: the next, given no list, runs itself again without them, so what reaches curl is what this pins.)
+kept_by() {
+  rm -f "$d/kept"; answers "$(pub true)"
+  # (a time limit: a list that drops a name bash itself exports, SHLVL, never looks clean, so it runs itself again for ever)
+  timeout 20 env -i HOME="$d" PATH="$PATH" CENTRAL_TEST_PATH="$d/envbin:$d/bin" CENTRAL_PORTAL_URL="$base" REPO1_URL="$base/maven2" \
+    GITHUB_API_URL="$base" CENTRAL_BUDGET=10 CENTRAL_BACKOFF=0 CENTRAL_BACKOFF_MAX=1 CENTRAL_POLL=1 CENTRAL_DRY_RUN=false \
+    GITHUB_ACTIONS=false GITHUB_EVENT_NAME=push GITHUB_OUTPUT="$d/output" GITHUB_RUN_ID=77 GITHUB_RUN_ATTEMPT=1 \
+    GITHUB_REPOSITORY=org/repo GH_TOKEN=ghs_SECRETgithubTOKEN "${creds[@]}" RUNNER_TEMP="$d" LC_ALL=C.UTF-8 OLDPWD=/ SHLVL=5 \
+    pro_keep=' CANARY_KEEP ' CANARY_KEEP=1 CANARY_X=1 PATHX=1 XPWD=1 GH_TOKEN2=1 CENTRAL_PORTAL=1 HTTPS_PROXY=http://127.0.0.1:9 \
+    BASH_ENV=/dev/null SSL_CERT_FILE=/dev/null 'BASH_FUNC_jq%%=() { :; }' \
+    "$1" exists org.example thing 1.0 > /dev/null 2>&1 || true
+  if [ -s "$d/kept" ]; then cat "$d/kept"; else echo "(no clean re-exec seen)"; fi
+}
+got_kept=$(kept_by "$here/central.sh")
+[ "$got_kept" = "$want_kept" ] && echo "ok: the clean re-exec starts with exactly the pinned variables" \
+  || bad "the clean re-exec's variables differ from the pinned list: $(diff <(echo "$want_kept") <(echo "$got_kept") | grep '^[<>]' | tr '\n' ' ')"
+# ... and the pin sees what it is there to see: each of these copies of central.sh changes the set, and must differ
+mutant() {   # <name> <sed script>
+  sed -E "$2" "$here/central.sh" > "$d/mut/central.sh"; chmod +x "$d/mut/central.sh"
+  if cmp -s "$here/central.sh" "$d/mut/central.sh"; then bad "mutant '$1' changed nothing in central.sh"; return; fi
+  [ "$(kept_by "$d/mut/central.sh")" != "$want_kept" ] && echo "ok: the pin catches $1" || bad "the pin misses $1"
+}
+mutant "a name added" "s/^(pro_keep=' )/\1CANARY_X /"
+mutant "a name dropped" "s/ SHLVL '/ '/"
+mutant "the last name's trailing space stripped" "s/ SHLVL '/ SHLVL'/"
+mutant "the list in an if false" "s/^(pro_keep='.*)$/if false; then \1/; s/^(pro_keep\+='.* SHLVL ')$/\1; fi/"
+mutant "a substring match" 's/\*" \$pro_name "\*/*"$pro_name"*/g'
 
 [ "$fail" = 0 ] && echo "central.sh: all pass"
 exit $fail
