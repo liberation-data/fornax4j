@@ -65,7 +65,8 @@ class InstallRecordTest {
         assertEquals(Path.of("/opt/fx"), InstallRecord.home(Map.of("FORNAX_HOME", "/opt/fx", "XDG_DATA_HOME",
                 "/xdg")::get, "Linux", "/home/jo").orElseThrow());
         assertEquals(Path.of("/xdg/fornax"), InstallRecord.home(Map.of("FORNAX_HOME", " /opt/fx", "XDG_DATA_HOME",
-                "/xdg")::get, "Linux", "/home/jo").orElseThrow(), "not stripped: install.sh takes it as a relative path");
+                "/xdg")::get, "Linux", "/home/jo").orElseThrow(),
+                "not stripped: install.sh takes it as a relative path");
         assertEquals(Path.of("/home/jo/.local/share/fornax"), InstallRecord.home(Map.of("FORNAX_HOME", "fx",
                 "XDG_DATA_HOME", "")::get, "Linux", "/home/jo").orElseThrow(), "one not a full path is unset");
         assertTrue(InstallRecord.home(none::get, "Windows 11", "C:\\Users\\jo").isEmpty());

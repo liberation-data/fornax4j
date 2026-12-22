@@ -285,6 +285,62 @@ class InstallScriptTest {
         assertTrue(Files.isExecutable(control.resolve("current/bin/fornax")));
     }
 
+    /**
+     * install.sh's compat_line, which writes the record's line, gives CompatibilityLine.of's line for every version,
+     * in every shell, or none where it can't be sure (whitespace, which Java strips; a major or minor of 19 digits or
+     * more, near a long's limit); never a line Java disagrees with. Run from the script's own functions, without main.
+     */
+    @Test
+    void theRecordsLineIsCompatibilityLines() throws Exception {
+        List<String> versions = List.of("0.4.7", "0.4.8-SNAPSHOT", "0.10.0", "1.2.3", "10.0.1+g1a2b", "0.4",
+                "1.2", "0.0.0", "0.4.7-rc.1+build.5", "1.2.3-a..b", "0.4.7--", "1.0.0-0123",
+                "999999999999999999.1.0", "1.2.3.4", "0.4.07", "0.04.1", "00.4.1", "01.2.3", "0.4.7-", "0.4.7+",
+                "v0.4.7", "dev", "", "1", "1.", ".4.7", "0.4.7_1", "0.-1.0", "1.2.3-\u03b1", "\u0661.2.3",
+                "99999999999999999999.1.0", "0.4.7\n", "0.4.7\nx", " 0.4.7", "1000000000000000000.0.0");
+        List<String> unsure = List.of(" 0.4.7", "0.4.7\n", "1000000000000000000.0.0");
+        Path script = tmp.resolve("functions.sh");
+        String body = Files.readString(Path.of(System.getProperty("fornax.install.script",
+                "../website/public/install.sh")));
+        assertTrue(body.endsWith("\nmain \"$@\"\n"), "the script no longer ends by running main");
+        Files.writeString(script, body.substring(0, body.length() - "main \"$@\"\n".length()));
+        for (String s : SHELLS.stream().filter(s -> shellThere(s.split(" ")[0])).toList()) {
+            List<String> command = new ArrayList<>(List.of(s.replace(" -s", "").split(" ")));
+            command.addAll(List.of("-c",
+                    ". \"$0\"; for v in \"$@\"; do printf '[%s]\\n' \"$(compat_line \"$v\")\"; done",
+                    script.toString()));
+            command.addAll(versions);
+            Process p = new ProcessBuilder(command).redirectErrorStream(true).start();
+            List<String> out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).lines().toList();
+            assertEquals(0, p.waitFor(), s + ": " + out);
+            assertEquals(versions.size(), out.size(), s + ": " + out);
+            for (int i = 0; i < versions.size(); i++) {
+                String v = versions.get(i), line = out.get(i).substring(1, out.get(i).length() - 1);
+                String java = unsure.contains(v) ? "" : org.fornax4j.api.CompatibilityLine.of(v).orElse("");
+                assertEquals(java, line, s + ": the line of \"" + v + "\"");
+            }
+        }
+        for (String v : unsure) assertTrue(org.fornax4j.api.CompatibilityLine.of(v).isPresent(), v);
+    }
+
+    /**
+     * The record is written only once the version it names is in place: an install that fails putting it there
+     * leaves the record as it was.
+     */
+    @Test
+    void theRecordIsWrittenOnlyOnceTheVersionIsInPlace() throws Exception {
+        assertEquals(0, install().code());
+        String before = Files.readString(data().resolve("install.json"));
+        Files.writeString(data().resolve("install.json"), before.replace(VERSION, VERSION + "-old"));
+        Files.setPosixFilePermissions(data().resolve("install.json"), PosixFilePermissions.fromString("rw-r--r--"));
+        String old = Files.readString(data().resolve("install.json"));
+        // an mv that can't put a version in place, and moves anything else
+        Path fake = script(tmp.resolve("failing-mv/mv"), "for a in \"$@\"; do last=$a; done\n"
+                + "case $last in */fornax-cli-*) exit 1 ;; esac\nexec /bin/mv \"$@\"\n").getParent();
+        Run r = install(Map.of("PATH", fake + ":" + System.getenv("PATH")));
+        assertNotEquals(0, r.code(), r.output());
+        assertEquals(old, Files.readString(data().resolve("install.json")), r.output());
+    }
+
     @Test
     void refusesAZipThatDoesntMatchItsChecksum() throws Exception {
         String sums = Files.readString(dist.resolve("SHA256SUMS")).replaceAll("(?m)^[0-9a-f]{64}", "0".repeat(64));

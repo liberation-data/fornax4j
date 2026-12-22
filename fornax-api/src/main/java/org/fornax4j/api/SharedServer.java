@@ -49,8 +49,9 @@ import java.util.concurrent.TimeoutException;
  *   <li>If there is none, and {@link Options.Builder#start} allows, a launcher: {@value #SERVER_COMMAND_ENV} (an
  *       override, for tests and operators), else the one Fornax4j's installer recorded in its install record
  *       ({@code install.json} in the install home), else the one it put in place ({@link #installPaths}), else
- *       {@link Options.Builder#serverCommand}, an app's own bundled one, for a machine where Fornax4j isn't installed. Never one found on {@code PATH}: a {@code fornax} there may be another program of that name, which
- *       would be run with the user's environment.
+ *       {@link Options.Builder#serverCommand}, an app's own bundled one, for a machine where Fornax4j isn't installed.
+ *       Never one found on {@code PATH}: a {@code fornax} there may be another program of that name, which would be
+ *       run with the user's environment.
  *   <li>{@code <launcher> server --detach --wait <seconds left>}, with {@code --data-dir} when
  *       {@link Options.Builder#dataDir} was given. {@code --detach} chooses how the server leaves this process (a
  *       systemd user unit, {@code systemd-run --user}, a launchd agent, or a session of its own), waits until it

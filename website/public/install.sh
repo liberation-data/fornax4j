@@ -241,12 +241,17 @@ json_string() {
 }
 
 # The compatibility line of version $1, as CompatibilityLine.java has it: 0.y before 1.0, else the major version
-# alone; nothing for one with a leading zero (0.04.1), which that reads as no line.
+# alone. Nothing for a version that reads as no line there: a leading zero (0.04.1), a fourth number (1.2.3.4), an
+# empty suffix (0.4.7-); nor, where that would need more than this checks, for one with whitespace (which it strips)
+# or a major or minor of 19 digits or more (which it reads only up to a long's limit), so the record never says a line
+# Fornax4j disagrees with. The case first, as grep reads one line at a time and a newline would pass it.
 compat_line() {
+    case $1 in *[!0-9A-Za-z.+-]*) return 0 ;; esac
+    printf '%s\n' "$1" | LC_ALL=C grep -Eq \
+        '^(0|[1-9][0-9]{0,17})\.(0|[1-9][0-9]{0,17})(\.(0|[1-9][0-9]*))?([-+][0-9A-Za-z.+-]+)?$' || return 0
     line_major=${1%%.*}
     line_minor=${1#*.}
     line_minor=${line_minor%%[!0-9]*}
-    case "$line_major.$line_minor" in 0[0-9]* | *.0[0-9]*) return 0 ;; esac
     if [ "$line_major" = 0 ]; then echo "0.$line_minor"; else echo "$line_major"; fi
 }
 

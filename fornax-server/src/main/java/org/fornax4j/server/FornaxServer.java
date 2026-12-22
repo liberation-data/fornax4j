@@ -1187,7 +1187,6 @@ public final class FornaxServer implements AutoCloseable {
     /** {@code GET /v1/info}'s {@code installed} for a server that can't say how it was installed. */
     static final String UNKNOWN_INSTALL = "unknown";
 
-
     /**
      * This server's version, as its jar's manifest says it ({@code Implementation-Version}), else {@code dev}, a build
      * from source run without a jar: what {@code server.json} and {@code GET /v1/info} both say, so a client that read
