@@ -349,4 +349,35 @@ for f in native/build.sh native/engines.properties native/exports.map native/for
 done
 out=$("$here/natives-central.sh" nonsense check 2>&1) && rc=0 || rc=$?
 [ "$rc" = 2 ] && [[ $out == *usage* ]] || { echo "FAILED: an unknown natives: $rc $out"; exit 1; }
+# On Actions, /usr/bin/bash alone (central.sh's threat line): a copy of bash at another path, named or first on PATH,
+# is refused before even a usage error, through say; /usr/bin/bash, or another bash off Actions, gets to the usage error
+mkdir "$d/otherbash"; cp /usr/bin/bash "$d/otherbash/bash"
+refused="runs under /usr/bin/bash alone, and this is $d/otherbash/bash"
+out=$(GITHUB_ACTIONS=true "$d/otherbash/bash" "$here/natives-central.sh" nonsense check 2>&1) && rc=0 || rc=$?
+[ "$rc" = 2 ] && [[ $out == *"$refused"* ]] || { echo "FAILED: another bash on Actions: $rc $out"; exit 1; }
+out=$(PATH="$d/otherbash:$PATH" GITHUB_ACTIONS=true "$here/natives-central.sh" nonsense check 2>&1) && rc=0 || rc=$?
+[ "$rc" = 2 ] && [[ $out == *"$refused"* ]] \
+  || { echo "FAILED: another bash first on PATH on Actions: $rc $out"; exit 1; }
+# a bash at a path that would make a workflow command, through say's sanitiser: one line, no command of its own
+odd="$d/odd"$'\n'"::error::x"   # a bash whose path holds a newline and a workflow command
+mkdir "$odd"; cp /usr/bin/bash "$odd/bash"
+out=$(GITHUB_ACTIONS=true "$odd/bash" "$here/natives-central.sh" nonsense check 2>&1) && rc=0 || rc=$?
+[ "$rc" = 2 ] && [[ $out == *"bash alone"* && $out != *$'\n'* && $out != *"::error::x"* ]] \
+  || { echo "FAILED: a bash at an odd path on Actions: $rc $out"; exit 1; }
+out=$(GITHUB_ACTIONS=true /usr/bin/bash "$here/natives-central.sh" nonsense check 2>&1) && rc=0 || rc=$?
+[ "$rc" = 2 ] && [[ $out == *usage* && $out != *"bash alone"* ]] \
+  || { echo "FAILED: /usr/bin/bash on Actions: $rc $out"; exit 1; }
+out=$("$d/otherbash/bash" "$here/natives-central.sh" nonsense check 2>&1) && rc=0 || rc=$?
+[ "$rc" = 2 ] && [[ $out == *usage* && $out != *"bash alone"* ]] \
+  || { echo "FAILED: another bash off Actions: $rc $out"; exit 1; }
+# sh natives-central.sh, where sh is dash (as on the runners), or zsh: no $BASH, and refused before the usage error.
+# Skipped where the shell is missing, but with FORNAX_TEST_ALL_SHELLS set (as CI sets it, with both installed), failed
+for sh in dash zsh; do
+  if ! command -v "$sh" > /dev/null; then
+    [ -z "${FORNAX_TEST_ALL_SHELLS:-}" ] || { echo "FAILED: no $sh, which FORNAX_TEST_ALL_SHELLS asks for"; exit 1; }
+    echo "skipped: no $sh"; continue
+  fi
+  out=$(GITHUB_ACTIONS=true "$sh" "$here/natives-central.sh" nonsense check 2>&1) && rc=0 || rc=$?
+  [ "$rc" = 2 ] && [[ $out != *usage* ]] || { echo "FAILED: $sh on Actions: $rc $out"; exit 1; }
+done
 echo "natives-central.sh: all pass"

@@ -55,6 +55,15 @@ here=$(cd "$(dirname "$0")" && pwd)
 central=$here/../.github/scripts/central.sh
 # say [error|warning|notice] <text>: one line on stderr, through central.sh's sanitiser
 say() { /usr/bin/bash "$central" say "$@" || exit 2; }
+# On GitHub Actions, /usr/bin/bash alone (central.sh's threat line): a step that runs this another way (bash
+# natives-central.sh, or ./natives-central.sh, with another bash first on PATH) fails, wherever it is called from. In
+# plain sh, so that sh natives-central.sh, where sh is dash (no [[, no $BASH), fails here too rather than running on
+# (a dash without pipefail stops at the set above first, exit 2 as well)
+if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${BASH:-}" != /usr/bin/bash ]; then
+  say error "On GitHub Actions natives-central.sh runs under /usr/bin/bash alone, and this is ${BASH:-not bash}:" \
+    "run it as /usr/bin/bash scripts/natives-central.sh"
+  exit 2
+fi
 natives=${1:-}
 case $natives in
   onnxruntime) title="ONNX Runtime" ;;

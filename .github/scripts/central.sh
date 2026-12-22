@@ -45,16 +45,18 @@
 # beyond the clean re-exec is out of scope. This is a release-reliability check, not a CI sandbox. The re-exec keeps a
 # setting left in the environment by accident away from curl, and claims no more: what runs before this file's first
 # line is the step's own code (BASH_ENV, the bash that runs it, LD_PRELOAD, a false GITHUB_ACTIONS, the caller), which
-# the steps narrow (they run /usr/bin/bash; release.yml and plugin.yml set BASH_ENV empty), and no scrub from in here
-# can undo. The clean re-exec (the prologue below): central.sh first runs itself again under bash --noprofile --norc
-# with only the variables it parses exported (the list is pro_keep), PATH=/usr/bin:/bin and LC_ALL=C, every shell
-# function dropped (so an exported `jq` or `curl` function is gone), and BASH_ENV, BASHOPTS, SHELLOPTS, TMPDIR, IFS and
-# the proxy and CA settings curl would read (HTTPS_PROXY, ALL_PROXY, NO_PROXY, CURL_CA_BUNDLE, SSL_CERT_FILE,
-# SSL_CERT_DIR, SSLKEYLOGFILE...) not exported. It is not `env -i NAME=value`, which would put the Portal token on
-# env's command line. The re-exec is skipped only when the shell is already in that state (no function defined, nothing
-# exported but those names, that PATH and LC_ALL): the check is of the state itself, not of a variable that says so.
-# Off GitHub Actions, CENTRAL_TEST_PATH (directories, for central-test.sh's curl that logs its command line) goes
-# before PATH.
+# the steps narrow (release.yml and plugin.yml set BASH_ENV empty), and no scrub from in here can undo. Of the bash, one
+# accident is in reach: on GitHub Actions central.sh (and scripts/natives-central.sh) refuses to run under any bash but
+# /usr/bin/bash, a bad setting, so a step that runs it another way (bash central.sh, or ./central.sh, with another bash
+# first on PATH) fails, wherever it is called from. A bash that lies about $BASH is deliberate, and out of scope.
+# The clean re-exec (the prologue below): central.sh first runs itself again under bash --noprofile --norc with only the
+# variables it parses exported (the list is pro_keep), PATH=/usr/bin:/bin and LC_ALL=C, every shell function dropped (so
+# an exported `jq` or `curl` function is gone), and BASH_ENV, BASHOPTS, SHELLOPTS, TMPDIR, IFS and the proxy and CA
+# settings curl would read (HTTPS_PROXY, ALL_PROXY, NO_PROXY, CURL_CA_BUNDLE, SSL_CERT_FILE, SSL_CERT_DIR,
+# SSLKEYLOGFILE...) not exported. It is not `env -i NAME=value`, which would put the Portal token on env's command line.
+# The re-exec is skipped only when the shell is already in that state (no function defined, nothing exported but those
+# names, that PATH and LC_ALL): the check is of the state itself, not of a variable that says so. Off GitHub Actions,
+# CENTRAL_TEST_PATH (directories, for central-test.sh's curl that logs its command line) goes before PATH.
 #
 # Everything from outside -- the arguments, the environment, stdin, the state dir's files and the artifacts' contents,
 # and curl's bodies, headers, HTTP codes and exits -- is read in one place, the parse layer (between its begin and end
@@ -127,7 +129,7 @@ set -Eeuo pipefail
 umask 077
 
 # --- globals: every variable read outside the parse layer is set here first, so none comes from the environment
-v_answered="" v_child="" v_tmp="" v_portal_auth="" v_kind="" v_tmp_root=/tmp
+v_answered="" v_child="" v_tmp="" v_portal_auth="" v_kind="" v_tmp_root=/tmp v_bash=""
 declare -i v_deadline=0 v_found=0 v_yes=0 v_no=0 v_i=0 v_wait_for=0 v_pb=0 v_full=0 v_auth_rc=0
 v_cmd="" v_proto="=https" v_portal_url="" v_repo1_url="" v_api_url="" v_output="" v_mark="" v_repository="" v_level="" v_text=""
 v_group="" v_artifact="" v_version="" v_ext="" v_file="" v_state="" v_bundle="" v_bundle_name="" v_posted=no
@@ -202,6 +204,17 @@ version_re='^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
 # would read), and not "-" first (which a command would take for an option); at most 4096 characters (path_ok)
 path_re='^[A-Za-z0-9_./ +@=][A-Za-z0-9_./ +@=-]*$'
 path_ok() { (( ${#1} <= 4096 )) && [[ $1 =~ $path_re ]]; }
+
+# parse_shell: on GitHub Actions, cant unless the bash running this is /usr/bin/bash (the threat line). The clean
+# re-exec runs "$BASH" again, so the child checks the bash the step started, GITHUB_ACTIONS kept. v_bash names that
+# bash for the message, when it is a path as path_re allows
+parse_shell() {
+  [[ ${GITHUB_ACTIONS:-} == true && $BASH != /usr/bin/bash ]] || return 0
+  v_bash="a bash whose path central.sh doesn't print"
+  if path_ok "$BASH"; then v_bash=$BASH; fi
+  cant "On GitHub Actions central.sh runs under /usr/bin/bash alone, and this is $v_bash:" \
+    "run it as /usr/bin/bash .github/scripts/central.sh"
+}
 
 # parse_command <word>: v_cmd, one of the subcommands, or usage
 parse_command() {
@@ -685,7 +698,8 @@ ask() {
   done
 }
 
-# --- at entry: the subcommand, the settings, the token, then the subcommand's arguments
+# --- at entry: the bash, the subcommand, the settings, the token, then the subcommand's arguments
+parse_shell
 [[ -n ${EPOCHSECONDS:-} ]] || cant "central.sh needs bash 5"
 parse_command "${1:-}"; shift
 if [[ $v_cmd == say ]]; then
