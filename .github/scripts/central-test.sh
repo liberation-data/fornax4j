@@ -642,14 +642,15 @@ urls=$(grep -v '^[[:space:]]*#' "$here/central.sh" | grep -oE 'https://[A-Za-z0-
 # The variables the clean re-exec keeps, pinned, by what the re-exec'd process has: so whatever a formatter
 # (spotlessApply stripping the list's trailing spaces) or an edit does to the list or its matching, the set central.sh
 # runs with can't change unseen. A stand-in curl reads its parent's /proc/<pid>/environ: the environment the clean bash
-# was started with (its own, and curl's, have the tokens unset by then). It writes names only, never values. The run
-# is off Actions (CENTRAL_TEST_PATH is ignored there), so a widening only on Actions would go unseen here.
+# was started with (its own, and curl's, have the tokens unset by then). It writes names only, never values (cut -z:
+# a line end in a value, as GH_TOKEN has below, can't start a name). The run is off Actions (CENTRAL_TEST_PATH is
+# ignored there), so a widening only on Actions would go unseen here.
 pinned='CENTRAL_BUDGET CENTRAL_BACKOFF CENTRAL_BACKOFF_MAX CENTRAL_POLL CENTRAL_PORTAL_URL REPO1_URL GITHUB_API_URL
   CENTRAL_DRY_RUN GITHUB_ACTIONS GITHUB_EVENT_NAME GITHUB_OUTPUT GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_REPOSITORY GH_TOKEN
   CENTRAL_PORTAL_USERNAME CENTRAL_PORTAL_PASSWORD RUNNER_TEMP CENTRAL_TEST_PATH PATH LC_ALL PWD OLDPWD SHLVL'
 want_kept=$(tr -s '[:space:]' '\n' <<< "$pinned" | grep . | sort)
 mkdir "$d/envbin" "$d/mut"
-printf '#!/bin/sh\ncase "$(tr "\\0" " " < /proc/$PPID/cmdline)" in *--noprofile*) tr "\\0" "\\n" < /proc/$PPID/environ | cut -d= -f1 | sort > "%s/kept" ;; esac\nexec "%s/bin/curl" "$@"\n' "$d" "$d" > "$d/envbin/curl"
+printf '#!/bin/sh\ncase "$(tr "\\0" " " < /proc/$PPID/cmdline)" in *--noprofile*) cut -z -d= -f1 < /proc/$PPID/environ | tr "\\0" "\\n" | sort > "%s/kept" ;; esac\nexec "%s/bin/curl" "$@"\n' "$d" "$d" > "$d/envbin/curl"
 chmod +x "$d/envbin/curl"
 # kept_by <central.sh>: the names the clean re-exec that runs curl started with, every pinned one set and canaries
 # beside them: a value for the list itself, near-miss names (a substring match would keep them), the settings the
@@ -661,7 +662,8 @@ kept_by() {
   timeout 20 env -i HOME="$d" PATH="$PATH" CENTRAL_TEST_PATH="$d/envbin:$d/bin" CENTRAL_PORTAL_URL="$base" REPO1_URL="$base/maven2" \
     GITHUB_API_URL="$base" CENTRAL_BUDGET=10 CENTRAL_BACKOFF=0 CENTRAL_BACKOFF_MAX=1 CENTRAL_POLL=1 CENTRAL_DRY_RUN=false \
     GITHUB_ACTIONS=false GITHUB_EVENT_NAME=push GITHUB_OUTPUT="$d/output" GITHUB_RUN_ID=77 GITHUB_RUN_ATTEMPT=1 \
-    GITHUB_REPOSITORY=org/repo GH_TOKEN=ghs_SECRETgithubTOKEN "${creds[@]}" RUNNER_TEMP="$d" LC_ALL=C.UTF-8 OLDPWD=/ SHLVL=5 \
+    GITHUB_REPOSITORY=org/repo GH_TOKEN=$'ghs_SECRETgithubTOKEN\nLINE_IN_A_VALUE' "${creds[@]}" RUNNER_TEMP="$d" LC_ALL=C.UTF-8 \
+    OLDPWD=/ SHLVL=5 \
     pro_keep=' CANARY_KEEP ' CANARY_KEEP=1 CANARY_X=1 PATHX=1 XPWD=1 GH_TOKEN2=1 CENTRAL_PORTAL=1 HTTPS_PROXY=http://127.0.0.1:9 \
     BASH_ENV=/dev/null SSL_CERT_FILE=/dev/null 'BASH_FUNC_jq%%=() { :; }' \
     "$1" exists org.example thing 1.0 > /dev/null 2>&1 || true
@@ -677,7 +679,7 @@ mutant() {   # <name> <sed script>
   [ "$(kept_by "$d/mut/central.sh")" != "$want_kept" ] && echo "ok: the pin catches $1" || bad "the pin misses $1"
 }
 mutant "a name added" "s/^(pro_keep=' )/\1CANARY_X /"
-mutant "a name dropped" "s/ SHLVL '/ '/"
+mutant "a name dropped" "s/ RUNNER_TEMP / /"
 mutant "the last name's trailing space stripped" "s/ SHLVL '/ SHLVL'/"
 mutant "the list in an if false" "s/^(pro_keep='.*)$/if false; then \1/; s/^(pro_keep\+='.* SHLVL ')$/\1; fi/"
 mutant "a substring match" 's/\*" \$pro_name "\*/*"$pro_name"*/g'
