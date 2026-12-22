@@ -685,8 +685,16 @@ elif [ "$got_sha" = "$prologue_sha" ]; then echo "ok: central.sh's prologue is t
 else bad "central.sh's prologue changed (sha256 $got_sha). Before setting prologue_sha in central-test.sh to it, check in the diff:
   the kept names (pro_keep) are what the re-exec must keep, and the pinned list here says the same; the cleanup (no
   exported function, PATH and LC_ALL fixed, every other variable dropped) is whole; no new way skips the re-exec. Then
-  this test's run shows what reaches curl: it must pass unchanged."
+  this test's run shows what reaches curl: it must pass, with no change to the run itself."
 fi
+# ... and nothing runs before it: the shebang as it is, then only comments and blank lines up to the begin marker.
+# Code there (a function the prologue's compgen would call, an if it sits in, BASH_ENV from env -S) is outside the hash.
+before_prologue_ok() {   # <central.sh>
+  awk 'NR == 1 { if ($0 != "#!/usr/bin/env bash") bad = 1; next } /^# --- prologue: begin/ { exit } !/^(#.*)?$/ { bad = 1 }
+    END { exit bad }' "$1"
+}
+before_prologue_ok "$here/central.sh" && echo "ok: nothing in central.sh runs before its prologue" \
+  || bad "central.sh has a shebang other than #!/usr/bin/env bash, or a line before its prologue that isn't a comment"
 # ... and the pin sees what it is there to see: each of these copies of central.sh changes the set, and must differ
 mutant() {   # <name> <sed script>
   sed -E "$2" "$here/central.sh" > "$d/mut/central.sh"; chmod +x "$d/mut/central.sh"
@@ -706,6 +714,16 @@ for m in "s/ SHLVL '/ SHLVL NEVER_SET_X '/" "s/^pro_clean=yes$/pro_clean=yes; [[
   [ "$(prologue_of "$d/mut/central.sh" | sha256sum | cut -d' ' -f1)" != "$prologue_sha" ] \
     && [ "$(kept_by "$d/mut/central.sh")" = "$want_kept" ] \
     && echo "ok: the prologue hash catches what the run can't ($m)" || bad "the prologue hash self-test ($m)"
+done
+# ... and the check before it sees what neither can: code before the marker that undoes the cleanup when a variable is
+# set (here every variable then reaches curl), and a shebang that sets BASH_ENV
+for m in "s/^(# --- prologue: begin)/[[ -z \${NEVER_SET_Z:-} ]] || eval 'compgen() { :; }'\n\1/" \
+    "1s|.*|#!/usr/bin/env -S BASH_ENV=/dev/null bash|"; do
+  sed -E "$m" "$here/central.sh" > "$d/mut/central.sh"
+  if cmp -s "$here/central.sh" "$d/mut/central.sh"; then bad "the before-prologue self-test's sed changed nothing ($m)"; continue; fi
+  [ "$(prologue_of "$d/mut/central.sh" | sha256sum | cut -d' ' -f1)" = "$prologue_sha" ] \
+    && [ "$(kept_by "$d/mut/central.sh")" = "$want_kept" ] && ! before_prologue_ok "$d/mut/central.sh" \
+    && echo "ok: the before-prologue check catches what the hash and the run can't ($m)" || bad "the before-prologue self-test ($m)"
 done
 
 [ "$fail" = 0 ] && echo "central.sh: all pass"
