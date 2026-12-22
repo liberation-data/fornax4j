@@ -142,10 +142,16 @@ class InstallScriptTest {
      * Whether the shell command is on PATH, for a test to skip it where it isn't; with FORNAX_TEST_ALL_SHELLS set (as
      * ci.yml sets it) it fails instead, so a shell CI no longer installs can't go untested unseen.
      */
-    static boolean shellThere(String command) {
+    static boolean shellThere(String command) { return shellThere(command, true); }
+
+    /**
+     * {@link #shellThere(String)}, failing where FORNAX_TEST_ALL_SHELLS asks for every shell only when
+     * {@code required}: a tool the script may do without (shasum, openssl) is passed over where it isn't.
+     */
+    static boolean shellThere(String command, boolean required) {
         boolean there =
                 Stream.of(System.getenv("PATH").split(":")).anyMatch(d -> Files.isExecutable(Path.of(d, command)));
-        if (System.getenv("FORNAX_TEST_ALL_SHELLS") != null)
+        if (required && System.getenv("FORNAX_TEST_ALL_SHELLS") != null)
             assertTrue(there, "no " + command + " on PATH, which FORNAX_TEST_ALL_SHELLS asks for");
         return there;
     }
@@ -262,18 +268,21 @@ class InstallScriptTest {
 
     /**
      * A FORNAX_HOME whose name JSON escapes, or a shell would expand, is recorded as it is, in every shell; one with a
-     * control character gets no record, and a warning, as it would need escapes the script doesn't write. (No
-     * backslash: sha256sum escapes a name with one, so the checksum check refuses such an install before this.)
+     * control character gets no record, and a warning, as it would need escapes the script doesn't write. A backslash
+     * is installed in too (#1202), where sha256sum given the path once escaped the name and refused the download.
      */
     @Test
     void recordsAnInstallHomeOfAnyNameOrNone() throws Exception {
-        Path odd = tmp.resolve("a \"quoted\" $HOME `id` dir");
+        Path odd = tmp.resolve("a \"quoted\" $HOME `id` back\\slash\\ dir");
         for (String s : SHELLS.stream().filter(s -> shellThere(s.split(" ")[0])).toList()) {
             shell = s;
             Run r = install(Map.of("FORNAX_HOME", odd.toString(), "FORNAX_BIN_DIR", tmp.resolve("bin").toString()));
             assertEquals(0, r.code(), s + ": " + r.output());
             Path launcher = odd.toRealPath().resolve("fornax-cli-" + VERSION + "/bin/fornax");
+            assertTrue(r.output().contains("as SHA256SUMS says"), s + ": " + r.output());
             assertEquals(launcher.toString(), record(odd).get("launcher"), s);
+            assertTrue(Files.readString(odd.resolve("install.json")).contains("back\\\\slash\\\\ dir"),
+                    s + ": a backslash isn't escaped as JSON escapes it");
             assertEquals(launcher,
                     org.fornax4j.api.internal.InstallRecord.read(odd.resolve("install.json")).orElseThrow().launcher());
         }
@@ -343,6 +352,37 @@ class InstallScriptTest {
                         .orElseThrow();
                 Path made = Files.createDirectories(javas).toRealPath();
                 assertEquals(shells, made, what + ": install.sh writes in " + shells + ", apps look in " + javas);
+            }
+        }
+    }
+
+    /**
+     * install.sh's sha256 gives the bare hash of a file whose path has a backslash (#1202) with each tool it may use:
+     * sha256sum, else shasum, else openssl, each made the first there by a has() that hides those before it. Run from
+     * the script's own functions, in every shell; a tool not on this machine is passed over.
+     */
+    @Test
+    void theChecksumOfAPathWithABackslashIsTheBareHash() throws Exception {
+        Path script = tmp.resolve("functions.sh");
+        String body = Files.readString(Path.of(System.getProperty("fornax.install.script",
+                "../website/public/install.sh")));
+        Files.writeString(script, body.substring(0, body.length() - "main \"$@\"\n".length()));
+        Path file = Files.writeString(Files.createDirectories(tmp.resolve("a\\b")).resolve("c\\d.zip"), "zip");
+        String want = sha256(file);
+        List<String> tools = List.of("sha256sum", "shasum", "openssl");
+        for (String s : SHELLS.stream().filter(s -> shellThere(s.split(" ")[0])).map(s -> s.replace(" -s", ""))
+                .distinct().toList()) {
+            for (int i = 0; i < tools.size(); i++) {
+                if (!shellThere(tools.get(i), false)) continue;
+                String hidden = String.join(" ", tools.subList(0, i));
+                List<String> command = new ArrayList<>(List.of(s.split(" ")));
+                command.addAll(List.of("-c", ". \"$0\"; hide=\" $2 \"; has() { case $hide in *\" $1 \"*) return 1 ;;"
+                        + " esac; command -v \"$1\" > /dev/null 2>&1; }; sha256 \"$1\"", script.toString(),
+                        file.toString(), hidden));
+                Process p = new ProcessBuilder(command).redirectErrorStream(true).start();
+                String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                assertEquals(0, p.waitFor(), s + ", " + tools.get(i) + ": " + out);
+                assertEquals(want + "\n", out, s + ", " + tools.get(i));
             }
         }
     }
