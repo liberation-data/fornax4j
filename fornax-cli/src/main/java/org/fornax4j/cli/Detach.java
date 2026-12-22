@@ -487,10 +487,14 @@ final class Detach {
         if (!view.readAttributes().permissions().equals(OWNER_ONLY)) view.setPermissions(OWNER_ONLY);
     }
 
-    /** The last {@code lines} lines of {@code log} from the byte {@code from} on: what this start wrote. */
+    /**
+     * The last {@code lines} lines of {@code log} from the byte {@code from} on: what this start wrote. A log shorter
+     * than {@code from}, cut or rotated since, is read from its start, as all of it is then this start's.
+     */
     static String tail(Path log, long from, int lines) {
         try (var f = new RandomAccessFile(log.toFile(), "r")) {
-            long start = Math.max(from, f.length() - 64 * 1024);   // enough for the lines, without reading a long log
+            long begin = from > f.length() ? 0 : from;
+            long start = Math.max(begin, f.length() - 64 * 1024);   // enough for the lines, without reading a long log
             byte[] b = new byte[(int) Math.max(0, f.length() - start)];
             f.seek(start);
             f.readFully(b);

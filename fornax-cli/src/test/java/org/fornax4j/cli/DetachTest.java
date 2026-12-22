@@ -466,5 +466,8 @@ class DetachTest {
         Files.writeString(log, "a\nb\nc\n", java.nio.file.StandardOpenOption.APPEND);
         assertEquals("b\nc", Detach.tail(log, from, 2));
         assertEquals("a\nb\nc", Detach.tail(log, from, 20));
+        // cut short since, as a log rotated in between is: all it has now is this start's
+        Files.writeString(log, "d\n");
+        assertEquals("d", Detach.tail(log, from + 100, 20));
     }
 }

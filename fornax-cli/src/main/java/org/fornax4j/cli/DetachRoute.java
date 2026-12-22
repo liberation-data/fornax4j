@@ -66,11 +66,12 @@ final class DetachRoute {
     static final String ROUTE_PROPERTY = "fornax.detach.route";
 
     /**
-     * The system property that gives the build a compatibility line, as a version ({@code 0.0}), for the installed
-     * unit or agent to be looked for: a test build has none ({@link #line}), so the tests of a real launchd agent
-     * ({@code DetachLaunchdTest}) give it one no release has, whose label no installer gives a real agent. Internal,
-     * for tests, so not in the guide; read and cleared at {@link Detach#init}, as {@link #ROUTE_PROPERTY} is, and
-     * read as {@link CompatibilityLine#of} reads a version, so one it can't read is no line at all.
+     * The system property that gives the build the compatibility line, as a version ({@code 0.0}), whose installed
+     * unit or agent is looked for, in place of its own ({@link #line}): the tests of a real launchd agent
+     * ({@code DetachLaunchdTest}) give the installed build they run one no release has, whose label no installer gives
+     * a real agent. It wins over a release's own version too, as that installed build has one. Internal, for tests,
+     * so not in the guide; read and cleared at {@link Detach#init}, as {@link #ROUTE_PROPERTY} is, and read as
+     * {@link CompatibilityLine#of} reads a version, so one it can't read is no line at all.
      */
     static final String LINE_PROPERTY = "fornax.detach.line";
 
@@ -686,7 +687,11 @@ final class DetachRoute {
                     : "which the agent doesn't keep (it sets no StandardErrorPath or StandardOutPath)";
         }
 
-        @Override public String tail() { return log != null ? Detach.tail(log, from, Detach.TAIL_LINES) : "(none)"; }
+        /** Not opened unless a file: a FIFO there would wait for a writer, which the ended run no longer is. */
+        @Override public String tail() {
+            if (log == null) return "(none)";
+            return Files.isRegularFile(log) ? Detach.tail(log, from, Detach.TAIL_LINES) : "(it isn't a file)";
+        }
 
         @Override public String as() { return " as the launchd agent " + label; }
     }

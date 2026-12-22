@@ -654,6 +654,17 @@ class DetachRouteTest {
     }
 
     @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void anAgentLogThatIsntAFileIsntOpened(@org.junit.jupiter.api.io.TempDir Path tmp) throws Exception {
+        // a FIFO, say: opening it to read would wait for a writer, which the ended run no longer is
+        Path fifo = tmp.resolve("agent.err");
+        assertEquals(0, new ProcessBuilder("mkfifo", fifo.toString()).start().waitFor());
+        var s = new DetachRoute.AgentStart("org.fornax4j.server-0.0", 0, fifo, 0, new FakeHost());
+        String tail = assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), s::tail);
+        assertEquals("(it isn't a file)", tail);
+    }
+
+    @Test
     @EnabledOnOs(value = OS.MAC, disabledReason = "launchd is macOS's")
     void onARealMacAnAgentNobodyInstalledIsntFound() {
         assertFalse(DetachRoute.agentInstalled("org.fornax4j.server-test-not-installed-1193",
