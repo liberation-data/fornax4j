@@ -69,7 +69,7 @@ run() {   # run <expected exit>: the script on a fresh file, with a fresh build/
   rm -f "$d/tries" "$d/args" "$d/homes"
   cp "$d/before.xml" "$t/gradle/verification-metadata.xml"
   local rc=0
-  out=$(UPDATE_VERIFICATION_CALLER_GRADLE_HOME=$caller GRADLE_USER_HOME=$caller "$t/scripts/update-verification-metadata.sh" 2>&1) || rc=$?
+  out=$(HOME=$d/home GRADLE_USER_HOME=$caller "$t/scripts/update-verification-metadata.sh" 2>&1) || rc=$?
   [ "$rc" = "$1" ] || bad "exit $rc, not $1: $out"
 }
 unchanged() {   # <name>
@@ -105,6 +105,12 @@ home=$(head -1 "$d/homes" | cut -d' ' -f1)
 mv "$caller/wrapper/dists/gradle-9.1.0-bin" "$d/dist-aside"
 run 0; [[ $(head -1 "$d/homes") == *"/gradle-home  "* ]] || bad "a distribution from nowhere: $(head -1 "$d/homes")"
 mv "$d/dist-aside" "$caller/wrapper/dists/gradle-9.1.0-bin"
+# ... with no GRADLE_USER_HOME set: the caller's is ~/.gradle, as the wrapper's is
+mkdir -p "$d/home/.gradle/wrapper/dists/gradle-9.1.0-bin" && echo home-dist > "$d/home/.gradle/wrapper/dists/gradle-9.1.0-bin/marker"
+rm -f "$d/tries" "$d/homes"; cp "$d/before.xml" "$t/gradle/verification-metadata.xml"
+env -u GRADLE_USER_HOME HOME="$d/home" "$t/scripts/update-verification-metadata.sh" > /dev/null 2>&1 || bad "a run with no GRADLE_USER_HOME failed"
+[[ $(head -1 "$d/homes") == *"/gradle-home home-dist wrapper "* ]] || bad "the distribution not from ~/.gradle: $(head -1 "$d/homes")"
+rm -rf "$d/home/.gradle"
 
 # ONNX Runtime not pinned (a new artifact.version): its jars built here in the release's run too
 props yes no yes; run 0

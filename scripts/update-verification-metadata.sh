@@ -96,10 +96,11 @@ trap finish EXIT
 # A signal (Ctrl-C during Gradle) would run finish with status 0 and leave the file with no components: exit non-zero.
 trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
 
-# Gradle's own home, cold; the wrapper's distribution copied in from the caller's when there (read, never written)
+# Gradle's own home, cold; the wrapper's distribution copied in from the caller's when there (read, never written):
+# theirs is GRADLE_USER_HOME when they set it, as the wrapper takes it
+caller_home=${GRADLE_USER_HOME:-$HOME/.gradle}
 export GRADLE_USER_HOME=$scratch/gradle-home
 dist=$(sed -n 's|^distributionUrl=.*/\(gradle-[^/]*\)\.zip$|\1|p' gradle/wrapper/gradle-wrapper.properties)
-caller_home=${UPDATE_VERIFICATION_CALLER_GRADLE_HOME:-$HOME/.gradle}  # the caller's, for the test
 if [ -n "$dist" ] && [ -d "$caller_home/wrapper/dists/$dist" ]; then
   mkdir -p "$GRADLE_USER_HOME/wrapper/dists"
   cp -a "$caller_home/wrapper/dists/$dist" "$GRADLE_USER_HOME/wrapper/dists/"
