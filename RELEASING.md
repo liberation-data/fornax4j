@@ -159,6 +159,15 @@ A release goes to Liberation Data's own Maven repository, https://maven.liberati
 has taken hours. The repository is liberation-data/maven's main branch, served by GitHub Pages; Drivine publishes
 `org.drivine` there too.
 
+**The signing key** (`SIGNING_KEY`, `SIGNING_PASSWORD`) is a secret of the `release` environment alone, as the Portal
+token is ([#1171](https://github.com/liberation-data/fornax4j/issues/1171)). A real release signs with it, or fails at
+"Sign into a local repository" when it isn't set: it never signs with another key. A dry run, which isn't in the
+environment, is given none (the step reads it as `env.DRY_RUN != 'true' && secrets.SIGNING_KEY || ''`, so not even a
+repository copy reaches it) and signs with a throwaway key that `.github/scripts/signing-key.sh` makes in the step and
+deletes after. Then every signature must be that key's: in a release, the release key, whose id `signing-key.sh` pins
+(`D69F0A52E1FB250B`), so a release signed by any other key put into the environment stops before anything is uploaded;
+in a dry run, never that id. A new release key changes the pin in the pull request that says so.
+
 **One signed bundle, both places.** The publish job signs into a local repository and checks it, as before, then zips
 what it holds of `org.fornax4j` with each file's checksums: the bundle, kept as the run's artifact
 `maven-bundle-<version>`. `.github/scripts/maven-mirror.sh` pushes the bundle's files to liberation-data/maven, then

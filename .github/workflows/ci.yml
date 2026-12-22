@@ -140,6 +140,13 @@ jobs:
           scripts/update-verification-metadata-test.sh
           .github/scripts/verification-hint.sh ./gradlew --no-daemon resolveDependencies
 
+      # The release's signing key in a dry run and a release (#1171): a throwaway key, never the release's, in a dry
+      # run; the release key or a failure in a release; and every signature checked against the one it should be
+      - name: Test the release's signing key
+        run: |
+          shellcheck -S warning .github/scripts/signing-key.sh .github/scripts/signing-key-test.sh
+          .github/scripts/signing-key-test.sh
+
       # The Central Portal token is the release environment's alone (#1170): no job outside it reads it. The check
       # parses the workflows with PyYAML: the runner's, else Ubuntu's own package (never pip).
       - name: Check the release environment's secrets stay in it
