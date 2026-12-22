@@ -316,6 +316,8 @@ final class Server {
                 .allowDownloads(a.has("allow-downloads")).warmUp(a.has("warm-up"))
                 .downloadRoute(!a.has("no-download-route")).discovery(!a.has("no-discovery"))
                 .requireDiscovery(Detach.child())   // its starter waits for server.json; nobody else is told its URL
+                .installed(Detach.installedBy(System::getenv, System.getProperty("os.name"),
+                        System.getProperty("user.home")))
                 .pullListener(new PullLine(err, terminal)).log(s -> err.println("[fornax] " + Fmt.name(s)));
         for (String origin : a.all("cors")) b.corsOrigin(origin);
         requirePlugins(a, b);

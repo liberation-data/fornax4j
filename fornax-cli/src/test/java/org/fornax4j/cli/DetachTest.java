@@ -486,4 +486,46 @@ class DetachTest {
             Detach.init();   // unset again, as this JVM had them
         }
     }
+
+    /**
+     * How the server says it was installed ({@code GET /v1/info}'s {@code installed}): the record's installer when the
+     * install record names this very launcher, by any link to it; unknown (null) with no launcher, no record, a record
+     * naming another launcher, one with no installer, or one others could change.
+     */
+    @Test
+    void installedIsTheRecordsWhenItNamesThisLauncher() throws Exception {
+        Path home = Files.createDirectories(tmp.resolve("home"));
+        Path versions = Files.createDirectories(home.resolve(".local/share/fornax"));
+        Path self = Files.createDirectories(versions.resolve("fornax-cli-0.4.7/bin")).resolve("fornax");
+        Files.writeString(self, "#!/bin/sh\n");
+        Files.setPosixFilePermissions(self, PosixFilePermissions.fromString("rwxr-xr-x"));
+        Files.createSymbolicLink(versions.resolve("current"), versions.resolve("fornax-cli-0.4.7"));
+        java.util.function.Function<String, String> noVars = name -> null;
+        String os = System.getProperty("os.name");
+        assertNull(Detach.installedBy(self.toString(), noVars, os, home.toString()), "no record");
+
+        Path record = versions.resolve("install.json");
+        Files.writeString(record, "{\"format\": 1, \"launcher\": \"" + self + "\", \"version\": \"0.4.7\", "
+                + "\"installedBy\": \"install.sh\"}");
+        Files.setPosixFilePermissions(record, PosixFilePermissions.fromString("rw-r--r--"));
+        assertEquals("install.sh", Detach.installedBy(self.toString(), noVars, os, home.toString()));
+        assertEquals("install.sh", Detach.installedBy(versions.resolve("current/bin/fornax").toString(), noVars, os,
+                home.toString()), "the same file, through current");
+        assertNull(Detach.installedBy(null, noVars, os, home.toString()), "no launcher: not run through bin/fornax");
+        assertNull(Detach.installedBy(self.toString(), noVars, "Windows 11", home.toString()), "no record on Windows");
+
+        Path other = Files.createDirectories(tmp.resolve("app/bin")).resolve("fornax");
+        Files.copy(self, other, java.nio.file.StandardCopyOption.COPY_ATTRIBUTES);
+        assertTrue(Files.isExecutable(other));
+        assertNull(Detach.installedBy(other.toString(), noVars, os, home.toString()), "another launcher, though alike");
+        assertEquals("install.sh", Detach.installedBy(self.toString(),
+                name -> name.equals("FORNAX_HOME") ? versions.toString() : null, os, tmp.toString()),
+                "FORNAX_HOME moves the record");
+
+        Files.setPosixFilePermissions(record, PosixFilePermissions.fromString("rw-rw-rw-"));
+        assertNull(Detach.installedBy(self.toString(), noVars, os, home.toString()), "others could change it");
+        Files.setPosixFilePermissions(record, PosixFilePermissions.fromString("rw-r--r--"));
+        Files.writeString(record, "{\"format\": 1, \"launcher\": \"" + self + "\"}");
+        assertNull(Detach.installedBy(self.toString(), noVars, os, home.toString()), "it names no installer");
+    }
 }

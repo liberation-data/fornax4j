@@ -111,6 +111,26 @@ public final class StrictModes {
     }
 
     /**
+     * Why the file at {@code real}, a real path ({@link #walk}'s), isn't safe to take as {@code trusted}'s word, or
+     * null when it is: root's or {@code trusted}'s, and written by neither its group nor others. Its owner could make
+     * it say anything, and so could whoever may write it. Shared by the shared server's installed launcher and the
+     * install record, so the two never drift apart in what they refuse.
+     *
+     * @param could what someone else could then do, as "change what it runs"
+     * @return why, as a phrase after the file's name ("belongs to ...", "can be written by ...")
+     */
+    public static String unsafeFile(Path real, int trusted, String could) throws IOException {
+        Map<String, Object> a = Files.readAttributes(real, "unix:uid,mode,owner", LinkOption.NOFOLLOW_LINKS);
+        int uid = (Integer) a.get("uid"), mode = (Integer) a.get("mode");
+        String owner = ((UserPrincipal) a.get("owner")).getName();
+        if (!trustedOwner(uid, trusted))
+            return "belongs to " + owner + ", " + notTrusted(trusted) + ": " + owner + " could " + could;
+        String who = who((mode & 020) != 0, (mode & 02) != 0);
+        if (who == null) return null;
+        return "can be written by " + who + ", who could " + could + ": chmod " + chmodWho(who) + "-w " + real;
+    }
+
+    /**
      * Why a directory on a file's path ({@link #walk}) isn't safe, from its owner's id and name and its mode bits; null
      * when it is: root's or {@code trusted}'s, and not writable by group or others unless sticky.
      */

@@ -1839,9 +1839,10 @@ the versions it can be mixed with: `0.y` before 1.0, as a minor release may brea
 on `0.4`, `0.10.0` on `0.10`), the major version from 1.0 (`1.2.3` is on `1`); a `-SNAPSHOT` or other suffix doesn't
 change it, and it is `null` for `dev`. In Java, fornax-api's `CompatibilityLine.of(version)` gives it by the same rule.
 `plugins` is each [plugin](/docs/guides/server-plugins/)'s `name` and `version` (`null` where its jar doesn't say), `[]`
-for none. `installed` is how the server was installed; it is `unknown` for now, as no install records it yet, rather
-than a guess. Installs that record themselves ([#1189](https://github.com/liberation-data/fornax4j/issues/1189)) will
-add other values, so read one you don't know as `unknown`. The answer has no key, token or path in it. Like `/health`
+for none. `installed` is how the server was installed: `install.sh` for a `fornax server` run by the launcher that
+install.sh's install record names ([#1189](https://github.com/liberation-data/fornax4j/issues/1189), `install.json`
+in its install home), else `unknown`, rather than a guess from where its jars are. Installers to come will add other
+values, so read one you don't know as `unknown`. The answer has no key, token or path in it. Like `/health`
 it takes `GET` and `HEAD`; another method is a `405`.
 
 ## Limits

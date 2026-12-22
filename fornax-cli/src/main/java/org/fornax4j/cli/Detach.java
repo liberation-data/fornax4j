@@ -1,6 +1,7 @@
 package org.fornax4j.cli;
 
 import org.fornax4j.api.ServerDiscovery;
+import org.fornax4j.api.internal.InstallRecord;
 import org.fornax4j.api.internal.StrictModes;
 import org.fornax4j.cli.Args.UsageException;
 
@@ -34,8 +35,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Function;
 
 /**
  * {@code fornax server --detach}: a server that outlives whatever started it (#1188), for an app that starts the
@@ -337,6 +340,33 @@ final class Detach {
         if (path == null || path.isBlank()) return null;
         Path p = Path.of(path);
         return p.isAbsolute() && Files.isRegularFile(p) && Files.isExecutable(p) ? p : null;
+    }
+
+    /**
+     * How this {@code fornax} was installed, for the server's {@code GET /v1/info}: the install record's
+     * {@code installedBy} ({@code install.sh}) when the record in the install home ({@link InstallRecord#home}, from
+     * {@code env}) is taken ({@link InstallRecord#read}) and names this launcher ({@link #LAUNCHER_PROPERTY}, the
+     * same file, links followed); else null, said as {@code unknown}. A server run some other way (an app's own
+     * launcher, a build from source, an app that runs a server itself) is no more the install's for its jars being
+     * alike, and a record that names another launcher says nothing about this one.
+     */
+    static String installedBy(Function<String, String> env, String osName, String userHome) {
+        return installedBy(launcher, env, osName, userHome);
+    }
+
+    /** {@link #installedBy(Function, String, String)} for the launcher at {@code self}, which may be null. */
+    static String installedBy(String self, Function<String, String> env, String osName, String userHome) {
+        Path me = launcher(self);
+        if (me == null) return null;
+        Optional<Path> home = InstallRecord.home(env, osName, userHome);
+        if (home.isEmpty()) return null;
+        try {
+            Optional<InstallRecord> r = InstallRecord.read(home.get().resolve(InstallRecord.FILE));
+            if (r.isEmpty() || r.get().installedBy() == null) return null;
+            return Files.isSameFile(me, r.get().launcher()) ? r.get().installedBy() : null;
+        } catch (IOException | IllegalArgumentException | UnsupportedOperationException | SecurityException e) {
+            return null;   // no record taken, or its launcher is gone: unknown, as the record can't vouch for this one
+        }
     }
 
     /**

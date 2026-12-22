@@ -55,7 +55,10 @@ public class SharedServerException extends IllegalStateException {
             this.searched = searched.toArray(String[]::new);
         }
 
-        /** Where it looked for a launcher, in order, as paths. */
+        /**
+         * Where it looked for a launcher, in order, as paths: the install record ({@code install.json}) first, when
+         * one was looked for, then the launchers.
+         */
         public List<String> searched() { return List.of(searched); }
     }
 

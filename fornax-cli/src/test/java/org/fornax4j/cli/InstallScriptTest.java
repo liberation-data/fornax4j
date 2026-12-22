@@ -49,6 +49,8 @@ class InstallScriptTest {
      * goes to it on stdin, as it does from curl ... | zsh.
      */
     String shell = "sh";
+    /** The folder install() runs the script in; null for this test's own. */
+    Path dir;
 
     record Run(int code, String output) {}
 
@@ -94,6 +96,7 @@ class InstallScriptTest {
         List<String> command = new ArrayList<>(List.of(shell.split(" ")));
         if (!piped) command.add(script.toString());
         var pb = new ProcessBuilder(command).redirectErrorStream(true);
+        if (dir != null) pb.directory(dir.toFile());
         Map<String, String> e = pb.environment();
         for (String v : List.of("FORNAX_JAVA", "FORNAX_HOME", "FORNAX_BIN_DIR", "FORNAX_VERSION", "XDG_DATA_HOME",
                 "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "XDG_CONFIG_HOME", "XDG_DATA_DIRS",
@@ -186,6 +189,225 @@ class InstallScriptTest {
         assertEquals(0, r.code(), r.output());
         assertFalse(Files.exists(older), "the earlier version is still there");
         assertTrue(Files.isRegularFile(data().resolve("current/lib/fornax-cli-" + VERSION + ".jar")));
+    }
+
+    /** The install record (#1189) in folder, as JSON, after checking it is a file others may read but not write. */
+    static Map<String, Object> record(Path folder) throws Exception {
+        Path file = folder.resolve("install.json");
+        assertTrue(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS), "no install record in " + folder);
+        assertEquals("rw-r--r--", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)));
+        return org.fornax4j.api.internal.Json.map(org.fornax4j.api.internal.Json.parse(Files.readString(file)));
+    }
+
+    /**
+     * It records the install: format 1, the installed version's own launcher by its real path (never current, which
+     * the next update swaps), the version, install.sh, and when; no compatibility line, which readers compute. 0644, as
+     * nothing in it is secret; written by a rename, so no temporary file is left. Fornax4j's own reader takes it, in
+     * every shell the script runs in.
+     */
+    @Test
+    void recordsTheInstallForAppsToFind() throws Exception {
+        for (String s : SHELLS.stream().filter(s -> shellThere(s.split(" ")[0])).toList()) {
+            shell = s;
+            Run r = install();
+            assertEquals(0, r.code(), s + ": " + r.output());
+            Path launcher = data().toRealPath().resolve("fornax-cli-" + VERSION + "/bin/fornax");
+            Map<String, Object> rec = record(data());
+            assertEquals(List.of("format", "launcher", "version", "installedBy", "installedAt"),
+                    List.copyOf(rec.keySet()), s);
+            assertEquals(1L, rec.get("format"), s);
+            assertEquals(launcher.toString(), rec.get("launcher"), s);
+            assertEquals(VERSION, rec.get("version"), s);
+            assertEquals("install.sh", rec.get("installedBy"), s);
+            java.time.Instant at = java.time.Instant.parse((String) rec.get("installedAt"));
+            long minutes = java.time.Duration.between(at, java.time.Instant.now()).toMinutes();
+            assertTrue(Math.abs(minutes) < 10, s + ": " + at);
+            assertTrue(Files.isExecutable(launcher), s);
+            var read = org.fornax4j.api.internal.InstallRecord.read(data().resolve("install.json")).orElseThrow();
+            assertEquals(launcher, read.launcher(), s);
+            assertEquals("install.sh", read.installedBy(), s);
+            try (Stream<Path> files = Files.list(data())) {
+                assertEquals(List.of(), files.filter(f -> !f.getFileName().toString().matches(
+                        "install\\.json|current|fornax-cli-.*")).toList(), s + ": a temporary file left behind");
+            }
+        }
+    }
+
+    /**
+     * An update replaces the record with one naming the new version; a refused one leaves the record as it was, along
+     * with the install it names. FORNAX_HOME moves it with the versions.
+     */
+    @Test
+    void anUpdateReplacesTheRecordAndARefusedOneKeepsIt() throws Exception {
+        Files.createDirectories(data());
+        Files.writeString(data().resolve("install.json"), "{\"format\": 1, \"launcher\": \"/old/bin/fornax\"}");
+        assertEquals(0, install().code());
+        assertEquals(data().toRealPath().resolve("fornax-cli-" + VERSION + "/bin/fornax").toString(),
+                record(data()).get("launcher"));
+        String before = Files.readString(data().resolve("install.json"));
+
+        String sums = Files.readString(dist.resolve("SHA256SUMS")).replaceAll("(?m)^[0-9a-f]{64}", "0".repeat(64));
+        Files.writeString(dist.resolve("SHA256SUMS"), sums);
+        assertEquals(1, install().code());
+        assertEquals(before, Files.readString(data().resolve("install.json")));
+
+        Path where = tmp.resolve("opt/fornax");
+        Files.writeString(dist.resolve("SHA256SUMS"), sums.replace("0".repeat(64) + "  fornax-cli", sha256(ZIP)
+                + "  fornax-cli"));
+        Run r = install(Map.of("FORNAX_HOME", where.toString(), "FORNAX_BIN_DIR", tmp.resolve("bin").toString()));
+        assertEquals(0, r.code(), r.output());
+        assertEquals(where.toRealPath().resolve("fornax-cli-" + VERSION + "/bin/fornax").toString(),
+                record(where).get("launcher"));
+    }
+
+    /**
+     * A FORNAX_HOME whose name JSON escapes, or a shell would expand, is recorded as it is, in every shell; one with a
+     * control character gets no record, and a warning, as it would need escapes the script doesn't write. (No
+     * backslash: sha256sum escapes a name with one, so the checksum check refuses such an install before this.)
+     */
+    @Test
+    void recordsAnInstallHomeOfAnyNameOrNone() throws Exception {
+        Path odd = tmp.resolve("a \"quoted\" $HOME `id` dir");
+        for (String s : SHELLS.stream().filter(s -> shellThere(s.split(" ")[0])).toList()) {
+            shell = s;
+            Run r = install(Map.of("FORNAX_HOME", odd.toString(), "FORNAX_BIN_DIR", tmp.resolve("bin").toString()));
+            assertEquals(0, r.code(), s + ": " + r.output());
+            Path launcher = odd.toRealPath().resolve("fornax-cli-" + VERSION + "/bin/fornax");
+            assertEquals(launcher.toString(), record(odd).get("launcher"), s);
+            assertEquals(launcher,
+                    org.fornax4j.api.internal.InstallRecord.read(odd.resolve("install.json")).orElseThrow().launcher());
+        }
+
+        shell = "sh";
+        Path control = tmp.resolve("tab\there");
+        Run r = install(Map.of("FORNAX_HOME", control.toString(), "FORNAX_BIN_DIR", tmp.resolve("bin2").toString()));
+        assertEquals(0, r.code(), r.output());
+        assertTrue(r.output().contains("wrote no install record, as " + control.toRealPath()), r.output());
+        assertFalse(Files.exists(control.resolve("install.json"), LinkOption.NOFOLLOW_LINKS));
+        assertTrue(Files.isExecutable(control.resolve("current/bin/fornax")));
+    }
+
+    /**
+     * install.sh's install_home, where it writes the versions and the record, and InstallRecord.home, where an app
+     * reads the record, give the same folder for every FORNAX_HOME and XDG_DATA_HOME, in every shell: unset or empty,
+     * relative (taken as unset by both, as an app can't know the folder install.sh was run in), with a space before or
+     * after, ~ (which no shell expands in a variable's value), .. or a trailing slash, and both set. Compared as the
+     * folder each would use: made, as install.sh's main makes it, and by its real path, so that a .. one resolves and
+     * the other keeps is the same folder. Run from the script's own functions, without main. {@code @} is the test's
+     * folder; null is unset; HOME is {@code @/home}, and the shell runs in {@code @/cwd}.
+     */
+    @Test
+    void theInstallHomeIsTheOneAppsLookIn() throws Exception {
+        String[][] table = {
+                {null, null}, {"", ""}, {"", "@/xdg"}, {null, "@/xdg"}, {"@/fx", null}, {"@/fx", "@/xdg"},
+                {"fx", null}, {"fx", "@/xdg"}, {"./fx", "xdg"}, {" @/fx", null}, {" @/fx", "@/xdg"}, {"@/fx ", null},
+                {" ", "@/xdg"}, {"~", null}, {"~/fx", "@/xdg"}, {"@/a/../fx", null}, {"@/fx/", null},
+                {"@/fx//", "@/xdg"}, {null, "xdg"}, {null, "~/.data"}, {null, " @/xdg"}, {null, "@/xdg "},
+                {null, "@/xdg/"}, {null, "@/a/../xdg"}, {"@/fx", "xdg"}, {"fx", "xdg"}, {"", "xdg"},
+        };
+        Path script = tmp.resolve("functions.sh");
+        String body = Files.readString(Path.of(System.getProperty("fornax.install.script",
+                "../website/public/install.sh")));
+        assertTrue(body.endsWith("\nmain \"$@\"\n"), "the script no longer ends by running main");
+        Files.writeString(script, body.substring(0, body.length() - "main \"$@\"\n".length()));
+        Path cwd = Files.createDirectories(tmp.resolve("cwd"));
+        Files.createDirectories(tmp.resolve("a"));
+        for (String s : SHELLS.stream().filter(s -> shellThere(s.split(" ")[0])).map(s -> s.replace(" -s", ""))
+                .distinct().toList()) {
+            for (String[] row : table) {
+                String fornaxHome = row[0] == null ? null : row[0].replace("@", tmp.toString());
+                String xdg = row[1] == null ? null : row[1].replace("@", tmp.toString());
+                String what = s + ": FORNAX_HOME " + (row[0] == null ? "unset" : "\"" + row[0] + "\"")
+                        + ", XDG_DATA_HOME " + (row[1] == null ? "unset" : "\"" + row[1] + "\"");
+                List<String> command = new ArrayList<>(List.of(s.split(" ")));
+                command.addAll(List.of("-c", ". \"$0\"; install_home; mkdir -p \"$home\" && cd \"$home\" && pwd -P",
+                        script.toString()));
+                var pb = new ProcessBuilder(command).directory(cwd.toFile());
+                Map<String, String> env = pb.environment();
+                env.remove("FORNAX_HOME");
+                env.remove("XDG_DATA_HOME");
+                env.remove("CDPATH");
+                env.put("HOME", home.toString());
+                if (fornaxHome != null) env.put("FORNAX_HOME", fornaxHome);
+                if (xdg != null) env.put("XDG_DATA_HOME", xdg);
+                Process p = pb.redirectErrorStream(true).start();
+                String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                assertEquals(0, p.waitFor(), what + ": " + out);
+                assertTrue(out.endsWith("\n"), what + ": " + out);
+                Path shells = Path.of(out.substring(0, out.length() - 1)).toRealPath();
+
+                Map<String, String> vars = new HashMap<>();
+                if (fornaxHome != null) vars.put("FORNAX_HOME", fornaxHome);
+                if (xdg != null) vars.put("XDG_DATA_HOME", xdg);
+                Path javas = org.fornax4j.api.internal.InstallRecord.home(vars::get, "Linux", home.toString())
+                        .orElseThrow();
+                Path made = Files.createDirectories(javas).toRealPath();
+                assertEquals(shells, made, what + ": install.sh writes in " + shells + ", apps look in " + javas);
+            }
+        }
+    }
+
+    /**
+     * A FORNAX_HOME that isn't a full path, which install.sh once took under the folder it was run in, is taken as
+     * unset, and install.sh says so, as the user asked for another folder; an empty one, or a full path, says nothing.
+     */
+    @Test
+    void anInstallHomeThatIsntAFullPathIsUnsetAndSaysSo() throws Exception {
+        dir = Files.createDirectories(tmp.resolve("cwd"));
+        Run r = install(Map.of("FORNAX_HOME", "fx"));
+        assertEquals(0, r.code(), r.output());
+        assertTrue(r.output().contains("FORNAX_HOME isn't a full path (fx), so it is taken as unset: installing in "
+                + data()), r.output());
+        assertEquals(List.of(), leftIn(dir));
+        assertEquals(data().toRealPath().resolve("fornax-cli-" + VERSION + "/bin/fornax").toString(),
+                record(data()).get("launcher"));
+        for (String quiet : List.of("", data().toString())) {
+            Run q = install(Map.of("FORNAX_HOME", quiet));
+            assertEquals(0, q.code(), q.output());
+            assertFalse(q.output().contains("isn't a full path"), quiet + ": " + q.output());
+        }
+    }
+
+    /**
+     * The record is written only once the version it names is in place: an install that fails putting it there
+     * leaves the record as it was.
+     */
+    @Test
+    void theRecordIsWrittenOnlyOnceTheVersionIsInPlace() throws Exception {
+        assertEquals(0, install().code());
+        String before = Files.readString(data().resolve("install.json"));
+        Files.writeString(data().resolve("install.json"), before.replace(VERSION, VERSION + "-old"));
+        Files.setPosixFilePermissions(data().resolve("install.json"), PosixFilePermissions.fromString("rw-r--r--"));
+        String old = Files.readString(data().resolve("install.json"));
+        // an mv that can't put a version in place, and moves anything else
+        Path fake = script(tmp.resolve("failing-mv/mv"), "for a in \"$@\"; do last=$a; done\n"
+                + "case $last in */fornax-cli-*) exit 1 ;; esac\nexec /bin/mv \"$@\"\n").getParent();
+        Run r = install(Map.of("PATH", fake + ":" + System.getenv("PATH")));
+        assertNotEquals(0, r.code(), r.output());
+        assertEquals(old, Files.readString(data().resolve("install.json")), r.output());
+    }
+
+    /**
+     * A record that can't be put in place (a full disk, say) fails the install before current is swapped: the
+     * version installed before stays current, and the record naming it stays too, so the two never disagree.
+     */
+    @Test
+    void aRecordThatCantBeWrittenFailsTheInstallBeforeTheSwap() throws Exception {
+        assertEquals(0, install().code());
+        Path old = script(data().resolve("fornax-cli-0.0.1/bin/fornax"), "exit 0\n");
+        Files.delete(data().resolve("current"));
+        Files.createSymbolicLink(data().resolve("current"), Path.of("fornax-cli-0.0.1"));
+        String record = Files.readString(data().resolve("install.json"))
+                .replace("fornax-cli-" + VERSION + "/", "fornax-cli-0.0.1/").replace(VERSION, "0.0.1");
+        Files.writeString(data().resolve("install.json"), record);
+        // an mv that can't put the record in place, and moves anything else
+        Path fake = script(tmp.resolve("failing-mv/mv"), "for a in \"$@\"; do last=$a; done\n"
+                + "case $last in */install.json) exit 1 ;; esac\nexec /bin/mv \"$@\"\n").getParent();
+        Run r = install(Map.of("PATH", fake + ":" + System.getenv("PATH")));
+        assertNotEquals(0, r.code(), r.output());
+        assertEquals(Path.of("fornax-cli-0.0.1"), Files.readSymbolicLink(data().resolve("current")), r.output());
+        assertTrue(Files.isExecutable(old), r.output());
+        assertEquals(record, Files.readString(data().resolve("install.json")), r.output());
     }
 
     @Test
