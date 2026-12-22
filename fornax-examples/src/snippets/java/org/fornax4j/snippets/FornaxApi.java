@@ -56,6 +56,20 @@ import org.fornax4j.api.ServerUnreachableException;
 import java.net.URI;
 import java.time.Duration;
 // --8<-- [end:timeouts]
+// --8<-- [start:shared]
+import org.fornax4j.api.Fornax;
+import org.fornax4j.api.SharedServer;
+import org.fornax4j.api.SharedServerException;
+
+import java.nio.file.Path;
+import java.time.Duration;
+// --8<-- [end:shared]
+// --8<-- [start:shared-connect]
+import org.fornax4j.api.ServerDiscovery.RunningServer;
+import org.fornax4j.api.SharedServer;
+
+import java.net.URI;
+// --8<-- [end:shared-connect]
 
 /** The snippets of website/src/content/docs/docs/guides/fornax-api.md: compiled, never run. */
 class FornaxApi {
@@ -237,6 +251,31 @@ class FornaxApi {
             System.out.println(e.getMessage());          // which bound ran out, and the setting for it
         }
         // --8<-- [end:timeouts]
+    }
+
+    void shared() {
+        // --8<-- [start:shared]
+        var options = SharedServer.Options.builder()
+                .serverCommand(Path.of("/opt/my-app/fornax/bin/fornax"))   // the app's bundled launcher, if none runs
+                .timeout(Duration.ofSeconds(60))                           // to start one (30 s by default)
+                .build();
+        try (Fornax fornax = Fornax.shared(options)) {                     // found, or started and waited for
+            System.out.println(fornax.models().size() + " models");
+        } catch (SharedServerException.IncompatibleServer e) {
+            System.out.println("running " + e.found() + ", not one of " + e.wanted());
+        } catch (SharedServerException e) {
+            System.out.println(e.getMessage());   // not installed, failed to start, or still starting
+        }
+        // --8<-- [end:shared]
+    }
+
+    void sharedConnect() {
+        // --8<-- [start:shared-connect]
+        RunningServer server = SharedServer.connect();
+        URI base = server.openAiBase();          // http://127.0.0.1:54154/v1, for any OpenAI client...
+        String key = server.token().reveal();    // ...with this as its API key
+        // --8<-- [end:shared-connect]
+        System.out.println(base + " " + key.length());
     }
 
     void imageProgress(Fornax fornax) {

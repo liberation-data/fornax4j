@@ -1,0 +1,425 @@
+package org.fornax4j.api;
+
+import com.sun.net.httpserver.HttpServer;
+import org.fornax4j.api.SharedServer.Environment;
+import org.fornax4j.api.SharedServer.Options;
+import org.fornax4j.api.SharedServerException.IncompatibleServer;
+import org.fornax4j.api.SharedServerException.NotInstalled;
+import org.fornax4j.api.SharedServerException.NotRunning;
+import org.fornax4j.api.SharedServerException.ServerStartFailed;
+import org.fornax4j.api.SharedServerException.StartTimedOut;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * {@link SharedServer#connect}, with no real server: a stand-in for a running one (a {@code server.json} naming this
+ * JVM's pid, and an HTTP server that attests for its token and answers {@code /v1/info} as told), and stand-in
+ * launchers, shell scripts that say what they were run with, put the file in place or not, and exit with the code
+ * {@code fornax server --detach} would. fornax-cli's SharedServerLaunchTest runs the real one.
+ */
+@DisabledOnOs(value = OS.WINDOWS, disabledReason = "the stand-in launchers are shell scripts")
+class SharedServerTest {
+    @TempDir Path tmp;
+    HttpServer server;
+    int port;
+    /** What the stand-in's /v1/info says: a version, or null for a 404, as a server from before #1187. */
+    volatile String infoVersion = "0.4.5";
+    /** Each request the stand-in had, as "path Authorization". */
+    final List<String> requests = new CopyOnWriteArrayList<>();
+
+    static final String TOKEN = ServerDiscoveryTest.TOKEN;
+
+    @BeforeEach void serve() throws IOException {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        server.createContext("/", ex -> {
+            String path = ex.getRequestURI().getPath();
+            requests.add(path + " " + ex.getRequestHeaders().getFirst("Authorization"));
+            String challenge = ex.getRequestHeaders().getFirst("X-Desk-Challenge");
+            if (path.equals("/health") && challenge != null && challenge.length() > 23) {
+                String nonce = challenge.substring(0, 22);
+                if (ServerDiscoveryTest.mac(TOKEN, "fornax-challenge.v1.", nonce).equals(challenge.substring(23)))
+                    ex.getResponseHeaders().set("X-Desk-Attestation", ServerDiscoveryTest.mac(TOKEN, "fornax-attest.v1.", nonce));
+            }
+            String body = null;
+            int status = 200;
+            if (path.equals("/v1/info")) {
+                if (infoVersion == null) status = 404;
+                else body = "{\"version\": \"" + infoVersion + "\", \"line\": null, \"plugins\": [], \"installed\": \"unknown\"}";
+            } else if (path.equals("/v1/models")) {
+                body = "{\"object\": \"list\", \"data\": []}";
+            } else if (!path.equals("/health")) {
+                status = 404;
+            }
+            byte[] b = body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().set("Content-Type", "application/json");
+            ex.sendResponseHeaders(status, b.length == 0 ? -1 : b.length);
+            if (b.length > 0) try (var out = ex.getResponseBody()) { out.write(b); }
+            ex.close();
+        });
+        server.start();
+        port = server.getAddress().getPort();
+        Files.createDirectories(hostDir(), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+    }
+
+    @AfterEach void stop() { server.stop(0); }
+
+    Path data() { return tmp.resolve("data"); }
+
+    Path hostDir() { return ServerDiscovery.hostDir(data()); }
+
+    Path home() { return tmp.resolve("home"); }
+
+    /** The stand-in server's discovery file, as a server writes it: this JVM's pid, which is alive. */
+    String discoveryFile() {
+        return ServerDiscoveryTest.file("http://127.0.0.1:" + port, port, ProcessHandle.current().pid(), "");
+    }
+
+    /** Puts the stand-in's discovery file in place, as a server that runs already would have. */
+    void running() throws IOException { ServerDiscoveryTest.ownerOnly(ServerDiscovery.file(data()), discoveryFile()); }
+
+    /** A machine with only {@code vars}, and a home of its own under tmp, so no real install is found. */
+    Environment env(Map<String, String> vars) {
+        Map<String, String> all = new HashMap<>(Map.of("PATH", "/usr/bin:/bin"));
+        all.putAll(vars);
+        return new Environment(all, System.getProperty("os.name"), home().toString());
+    }
+
+    Environment env() { return env(Map.of()); }
+
+    Options.Builder options() {
+        return Options.builder().dataDir(data()).timeout(Duration.ofSeconds(10)).clientVersion(null);
+    }
+
+    /**
+     * A stand-in launcher at {@code path}: records its arguments in {@code path.args}, its environment in
+     * {@code path.env} and its pid in {@code path.pid}, then runs {@code body}.
+     */
+    Path launcher(Path path, String body) throws IOException {
+        Files.createDirectories(path.getParent());
+        Files.writeString(path, "#!/bin/sh\n"
+                + "echo \"$@\" > '" + path + ".args'\n"
+                + "env > '" + path + ".env'\n"
+                + "echo $$ > '" + path + ".pid'\n"
+                + body + "\n");
+        Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rwx------"));
+        return path;
+    }
+
+    Path launcher(String body) throws IOException { return launcher(tmp.resolve("bin/fornax"), body); }
+
+    /** A body that puts the stand-in's discovery file in place, as a server that starts does, and says so. */
+    String serves(int code) throws IOException {
+        Path prepared = ServerDiscoveryTest.ownerOnly(tmp.resolve("prepared.json"), discoveryFile());
+        Path file = ServerDiscovery.file(data());
+        return "cp '" + prepared + "' '" + file + ".tmp' && chmod 600 '" + file + ".tmp' && mv '" + file + ".tmp' '"
+                + file + "'\n"
+                + "echo http://127.0.0.1:" + port + "/v1\n"
+                + "echo pid " + ProcessHandle.current().pid() + "\n"
+                + "exit " + code;
+    }
+
+    static boolean ran(Path launcher) { return Files.exists(Path.of(launcher + ".args")); }
+
+    static String args(Path launcher) throws IOException { return Files.readString(Path.of(launcher + ".args")).strip(); }
+
+    // ---- a server running already ----
+
+    @Test void aRunningServerIsJoinedWithoutStartingOne() throws Exception {
+        running();
+        Path l = launcher(serves(0));
+        var s = SharedServer.connect(options().serverCommand(l).build(), env());
+        assertEquals(port, s.port());
+        assertEquals(ProcessHandle.current().pid(), s.pid());
+        assertFalse(ran(l), "nothing started");
+    }
+
+    /** Its version comes from /v1/info, asked with its token, which /health, the attestation, is never sent. */
+    @Test void itsVersionIsAskedOfTheServerWithItsToken() throws Exception {
+        running();
+        infoVersion = "0.4.9";
+        var s = SharedServer.connect(options().clientVersion("0.4.7").build(), env());
+        assertEquals(port, s.port());
+        assertTrue(requests.contains("/v1/info Bearer " + TOKEN), requests.toString());
+        assertTrue(requests.stream().filter(r -> r.startsWith("/health")).allMatch(r -> r.endsWith(" null")),
+                "the token never goes to an unattested server: " + requests);
+        assertTrue(requests.indexOf("/v1/info Bearer " + TOKEN) > 0, "after the attestation");
+    }
+
+    @Test void anIncompatibleServerIsRefusedSayingWhatWasFoundAndWanted() throws Exception {
+        running();
+        infoVersion = "0.5.0";
+        var e = assertThrows(IncompatibleServer.class,
+                () -> SharedServer.connect(options().clientVersion("0.4.7").build(), env()));
+        assertEquals("0.5.0", e.found());
+        assertEquals("[0.4.7,0.5)", e.wanted());
+        assertEquals(ProcessHandle.current().pid(), e.pid());
+        assertTrue(e.getMessage().contains("0.5.0") && e.getMessage().contains("[0.4.7,0.5)"), e.getMessage());
+        assertFalse(e.getMessage().contains(TOKEN));
+        // an older one on the line too
+        infoVersion = "0.4.6";
+        assertThrows(IncompatibleServer.class, () -> SharedServer.connect(options().clientVersion("0.4.7").build(), env()));
+        // and a range asked for in its place
+        assertEquals(port, SharedServer.connect(options().clientVersion("0.4.7").versions("0.4").build(), env()).port());
+        infoVersion = "0.5.0";
+        assertEquals(port, SharedServer.connect(options().versions("[0.4,0.6)").build(), env()).port());
+        var dev = assertThrows(IncompatibleServer.class, () -> {
+            infoVersion = "dev";
+            SharedServer.connect(options().versions("0.4").build(), env());
+        });
+        assertEquals("dev", dev.found(), "a build from source is in * alone");
+    }
+
+    /** A server from before /v1/info answers it 404: the version in its server.json (0.4.5) is taken. */
+    @Test void aServerWithoutInfoIsCheckedByItsDiscoveryFile() throws Exception {
+        running();
+        infoVersion = null;
+        assertEquals(port, SharedServer.connect(options().clientVersion("0.4.5").build(), env()).port());
+        var e = assertThrows(IncompatibleServer.class,
+                () -> SharedServer.connect(options().clientVersion("0.4.6").build(), env()));
+        assertEquals("0.4.5", e.found(), "the file's version");
+    }
+
+    /** A client with no version (classes outside a jar) checks none, so doesn't even ask. */
+    @Test void aClientWithNoVersionChecksNone() throws Exception {
+        running();
+        infoVersion = "9.0.0";
+        assertEquals(port, SharedServer.connect(options().build(), env()).port());
+        assertTrue(requests.stream().noneMatch(r -> r.startsWith("/v1/info")), requests.toString());
+        assertEquals("*", Options.builder().clientVersion(null).build().range().toString());
+    }
+
+    // ---- start(false) ----
+
+    @Test void startFalseFindsOnly() throws Exception {
+        Path l = launcher(serves(0));
+        var e = assertThrows(NotRunning.class,
+                () -> SharedServer.connect(options().serverCommand(l).start(false).build(), env()));
+        assertEquals(data().toAbsolutePath().toString(), e.dataDir());
+        assertFalse(ran(l));
+        running();
+        assertEquals(port, SharedServer.connect(options().start(false).build(), env()).port());
+    }
+
+    // ---- starting one: the exit codes ----
+
+    /** Exit 0: the server the data directory then attests, with the arguments and environment it was run with. */
+    @Test void exit0IsTheServerFoundAgain() throws Exception {
+        Path l = launcher(serves(0));
+        var e = env(Map.of("KEEP", "1", "JAVA_TOOL_OPTIONS", "-Dx=1", "_JAVA_OPTIONS", "-Dy=1",
+                "JDK_JAVA_OPTIONS", "-Dz=1", "FORNAX_API_KEY", "fxk_someone", "FORNAX_KEYS_FILE", "/k"));
+        var s = SharedServer.connect(options().serverCommand(l).build(), e);
+        assertEquals(port, s.port());
+        String args = args(l);
+        assertTrue(args.matches("server --detach --wait (9|10) --data-dir " + java.util.regex.Pattern.quote(
+                data().toAbsolutePath().toString())), args);
+        List<String> childEnv = Files.readAllLines(Path.of(l + ".env"));
+        assertTrue(childEnv.contains("KEEP=1"), childEnv.toString());
+        for (String cleared : SharedServer.CLEARED)
+            assertTrue(childEnv.stream().noneMatch(v -> v.startsWith(cleared + "=")), cleared + " " + childEnv);
+    }
+
+    /** No --data-dir unless one was named: the launcher's own default then, which a plain --detach takes a unit for. */
+    @Test void theDefaultDataDirIsNotPassed() throws Exception {
+        Path l = launcher("exit 1");
+        var e = env(Map.of(ServerDiscovery.DATA_DIR_ENV, data().toString()));
+        assertThrows(ServerStartFailed.class, () -> SharedServer.connect(
+                Options.builder().clientVersion(null).serverCommand(l).build(), e));
+        assertTrue(args(l).matches("server --detach --wait (29|30)"), args(l));
+        assertTrue(Files.readAllLines(Path.of(l + ".env")).contains(ServerDiscovery.DATA_DIR_ENV + "=" + data()));
+    }
+
+    /** What the launcher printed isn't trusted: exit 0 with nothing in the data directory is a failure. */
+    @Test void exit0WithNoServerFoundFails() throws Exception {
+        Path l = launcher("echo http://127.0.0.1:" + port + "/v1; echo pid 1; exit 0");
+        var e = assertThrows(ServerStartFailed.class,
+                () -> SharedServer.connect(options().serverCommand(l).timeout(Duration.ofMillis(500)).build(), env()));
+        assertEquals(0, e.exitCode());
+        assertTrue(e.getMessage().contains("no server answers"), e.getMessage());
+    }
+
+    /** Exit 3: another start won the race, and its server is joined. */
+    @Test void exit3JoinsTheServerThatWonTheRace() throws Exception {
+        Path l = launcher(serves(3).replace("echo http", "echo >&2 fornax server: a Fornax4j server is already "
+                + "running; echo http"));
+        assertEquals(port, SharedServer.connect(options().serverCommand(l).build(), env()).port());
+        // and one that never appears is waited for until the timeout
+        Files.delete(ServerDiscovery.file(data()));
+        Path lost = launcher(tmp.resolve("lost/fornax"), "exit 3");
+        assertThrows(StartTimedOut.class, () -> SharedServer.connect(
+                options().serverCommand(lost).timeout(Duration.ofMillis(500)).build(), env()));
+    }
+
+    @Test void exit4IsStartTimedOutWithWhatItSaid() throws Exception {
+        Path l = launcher("echo >&2 'fornax server: the detached server (pid 4242) is still starting after 10 s'; exit 4");
+        var e = assertThrows(StartTimedOut.class, () -> SharedServer.connect(options().serverCommand(l).build(), env()));
+        assertEquals(Duration.ofSeconds(10), e.timeout());
+        assertTrue(e.output().contains("(pid 4242) is still starting"), e.output());
+    }
+
+    /** Exit 1: the end of what it said on stderr, its last 20 lines, which hold the server's reason. */
+    @Test void exit1IsServerStartFailedWithTheTailOfStderr() throws Exception {
+        Path l = launcher("i=1; while [ $i -le 30 ]; do echo >&2 \"log line $i\"; i=$((i+1)); done; "
+                + "echo 'not this'; exit 1");
+        var e = assertThrows(ServerStartFailed.class, () -> SharedServer.connect(options().serverCommand(l).build(), env()));
+        assertEquals(1, e.exitCode());
+        assertEquals(l.toString(), e.launcher());
+        List<String> lines = e.output().lines().toList();
+        assertEquals(SharedServer.TAIL_LINES, lines.size(), e.output());
+        assertEquals("log line 11", lines.get(0));
+        assertEquals("log line 30", lines.get(lines.size() - 1));
+        assertFalse(e.output().contains("not this"), "stdout isn't the failure's");
+        assertTrue(e.getMessage().contains("exited before serving") && e.getMessage().endsWith("log line 30"),
+                e.getMessage());
+    }
+
+    /** Exit 2, a usage mistake, which connect never makes: likely a launcher from before --detach. */
+    @Test void exit2IsAUsageMistakeSaidAsSuch() throws Exception {
+        Path l = launcher("echo >&2 'fornax server: unknown option --detach'; exit 2");
+        var e = assertThrows(ServerStartFailed.class, () -> SharedServer.connect(options().serverCommand(l).build(), env()));
+        assertEquals(2, e.exitCode());
+        assertTrue(e.getMessage().contains("usage mistake") && e.getMessage().contains("--detach"), e.getMessage());
+        assertTrue(e.output().contains("unknown option"), e.output());
+    }
+
+    @Test void anyOtherCodeIsServerStartFailed() throws Exception {
+        Path l = launcher("exit 7");
+        var e = assertThrows(ServerStartFailed.class, () -> SharedServer.connect(options().serverCommand(l).build(), env()));
+        assertEquals(7, e.exitCode());
+        assertTrue(e.getMessage().contains("code 7"), e.getMessage());
+    }
+
+    /** A launcher that doesn't exit is given up on after the timeout (and its grace), and killed. */
+    @Test void aLauncherThatHangsTimesOut() throws Exception {
+        Path l = launcher("echo >&2 starting; exec sleep 60");
+        long t0 = System.nanoTime();
+        var e = assertThrows(StartTimedOut.class, () -> SharedServer.connect(options().serverCommand(l)
+                .timeout(Duration.ofSeconds(1)).grace(Duration.ofMillis(200)).build(), env()));
+        assertTrue(Duration.ofNanos(System.nanoTime() - t0).compareTo(Duration.ofSeconds(8)) < 0, "gave up in time");
+        assertEquals("starting", e.output());
+        long pid = Long.parseLong(Files.readString(Path.of(l + ".pid")).strip());
+        var p = ProcessHandle.of(pid);
+        if (p.isPresent()) p.get().onExit().get(5, java.util.concurrent.TimeUnit.SECONDS);
+        assertFalse(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false), "the launcher is killed");
+        assertTrue(args(l).matches("server --detach --wait 1 .*"), "the wait rounded up: " + args(l));
+    }
+
+    // ---- the launcher ----
+
+    /** Where it looked, said, when nothing is installed and none named: install.sh's two places, never PATH. */
+    @Test void notInstalledSaysWhereItLooked() {
+        var e = assertThrows(NotInstalled.class, () -> SharedServer.connect(options().build(), env()));
+        assertEquals(List.of(home() + "/.local/share/fornax/current/bin/fornax", home() + "/.local/bin/fornax"),
+                e.searched());
+        for (String p : e.searched()) assertTrue(e.getMessage().contains(p), e.getMessage());
+        // FORNAX_HOME, XDG_DATA_HOME and FORNAX_BIN_DIR move them, as they move install.sh's
+        var moved = assertThrows(NotInstalled.class, () -> SharedServer.connect(options().build(),
+                env(Map.of("FORNAX_HOME", "/opt/fx", "FORNAX_BIN_DIR", "/opt/bin"))));
+        assertEquals(List.of("/opt/fx/current/bin/fornax", "/opt/bin/fornax"), moved.searched());
+        var xdg = assertThrows(NotInstalled.class, () -> SharedServer.connect(options().build(),
+                env(Map.of("XDG_DATA_HOME", "/xdg", "FORNAX_BIN_DIR", "relative"))));
+        assertEquals(List.of("/xdg/fornax/current/bin/fornax", home() + "/.local/bin/fornax"), xdg.searched(),
+                "one that isn't a full path is unset");
+    }
+
+    /** A fornax on PATH may be another program: it is never run, nor looked for. */
+    @Test void pathIsNeverSearched() throws Exception {
+        Path onPath = launcher(tmp.resolve("pathbin/fornax"), serves(0));
+        var e = assertThrows(NotInstalled.class, () -> SharedServer.connect(options().build(),
+                env(Map.of("PATH", onPath.getParent() + ":/usr/bin:/bin"))));
+        assertFalse(ran(onPath));
+        assertFalse(e.getMessage().contains(onPath.getParent().toString()), e.getMessage());
+        assertTrue(e.searched().stream().noneMatch(p -> p.startsWith(onPath.getParent().toString())));
+    }
+
+    /** The option, then FORNAX_SERVER_COMMAND, then the installed one, then install.sh's link. */
+    @Test void theLauncherIsTheOptionsThenTheVariablesThenTheInstalledOne() throws Exception {
+        Path option = launcher(tmp.resolve("app/fornax"), serves(0));
+        Path variable = launcher(tmp.resolve("var/fornax"), serves(0));
+        Path current = launcher(home().resolve(".local/share/fornax/current/bin/fornax"), serves(0));
+        Path link = launcher(home().resolve(".local/bin/fornax"), serves(0));
+        var vars = env(Map.of(SharedServer.SERVER_COMMAND_ENV, variable.toString()));
+        assertEquals(option, SharedServer.launcher(option, vars));
+        assertEquals(variable, SharedServer.launcher(null, vars));
+        assertEquals(current, SharedServer.launcher(null, env()));
+        Files.delete(current);
+        assertEquals(link, SharedServer.launcher(null, env()));
+
+        // and it is the one run
+        SharedServer.connect(options().serverCommand(option).build(), vars);
+        assertTrue(ran(option));
+        assertFalse(ran(variable), "serverCommand takes the place of " + SharedServer.SERVER_COMMAND_ENV);
+        Files.delete(ServerDiscovery.file(data()));
+        SharedServer.connect(options().build(), vars);
+        assertTrue(ran(variable));
+        assertFalse(ran(link));
+    }
+
+    /** One named that can't be run is said at once, never passed over for one the app didn't name. */
+    @Test void aNamedLauncherThatIsntExecutableIsNotInstalled() throws Exception {
+        Path link = launcher(home().resolve(".local/bin/fornax"), serves(0));
+        Path plain = Files.writeString(tmp.resolve("plain"), "#!/bin/sh\nexit 0\n");
+        var e = assertThrows(NotInstalled.class, () -> SharedServer.connect(options().serverCommand(plain).build(), env()));
+        assertEquals(List.of(plain.toString()), e.searched());
+        assertTrue(e.getMessage().contains("serverCommand") && e.getMessage().contains("isn't an executable file"));
+        var v = assertThrows(NotInstalled.class, () -> SharedServer.connect(options().build(),
+                env(Map.of(SharedServer.SERVER_COMMAND_ENV, tmp.resolve("missing").toString()))));
+        assertTrue(v.getMessage().contains(SharedServer.SERVER_COMMAND_ENV), v.getMessage());
+        assertFalse(ran(link));
+    }
+
+    // ---- elsewhere ----
+
+    @Test void windowsJoinsARunningServerButStartsNoneYet() throws Exception {
+        Path l = launcher(serves(0));
+        var windows = new Environment(Map.of(), "Windows 11", home().toString());
+        var e = assertThrows(UnsupportedOperationException.class,
+                () -> SharedServer.connect(options().serverCommand(l).build(), windows));
+        assertTrue(e.getMessage().contains("isn't available on Windows yet"), e.getMessage());
+        assertFalse(ran(l));
+        running();
+        assertEquals(port, SharedServer.connect(options().build(), windows).port());
+    }
+
+    /** Fornax.shared(): a Fornax whose every model is on the shared server, sent its token. */
+    @Test void fornaxSharedIsOnTheServerWithItsToken() throws Exception {
+        running();
+        try (Fornax fornax = Fornax.shared(options().build())) {
+            assertEquals(List.of(), fornax.models());
+            assertFalse(fornax.toString().contains(TOKEN), fornax.toString());
+        }
+        assertTrue(requests.contains("/v1/models Bearer " + TOKEN), requests.toString());
+    }
+
+    @Test void theOptionsDefaultsAndBounds() {
+        var d = Options.defaults();
+        assertEquals(SharedServer.DEFAULT_TIMEOUT, d.timeout());
+        assertNull(d.versions());
+        assertNull(d.dataDir());
+        assertNull(d.serverCommand());
+        assertTrue(d.start());
+        assertThrows(IllegalArgumentException.class, () -> Options.builder().timeout(Duration.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> Options.builder().timeout(Duration.ofDays(2)));
+        assertThrows(IllegalArgumentException.class, () -> Options.builder().versions("0.4.7"));
+        assertEquals("[0.4.7,0.5)", Options.builder().versions(" [0.4.7,0.5) ").build().versions());
+    }
+}

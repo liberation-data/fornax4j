@@ -1,0 +1,608 @@
+package org.fornax4j.api;
+
+import org.fornax4j.api.ServerDiscovery.RunningServer;
+import org.fornax4j.api.SharedServerException.IncompatibleServer;
+import org.fornax4j.api.SharedServerException.NotInstalled;
+import org.fornax4j.api.SharedServerException.NotRunning;
+import org.fornax4j.api.SharedServerException.ServerStartFailed;
+import org.fornax4j.api.SharedServerException.StartTimedOut;
+import org.fornax4j.api.internal.Json;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * Joins the Fornax4j Server this user's apps share on this machine, starting it when none is running (#939), so that
+ * each model is loaded once for every app rather than once in each:
+ *
+ * <pre>{@code
+ * RunningServer server = SharedServer.connect();   // found, or started and waited for
+ * URI openAi = server.openAiBase();                // for any OpenAI client, with server.token() as its key
+ * }</pre>
+ *
+ * or {@link Fornax#shared()}, a {@link Fornax} on it. How it goes:
+ * <ol>
+ *   <li>The running server for the data directory ({@link ServerDiscovery#find(Path)}: its {@code server.json}, and
+ *       its proof that it holds the token), if there is one; its version is then checked
+ *       ({@link Options.Builder#versions}).
+ *   <li>If there is none, and {@link Options.Builder#start} allows, a launcher: {@link Options.Builder#serverCommand},
+ *       else {@value #SERVER_COMMAND_ENV}, else where Fornax4j's installer puts it ({@link #installPaths}). Never one
+ *       found on {@code PATH}: a {@code fornax} there may be another program of that name, which would be run with the
+ *       user's environment.
+ *   <li>{@code <launcher> server --detach --wait <seconds left>}, with {@code --data-dir} when
+ *       {@link Options.Builder#dataDir} was given. {@code --detach} chooses how the server leaves this process (a
+ *       systemd user unit, {@code systemd-run --user}, a launchd agent, or a session of its own), waits until it
+ *       serves, and says how it went by its exit code. The server it starts is then found again, as in 1, rather than
+ *       taken from what the command printed, and its version checked.
+ * </ol>
+ * A server started here is detached: it keeps running after this app quits, so the next app joins it rather than
+ * start another. It has no idle exit; its idle models unload as any server's do, and Fornax4j Studio's Stop server (or
+ * {@code kill PID}) ends it. Two apps that start one at once end up on one: the second server exits as already
+ * running, and its app joins the first.
+ *
+ * <p>An app that has to keep its own server (its own data directory, models or keys) starts one itself, with
+ * {@code --no-discovery}, and doesn't call this. Starting one isn't available on Windows yet: there, a server already
+ * running is joined, and with none {@link #connect} throws an {@link UnsupportedOperationException}.
+ */
+public final class SharedServer {
+    private SharedServer() {}
+
+    /**
+     * The environment variable that names the launcher to start the server with, when
+     * {@link Options.Builder#serverCommand} doesn't: a full path to an executable {@code fornax} (or an app's own
+     * launcher of the same command line).
+     */
+    public static final String SERVER_COMMAND_ENV = "FORNAX_SERVER_COMMAND";
+
+    /** How long {@link #connect} waits for a server to start, unless {@link Options.Builder#timeout} says: 30 s. */
+    public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
+
+    /** The longest timeout taken: a day. Longer is a slip more often than a wish. */
+    static final Duration MAX_TIMEOUT = Duration.ofDays(1);
+
+    /**
+     * How long past the timeout the launcher is given to exit: it waits {@code --wait} seconds itself, counted once its
+     * JVM has started, then says so and exits 4, which says more than a launcher killed here would.
+     */
+    static final Duration EXIT_GRACE = Duration.ofSeconds(10);
+
+    /** The longest {@code GET /v1/info} is waited for: the server is there, and answers it at once. */
+    static final Duration INFO_TIMEOUT = Duration.ofSeconds(5);
+
+    /** How often the data directory is looked at again, waiting for the server another start won the race with. */
+    static final Duration POLL = Duration.ofMillis(100);
+
+    /** How many of the launcher's last stderr lines a failure carries: as many as {@code --detach} shows of its log. */
+    static final int TAIL_LINES = 20;
+
+    /** The most of the launcher's output kept, its end: far more than {@link #TAIL_LINES} take. */
+    static final int MAX_OUTPUT = 64 << 10;
+
+    /**
+     * The environment variables the launcher isn't given. The JVM option ones, as {@code --detach} clears them for its
+     * server too: each holds options for one JVM (a debugger's agent and its port), which this app's JVM has already.
+     * And the API key settings, which this app's {@link FornaxConfig} may read: the shared server is for every app of
+     * the user's, each of which reaches it with the discovery file's token, so it is started with no key of one app's.
+     */
+    static final List<String> CLEARED = List.of("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
+            "FORNAX_API_KEY", "FORNAX_KEYS_FILE");
+
+    /** {@code fornax server --detach}'s exit codes, as {@code fornax server} documents them. */
+    static final int SERVING = 0, FAILED = 1, USAGE = 2, ALREADY_RUNNING = 3, STILL_STARTING = 4;
+
+    /** {@link #connect(Options)} with the defaults: {@link Options#defaults()}. */
+    public static RunningServer connect() { return connect(Options.defaults()); }
+
+    /**
+     * The shared server, found or started as above, and checked to be of a version {@code options} takes.
+     *
+     * @throws SharedServerException.NotRunning         when none runs and {@code start(false)} says not to start one
+     * @throws SharedServerException.NotInstalled       when none runs and no launcher is found, saying where it looked
+     * @throws SharedServerException.IncompatibleServer for a server of a version outside the range, which is left
+     *                                                  running
+     * @throws SharedServerException.ServerStartFailed  when the launcher failed to start one, with its exit code and
+     *                                                  the end of what it said
+     * @throws SharedServerException.StartTimedOut      when none serves within the timeout; one still starting goes on
+     * @throws SharedServerException                    for a server that wouldn't say its version, or a wait that was
+     *                                                  interrupted (the thread's interrupt status is set again)
+     * @throws UnsupportedOperationException            on Windows, when none runs: starting one isn't available there
+     *                                                  yet
+     */
+    public static RunningServer connect(Options options) {
+        return connect(Objects.requireNonNull(options, "options"), Environment.current());
+    }
+
+    /**
+     * What {@link #connect} reads of the machine: the environment, the OS's name and the home directory, given apart
+     * so that tests can say what a launcher's lookup sees, and that the launcher is given the same environment.
+     */
+    record Environment(Map<String, String> variables, String osName, String home) {
+        Environment {
+            variables = Map.copyOf(variables);
+        }
+
+        static Environment current() {
+            return new Environment(System.getenv(), System.getProperty("os.name"), System.getProperty("user.home"));
+        }
+
+        /** The variable {@code name}, or null when it is unset or blank. */
+        String get(String name) {
+            String v = variables.get(name);
+            return v == null || v.isBlank() ? null : v.strip();
+        }
+    }
+
+    /** {@link #connect(Options)} on the machine {@code env} says. */
+    static RunningServer connect(Options o, Environment env) {
+        long deadline = System.nanoTime() + o.timeout().toNanos();
+        VersionRange wanted = o.range();
+        Path data = (o.dataDir() != null ? o.dataDir()
+                : ServerDiscovery.dataDir(env.variables()::get, env.osName(), env.home())).toAbsolutePath();
+        Optional<RunningServer> found = ServerDiscovery.find(data);
+        if (found.isPresent()) return checked(found.get(), wanted, deadline);
+        if (!o.start()) throw new NotRunning(data.toString());
+        if (env.osName() != null && env.osName().toLowerCase(Locale.ROOT).startsWith("windows"))
+            throw new UnsupportedOperationException("starting the shared Fornax4j server isn't available on Windows "
+                    + "yet, and none is running for " + data + ": start one with fornax server, then connect joins it");
+        Path launcher = launcher(o.serverCommand(), env);
+        return checked(start(launcher, o, env, data, deadline), wanted, deadline);
+    }
+
+    // ---- the launcher ----
+
+    /**
+     * The launcher to start the server with: {@code named} (the option), else {@value #SERVER_COMMAND_ENV}, else the
+     * install record, else the first of {@link #installPaths} that is an executable file. One named, by the option or
+     * the variable, that isn't an executable file is a mistake, said at once, rather than passed over for another the
+     * app didn't name. {@code PATH} is never searched, and the launcher is run by its full path, so that a program of
+     * the same name elsewhere is never run in its place.
+     *
+     * @throws NotInstalled when there is none, listing where it looked
+     */
+    static Path launcher(Path named, Environment env) {
+        if (named != null) return named(named, "serverCommand");
+        String fromEnv = env.get(SERVER_COMMAND_ENV);
+        if (fromEnv != null) {
+            try { return named(Path.of(fromEnv), SERVER_COMMAND_ENV); }
+            catch (InvalidPathException e) {
+                throw new NotInstalled(SERVER_COMMAND_ENV + " is no path: " + fromEnv, List.of(fromEnv));
+            }
+        }
+        Optional<Path> recorded = installRecord(env);
+        if (recorded.isPresent()) return recorded.get();
+        List<String> searched = new ArrayList<>();
+        for (Path p : installPaths(env)) {
+            if (launchable(p)) return p;
+            searched.add(p.toString());
+        }
+        throw new NotInstalled("Fornax4j isn't installed, and no Fornax4j server is running: looked for its launcher "
+                + "at " + String.join(" and ", searched) + " (not on PATH); install it (fornax4j.org), or name an "
+                + "app's own with serverCommand or " + SERVER_COMMAND_ENV, searched);
+    }
+
+    /** {@code p}, made absolute, if it is an executable file; else the failure that names it as {@code setting}'s. */
+    private static Path named(Path p, String setting) {
+        Path abs = p.toAbsolutePath();
+        if (launchable(abs)) return abs;
+        throw new NotInstalled("the launcher " + setting + " names, " + abs + ", isn't an executable file",
+                List.of(abs.toString()));
+    }
+
+    /** Whether {@code p} is a file this process may run, links followed: {@code ~/.local/bin/fornax} is one. */
+    private static boolean launchable(Path p) { return Files.isRegularFile(p) && Files.isExecutable(p); }
+
+    /**
+     * The launcher an install recorded for itself (#1189, not built yet): where the installer, or an app that bundles
+     * Fornax4j, says its launcher is, so that a launcher anywhere is found without a path list. Empty until then.
+     */
+    static Optional<Path> installRecord(Environment env) {
+        // #1189: read the install record here, before the known paths
+        return Optional.empty();
+    }
+
+    /**
+     * Where install.sh puts the launcher, in the order looked at: {@code $FORNAX_HOME/current/bin/fornax}
+     * ({@code FORNAX_HOME} by default {@code $XDG_DATA_HOME/fornax}, or {@code ~/.local/share/fornax}), the version it
+     * installed; then {@code $FORNAX_BIN_DIR/fornax} ({@code ~/.local/bin/fornax} by default), its link to that, or
+     * a {@code fornax} an app such as Fornax4j Studio put there. A variable that isn't a full path is taken as unset,
+     * as {@link ServerDiscovery#defaultDataDir} takes {@code XDG_DATA_HOME}.
+     */
+    static List<Path> installPaths(Environment env) {
+        Path home = Path.of(env.home());
+        Path versions = absolute(env.get("FORNAX_HOME"));
+        if (versions == null) {
+            Path xdg = absolute(env.get("XDG_DATA_HOME"));
+            versions = (xdg != null ? xdg : home.resolve(".local").resolve("share")).resolve("fornax");
+        }
+        Path bin = absolute(env.get("FORNAX_BIN_DIR"));
+        if (bin == null) bin = home.resolve(".local").resolve("bin");
+        return List.of(versions.resolve("current").resolve("bin").resolve("fornax"), bin.resolve("fornax"));
+    }
+
+    /** {@code s} as a path if it is a full one; else null. */
+    private static Path absolute(String s) {
+        if (s == null) return null;
+        try {
+            Path p = Path.of(s);
+            return p.isAbsolute() ? p : null;
+        } catch (InvalidPathException e) {
+            return null;
+        }
+    }
+
+    // ---- starting one ----
+
+    /**
+     * Runs {@code <launcher> server --detach} and returns the server it started, found again; or, when another start
+     * won the race (exit 3), that one's.
+     */
+    static RunningServer start(Path launcher, Options o, Environment env, Path data, long deadline) {
+        long left = deadline - System.nanoTime();
+        if (left <= 0) throw new StartTimedOut(o.timeout(), "");
+        long waitSeconds = Math.max(1, (left + 999_999_999L) / 1_000_000_000L);
+        List<String> cmd = new ArrayList<>(List.of(launcher.toString()));
+        cmd.addAll(arguments(waitSeconds, o.dataDir() != null ? data : null));
+        var pb = new ProcessBuilder(cmd);
+        pb.environment().clear();
+        pb.environment().putAll(childEnvironment(env.variables()));
+        Process p;
+        try {
+            p = pb.start();
+        } catch (IOException e) {
+            throw new ServerStartFailed("couldn't run " + launcher + " (" + e.getMessage() + ")", launcher.toString(),
+                    -1, "");
+        }
+        Output out = Output.read(p.getInputStream(), "stdout"), err = Output.read(p.getErrorStream(), "stderr");
+        int code;
+        try {
+            try { p.getOutputStream().close(); }   // stdin: nothing to read
+            catch (IOException ignored) { /* it has gone already */ }
+            if (!p.waitFor(left + o.grace().toNanos(), TimeUnit.NANOSECONDS)) {
+                // only the launcher: a server it started, still starting, goes on as one that exits 4 leaves it
+                p.destroyForcibly();
+                throw new StartTimedOut(o.timeout(), err.tail(TAIL_LINES));
+            }
+            code = p.exitValue();
+            out.await(Duration.ofSeconds(1));
+            err.await(Duration.ofSeconds(1));
+        } catch (InterruptedException e) {
+            p.destroyForcibly();
+            Thread.currentThread().interrupt();
+            throw new SharedServerException("interrupted waiting for " + launcher + " server --detach");
+        }
+        String said = err.tail(TAIL_LINES);
+        return switch (code) {
+            // serving: but the server to use is the one the data directory attests, never what was printed
+            case SERVING -> await(data, deadline).orElseThrow(() -> new ServerStartFailed(launcher + " server --detach "
+                    + "said it serves, but no server answers for " + data, launcher.toString(), code, said));
+            // another start's server holds the data directory: join it, once it serves
+            case ALREADY_RUNNING -> await(data, deadline).orElseThrow(() -> new StartTimedOut(o.timeout(), said));
+            case STILL_STARTING -> throw new StartTimedOut(o.timeout(), said);
+            case USAGE -> throw new ServerStartFailed(launcher + " server --detach refused its arguments as a usage "
+                    + "mistake (exit 2), which connect never makes: is it a Fornax4j launcher of a version with "
+                    + "--detach?", launcher.toString(), code, said);
+            case FAILED -> throw new ServerStartFailed("the Fornax4j server " + launcher + " started exited before "
+                    + "serving (exit 1)", launcher.toString(), code, said);
+            default -> throw new ServerStartFailed(launcher + " server --detach exited with code " + code,
+                    launcher.toString(), code, said);
+        };
+    }
+
+    /** The launcher's environment: this process's, but {@link #CLEARED}. */
+    static Map<String, String> childEnvironment(Map<String, String> env) {
+        Map<String, String> child = new HashMap<>(env);
+        child.keySet().removeAll(CLEARED);
+        return child;
+    }
+
+    /**
+     * The server for {@code data}, looked for until {@code deadline} (at least once): the server a start reports
+     * serving has attested already, so is found at once, but the one a start lost the race to may still be starting.
+     */
+    static Optional<RunningServer> await(Path data, long deadline) {
+        while (true) {
+            Optional<RunningServer> s = ServerDiscovery.find(data);
+            if (s.isPresent() || System.nanoTime() - deadline >= 0) return s;
+            try {
+                Thread.sleep(POLL);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new SharedServerException("interrupted waiting for the Fornax4j server for " + data);
+            }
+        }
+    }
+
+    /**
+     * The end of what a launcher writes to one of its streams, read on a virtual thread of its own so that neither
+     * stream fills and blocks it, and kept to its last {@link #MAX_OUTPUT} bytes.
+     */
+    private static final class Output {
+        private final byte[] kept = new byte[MAX_OUTPUT];
+        private int length;
+        private Thread reader;
+
+        static Output read(InputStream in, String name) {
+            Output o = new Output();
+            o.reader = Thread.ofVirtual().name("fornax-shared-server-" + name).start(() -> {
+                byte[] b = new byte[8192];
+                try (in) {
+                    for (int n; (n = in.read(b)) > 0; ) o.add(b, n);
+                } catch (IOException ignored) {
+                    // the launcher has gone
+                }
+            });
+            return o;
+        }
+
+        private synchronized void add(byte[] b, int n) {
+            if (n >= kept.length) {
+                System.arraycopy(b, n - kept.length, kept, 0, kept.length);
+                length = kept.length;
+                return;
+            }
+            int drop = Math.max(0, length + n - kept.length);
+            if (drop > 0) {
+                System.arraycopy(kept, drop, kept, 0, length - drop);
+                length -= drop;
+            }
+            System.arraycopy(b, 0, kept, length, n);
+            length += n;
+        }
+
+        /**
+         * Waits up to {@code limit} for the stream to end: a process the launcher left behind may hold it open, and
+         * what was written before then is what is wanted.
+         */
+        void await(Duration limit) throws InterruptedException { reader.join(limit); }
+
+        /** Its last {@code lines} lines. */
+        synchronized String tail(int lines) {
+            List<String> all = new String(kept, 0, length, StandardCharsets.UTF_8).lines().toList();
+            return String.join("\n", all.subList(Math.max(0, all.size() - lines), all.size()));
+        }
+    }
+
+    /**
+     * What the launcher is run with after its path: {@code server --detach --wait N}, and {@code --data-dir} only for
+     * a data directory the app named, so that a plain start can take the installed user unit ({@code --detach}'s
+     * first route), which serves the default one.
+     */
+    static List<String> arguments(long waitSeconds, Path dataDir) {
+        List<String> a = new ArrayList<>(List.of("server", "--detach", "--wait", Long.toString(waitSeconds)));
+        if (dataDir != null) a.addAll(List.of("--data-dir", dataDir.toString()));
+        return a;
+    }
+
+    // ---- the version ----
+
+    /**
+     * {@code s}, once its version is in {@code wanted}: the version it says in {@code GET /v1/info}, sent its token as
+     * every route takes it, or for a server from before that route (a 404), the version in its {@code server.json}.
+     * Not asked when {@code wanted} checks nothing.
+     */
+    static RunningServer checked(RunningServer s, VersionRange wanted, long deadline) {
+        if (!wanted.checks()) return s;
+        String version = version(s, deadline);
+        if (!wanted.contains(version)) throw new IncompatibleServer(version, wanted.toString(), s.url(), s.pid());
+        return s;
+    }
+
+    /**
+     * The version {@code s} says it is, by {@code GET /v1/info}, waited for {@link #INFO_TIMEOUT} at most (and at least
+     * a second, should the deadline be close); its {@code server.json}'s for a 404. Never through a proxy, which the
+     * JVM's default selector may name for loopback too, as {@link ServerDiscovery} has it.
+     */
+    static String version(RunningServer s, long deadline) {
+        Duration left = Duration.ofNanos(Math.max(0, deadline - System.nanoTime()));
+        Duration t = left.compareTo(INFO_TIMEOUT) > 0 ? INFO_TIMEOUT
+                : left.compareTo(Duration.ofSeconds(1)) < 0 ? Duration.ofSeconds(1) : left;
+        URI info = URI.create(s.url() + "/v1/info");
+        try (HttpClient http = HttpClient.newBuilder().connectTimeout(t).proxy(HttpClient.Builder.NO_PROXY).build()) {
+            var request = HttpRequest.newBuilder(info).timeout(t)
+                    .header("Authorization", "Bearer " + s.token().reveal()).GET().build();
+            var reply = http.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpResponse<String> r;
+            try {
+                r = reply.get(t.toNanos(), TimeUnit.NANOSECONDS);
+            } catch (TimeoutException | ExecutionException e) {
+                reply.cancel(true);
+                Throwable cause = e instanceof ExecutionException ? e.getCause() : e;
+                throw new SharedServerException("couldn't ask the Fornax4j server at " + s.url() + " (pid " + s.pid()
+                        + ") its version, GET /v1/info: " + (cause.getMessage() != null ? cause.getMessage()
+                        : cause.getClass().getSimpleName()), cause);
+            } catch (InterruptedException e) {
+                reply.cancel(true);
+                Thread.currentThread().interrupt();
+                throw new SharedServerException("interrupted asking the Fornax4j server at " + s.url()
+                        + " its version");
+            }
+            if (r.statusCode() == 404) return s.version();   // a server from before /v1/info (#1187)
+            Object version = r.statusCode() == 200 ? Json.get(parse(r.body()), "version") : null;
+            if (version instanceof String v) return v;
+            throw new SharedServerException("the Fornax4j server at " + s.url() + " (pid " + s.pid() + ") didn't say "
+                    + "its version: GET /v1/info answered " + r.statusCode()
+                    + (r.statusCode() == 200 ? " without one" : ""));
+        }
+    }
+
+    /** {@code body} as JSON, or null for something else. */
+    private static Object parse(String body) {
+        try { return Json.parse(body); }
+        catch (IllegalArgumentException e) { return null; }
+    }
+
+    // ---- the options ----
+
+    /**
+     * How {@link SharedServer#connect} joins the shared server: which versions it takes, how long it waits for one to
+     * start, which data directory's, which launcher starts it, and whether to start one at all. Immutable; from
+     * {@link #builder()}, or {@link #defaults()}.
+     */
+    public static final class Options {
+        private final String versions;
+        private final Duration timeout;
+        private final Path dataDir;
+        private final Path serverCommand;
+        private final boolean start;
+        private final VersionRange range;
+        private final Duration grace;
+
+        private Options(Builder b) {
+            this.versions = b.versions;
+            this.timeout = b.timeout;
+            this.dataDir = b.dataDir;
+            this.serverCommand = b.serverCommand;
+            this.start = b.start;
+            this.range = b.versions != null ? VersionRange.parse(b.versions)
+                    : VersionRange.forClient(b.clientVersionSet ? b.clientVersion : clientVersion());
+            this.grace = b.grace;
+        }
+
+        /** Every default: this client's versions, 30 s, the default data directory, the installed launcher, start. */
+        public static Options defaults() { return builder().build(); }
+
+        public static Builder builder() { return new Builder(); }
+
+        /** The range of versions taken, as given; null for the default ({@link Builder#versions}). */
+        public String versions() { return versions; }
+
+        /** How long to wait for a server to start. */
+        public Duration timeout() { return timeout; }
+
+        /** The data directory, or null for the default one ({@link ServerDiscovery#dataDir()}). */
+        public Path dataDir() { return dataDir; }
+
+        /** The launcher named, or null for the one found ({@link Builder#serverCommand}). */
+        public Path serverCommand() { return serverCommand; }
+
+        /** Whether to start a server when none runs. */
+        public boolean start() { return start; }
+
+        /** The range checked: {@link #versions}, or the default for this client. */
+        VersionRange range() { return range; }
+
+        /** How long past the timeout the launcher is given to exit ({@link SharedServer#EXIT_GRACE}). */
+        Duration grace() { return grace; }
+
+        /** The options, the range as connect checks it: the one given, or the default for this client. */
+        @Override public String toString() {
+            return "SharedServer.Options[versions=" + range + ", timeout=" + timeout + ", dataDir=" + dataDir
+                    + ", serverCommand=" + serverCommand + ", start=" + start + "]";
+        }
+
+        /**
+         * This client's Fornax4j version, as its jar's manifest says it ({@code Implementation-Version}), the way the
+         * server reads its own; null for classes run outside a jar (a build from source, tests).
+         */
+        static String clientVersion() { return SharedServer.class.getPackage().getImplementationVersion(); }
+
+        /** Builds {@link Options}; with nothing set, the defaults. */
+        public static final class Builder {
+            private String versions;
+            private Duration timeout = DEFAULT_TIMEOUT;
+            private Path dataDir;
+            private Path serverCommand;
+            private boolean start = true;
+            private String clientVersion;
+            private boolean clientVersionSet;
+            private Duration grace = EXIT_GRACE;
+
+            private Builder() {}
+
+            /**
+             * The versions of server to take: {@code *} for any, unchecked; a compatibility line ({@code 0.4}, any
+             * 0.4.x, or {@code 1}); or an interval, {@code [0.4.7,0.5)}, either bound left out for none
+             * ({@code [0.4.7,)}). By default, this client's own line at its version or later ({@code [0.4.7,0.5)}
+             * for 0.4.7), or {@code *} for a client with no version in its jar's manifest (a build from source,
+             * tests), which has nothing to check against. A server whose version can't be read ({@code dev}, a build
+             * from source) is in {@code *} alone. Null for the default.
+             *
+             * @throws IllegalArgumentException for anything else, such as a bare version ({@code 0.4.7}), which could
+             *                                  be read as "exactly" or "or later"
+             */
+            public Builder versions(String range) {
+                if (range != null) VersionRange.parse(range);
+                this.versions = range == null ? null : range.strip();
+                return this;
+            }
+
+            /**
+             * How long to wait for a server to start, the launcher's run included:
+             * {@link SharedServer#DEFAULT_TIMEOUT} unless set. A server still starting then goes on, and is found by a
+             * later connect.
+             *
+             * @throws IllegalArgumentException for none, or more than a day
+             */
+            public Builder timeout(Duration timeout) {
+                Objects.requireNonNull(timeout, "timeout");
+                if (timeout.isZero() || timeout.isNegative() || timeout.compareTo(MAX_TIMEOUT) > 0)
+                    throw new IllegalArgumentException("timeout must be more than 0 and at most a day, not " + timeout);
+                this.timeout = timeout;
+                return this;
+            }
+
+            /**
+             * The data directory whose server to join, and to start one for ({@code --data-dir}); null for the
+             * default, {@value ServerDiscovery#DATA_DIR_ENV} or the platform's place
+             * ({@link ServerDiscovery#dataDir()}), the one every app shares. Another one is another server.
+             */
+            public Builder dataDir(Path dataDir) {
+                this.dataDir = dataDir;
+                return this;
+            }
+
+            /**
+             * The launcher to start the server with: an app that bundles Fornax4j names its own bundled
+             * {@code fornax} here, so the server starts on a machine where it isn't installed. Takes the place of
+             * {@value SharedServer#SERVER_COMMAND_ENV} and of an installed launcher. It is run as
+             * {@code <launcher> server --detach --wait N [--data-dir DIR]}, so it must take {@code fornax}'s command
+             * line. Null to find one.
+             */
+            public Builder serverCommand(Path launcher) {
+                this.serverCommand = launcher;
+                return this;
+            }
+
+            /** Whether to start a server when none runs: true unless set; false to join one only. */
+            public Builder start(boolean start) {
+                this.start = start;
+                return this;
+            }
+
+            /** This client's version, for the default range, in place of its manifest's: for tests. */
+            Builder clientVersion(String version) {
+                this.clientVersion = version;
+                this.clientVersionSet = true;
+                return this;
+            }
+
+            /** {@link SharedServer#EXIT_GRACE} in its place: for tests. */
+            Builder grace(Duration grace) {
+                this.grace = Objects.requireNonNull(grace, "grace");
+                return this;
+            }
+
+            public Options build() { return new Options(this); }
+        }
+    }
+
+}

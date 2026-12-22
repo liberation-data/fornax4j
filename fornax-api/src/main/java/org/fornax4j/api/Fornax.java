@@ -88,6 +88,28 @@ public final class Fornax implements AutoCloseable {
     }
 
     /**
+     * On the Fornax4j Server this user's apps share on this machine, found or started ({@link SharedServer#connect()}),
+     * every model on it, given its token. The server outlives this {@code Fornax} and the app: closing this cuts off
+     * its calls under way, as on any server, and leaves the server and its models to the next app; models nobody
+     * pinned unload once idle.
+     *
+     * @throws SharedServerException when there is no server to join, as {@link SharedServer#connect(SharedServer.Options)}
+     *                               says
+     * @throws UnsupportedOperationException on Windows with no server running, as starting one isn't available there yet
+     */
+    public static Fornax shared() { return shared(SharedServer.Options.defaults()); }
+
+    /**
+     * {@link #shared()} as {@code options} say ({@link SharedServer#connect(SharedServer.Options)}). For timeouts or
+     * other settings of the config's own, connect, then
+     * {@code FornaxConfig.builder().server(s.url(), s.token().reveal())}.
+     */
+    public static Fornax shared(SharedServer.Options options) {
+        ServerDiscovery.RunningServer s = SharedServer.connect(options);
+        return open(FornaxConfig.builder().serverWithToken(s.url(), s.token()).build());
+    }
+
+    /**
      * The model by this name, where the config puts it, as every interface its traits allow ({@link Model#as}).
      * Nothing loads yet; a server is asked for the model's traits.
      *
