@@ -171,6 +171,24 @@ class DetachTest {
     }
 
     @Test
+    void theLogOfAServerStillStartingIsNeverSetAside() throws Exception {
+        // one that holds the lock without a server.json yet (left going on after exit 4, say) writes to server.log:
+        // renamed, its output would go on into server.log.1, and the next rename would delete it
+        Path hostDir = Files.createDirectories(tmp.resolve("hosts").resolve("box"));
+        Path log = hostDir.resolve(Detach.LOG_NAME);
+        try (var f = new java.io.RandomAccessFile(log.toFile(), "rw")) { f.setLength(Detach.LOG_CAP + 1); }
+        try (var ch = java.nio.channels.FileChannel.open(hostDir.resolve("server.lock"),
+                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE)) {
+            ch.lock();
+            assertEquals(log, Detach.log(hostDir));
+            assertEquals(Detach.LOG_CAP + 1, Files.size(log), "kept, and appended to");
+            assertFalse(Files.exists(hostDir.resolve(Detach.LOG_NAME + ".1")));
+        }
+        Detach.log(hostDir);   // the lock let go: no server is writing it
+        assertEquals(0, Files.size(log));
+    }
+
+    @Test
     void aLogOverTheCapIsNeverRenamedOverALinksTarget() throws Exception {
         // a link at server.log.1 is replaced by the rename, as a name; what it points to is left alone
         Path hostDir = Files.createDirectories(tmp.resolve("hosts").resolve("box"));

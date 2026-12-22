@@ -1582,7 +1582,8 @@ exit code says what happened:
 The server runs in a session of its own, with SIGHUP ignored and stdin from `/dev/null`, so a closed terminal doesn't
 stop it. Its stdout and stderr are appended to `server.log`, readable by its user alone, in this machine's folder of
 the data directory, beside `server.json`. A `server.log` over 10 MB when a detached server starts is renamed to
-`server.log.1`, in place of the one there, and a new one begun: one old log is kept. A `server.log` that is a link,
+`server.log.1`, in place of the one there, and a new one begun: one old log is kept. It is kept as it is while a
+server still starting for the data directory holds its lock, as that server writes to it. A `server.log` that is a link,
 or isn't a file, is refused, as is this machine's folder of the data directory when others may write it, as the
 server refuses it for `server.json`: the refusal gives the `chmod` that fixes it. The server stops as any does:
 SIGTERM (`kill PID`) or Fornax4j Studio's Stop server.

@@ -11,9 +11,12 @@ import java.io.RandomAccessFile;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.ValueLayout;
+import java.nio.channels.FileChannel;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -71,6 +74,9 @@ final class Detach {
 
     /** The server's log, in this machine's folder of the data directory, beside {@value ServerDiscovery#FILE_NAME}. */
     static final String LOG_NAME = "server.log";
+
+    /** The server's lock of the data directory, in the same folder (fornax-server's {@code Discovery}). */
+    private static final String LOCK_NAME = "server.lock";
 
     /** The option that sets how long the command waits for the child to serve, in seconds ({@link #WAIT}). */
     static final String WAIT_OPTION = "wait";
@@ -369,7 +375,9 @@ final class Detach {
      * 0600 from the moment it exists, as the discovery file is: a server's log names its models and its clients'
      * requests. One there already is kept, appended to, and made 0600 if it wasn't; but one over {@link #LOG_CAP} is
      * renamed to {@value #LOG_NAME}.1 first, in place of the one there (a rename, which moves the name, never what a
-     * link points to), made 0600 too, and a new one begun. A link, or anything but a file, is refused, as a link could
+     * link points to), made 0600 too, and a new one begun; unless a server holds the data directory's lock
+     * ({@link #locked}): one still starting, with no discovery file yet, writes to it, and would write on into the
+     * renamed file, which the next rename deletes. A link, or anything but a file, is refused, as a link could
      * point the log anywhere. A folder anyone else could change is refused first, as the server refuses it for its
      * discovery file ({@link StrictModes#ownFolder}): the child opens the log by its name, so whoever else could write
      * the folder could swap a link in after this check, to have the server's output appended to any file of this
@@ -387,7 +395,8 @@ final class Detach {
         Path log = hostDir.resolve(LOG_NAME);
         if (Files.isRegularFile(log, LinkOption.NOFOLLOW_LINKS)
                 && Files.readAttributes(log, BasicFileAttributes.class,
-                        LinkOption.NOFOLLOW_LINKS).size() > LOG_CAP) {
+                        LinkOption.NOFOLLOW_LINKS).size() > LOG_CAP
+                && !locked(hostDir.resolve(LOCK_NAME))) {
             Path old = hostDir.resolve(LOG_NAME + ".1");
             try {
                 Files.move(log, old, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
@@ -405,6 +414,20 @@ final class Detach {
             ownerOnly(log);
         }
         return log;
+    }
+
+    /**
+     * Whether a process holds {@code lock}, the server's lock of the data directory: tried and let go at once. A server
+     * that starts meanwhile and finds it taken tries again a moment later, as it waits for any holder.
+     */
+    static boolean locked(Path lock) throws IOException {
+        try (var ch = FileChannel.open(lock, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+            return ch.tryLock() == null;
+        } catch (NoSuchFileException e) {
+            return false;
+        } catch (OverlappingFileLockException e) {   // held in this JVM
+            return true;
+        }
     }
 
     /** Makes the file {@code f} 0600 if it isn't, without following a link. */
