@@ -57,7 +57,8 @@ public interface Gate {
 
     /**
      * Lets {@code kind} be done with {@code model} by returning, or refuses it by throwing: a
-     * {@link GateRefusedException}, or any other exception, which the runtime throws as one with it as its cause. Called
+     * {@link GateRefusedException}, or any other exception, which the runtime throws as one with it as its cause (a 403,
+     * or the status and code of a {@link org.fornax4j.api.RefusedException}: a 503 where it couldn't decide). Called
      * on the thread that asked, so a host can read who asked from that thread; for work the runtime runs on a thread
      * of its own (an async call, a live transcription's reads, a download's listing once done), with the asking
      * thread's {@link org.fornax4j.internal.CallScope} key bound there. It may ask the model's files for their

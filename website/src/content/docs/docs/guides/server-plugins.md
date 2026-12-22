@@ -357,8 +357,17 @@ logged and not applied: the request goes on with the model loaded without that p
 the pin again. A pin that fails otherwise (over the pin cap or the memory budget, or a policy that fails: a 503)
 fails the request. With a policy or a recorder, a call with no request behind it (a plugin's own threads, or an embedding
 app's `FornaxServer.fornax()` outside one of its routes) is refused with a 503, and where it came from logged: there is
-no caller to decide for. Its listing (`fornax().models()`) leaves out each model not decided on, as one refused. With the allowed-models file alone, such a call is held to the file, which is the same for
-every caller. What is trusted, as the server itself is: code in the server's JVM that uses fornax-core directly, and anyone
+no caller to decide for. Its listing (`fornax().models()`) fails with that 503 too, as the server's own listing fails
+with a policy that is down, rather than leaving the models out as refused. With the allowed-models file alone, such a call is held to the file, which is the same for
+every caller.
+
+A plugin's own call through `ctx.fornax()` that the rules refuse, or that they couldn't decide on, throws fornax-api's
+`RefusedException` (an `IllegalStateException`), which a plugin can catch, as it sees fornax-api alone: its `status()`
+is 403 for a refusal, with the policy's reason as its message, or 503 where the rules couldn't decide
+(`isUndecided()`), and `code()` is the server's error code (`forbidden`, `server_error`). A plugin that answers clients
+of its own tells them a refusal as a model not available to them, and an undecided one as a 503, "the server couldn't
+decide just now: try again", never as a model that isn't there. Its listing leaves out a model whose `info` is refused,
+and throws an undecided one, as the server's `GET /v1/models` does. What is trusted, as the server itself is: code in the server's JVM that uses fornax-core directly, and anyone
 who can write the model cache, the model files or the server's files as the server's own OS user.
 
 ## Required plugins
