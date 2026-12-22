@@ -146,6 +146,13 @@ printf '# release\n' > "$d/wf/a.yml"; expect 1 "file=$d/wf/a.yml::isn't a workfl
 printf 'on: push\njobs: [a]\n' > "$d/wf/a.yml"; expect 1 "file=$d/wf/a.yml::jobs isn't a mapping"
 # nothing to read
 rm -rf "$d/wf"; mkdir "$d/wf"; expect 2 "no workflows"
+# a usage error, and no PyYAML (python3 -S drops site-packages, where PyYAML lives): exit 2, said so
+got=0; out=$(python3 -I "$here/secrets-scope.py" "$d/wf" extra 2>&1) || got=$?
+[ "$got" = 2 ] && [[ $out == *"usage: secrets-scope.py"* ]] || bad "two arguments: $got $out"
+if ! python3 -I -S -c 'import yaml' 2> /dev/null; then
+  got=0; out=$(python3 -I -S "$here/secrets-scope.py" 2>&1) || got=$?
+  [ "$got" = 2 ] && [[ $out == *"needs PyYAML"* ]] || bad "no PyYAML: $got $out"
+fi
 # portal-token-check.yml checks each secret release.yml reads, and each moved into the environment, is set
 check_yml=$here/../workflows/portal-token-check.yml
 for n in $(grep -o 'secrets\.[A-Z_]*' "$here/../workflows/release.yml" | cut -d. -f2) $(python3 -I "$here/secrets-scope.py" --list); do
