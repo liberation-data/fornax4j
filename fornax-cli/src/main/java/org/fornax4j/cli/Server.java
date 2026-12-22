@@ -136,7 +136,7 @@ final class Server {
                                    4 still starting after --wait, 1 it failed (the end of its log shown). The
                                    server goes on after whatever started it ends: in a session of its own, SIGHUP
                                    ignored, stdin /dev/null, its output appended to server.log beside server.json,
-                                   set aside as server.log.1 past 10 MB. Linux and macOS; not with
+                                   set aside as server.log.1 past 10 MiB. Linux and macOS; not with
                                    --exit-on-stdin-eof or --no-discovery
               --wait N             how long --detach waits for the server to serve, in seconds (default 120)
               --shutdown-seconds N how long stopping (Ctrl-C, a signal, --exit-on-stdin-eof) waits for a model's

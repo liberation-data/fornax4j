@@ -1502,7 +1502,7 @@ fornax server [-m MODEL]... [options]
                        4 still starting after --wait, 1 it failed (the end of its log shown). The
                        server goes on after whatever started it ends: in a session of its own, SIGHUP
                        ignored, stdin /dev/null, its output appended to server.log beside server.json,
-                       set aside as server.log.1 past 10 MB. Linux and macOS; not with
+                       set aside as server.log.1 past 10 MiB. Linux and macOS; not with
                        --exit-on-stdin-eof or --no-discovery
   --wait N             how long --detach waits for the server to serve, in seconds (default 120)
   --shutdown-seconds N how long stopping (Ctrl-C, a signal, --exit-on-stdin-eof) waits for a model's
@@ -1576,12 +1576,12 @@ exit code says what happened:
 - **4:** it is still starting when the wait ends (`--wait N` seconds, 120 by default; downloading an `-m` model, say).
   It is left to go on: the message names its pid and log, and `server.json` names it once it serves.
 - **1:** it exited before serving. The message gives its exit code and the last lines of its log, with its reason.
-- **2:** a usage mistake, as for any command: `--detach` with `--exit-on-stdin-eof` or `--no-discovery`, or a
-  `--wait` that isn't a whole number of seconds, 1 or more.
+- **2:** a usage mistake, as for any command: `--detach` with `--exit-on-stdin-eof` or `--no-discovery`, a `--wait`
+  that isn't a whole number of seconds, 1 or more, or `--wait` without `--detach`.
 
 The server runs in a session of its own, with SIGHUP ignored and stdin from `/dev/null`, so a closed terminal doesn't
 stop it. Its stdout and stderr are appended to `server.log`, readable by its user alone, in this machine's folder of
-the data directory, beside `server.json`. A `server.log` over 10 MB when a detached server starts is renamed to
+the data directory, beside `server.json`. A `server.log` over 10 MiB when a detached server starts is renamed to
 `server.log.1`, in place of the one there, and a new one begun: one old log is kept. It is kept as it is while a
 server still starting for the data directory holds its lock, as that server writes to it. A `server.log` that is a link,
 or isn't a file, is refused, as is this machine's folder of the data directory when others may write it, as the
