@@ -117,6 +117,10 @@ props yes no yes; run 0
 [ "$(cat "$d/tries")" = 3 ] || bad "$(cat "$d/tries") runs with ONNX Runtime unpinned"
 [[ $(line 3) == *'-Pfornax.natives.central=true -Pfornax.onnxruntime.central=false -Pfornax.ffmpeg.central=true resolveDependencies spotlessCheck dirs:onnxruntime/linux-x86_64 onnxruntime/macos-aarch64 ' ]] \
   || bad "the release with ONNX Runtime built here: $(line 3)"
+# The engines' natives not pinned (their sources changed): each kind's flag follows its own properties file
+props no yes yes; run 0
+[[ $(line 3) == *'-Pfornax.natives.central=false -Pfornax.onnxruntime.central=true -Pfornax.ffmpeg.central=true resolveDependencies spotlessCheck dirs:native/linux-x86_64-vulkan native/macos-arm64-metal ' ]] \
+  || bad "the release with the engines' natives built here: $(line 3)"
 # Nothing pinned: the run with every natives jar built here is the release's, so no third
 props no no no; run 0
 [ "$(cat "$d/tries")" = 2 ] || bad "$(cat "$d/tries") runs with nothing pinned, not 2: $(cat "$d/args")"
