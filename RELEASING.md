@@ -162,8 +162,8 @@ has taken hours. The repository is liberation-data/maven's main branch, served b
 **The signing key** (`SIGNING_KEY`, `SIGNING_PASSWORD`) is a secret of the `release` environment alone, as the Portal
 token is ([#1171](https://github.com/liberation-data/fornax4j/issues/1171)). A real release signs with it, or fails at
 "Sign into a local repository" when it isn't set: it never signs with another key. A dry run, which isn't in the
-environment, is given none (the step reads it as `env.DRY_RUN != 'true' && secrets.SIGNING_KEY || ''`, so not even a
-repository copy reaches it) and signs with a throwaway key that `.github/scripts/signing-key.sh` makes in the step and
+environment, is given none (the step reads it as `needs.version.outputs.dry_run != 'true' && secrets.SIGNING_KEY ||
+''`, so not even a repository copy reaches it) and signs with a throwaway key that `.github/scripts/signing-key.sh` makes in the step and
 deletes after. Then every signature must be that key's: in a release, the release key, whose id `signing-key.sh` pins
 (`D69F0A52E1FB250B`), so a release signed by any other key put into the environment stops before anything is uploaded;
 in a dry run, never that id. A new release key changes the pin in the pull request that says so.
@@ -293,7 +293,10 @@ Contents read and write. It expires on 2027-12-15: renew it before then, or the 
 `CENTRAL_PORTAL_USERNAME` and `CENTRAL_PORTAL_PASSWORD`, a Portal user token, are secrets of the `release` environment
 and nowhere else ([#1170](https://github.com/liberation-data/fornax4j/issues/1170)): only the publish job, once a
 maintainer approves it, can read them. CI's `secrets-scope.py` fails a pull request in which any other job reads
-them. It catches a mistake, and is no boundary against a change written to get past it, as a pull request can change
+them, or the publish job reads them, or the signing key, other than as an `env:` value written exactly
+`${{ needs.version.outputs.dry_run != 'true' && secrets.<NAME> || '' }}`, the complement of its `environment:`
+expression, so a dry run gets them empty even while a repository copy exists (a copy put back by `gh secret set`
+without `--env`, say). It catches a mistake, and is no boundary against a change written to get past it, as a pull request can change
 the check too: the boundary is the environment itself, its branch policy (main and `v*` tags) and its required
 reviewer. A dry run skips the environment, so it never has the token and can't show that it works.
 

@@ -15,7 +15,7 @@ expect() {
 # wf <file> <job yaml>: one workflow whose jobs: holds <job yaml>
 wf() { rm -rf "$d/wf"; mkdir "$d/wf"; printf 'name: x\non: push\njobs:\n%s\n' "$2" > "$d/wf/$1"; }
 
-in_env=$'  publish:\n    runs-on: ubuntu-24.04\n    environment: ${{ inputs.dry && \'\' || \'release\' }}\n    steps:\n      - if: env.DRY_RUN != \'true\'\n        env:\n          U: ${{ secrets.CENTRAL_PORTAL_USERNAME }}\n        run: true'
+in_env=$'  publish:\n    runs-on: ubuntu-24.04\n    environment: release\n    steps:\n      - env:\n          U: ${{ secrets.CENTRAL_PORTAL_USERNAME }}\n        run: true'
 wf a.yml "$in_env"; expect 0 "read only in the release environment"
 # environment: after steps still counts: it's the job's key
 wf a.yml $'  publish:\n    runs-on: ubuntu-24.04\n    steps:\n      - env:\n          U: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}\n        run: true\n    environment: release'
@@ -111,8 +111,8 @@ wf a.yml $'  publish:\n    environment: Release\n    steps:\n      - run: echo $
 expect 0 "read only"
 wf a.yml $'  publish:\n    environment:\n      name: pre-release\n    steps:\n      - run: echo ${{ secrets.CENTRAL_PORTAL_USERNAME }}'
 expect 1 "job publish reads CENTRAL_PORTAL_USERNAME outside"
-# release.yml's own form: in on a real release only, which counts as in
-wf a.yml $'  publish:\n    environment: ${{ needs.version.outputs.dry_run != \'true\' && \'release\' || \'\' }}\n    steps:\n      - if: env.DRY_RUN != \'true\'\n        env:\n          U: ${{ secrets.CENTRAL_PORTAL_USERNAME }}\n        run: true'
+# release.yml's own form: in on a real release only, which counts as in, its reads written to match
+wf a.yml $'  publish:\n    environment: ${{ needs.version.outputs.dry_run != \'true\' && \'release\' || \'\' }}\n    steps:\n      - env:\n          U: ${{ needs.version.outputs.dry_run != \'true\' && secrets.CENTRAL_PORTAL_USERNAME || \'\' }}\n        run: true'
 expect 0 "read only"
 # a name in a comment is no read
 wf a.yml $'  probe:\n    steps:\n      # not ${{ secrets.CENTRAL_PORTAL_USERNAME }}\n      - run: true'
@@ -144,57 +144,60 @@ printf 'a: 1\n---\nb: 2\n' > "$d/wf/a.yml"; expect 1 "file=$d/wf/a.yml::can't re
 : > "$d/wf/a.yml"; expect 1 "file=$d/wf/a.yml::isn't a workflow"
 printf '# release\n' > "$d/wf/a.yml"; expect 1 "file=$d/wf/a.yml::isn't a workflow"
 printf 'on: push\njobs: [a]\n' > "$d/wf/a.yml"; expect 1 "file=$d/wf/a.yml::jobs isn't a mapping"
-# a conditional environment is outside it on a dry run: each read there keeps a dry run off the secret (#1171)
+# a conditional environment is outside it on a dry run: each read there is an env: value, exactly
+# ${{ <C> != 'true' && secrets.<NAME> || '' }} with the environment's own C, empty on a dry run (#1171)
 cond=$'  publish:\n    environment: ${{ needs.version.outputs.dry_run != \'true\' && \'release\' || \'\' }}\n    steps:\n'
-wf a.yml "$cond"$'      - name: Sign\n        env:\n          K: ${{ secrets.SIGNING_KEY }}\n        run: true'
-expect 1 "job publish, Sign reads SIGNING_KEY on a dry run too"
-# ... read as env.DRY_RUN != 'true' && secrets.<NAME> || '': guarded
-wf a.yml "$cond"$'      - name: Sign\n        env:\n          K: ${{ env.DRY_RUN != \'true\' && secrets.SIGNING_KEY || \'\' }}\n          P: ${{ env.DRY_RUN != \'true\' && secrets.SIGNING_PASSWORD || \'\' }}\n        run: true'
-expect 0 "read only"
-# ... a guard on one name doesn't guard another read on the same line
-wf a.yml "$cond"$'      - run: echo ${{ env.DRY_RUN != \'true\' && secrets.SIGNING_KEY || secrets.SIGNING_PASSWORD }}'
-expect 1 "reads SIGNING_PASSWORD on a dry run too"
-[[ $out != *"reads SIGNING_KEY on a dry run"* ]] || bad "flagged the guarded read: $out"
-# ... nor does a guard on a longer name: SIGNING_KEY_OLD isn't SIGNING_KEY
-wf a.yml "$cond"$'      - run: echo ${{ env.DRY_RUN != \'true\' && secrets.SIGNING_KEY_OLD }}${{ secrets.SIGNING_KEY }}'
-expect 1 "reads SIGNING_KEY on a dry run too"
-# ... nor does a guarded read guard another of the same name beside it
-wf a.yml "$cond"$'      - run: echo ${{ env.DRY_RUN != \'true\' && secrets.SIGNING_KEY || \'\' }}${{ secrets.SIGNING_KEY }}'
-expect 1 "reads SIGNING_KEY on a dry run too"
-# ... nor another name ending in DRY_RUN, in a read or an if:
-wf a.yml "$cond"$'      - run: echo ${{ env.NOT_DRY_RUN != \'true\' && secrets.SIGNING_KEY }}'
-expect 1 "reads SIGNING_KEY on a dry run too"
-wf a.yml "$cond"$'      - if: steps.p.outputs.NOT_DRY_RUN != \'true\'\n        run: echo ${{ secrets.SIGNING_KEY }}'
-expect 1 "reads SIGNING_KEY on a dry run too"
-# ... nor a guard that isn't an operand of its own: after ! or ==, it is true on a dry run too
-wf a.yml "$cond"$'      - run: echo ${{ !env.DRY_RUN != \'true\' && secrets.SIGNING_KEY }}'
-expect 1 "reads SIGNING_KEY on a dry run too"
-wf a.yml "$cond"$'      - run: echo ${{ \'x\' == env.DRY_RUN != \'true\' && secrets.SIGNING_KEY }}'
-expect 1 "reads SIGNING_KEY on a dry run too"
-# ... nor an if: with text around a ${{ }}: it is a string, so always true
-wf a.yml "$cond"$'      - if: env.DRY_RUN != \'true\' && ${{ always() }}\n        run: echo ${{ secrets.SIGNING_KEY }}'
-expect 1 "reads SIGNING_KEY on a dry run too"
-# ... an if: that || joins the guard to the rest runs on a dry run when the rest is true: not guarded
-wf a.yml "$cond"$'      - if: env.DRY_RUN != \'true\' || always()\n        run: echo ${{ secrets.SIGNING_KEY }}'
-expect 1 "reads SIGNING_KEY on a dry run too"
-wf a.yml "$cond"$'      - if: env.DRY_RUN != \'true\' && success() || failure()\n        run: echo ${{ secrets.SIGNING_KEY }}'
-expect 1 "reads SIGNING_KEY on a dry run too"
-# ... but a || inside parentheses beside it is that term's, as release.yml's Publish to Maven Central has it, ${{ }} or not
-wf a.yml "$cond"$'      - if: ${{ always() && env.DRY_RUN != \'true\' && (steps.p.outputs.a == \'x || y\' || steps.p.outputs.a == \'z\') }}\n        run: echo ${{ secrets.SIGNING_KEY }}'
-expect 0 "read only"
-# ... a step whose if: holds the guard, with more to it: guarded; one whose if: doesn't: not
-wf a.yml "$cond"$'      - if: env.DRY_RUN != \'true\' && steps.p.outputs.answer == \'absent\'\n        env:\n          U: ${{ secrets.CENTRAL_PORTAL_USERNAME }}\n        run: true'
-expect 0 "read only"
-wf a.yml "$cond"$'      - name: Upload\n        if: steps.p.outputs.answer == \'absent\'\n        env:\n          U: ${{ secrets.CENTRAL_PORTAL_USERNAME }}\n        run: true'
-expect 1 "job publish, Upload reads CENTRAL_PORTAL_USERNAME on a dry run too"
-# ... an unnamed step is named by its place; a job-level read in such a job is the job's
-wf a.yml "$cond"$'      - run: true\n      - run: echo ${{ secrets.SIGNING_KEY }}'
-expect 1 "job publish, step 2 reads SIGNING_KEY"
-wf a.yml "$cond"$'      - run: true\n    env:\n      K: ${{ secrets.SIGNING_KEY }}'
-expect 1 "job publish reads SIGNING_KEY on a dry run too"
+C="needs.version.outputs.dry_run"
+ok() { wf a.yml "$cond$1"; expect 0 "read only"; }   # ok <steps>: passes
+no() { wf a.yml "$cond$1"; expect 1 "${2:-reads SIGNING_KEY on a dry run too}"; }   # no <steps> [<text>]: fails, saying so
+ok $'      - name: Sign\n        env:\n          K: ${{ '"$C"$' != \'true\' && secrets.SIGNING_KEY || \'\' }}\n          P: ${{ '"$C"$' != \'true\' && secrets.SIGNING_PASSWORD || \'\' }}\n        run: true'
+# ... spacing and the case of secrets.<name> may differ; a job-level env: too
+ok $'      - env:\n          K: "${{'"$C"$'!=\'true\'&&secrets.signing_key||\'\'}}"\n        run: true'
+ok $'      - run: true\n    env:\n      K: ${{ '"$C"$' != \'true\' && secrets . SIGNING_KEY || \'\' }}'
+# ... a plain read, whatever the step's if: says
+no $'      - name: Sign\n        env:\n          K: ${{ secrets.SIGNING_KEY }}\n        run: true' "job publish, Sign reads SIGNING_KEY on a dry run too: read it only as an env: value, exactly \${{ $C != 'true' && secrets.SIGNING_KEY || '' }}"
+no $'      - if: '"$C"$' != \'true\'\n        env:\n          K: ${{ secrets.SIGNING_KEY }}\n        run: true'
+no $'      - if: env.DRY_RUN != \'true\'\n        env:\n          K: ${{ secrets.SIGNING_KEY }}\n        run: true'
+# ... the form with another operand than the environment's: env.DRY_RUN a step can rewrite, or another output
+no $'      - env:\n          K: ${{ env.DRY_RUN != \'true\' && secrets.SIGNING_KEY || \'\' }}\n        run: true'
+no $'      - env:\n          K: ${{ needs.version.outputs.dry_run_x != \'true\' && secrets.SIGNING_KEY || \'\' }}\n        run: true'
+# ... text before or after it, two expressions, or the form beside a raw read
+no $'      - env:\n          K: x${{ '"$C"$' != \'true\' && secrets.SIGNING_KEY || \'\' }}\n        run: true'
+no $'      - env:\n          K: "${{ '"$C"$' != \'true\' && secrets.SIGNING_KEY || \'\' }} x"\n        run: true'
+no $'      - env:\n          K: ${{ '"$C"$' != \'true\' && secrets.SIGNING_KEY || \'\' }}${{ secrets.SIGNING_KEY }}\n        run: true'
+no $'      - env:\n          K: ${{ '"$C"$' != \'true\' && secrets.SIGNING_KEY || secrets.SIGNING_PASSWORD }}\n        run: true' "reads SIGNING_PASSWORD on a dry run too"
+# ... the logic turned: == 'false', a !, another fallback, a guard on a longer name
+no $'      - env:\n          K: ${{ '"$C"$' == \'false\' && secrets.SIGNING_KEY || \'\' }}\n        run: true'
+no $'      - env:\n          K: ${{ !'"$C"$' != \'true\' && secrets.SIGNING_KEY || \'\' }}\n        run: true'
+no $'      - env:\n          K: ${{ '"$C"$' != \'true\' && secrets.SIGNING_KEY || \'x\' }}\n        run: true'
+no $'      - env:\n          K: ${{ '"$C"$' != \'true\' && secrets.SIGNING_KEY_OLD || \'\' }}${{ secrets.SIGNING_KEY }}\n        run: true'
+# ... the exact form anywhere but an env: value: run:, with:, if:, a key, a non-env mapping
+no $'      - run: echo "${{ '"$C"$' != \'true\' && secrets.SIGNING_KEY || \'\' }}"'
+no $'      - uses: x/y@v1\n        with:\n          key: ${{ '"$C"$' != \'true\' && secrets.SIGNING_KEY || \'\' }}'
+no $'      - if: ${{ '"$C"$' != \'true\' && secrets.SIGNING_KEY || \'\' }}\n        run: true'
+no $'      - env:\n          ${{ '"$C"$' != \'true\' && secrets.SIGNING_KEY || \'\' }}: x\n        run: true'
+no $'      - env:\n          K:\n            - ${{ '"$C"$' != \'true\' && secrets.SIGNING_KEY || \'\' }}\n        run: true'
+# ... an unnamed step is named by its place; a job-level read is the job's
+no $'      - run: true\n      - run: echo ${{ secrets.SIGNING_KEY }}' "job publish, step 2 reads SIGNING_KEY"
+no $'      - run: true\n    env:\n      K: ${{ secrets.SIGNING_KEY }}' "job publish reads SIGNING_KEY on a dry run too"
+# ... other secrets are no business of this rule
+ok $'      - run: echo ${{ secrets.GITHUB_TOKEN }}'
+# an environment naming release in any other form is one this can't follow, read or not
+for e in "\${{ inputs.dry && '' || 'release' }}" "\${{ needs.version.outputs.dry_run == 'false' && 'release' || '' }}" \
+    "\${{ needs.version.outputs.dry_run != 'true' && 'release' || 'other' }}" "\${{ 'release' }}" "x \${{ needs.version.outputs.dry_run != 'true' && 'release' || '' }}"; do
+  wf a.yml "  publish:
+    environment: \"$e\"
+    steps:
+      - run: true"
+  expect 1 "job publish: an environment naming release in a form this check can't follow"
+done
+# ... but one that only contains the letters isn't (pre-release reads as outside, above)
+wf a.yml $'  publish:\n    environment: releases\n    steps:\n      - run: true'; expect 0 "read only"
 # ... and a plain `environment: release` needs no guard: the job is in it on every run
 wf a.yml $'  publish:\n    environment: release\n    steps:\n      - run: echo ${{ secrets.SIGNING_KEY }}'
 expect 0 "read only"
+# release.yml's reads of them are all in the form, with its environment's operand
+grep -q "^    environment: \${{ $C != 'true' && 'release' || '' }}$" "$here/../workflows/release.yml" || bad "release.yml's publish job environment"
 # nothing to read
 rm -rf "$d/wf"; mkdir "$d/wf"; expect 2 "no workflows"
 # a usage error, and no PyYAML (python3 -S drops site-packages, where PyYAML lives): exit 2, said so

@@ -8,13 +8,14 @@ mistake in a pull request; it is no boundary against one written to get past it 
 too). The boundary is the environment itself: its branch policy and its required reviewer.
 
 Each workflow is parsed as YAML (yaml.safe_load), so anchors, aliases, merge keys, quoting and comments are read as
-GitHub reads them. A job is in the environment when its `environment` (a string, or a mapping's `name`) has the word
-`release` in it, in any case: so `release`, and an expression such as release.yml's
-`${{ needs.version.outputs.dry_run != 'true' && 'release' || '' }}`, whose job is in the environment on a real release
-only. A conditional environment counts as in, but such a job runs outside it on a dry run (environment secrets
-empty, a repository copy not, while one exists): so each read there must keep a dry run off the secret (#1171). Its
-step's `if:` is `env.DRY_RUN != 'true'`, or joins it to the rest with && and no ||, or the read is written
-`env.DRY_RUN != 'true' && secrets.<NAME> || ''`.
+GitHub reads them. A job is in the environment when its `environment` (a string, or a mapping's `name`) is `release`,
+or is exactly the conditional form release.yml's publish job uses, `${{ <C> != 'true' && 'release' || '' }}` (C being
+needs.version.outputs.dry_run there): in it on a real release, outside it on a dry run. Any other environment that
+names `release` is one this check can't follow, and fails. A job in the conditional form runs outside the environment
+on a dry run (environment secrets empty, a repository copy not, while one exists), so there each read must be the whole
+value of a key under an `env:` mapping, exactly `${{ <C> != 'true' && secrets.<NAME> || '' }}` with the job's own C
+(only spacing and the case of `secrets.<NAME>` may differ; #1171): empty on a dry run, whatever a step's `if:` says or
+a step writes to $GITHUB_ENV. A read anywhere else in that job fails (run:, with:, if:, a value with other text).
 
 A read is `secrets.<NAME>` in any string of the job, any case. Anywhere in a workflow, these fail too: a read outside
 any job (a workflow-level env), `secrets: inherit` (every secret the caller can see, handed to a reusable workflow), and
@@ -42,13 +43,9 @@ EXPR = re.compile(r"\$\{\{((?:'[^']*'|[^'}]|\}(?!\}))*)\}\}")
 # `secrets` not followed by .<name>: secrets['x'], toJSON(secrets), secrets alone
 OPAQUE = re.compile(r"(?<![A-Za-z0-9_.])secrets(?!\s*\.\s*[A-Za-z_])", re.IGNORECASE)
 RELEASE = re.compile(r"(?<![a-z0-9_-])release(?![a-z0-9_-])")
-# a dry run's guard, env.DRY_RUN != 'true': a term of a step's `if:` (guards), or just before the read, as
-# `env.DRY_RUN != 'true' && secrets.<NAME> || ...`, the guard starting an operand: after ${{, (, a comma, && or || (after
-# ! or ==, `!env.DRY_RUN != 'true'` and `'x' == env.DRY_RUN != 'true'` are true on a dry run too)
-NOT_DRY = re.compile(r"env\s*\.\s*DRY_RUN\s*!=\s*'true'", re.IGNORECASE)
-GUARD_BEFORE = re.compile(r"(?:\$\{\{|[(,]|&&|\|\|)\s*env\s*\.\s*DRY_RUN\s*!=\s*'true'\s*&&\s*$", re.IGNORECASE)
-# an expression's tokens: '...' literals, && and ||, parentheses, and the text between
-TOKEN = re.compile(r"'[^']*'|&&|\|\||[()]|[^'()&|]+|[&|]")
+# the one conditional environment: in it unless <C> is 'true' (C: a context path such as needs.version.outputs.dry_run)
+OPERAND = r"[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)+"
+ENV_COND = re.compile(r"\$\{\{\s*(" + OPERAND + r")\s*!=\s*'true'\s*&&\s*'release'\s*\|\|\s*''\s*\}\}")
 
 
 def strings(node, key=None):
@@ -83,60 +80,59 @@ def problems_in(node, where):
     return reads, errors
 
 
-def in_release(job):
+def environment(job):
+    """('in', None) for `release`, ('conditional', C) for the conditional form, ('other', None) for any other environment
+    naming release (an error), (None, None) for none."""
     env = job.get("environment")
     if isinstance(env, dict):
         env = env.get("name")
-    return isinstance(env, str) and RELEASE.search(env.lower()) is not None
+    if not isinstance(env, str):
+        return None, None
+    if env.strip().lower() == "release":
+        return "in", None
+    m = ENV_COND.fullmatch(env.strip())
+    if m:
+        return "conditional", m.group(1)
+    return ("other", None) if RELEASE.search(env.lower()) else (None, None)
 
 
-def guards(cond):
-    """Whether a step's `if:` keeps a dry run out: env.DRY_RUN != 'true' is the whole of it, or one of its &&-joined
-    terms, and no || joins it to the rest (in `a || b` either lets the step run; one inside parentheses is the term's)."""
-    m = EXPR.fullmatch(cond.strip())
-    if not m and "${{" in cond:   # text around a ${{ }} makes the if: a string, true whatever it says
-        return False
-    terms, cur, depth = [], "", 0
-    for t in TOKEN.findall(m.group(1) if m else cond):
-        depth += (t == "(") - (t == ")")
-        if depth == 0 and t == "||":
-            return False
-        if depth == 0 and t == "&&":
-            terms.append(cur)
-            cur = ""
-        else:
-            cur += t
-    return any(NOT_DRY.fullmatch(t.strip()) for t in terms + [cur])
+def paths(node, path=()):
+    """Every string in node, keys included, each with the path of mapping keys above it (a key's own path ends with
+    None, a list item's with [])."""
+    if isinstance(node, str):
+        yield path, node
+    elif isinstance(node, dict):
+        for k, v in node.items():
+            if isinstance(k, str):
+                yield path + (None,), k
+            yield from paths(v, path + (k if isinstance(k, str) else None,))
+    elif isinstance(node, list):
+        for v in node:
+            yield from paths(v, path + ("[]",))
 
 
-def unguarded_in_dry_run(name, job):
-    """A job whose environment is an expression is in it on some runs only: release.yml's publish job is in it on a real
-    release, and outside it, with environment secrets empty, on a dry run. So each read there must keep a dry run off
-    the secret (and off a repository copy while one exists): its step's `if:` is env.DRY_RUN != 'true' or &&-joins it
-    (guards), or the read itself is written env.DRY_RUN != 'true' && secrets.<NAME> || ''. The errors for each read
-    that isn't."""
-    env = job.get("environment")
-    if isinstance(env, dict):
-        env = env.get("name")
-    if not (isinstance(env, str) and "${{" in env):
-        return []
+def unguarded_in_dry_run(name, job, cond):
+    """In a job whose environment is the conditional form, with operand cond, the errors for each read of ENV_ONLY that
+    isn't the whole value of a key under an `env:` mapping, written ${{ <cond> != 'true' && secrets.<NAME> || '' }}."""
+    form = re.compile(r"\$\{\{\s*" + re.escape(cond) + r"\s*!=\s*'true'\s*&&\s*secrets\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)"
+                      r"\s*\|\|\s*''\s*\}\}", re.IGNORECASE)
     errors = []
     steps = job.get("steps") if isinstance(job.get("steps"), list) else []
-    parts = [(f"job {name}", {k: v for k, v in job.items() if k != "steps"}, False)]
+    parts = [(f"job {name}", {k: v for k, v in job.items() if k != "steps"})]
     for i, step in enumerate(steps, 1):
-        cond = step.get("if") if isinstance(step, dict) else None
         label = step.get("name") if isinstance(step, dict) and isinstance(step.get("name"), str) else f"step {i}"
-        guarded = isinstance(cond, str) and guards(cond)
-        parts.append((f"job {name}, {label}", step, guarded))
-    for where, node, guarded in parts:
-        if guarded:
-            continue
-        for _, s in strings(node):
-            for m in READ.finditer(s):
-                n = m.group(1).upper()
-                if n in ENV_ONLY and not GUARD_BEFORE.search(s[:m.start()]):
-                    errors.append(f"{where} reads {n} on a dry run too: guard the step with if: env.DRY_RUN != 'true', or "
-                                  f"read it as env.DRY_RUN != 'true' && secrets.{n} || ''")
+        parts.append((f"job {name}, {label}", step))
+    for where, node in parts:
+        for path, s in paths(node):
+            names = [m.group(1).upper() for m in READ.finditer(s)]
+            for n in names:
+                if n not in ENV_ONLY:
+                    continue
+                m = form.fullmatch(s.strip())
+                under_env = len(path) >= 2 and path[-1] not in (None, "[]") and path[-2] == "env"
+                if not (under_env and m and m.group(1).upper() == n and len(names) == 1):
+                    errors.append(f"{where} reads {n} on a dry run too: read it only as an env: value, exactly "
+                                  f"${{{{ {cond} != 'true' && secrets.{n} || '' }}}}")
     return list(dict.fromkeys(errors))
 
 
@@ -163,10 +159,14 @@ def check(path):
     for name, job in jobs.items():
         reads, errs = problems_in(job, f"job {name}")
         errors += errs
-        if reads and not (isinstance(job, dict) and in_release(job)):
+        kind, cond = environment(job) if isinstance(job, dict) else (None, None)
+        if kind == "other":
+            errors.append(f"job {name}: an environment naming release in a form this check can't follow: "
+                          "release, or ${{ <C> != 'true' && 'release' || '' }}")
+        elif reads and kind is None:
             errors.append(f"job {name} reads {' '.join(reads)} outside the release environment")
-        elif reads:
-            errors += unguarded_in_dry_run(name, job)
+        elif reads and kind == "conditional":
+            errors += unguarded_in_dry_run(name, job, cond)
     return errors
 
 

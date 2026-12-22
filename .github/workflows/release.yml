@@ -711,8 +711,8 @@ jobs:
       # step. Then every signature must be that key's: the release key's pinned id in a release, never it in a dry run.
       - name: Sign into a local repository
         env:
-          SIGNING_KEY: ${{ env.DRY_RUN != 'true' && secrets.SIGNING_KEY || '' }}
-          SIGNING_PASSWORD: ${{ env.DRY_RUN != 'true' && secrets.SIGNING_PASSWORD || '' }}
+          SIGNING_KEY: ${{ needs.version.outputs.dry_run != 'true' && secrets.SIGNING_KEY || '' }}
+          SIGNING_PASSWORD: ${{ needs.version.outputs.dry_run != 'true' && secrets.SIGNING_PASSWORD || '' }}
         run: |
           set -euo pipefail
           .github/scripts/signing-key.sh run "$RUNNER_TEMP/signing-key-id" -- \
@@ -989,8 +989,8 @@ jobs:
         if: env.DRY_RUN != 'true'
         timeout-minutes: 7
         env:
-          CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
-          CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
+          CENTRAL_PORTAL_USERNAME: ${{ needs.version.outputs.dry_run != 'true' && secrets.CENTRAL_PORTAL_USERNAME || '' }}
+          CENTRAL_PORTAL_PASSWORD: ${{ needs.version.outputs.dry_run != 'true' && secrets.CENTRAL_PORTAL_PASSWORD || '' }}
         run: /usr/bin/bash .github/scripts/central.sh prepare "$VERSION" "$RUNNER_TEMP/central"
       # The intent, kept before the upload: if keeping it fails, nothing is uploaded. Never overwritten (a second one of
       # the name fails here), and kept for 90 days, longer than any deployment takes.
@@ -1008,8 +1008,8 @@ jobs:
         if: env.DRY_RUN != 'true' && (steps.prepare.outputs.answer == 'absent' || steps.prepare.outputs.answer == 'deployment')
         timeout-minutes: 45
         env:
-          CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
-          CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
+          CENTRAL_PORTAL_USERNAME: ${{ needs.version.outputs.dry_run != 'true' && secrets.CENTRAL_PORTAL_USERNAME || '' }}
+          CENTRAL_PORTAL_PASSWORD: ${{ needs.version.outputs.dry_run != 'true' && secrets.CENTRAL_PORTAL_PASSWORD || '' }}
         run: /usr/bin/bash .github/scripts/central.sh publish "$RUNNER_TEMP/bundle/fornax4j-$VERSION-bundle.zip" "$VERSION" "$RUNNER_TEMP/central"
       # The id, whenever this attempt uploaded and got one, passed or failed after (hashFiles can't see runner.temp, so
       # a missing file is ignored): a re-run waits on that deployment.
