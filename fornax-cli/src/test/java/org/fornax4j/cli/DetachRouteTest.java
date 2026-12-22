@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * The route {@code fornax server --detach} takes out of its starter (#1193), chosen and taken on a fake machine
  * ({@link DetachRoute.Host}): which commands it asks, in which order, and what it starts. The systemd-run route on a
- * real systemd is {@link DetachSystemdTest}'s.
+ * real systemd is {@link DetachSystemdTest}'s, and the launchd agent's on a real launchd {@link DetachLaunchdTest}'s.
  */
 class DetachRouteTest {
     /** A machine with the files and commands a test gives it, recording each command it is asked to run. */
@@ -291,6 +291,14 @@ class DetachRouteTest {
     }
 
     @Test
+    void aLineGivenAsAVersionIsReadAsTheBuildsWouldBe() {
+        assertEquals("0.0", DetachRoute.line("0.0"));
+        assertEquals("0.4", DetachRoute.line("0.4.7"));
+        assertNull(DetachRoute.line("dev"), "unread: no line, so no installed unit is looked for");
+        assertEquals(DetachRoute.line(), DetachRoute.line(null), "unset: the build's own");
+    }
+
+    @Test
     void theInstalledServicesAreStartedByName() {
         assertEquals(List.of("/usr/bin/systemctl", "--user", "start", "fornax4j-0.4.service"),
                 DetachRoute.unitStart(Path.of("/usr/bin/systemctl"), "fornax4j-0.4.service"));
@@ -385,7 +393,7 @@ class DetachRouteTest {
         String[] print = {"x = {\n\tstate = not running\n\truns = 4\n\tlast exit code = 1\n}\n"};
         h.answers = c -> c.startsWith("/bin/launchctl print") ? new DetachRoute.Done(0, print[0])
                 : new DetachRoute.Done(0, "");
-        var s = new DetachRoute.AgentStart("org.fornax4j.server-0.4", 4, h);
+        var s = new DetachRoute.AgentStart("org.fornax4j.server-0.4", 4, null, 0, h);
         assertEquals(OptionalInt.empty(), s.exited(), "the run before the kickstart's code isn't this one's");
         print[0] = "x = {\n\tstate = running\n\truns = 5\n\tpid = 99\n\tlast exit code = 1\n}\n";
         assertEquals(OptionalInt.empty(), s.exited());
@@ -476,12 +484,173 @@ class DetachRouteTest {
         var h = new FakeHost();
         String[] print = {"x = {\n\tstate = not running\n\truns = 5\n\tlast exit code = 78: EX_CONFIG\n}\n"};
         h.answers = c -> new DetachRoute.Done(0, print[0]);
-        var s = new DetachRoute.AgentStart("org.fornax4j.server-0.4", 4, h);
+        var s = new DetachRoute.AgentStart("org.fornax4j.server-0.4", 4, null, 0, h);
         assertEquals(OptionalInt.of(78), s.exited());
         print[0] = "words launchctl never said before\n";
         assertEquals(OptionalInt.empty(), s.exited(), "loaded, as print exited 0: not gone");
         h.answers = c -> new DetachRoute.Done(113, "Could not find service");
         assertEquals(OptionalInt.of(-1), s.exited(), "unloaded meanwhile");
+    }
+
+    /**
+     * {@code launchctl print} of a test agent on macOS 27.2 (#1197), as it said it with the user's name, uid and
+     * session's numbers put back as placeholders: loaded but never run, then running, then ended by a signal, then by
+     * an exit code. The agent's {@code DetachLaunchdTest} runs the route against the real one.
+     */
+    static final String NEVER_RUN = """
+            gui/501/org.fornax4j.server-0.0 = {
+            \tactive count = 0
+            \tpath = /Users/me/tmp/org.fornax4j.server-0.0.plist
+            \ttype = LaunchAgent
+            \tstate = not running
+
+            \tprogram = /usr/local/bin/fornax
+            \targuments = {
+            \t\t/usr/local/bin/fornax
+            \t\tserver
+            \t}
+
+            \tstdout path = /Users/me/tmp/agent.out
+            \tstderr path = /Users/me/tmp/agent.err
+            \tinherited environment = {
+            \t\tSSH_AUTH_SOCK => /var/run/com.apple.launchd.XXXXXXXXXX/Listeners
+            \t}
+
+            \tdefault environment = {
+            \t\tPATH => /usr/bin:/bin:/usr/sbin:/sbin
+            \t}
+
+            \tenvironment = {
+            \t\tOSLogRateLimit => 64
+            \t\tXPC_SERVICE_NAME => org.fornax4j.server-0.0
+            \t}
+
+            \tdomain = gui/501 [100003]
+            \tasid = 100003
+            \tminimum runtime = 10
+            \texit timeout = 5
+            \truns = 0
+            \tlast exit code = (never exited)
+
+            \tspawn type = daemon (3)
+            \tjetsam priority = 40
+            \tjetsam memory limit (active) = (unlimited)
+            \tjetsam memory limit (inactive) = (unlimited)
+            \tjetsamproperties category = daemon
+            \tjetsam thread limit = 32
+            \tcpumon = default
+            \tsanitizer flags = 0x0
+
+            \tproperties = inferred program
+            }
+            """;
+
+    /** The same agent running, after a run that exited with 3: {@code last exit code} is still that run's. */
+    static final String RUNNING = """
+            gui/501/org.fornax4j.server-0.0 = {
+            \tactive count = 1
+            \tpath = /Users/me/tmp/org.fornax4j.server-0.0.plist
+            \ttype = LaunchAgent
+            \tstate = running
+
+            \tprogram = /usr/local/bin/fornax
+            \tstdout path = /Users/me/tmp/agent.out
+            \tstderr path = /Users/me/tmp/agent.err
+            \tdomain = gui/501 [100003]
+            \tasid = 100003
+            \tminimum runtime = 10
+            \texit timeout = 5
+            \truns = 2
+            \tpid = 4242
+            \timmediate reason = non-ipc demand
+            \tforks = 0
+            \texecs = 1
+            \tinitialized = 1
+            \ttrampolined = 1
+            \tstarted suspended = 0
+            \tproxy started suspended = 0
+            \tchecked allocations = 0 (queried = 1)
+            \tchecked allocations reason = no host
+            \tchecked allocations flags = 0x0
+            \tlast exit code = 3
+
+            \tresource coalition = {
+            \t\tID = 256380
+            \t\ttype = resource
+            \t\tstate = active
+            \t\tactive count = 1
+            \t\tname = org.fornax4j.server-0.0
+            \t}
+
+            \tjetsam coalition = {
+            \t\tID = 256381
+            \t\ttype = jetsam
+            \t\tstate = active
+            \t\tactive count = 1
+            \t\tname = org.fornax4j.server-0.0
+            \t}
+
+            \tspawn type = daemon (3)
+            \tproperties = inferred program
+            }
+            """;
+
+    /** {@link #RUNNING}'s run ended by a signal: launchd gives the signal in place of an exit code. */
+    static final String KILLED = RUNNING.replace("\tstate = running", "\tstate = not running")
+            .replace("\tpid = 4242\n", "").replace("\tlast exit code = 3", "\tlast terminating signal = Killed: 9");
+
+    @Test
+    void realLaunchctlPrintOutputIsReadAsTheRouteAssumes() {
+        var p = DetachRoute.launchdProperties(NEVER_RUN);
+        assertEquals("not running", p.get("state"));
+        assertEquals(0, DetachRoute.runs(p));
+        assertNull(p.get("pid"));
+        assertEquals(OptionalInt.empty(), DetachRoute.lastExit(p), "(never exited)");
+        assertEquals(Path.of("/Users/me/tmp/agent.err"), DetachRoute.agentLog(p), "stderr, where the server speaks");
+        var running = DetachRoute.launchdProperties(RUNNING);
+        assertEquals("running", running.get("state"), "the top level's, not a coalition's state = active");
+        assertEquals("4242", running.get("pid"));
+        assertEquals(2, DetachRoute.runs(running));
+        var killed = DetachRoute.launchdProperties(KILLED);
+        assertEquals(OptionalInt.of(137), DetachRoute.lastExit(killed), "128 + 9, as a shell says it");
+        assertEquals(OptionalInt.of(143), DetachRoute.lastExit(Map.of("last terminating signal", "Terminated: 15")));
+        assertEquals(OptionalInt.of(78), DetachRoute.lastExit(Map.of("last exit code", "78: EX_CONFIG")));
+        assertEquals(Path.of("/Users/me/tmp/agent.out"), DetachRoute.agentLog(Map.of("stdout path",
+                "/Users/me/tmp/agent.out")), "no stderr path: stdout's");
+        assertNull(DetachRoute.agentLog(Map.of("stderr path", "relative")));
+        assertNull(DetachRoute.agentLog(null));
+
+        // the wait, through them: running is not an exit, though last exit code is 3; then the signal ends it at once
+        var h = new FakeHost();
+        String[] print = {RUNNING};
+        h.answers = c -> new DetachRoute.Done(0, print[0]);
+        var s = new DetachRoute.AgentStart("org.fornax4j.server-0.0", 1, null, 0, h);
+        assertEquals(OptionalInt.empty(), s.exited());
+        assertTrue(s.isServer(4242));
+        print[0] = KILLED;
+        assertEquals(OptionalInt.of(137), s.exited());
+    }
+
+    @Test
+    void anAgentsFailureShowsThisStartsLinesOfItsLog(@org.junit.jupiter.api.io.TempDir Path tmp) throws IOException {
+        Path log = java.nio.file.Files.writeString(tmp.resolve("agent.err"), "an earlier run's line\n");
+        String print = NEVER_RUN.replace("/Users/me/tmp/agent.err", log.toString());
+        String[] now = {print};
+        var h = new FakeHost();
+        h.answers = c -> c.contains(" kickstart ") ? new DetachRoute.Done(0, "") : new DetachRoute.Done(0, now[0]);
+        var r = new DetachRoute.Route(DetachRoute.Kind.LAUNCHD_AGENT, "org.fornax4j.server-0.0");
+        var started = DetachRoute.start(r, List.of(), Map.of(), Path.of("/nonexistent-data"), null, 0, h);
+        java.nio.file.Files.writeString(log, "fornax: the server's reason\n", java.nio.file.StandardOpenOption.APPEND);
+        now[0] = print.replace("\truns = 0", "\truns = 1").replace("(never exited)", "1");
+        var e = assertThrows(Main.Failure.class, () -> Detach.await(started, Path.of("/nonexistent-data"),
+                java.time.Duration.ofSeconds(5), new PrintStream(new ByteArrayOutputStream()),
+                new PrintStream(new ByteArrayOutputStream())));
+        assertEquals(1, e.code);
+        assertEquals("the detached server (the launchd agent org.fornax4j.server-0.0) exited with code 1 before "
+                + "serving; the end of its log, " + log + ":\nfornax: the server's reason", e.getMessage());
+        // an agent that keeps no log says so
+        var none = new DetachRoute.AgentStart("org.fornax4j.server-0.0", 0, null, 0, h);
+        assertEquals("it keeps no log, as the agent sets no StandardErrorPath or StandardOutPath", none.log());
     }
 
     @Test

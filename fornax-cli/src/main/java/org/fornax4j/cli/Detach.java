@@ -137,6 +137,9 @@ final class Detach {
     /** {@link DetachRoute#ROUTE_PROPERTY}'s value, read at {@link #init}; null when unset. */
     private static volatile String route;
 
+    /** {@link DetachRoute#LINE_PROPERTY}'s value, read at {@link #init}; null when unset. */
+    private static volatile String line;
+
     /** How many of the log's last lines a failure shows. */
     static final int TAIL_LINES = 20;
 
@@ -189,6 +192,8 @@ final class Detach {
         System.clearProperty(CHILD_PROPERTY);
         route = System.getProperty(DetachRoute.ROUTE_PROPERTY);
         System.clearProperty(DetachRoute.ROUTE_PROPERTY);
+        line = System.getProperty(DetachRoute.LINE_PROPERTY);
+        System.clearProperty(DetachRoute.LINE_PROPERTY);
         if (child) ownSession();
     }
 
@@ -248,7 +253,7 @@ final class Detach {
         Map<String, String> env = new HashMap<>(System.getenv());
         environment(env, through != null, data, a.option("api-key", null));
         boolean plain = DetachRoute.plain(a, data, DetachRoute.defaultDataDir(), System::getenv);
-        var r = DetachRoute.choose(System.getProperty("os.name"), DetachRoute.line(), plain, route, data, h);
+        var r = DetachRoute.choose(System.getProperty("os.name"), DetachRoute.line(line), plain, route, data, h);
         Files.writeString(log, "[fornax] " + Instant.now().truncatedTo(ChronoUnit.SECONDS) + " fornax server --detach"
                 + (r.name() == null ? "" : ", as " + r.name()) + "\n", StandardCharsets.UTF_8,
                 StandardOpenOption.APPEND, LinkOption.NOFOLLOW_LINKS);
