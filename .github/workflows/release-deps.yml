@@ -76,11 +76,11 @@ jobs:
       # What the next release passes: whether Maven Central has each natives jar at its pinned version, as the
       # release's natives-central, onnxruntime-central and ffmpeg-central jobs ask.
       - id: nat
-        run: scripts/natives-central.sh natives check
+        run: /usr/bin/bash scripts/natives-central.sh natives check
       - id: ort
-        run: scripts/natives-central.sh onnxruntime check
+        run: /usr/bin/bash scripts/natives-central.sh onnxruntime check
       - id: ff
-        run: scripts/natives-central.sh ffmpeg check
+        run: /usr/bin/bash scripts/natives-central.sh ffmpeg check
 
       - name: The flags and version the release would pass
         env:

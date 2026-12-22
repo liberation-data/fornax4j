@@ -729,5 +729,13 @@ must_pass layer 'parse_more() { local l; IFS= read -r l; v_x=$l; }'
 printf '#!/usr/bin/env bash\necho "$1"\n' > "$d/nomarkers.sh"
 if out=$(lint "$d/nomarkers.sh"); then bad "a file without the layer's markers passed"; else echo "ok: no markers -> $out"; fi
 
+# Every workflow step that runs central.sh or natives-central.sh runs it as /usr/bin/bash <script>, so a bash earlier on
+# PATH can't stand in (central.sh's threat line). A line that names either script and runs it any other way fails.
+wf=$(cd "$here/../.." && grep -nE '(^|[^-[:alnum:]_/.])(\.github/scripts/central|scripts/natives-central)\.sh( |$)' .github/workflows/*.y*ml \
+  | grep -vE ':[[:space:]]*(#|- )' | grep -vE '/usr/bin/bash (\.github/scripts/central|scripts/natives-central)\.sh' \
+  | grep -vE 'shellcheck ' || true)
+[ -z "$wf" ] && echo "ok: every workflow step runs central.sh and natives-central.sh through /usr/bin/bash" \
+  || bad "workflow lines run central.sh or natives-central.sh without /usr/bin/bash: $wf"
+
 [ "$fail" = 0 ] && echo "central-lint: all pass"
 exit $fail
