@@ -62,7 +62,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 central=$here/../.github/scripts/central.sh
 # say [error|warning|notice] <text>: one line on stderr, through central.sh's sanitiser
-say() { "$central" say "$@" || exit 2; }
+say() { /usr/bin/bash "$central" say "$@" || exit 2; }
 natives=${1:-}
 case $natives in
   onnxruntime) title="ONNX Runtime" ;;
@@ -121,7 +121,7 @@ case ${1:-} in
   portal)
     artifacts=()
     for p in "${platforms[@]}"; do artifacts+=("$artifact-$p"); done
-    exec "$central" published org.fornax4j "$v" "${artifacts[@]}" ;;
+    exec /usr/bin/bash "$central" published org.fornax4j "$v" "${artifacts[@]}" ;;
   kept)
     # central.sh checks RELEASE_VERSION as a version (and refuses anything else); the answers come from its output file
     versions=("${RELEASE_VERSION:-}")
@@ -130,7 +130,7 @@ case ${1:-} in
     kept=none i=0
     for rv in "${versions[@]}"; do
       i=$(( i + 1 )); : > "$tmp/answer"
-      GITHUB_OUTPUT=$tmp/answer "$central" state-fetch "$rv" "$tmp/state-$i" > /dev/null || true
+      GITHUB_OUTPUT=$tmp/answer /usr/bin/bash "$central" state-fetch "$rv" "$tmp/state-$i" > /dev/null || true
       case $(head -c 64 "$tmp/answer") in
         answer=none) ;;
         answer=found) kept=found; say warning "A run of this repository kept an upload of Fornax4j $rv, whose deployment may carry $artifact-* $v" ;;
@@ -161,7 +161,7 @@ fetch() {
   [ -f "$tmp/$p.jar" ] && return 0
   s=$(left) || exit 2
   : > "$tmp/answer"
-  GITHUB_OUTPUT=$tmp/answer CENTRAL_BUDGET=$s "$central" fetch org.fornax4j "$artifact-$p" "$v" "$tmp/$p.jar" > /dev/null || true
+  GITHUB_OUTPUT=$tmp/answer CENTRAL_BUDGET=$s /usr/bin/bash "$central" fetch org.fornax4j "$artifact-$p" "$v" "$tmp/$p.jar" > /dev/null || true
   case $(head -c 64 "$tmp/answer") in
     answer=fetched) [ -f "$tmp/$p.jar" ] || exit 2; return 0 ;;
     answer=absent) return 1 ;;

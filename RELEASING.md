@@ -149,11 +149,14 @@ parse layer, where each value is checked against what it may be before the rest 
 parser decides an answer; `.github/scripts/central-lint-test.sh` fails CI when code outside that layer reads anything
 raw, or when the log is given anything but literals and checked values. The lint is a strong guard, not a proof: a
 reviewer still reads the layer. Before anything else central.sh runs itself again in a clean environment (bash
-`--noprofile --norc`, only the variables it parses exported, `PATH=/usr/bin:/bin`, no shell functions), so a proxy,
-CA or key-log setting, an exported function (one named for a builtin too), `BASHOPTS`, `TMPDIR` or `IFS` from the
-step's environment changes nothing it does. A `BASH_ENV` file runs before the script's first line, so it is the step's
-own code, which the threat line leaves out. Anyone who controls a step's environment or the runner already has its secrets; env-level
-hardening beyond the clean re-exec is out of scope. This is a release-reliability check, not a CI sandbox.
+`--noprofile --norc`, only the variables it parses exported, `PATH=/usr/bin:/bin`, no shell functions), so a setting
+left in the step's environment by accident (a proxy, CA or key-log setting, an exported function, `BASHOPTS`, `TMPDIR`
+or `IFS`) never reaches curl. That is all it claims. What runs before its first line is the step's own code, out of
+scope: `BASH_ENV`, the `bash` that runs it, `LD_PRELOAD`, a false `GITHUB_ACTIONS`, and the caller
+(`scripts/natives-central.sh`, whose own tools run in the step's environment). The steps keep the two cheap ones
+fixed: they run it as `/usr/bin/bash .github/scripts/central.sh`, and their workflows set `BASH_ENV` empty. Anyone
+who controls a step's environment or the runner already has its secrets. This is a release-reliability check, not a
+CI sandbox.
 `scripts/natives-central.sh` logs through `central.sh say`, the same sanitiser.
 
 **One upload, whatever is re-run.** Before the upload, the publish job keeps an artifact

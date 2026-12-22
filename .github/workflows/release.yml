@@ -45,6 +45,8 @@ permissions:
   contents: read
 
 env:
+  # bash reads no startup file for central.sh's steps (its threat line, RELEASING.md)
+  BASH_ENV: ''
   # Resolves the sample's runtime dependencies too (its natives jar), which `mvn compile` alone never does.
   RESOLVE: org.apache.maven.plugins:maven-dependency-plugin:3.8.1:resolve
   # Maven Central throttles (429) at times: every mvn call retries a 429 or 503 (never a 404) 5 times, 10 s more apart
@@ -155,7 +157,7 @@ jobs:
           CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
           CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
           CENTRAL_BUDGET: 300
-        run: scripts/natives-central.sh natives portal
+        run: /usr/bin/bash scripts/natives-central.sh natives portal
       # Whether any run kept an upload that may carry these jars (central.sh state-fetch, #1126): "none there" needs
       # kept=none as well, since neither the Portal's no nor repo1's 404 sees a deployment still on its way.
       - name: What any run kept of an upload that may carry them
@@ -165,14 +167,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
-        run: scripts/natives-central.sh natives kept
+        run: /usr/bin/bash scripts/natives-central.sh natives kept
       # Downloads and checks the jars from repo1.maven.org: no token here. Its own budget is 20 minutes.
       - id: check
         timeout-minutes: 25
         env:
           PORTAL_ANSWER: ${{ steps.portal.outputs.answer }}
           KEPT_ANSWER: ${{ steps.kept.outputs.kept }}
-        run: scripts/natives-central.sh natives check
+        run: /usr/bin/bash scripts/natives-central.sh natives check
 
   natives:
     name: Natives (${{ matrix.platform }})
@@ -363,7 +365,7 @@ jobs:
           CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
           CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
           CENTRAL_BUDGET: 300
-        run: scripts/natives-central.sh onnxruntime portal
+        run: /usr/bin/bash scripts/natives-central.sh onnxruntime portal
       # Whether any run kept an upload that may carry these jars (central.sh state-fetch, #1126): "none there" needs
       # kept=none as well, since neither the Portal's no nor repo1's 404 sees a deployment still on its way.
       - name: What any run kept of an upload that may carry them
@@ -373,14 +375,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
-        run: scripts/natives-central.sh onnxruntime kept
+        run: /usr/bin/bash scripts/natives-central.sh onnxruntime kept
       # Downloads and checks the jars from repo1.maven.org: no token here. Its own budget is 20 minutes.
       - id: check
         timeout-minutes: 25
         env:
           PORTAL_ANSWER: ${{ steps.portal.outputs.answer }}
           KEPT_ANSWER: ${{ steps.kept.outputs.kept }}
-        run: scripts/natives-central.sh onnxruntime check
+        run: /usr/bin/bash scripts/natives-central.sh onnxruntime check
 
   # ONNX Runtime for fornax-onnx's natives jars: the workflow of its own, called here (cached by its inputs), when the
   # release publishes them.
@@ -420,7 +422,7 @@ jobs:
           CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
           CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
           CENTRAL_BUDGET: 300
-        run: scripts/natives-central.sh ffmpeg portal
+        run: /usr/bin/bash scripts/natives-central.sh ffmpeg portal
       # Whether any run kept an upload that may carry these jars (central.sh state-fetch, #1126): "none there" needs
       # kept=none as well, since neither the Portal's no nor repo1's 404 sees a deployment still on its way.
       - name: What any run kept of an upload that may carry them
@@ -430,14 +432,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
-        run: scripts/natives-central.sh ffmpeg kept
+        run: /usr/bin/bash scripts/natives-central.sh ffmpeg kept
       # Downloads and checks the jars from repo1.maven.org: no token here. Its own budget is 20 minutes.
       - id: check
         timeout-minutes: 25
         env:
           PORTAL_ANSWER: ${{ steps.portal.outputs.answer }}
           KEPT_ANSWER: ${{ steps.kept.outputs.kept }}
-        run: scripts/natives-central.sh ffmpeg check
+        run: /usr/bin/bash scripts/natives-central.sh ffmpeg check
 
   # ffmpeg's libraries and fornax-av's shim, built and checked on each platform (and fornax-av's tests run against
   # them there) by the workflow of their own, called here when the release publishes them. It builds third-party code,
@@ -816,19 +818,19 @@ jobs:
           # The SHA-256 lines to record in natives.properties, onnxruntime.properties and ffmpeg.properties once these
           # jars are on Central (RELEASING.md).
           if [ "$NATIVES_ON_CENTRAL" = false ]; then
-            pins=$(scripts/natives-central.sh natives pins "$RUNNER_TEMP/m2")
+            pins=$(/usr/bin/bash scripts/natives-central.sh natives pins "$RUNNER_TEMP/m2")
             if [ "$DRY_RUN" = true ]; then note="a dry run: record the release's lines, not these"; else note="record them in native/natives.properties"; fi
             echo "::notice::The engines' natives jars $nat are published by this release; $note:%0A${pins//$'\n'/%0A}"
             printf '### Natives %s: %s\n\n```\n%s\n```\n' "$nat" "$note" "$pins" >> "$GITHUB_STEP_SUMMARY"
           fi
           if [ "$FFMPEG_ON_CENTRAL" = false ]; then
-            pins=$(scripts/natives-central.sh ffmpeg pins "$RUNNER_TEMP/m2")
+            pins=$(/usr/bin/bash scripts/natives-central.sh ffmpeg pins "$RUNNER_TEMP/m2")
             if [ "$DRY_RUN" = true ]; then note="a dry run: record the release's lines, not these"; else note="record them in native/ffmpeg/ffmpeg.properties"; fi
             echo "::notice::ffmpeg's jars $ff are published by this release; $note:%0A${pins//$'\n'/%0A}"
             printf '### ffmpeg %s: %s\n\n```\n%s\n```\n' "$ff" "$note" "$pins" >> "$GITHUB_STEP_SUMMARY"
           fi
           if [ "$ORT_ON_CENTRAL" = false ]; then
-            pins=$(scripts/natives-central.sh onnxruntime pins "$RUNNER_TEMP/m2")
+            pins=$(/usr/bin/bash scripts/natives-central.sh onnxruntime pins "$RUNNER_TEMP/m2")
             if [ "$DRY_RUN" = true ]; then note="a dry run: record the release's lines, not these"; else note="record them in native/onnxruntime/onnxruntime.properties"; fi
             echo "::notice::ONNX Runtime's jars $ort are published by this release; $note:%0A${pins//$'\n'/%0A}"
             printf '### ONNX Runtime %s: %s\n\n```\n%s\n```\n' "$ort" "$note" "$pins" >> "$GITHUB_STEP_SUMMARY"
@@ -1007,7 +1009,7 @@ jobs:
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/central.sh state-fetch "$VERSION" "$RUNNER_TEMP/central"
+        run: /usr/bin/bash .github/scripts/central.sh state-fetch "$VERSION" "$RUNNER_TEMP/central"
       # The Portal token, on the steps that ask the Portal alone. An earlier deployment id: "deployment", without asking.
       # Else published (nothing to upload), or absent, which writes the intent marker for this attempt.
       - name: Is it on Maven Central, or on its way?
@@ -1017,7 +1019,7 @@ jobs:
         env:
           CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
           CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
-        run: .github/scripts/central.sh prepare "$VERSION" "$RUNNER_TEMP/central"
+        run: /usr/bin/bash .github/scripts/central.sh prepare "$VERSION" "$RUNNER_TEMP/central"
       # The intent, kept before the upload: if keeping it fails, nothing is uploaded. Never overwritten (a second one of
       # the name fails here), and kept for 90 days, longer than any deployment takes.
       - name: Keep the intent to upload
@@ -1036,7 +1038,7 @@ jobs:
         env:
           CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
           CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
-        run: .github/scripts/central.sh publish "$RUNNER_TEMP/bundle/fornax4j-$VERSION-bundle.zip" "$VERSION" "$RUNNER_TEMP/central"
+        run: /usr/bin/bash .github/scripts/central.sh publish "$RUNNER_TEMP/bundle/fornax4j-$VERSION-bundle.zip" "$VERSION" "$RUNNER_TEMP/central"
       # The id, whenever this attempt uploaded and got one, passed or failed after (hashFiles can't see runner.temp, so
       # a missing file is ignored): a re-run waits on that deployment.
       - name: Keep the deployment's id
@@ -1121,7 +1123,7 @@ jobs:
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/central.sh state-fetch "$VERSION" "$RUNNER_TEMP/central"
+        run: /usr/bin/bash .github/scripts/central.sh state-fetch "$VERSION" "$RUNNER_TEMP/central"
 
       # Before setup-java or any build, and the only step with the Portal token: has the Portal published this release
       # (its deployment PUBLISHED, or with no id the BOM published)? A FAILED deployment fails the job below. Couldn't
@@ -1133,7 +1135,7 @@ jobs:
         env:
           CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
           CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
-        run: .github/scripts/central.sh await-published "$VERSION" "$RUNNER_TEMP/central"
+        run: /usr/bin/bash .github/scripts/central.sh await-published "$VERSION" "$RUNNER_TEMP/central"
 
       # served: repo1.maven.org answered 200 for every file. It polls the first file not there yet and asks about the
       # rest once each; a 429 to the end is couldn't tell, never missing. 30 minutes, or 10 once the Portal has said
@@ -1165,7 +1167,7 @@ jobs:
               echo "org.fornax4j fornax-onnxruntime-$p $ort pom"; echo "org.fornax4j fornax-onnxruntime-$p $ort jar"
             done
           } > "$RUNNER_TEMP/files"
-          .github/scripts/central.sh await-served < "$RUNNER_TEMP/files"
+          /usr/bin/bash .github/scripts/central.sh await-served < "$RUNNER_TEMP/files"
 
       # served, or the Portal's PUBLISHED when repo1 couldn't be asked to the end (portal-published, said so in the
       # summary). Anything else fails: a file still a 404, a FAILED deployment, or neither able to tell.

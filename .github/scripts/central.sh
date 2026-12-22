@@ -44,7 +44,10 @@
 # a bad setting, a missing argument, a crash or a kill. Workflow steps branch on the answer output, never on the exit.
 #
 # Threat line. Anyone who controls a step's environment or the runner already has its secrets; env-level hardening
-# beyond the clean re-exec is out of scope. This is a release-reliability check, not a CI sandbox. The clean re-exec (the
+# beyond the clean re-exec is out of scope. This is a release-reliability check, not a CI sandbox. The re-exec keeps a
+# setting left in the environment by accident away from curl, and claims no more: what runs before this file's first
+# line is the step's own code (BASH_ENV, the bash that runs it, LD_PRELOAD, a false GITHUB_ACTIONS, the caller), which
+# the steps narrow by running /usr/bin/bash with BASH_ENV empty, and no scrub from in here can undo. The clean re-exec (the
 # prologue below): central.sh first runs itself again under bash --noprofile --norc with only the variables it parses
 # exported (the list is pro_keep), PATH=/usr/bin:/bin and LC_ALL=C, every shell function dropped (so an exported `jq` or
 # `curl` function is gone), and BASH_ENV, BASHOPTS, SHELLOPTS, TMPDIR, IFS and the proxy and CA settings curl would read

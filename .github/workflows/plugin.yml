@@ -16,6 +16,10 @@ concurrency:
   group: plugin-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # bash reads no startup file for central.sh's steps (its threat line, RELEASING.md)
+  BASH_ENV: ''
+
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -67,7 +71,7 @@ jobs:
         env:
           V: ${{ steps.pin.outputs.version }}
           CENTRAL_BUDGET: 300
-        run: .github/scripts/central.sh exists org.fornax4j fornax-cli "$V"
+        run: /usr/bin/bash .github/scripts/central.sh exists org.fornax4j fornax-cli "$V"
       - name: The pinned version is on Maven Central
         if: steps.pin.outputs.ask == 'true'
         env:
