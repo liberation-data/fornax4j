@@ -14,10 +14,10 @@ package org.fornax4j.api;
  * decide just now: try again", never as a model that isn't there. A listing leaves out a model whose information is
  * refused, and fails with an undecided one, as the server's {@code GET /v1/models} does.
  *
- * <p>Its message is the gate's reason alone: never what the request held. An {@link IllegalStateException}, so that
- * code catching that, as for a refused key ({@link ServerRefusedException}), still does. Not final: fornax-core's own
- * {@code org.fornax4j.GateRefusedException}, which the in-process runtime throws, is one, so that a plugin, which sees
- * fornax-api alone, can catch it.
+ * <p>Its message is the gate's reason alone: never what the request held. An {@link IllegalStateException}, as a
+ * refused key ({@link ServerRefusedException}) is, so code that catches that catches a refusal too. Not final:
+ * fornax-core's own {@code org.fornax4j.GateRefusedException}, which the in-process runtime throws, is one, so that a
+ * plugin, which sees fornax-api alone, can catch it.
  */
 public class RefusedException extends IllegalStateException {
     private static final long serialVersionUID = 1L;
