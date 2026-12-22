@@ -34,7 +34,7 @@ are; `-Pfornax.natives.pack=true` packs them into one `natives.tar.xz`, as a rel
 - **Checksums with every dependency change.** Gradle checks every artifact a build resolves, plugins included, against
   the SHA-256 in `gradle/verification-metadata.xml`, and fails on one that isn't listed or doesn't match. A change that
   adds or bumps a dependency or plugin runs `scripts/update-verification-metadata.sh` (it resolves what CI and the
-  release do, a few minutes the first time) and commits the file with it. Read its diff: each new entry should be an
+  release do, a few minutes each run) and commits the file with it. Read its diff: each new entry should be an
   artifact you meant to bring in. CI's "Check dependency checksums" step fails, naming the script, when it's out of
   date. The sample (`samples/hello-fornax`) has no such file: it is what users copy. A checksum that differs on a change
   that bumps nothing isn't fixed by regenerating: the download may not be the published artifact, so say so in the pull

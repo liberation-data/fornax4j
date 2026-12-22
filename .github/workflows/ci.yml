@@ -132,12 +132,14 @@ jobs:
       # Gradle's dependency verification (#1166): every artifact a build resolves, plugins included, must be in
       # gradle/verification-metadata.xml with its SHA-256, or the build fails. Resolved before the build, so a dependency
       # added or bumped without regenerating the file fails here, and verification-hint.sh (tested first) says to run
-      # scripts/update-verification-metadata.sh. The sample, which users copy, has no file of its own and checks nothing.
+      # scripts/update-verification-metadata.sh (tested on stand-ins too). The sample, which users copy, has no file of
+      # its own and checks nothing.
       - name: Check dependency checksums
         run: |
           shellcheck -S warning .github/scripts/verification-hint.sh .github/scripts/verification-hint-test.sh \
-              scripts/update-verification-metadata.sh
+              scripts/update-verification-metadata.sh scripts/update-verification-metadata-test.sh
           .github/scripts/verification-hint-test.sh
+          scripts/update-verification-metadata-test.sh
           .github/scripts/verification-hint.sh ./gradlew --no-daemon resolveDependencies
 
       # The format check (.editorconfig, and the spotless block in build.gradle): unused imports, tab indents, trailing

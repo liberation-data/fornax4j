@@ -19,8 +19,8 @@
 #
 # The <configuration> block at the top of the file (the trusted artifacts, with their reasons) is kept; the components
 # are rewritten, so entries nothing resolves any more go. Downloads from Maven Central and the Gradle Plugin Portal.
-# Gradle runs as is: wrap the script in heavy-lock where machines are shared. Leaves no files outside the one it writes
-# and Gradle's own cache.
+# Gradle runs as is: wrap the script in heavy-lock where machines are shared. Leaves no files outside the one it writes,
+# the build's own outputs and Gradle's own cache.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -30,7 +30,7 @@ root_meta=gradle/verification-metadata.xml
 gradle=(--no-daemon --refresh-dependencies -Pfornax.backend=cpu -Dkotlin.compiler.daemon=false --write-verification-metadata sha256)
 version=$(sed -n 's/^version=//p' gradle.properties)
 release=${version%-SNAPSHOT}
-repo=${CENTRAL_REPO:-https://repo1.maven.org/maven2}
+on_central=${ON_CENTRAL:-.github/scripts/on-central.sh}  # ON_CENTRAL (a stand-in answering as it does) is for the test
 
 scratch=$(mktemp -d)
 created=()
@@ -66,22 +66,31 @@ sed -i.bak '/<components>/,/<\/components>/{/<components>/!{/<\/components>/!d;}
 rm -f "$root_meta.bak"
 
 # Whether Maven Central has a natives jar at its artifact.version: <properties file> <artifact of its first platform>.
+# 0 there, 1 not; exits when on-central.sh couldn't tell, rather than leave the release's Central combinations out.
 on_central() {
-  local v
+  local v rc=0
   v=$(sed -n 's/^artifact\.version=//p' "$1")
-  curl -sfIL -o /dev/null --retry 3 "$repo/org/fornax4j/$2/$v/$2-$v.pom"
+  "$on_central" org.fornax4j "$2" "$v" pom > /dev/null || rc=$?
+  case $rc in
+    0 | 1) return $rc ;;
+    *) echo "couldn't tell whether $2 $v is on Maven Central; run it again" >&2; exit 1 ;;
+  esac
 }
 first_platform() { sed -n 's/^platforms=//p' "$1" | cut -d, -f1; }
 choices() { if on_central "$1" "$2$(first_platform "$1")"; then echo "false true"; else echo false; fi; }
+# Asked once each, before Gradle runs, and not inside the loops' $(...), where a failure would only end that subshell.
+nat_choices=$(choices native/natives.properties fornax-natives-)
+ort_choices=$(choices native/onnxruntime/onnxruntime.properties fornax-onnxruntime-)
+ff_choices=$(choices native/ffmpeg/ffmpeg.properties fornax-ffmpeg-)
 
 echo "== The root build, as ci.yml builds and publishes it"
 platform_dir build/native/linux-x86_64-vulkan
 ./gradlew "${gradle[@]}" resolveDependencies spotlessCheck build -x test publishToMavenLocal -Dmaven.repo.local="$scratch/m2"
 remove_created
 
-for nat in $(choices native/natives.properties fornax-natives-); do
-  for ort in $(choices native/onnxruntime/onnxruntime.properties fornax-onnxruntime-); do
-    for ff in $(choices native/ffmpeg/ffmpeg.properties fornax-ffmpeg-); do
+for nat in $nat_choices; do
+  for ort in $ort_choices; do
+    for ff in $ff_choices; do
       echo "== The release's fetch at $release: natives.central=$nat onnxruntime.central=$ort ffmpeg.central=$ff"
       if [ "$nat" = false ]; then platform_dir build/native/linux-x86_64-vulkan; platform_dir build/native/macos-arm64-metal; fi
       if [ "$ort" = false ]; then
