@@ -422,11 +422,11 @@ there, so move them. The warning names both folders. To move them:
    folder until it restarts.
 2. If the new `sets/` holds a `.names.lock` file, delete that file first: it is a lock a pull leaves behind, not a
    set, and the old `sets/` may have one too.
-3. Move the contents of the old `sets/` into the new `sets/`, making the new folder if it isn't there: on macOS, drag
+3. Check for sets of the same name before moving. A file of the same name in both `sets/` is the same fine-tune
+   reference, pulled at both places, perhaps pinned to another commit or given another short name: compare their
+   `commit` and `name`, keep the one you want, and delete the other.
+4. Move the contents of the old `sets/` into the new `sets/`, making the new folder if it isn't there: on macOS, drag
    them across in Finder; on Linux, in your file manager; on Windows, in File Explorer.
-4. Don't merge over a set of the same name without checking. A file of the same name in the new `sets/` is the same
-   fine-tune reference, pulled there too, perhaps pinned to another commit or given another short name: compare their
-   `commit` and `name`, and keep the one you want.
 
 The next run uses the new folder and logs nothing, and `fornax list` lists the sets. The old folder, once empty, can
 be deleted.
