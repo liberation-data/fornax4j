@@ -1563,7 +1563,7 @@ line `fornax server` prints in the foreground, then its pid as `pid N`; everythi
 
 ```text
 $ fornax server --detach
-[fornax] serving at http://127.0.0.1:54154/v1 (pid 41234), detached; its log is /home/me/.local/share/fornax/server/hosts/box/server.log
+[fornax] serving at http://127.0.0.1:54154/v1 (pid 41234), detached; its log is /home/me/.local/share/fornax/server/hosts/box/server.log; kill 41234 stops it
 http://127.0.0.1:54154/v1
 pid 41234
 ```
@@ -1576,7 +1576,8 @@ exit code says what happened:
   http://127.0.0.1:54154 (pid 40001)`. Nothing is started. It is the code a server in the foreground exits with for
   the same reason.
 - **4:** it is still starting when the wait ends (`--wait N` seconds, 120 by default; downloading an `-m` model, say).
-  It is left to go on: the message names its pid and log, and `server.json` names it once it serves.
+  It is left to go on: the message names its pid, or its unit, its log and how to stop it, and `server.json` names it
+  once it serves.
 - **1:** it exited before serving. The message gives its exit code and the last lines of its log, with its reason.
 - **2:** a usage mistake, as for any command: `--detach` with `--exit-on-stdin-eof` or `--no-discovery`, a `--wait`
   that isn't a whole number of seconds, 1 or more, or `--wait` without `--detach`.

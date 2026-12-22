@@ -85,7 +85,7 @@ class DetachRouteTest {
     }
 
     /** A process still running: a systemd-run waiting for its server. */
-    static final class Running extends Process {
+    static class Running extends Process {
         @Override public java.io.OutputStream getOutputStream() { return java.io.OutputStream.nullOutputStream(); }
         @Override public java.io.InputStream getInputStream() { return java.io.InputStream.nullInputStream(); }
         @Override public java.io.InputStream getErrorStream() { return java.io.InputStream.nullInputStream(); }
@@ -373,6 +373,7 @@ class DetachRouteTest {
         int unset = cmd.indexOf("UnsetEnvironment=FORNAX_API_KEY JAVA_TOOL_OPTIONS MULTI");
         assertTrue(unset > 0 && cmd.get(unset - 1).equals("-p") && unset < cmd.indexOf("--"), cmd.toString());
         assertTrue(cmd.containsAll(List.of("--setenv=EDITOR", "--setenv=HOME", "--setenv=PATH")), cmd.toString());
+        assertTrue(cmd.stream().noneMatch(s -> s.contains("nano")), "no value on the command line: " + cmd);
         assertEquals(env, pb.environment(), "systemd-run's own environment, its --setenv=NAME's values");
 
         // a manager that can't be asked, or has nothing more: nothing unset
@@ -406,6 +407,23 @@ class DetachRouteTest {
         active[0] = "inactive";   // nothing by its name: its own start failed
         var t = new DetachRoute.SystemdRunStart(new Exited(1), unit, Path.of("/d/server.log"), 0, h);
         assertEquals(OptionalInt.of(1), t.exited());
+    }
+
+    @Test
+    void aTransientUnitStillStartingAfterTheWaitIsLeftRunningAndSaysHowToStopIt() {
+        boolean[] released = {false};
+        var systemdRun = new Running() {
+            @Override public void destroy() { released[0] = true; }
+        };
+        String unit = "fornax4j-0.4-0123abcd.service";
+        var s = new DetachRoute.SystemdRunStart(systemdRun, unit, Path.of("/d/server.log"), 0, FakeHost.systemd(262));
+        var e = assertThrows(Main.Failure.class, () -> Detach.await(s, Path.of("/nonexistent-data"),
+                java.time.Duration.ofSeconds(1), new PrintStream(new ByteArrayOutputStream()),
+                new PrintStream(new ByteArrayOutputStream())));
+        assertEquals(Detach.STILL_STARTING, e.code);
+        assertEquals("the detached server (" + unit + ") is still starting after 1 s, and goes on: its log is "
+                + "/d/server.log; systemctl --user stop " + unit + " stops it", e.getMessage());
+        assertTrue(released[0], "its systemd-run let go of, which leaves the unit running");
     }
 
     @Test
