@@ -234,7 +234,9 @@ class SharedServerTest {
                 data().toAbsolutePath().toString())), args);
         List<String> childEnv = Files.readAllLines(Path.of(l + ".env"));
         assertTrue(childEnv.contains("KEEP=1"), childEnv.toString());
-        for (String cleared : SharedServer.CLEARED)
+        // named here rather than read from CLEARED, so that one dropped from it is caught
+        for (String cleared : List.of("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "FORNAX_API_KEY",
+                "FORNAX_KEYS_FILE"))
             assertTrue(childEnv.stream().noneMatch(v -> v.startsWith(cleared + "=")), cleared + " " + childEnv);
     }
 
@@ -321,6 +323,33 @@ class SharedServerTest {
         if (p.isPresent()) p.get().onExit().get(5, java.util.concurrent.TimeUnit.SECONDS);
         assertFalse(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false), "the launcher is killed");
         assertTrue(args(l).matches("server --detach --wait 1 .*"), "the wait rounded up: " + args(l));
+    }
+
+    /** A thread interrupted while it waits: the launcher is killed, the interrupt status set again, and it says so. */
+    @Test void anInterruptedWaitKillsTheLauncherAndKeepsTheInterrupt() throws Exception {
+        Path l = launcher("exec sleep 60");
+        var thrown = new java.util.concurrent.CompletableFuture<Throwable>();
+        var interrupted = new java.util.concurrent.atomic.AtomicBoolean();
+        Thread t = Thread.ofPlatform().start(() -> {
+            try {
+                SharedServer.connect(options().serverCommand(l).build(), env());
+                thrown.complete(null);
+            } catch (Throwable e) {
+                interrupted.set(Thread.currentThread().isInterrupted());
+                thrown.complete(e);
+            }
+        });
+        Path pidFile = Path.of(l + ".pid");
+        for (int i = 0; i < 500 && !Files.exists(pidFile); i++) Thread.sleep(10);
+        t.interrupt();
+        Throwable e = thrown.get(5, java.util.concurrent.TimeUnit.SECONDS);
+        assertEquals(SharedServerException.class, e == null ? null : e.getClass(), String.valueOf(e));
+        assertTrue(e.getMessage().contains("interrupted"), e.getMessage());
+        assertTrue(interrupted.get(), "the interrupt status is set again");
+        long pid = Long.parseLong(Files.readString(pidFile).strip());
+        var p = ProcessHandle.of(pid);
+        if (p.isPresent()) p.get().onExit().get(5, java.util.concurrent.TimeUnit.SECONDS);
+        assertFalse(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false), "the launcher is killed");
     }
 
     // ---- the launcher ----
@@ -437,6 +466,24 @@ class SharedServerTest {
                 + bin.toRealPath()), e.getMessage());
         assertEquals(option, SharedServer.launcher(option, env()), "the app's own in its place");
         Files.setPosixFilePermissions(bin, PosixFilePermissions.fromString("rwxr-xr-x"));
+
+        // a folder further up, ~/.local, as much as the launcher's own
+        Files.setPosixFilePermissions(bin.getParent(), PosixFilePermissions.fromString("rwxrwxrwx"));
+        e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env()));
+        assertTrue(e.getMessage().contains("has a directory on its path, " + bin.getParent().toRealPath()),
+                e.getMessage());
+        Files.setPosixFilePermissions(bin.getParent(), PosixFilePermissions.fromString("rwxr-xr-x"));
+
+        // install.sh's current, a link to the version installed: taken when it and its target's folders are safe
+        Path versions = home().resolve(".local/share/fornax");
+        Path installed = launcher(versions.resolve("0.4.7/bin/fornax"), serves(0));
+        Files.createSymbolicLink(versions.resolve("current"), versions.resolve("0.4.7"));
+        Path current = versions.resolve("current/bin/fornax");
+        assertEquals(current, SharedServer.launcher(null, env()));
+        Files.setPosixFilePermissions(installed.getParent(), PosixFilePermissions.fromString("rwxrwxrwx"));
+        assertEquals(link, SharedServer.launcher(null, env()), "current refused, as its target's folder is shared");
+        Files.setPosixFilePermissions(installed.getParent(), PosixFilePermissions.fromString("rwxr-xr-x"));
+        Files.delete(versions.resolve("current"));
 
         Files.setPosixFilePermissions(link, PosixFilePermissions.fromString("rwxrwx---"));
         e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env()));

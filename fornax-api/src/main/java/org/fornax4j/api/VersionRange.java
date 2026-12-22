@@ -22,8 +22,8 @@ import java.util.regex.Pattern;
  * version, as SemVer orders them, so that {@code rc.10} is after {@code rc.9}: their dot-separated parts in turn,
  * digits alone by their value and below any other part, others in ASCII order, and one that runs out first below. An
  * upper bound left out of the interval ({@code )}) with no pre-release of its own leaves out that version's
- * pre-releases too, so {@code [0.4,0.5)} never takes a {@code 0.5.0-SNAPSHOT}, which is on the next line. A version that can't be read
- * ({@code dev}, a server built from source) is in {@code *} alone.
+ * pre-releases too, so {@code [0.4,0.5)} never takes a {@code 0.5.0-SNAPSHOT}, which is on the next line. A version
+ * that can't be read ({@code dev}, a server built from source) is in {@code *} alone.
  */
 final class VersionRange {
     /** The range that takes any version, unchecked. */

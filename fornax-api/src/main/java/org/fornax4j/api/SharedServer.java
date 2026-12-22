@@ -61,7 +61,9 @@ import java.util.concurrent.TimeoutException;
  * A server started here is detached: it keeps running after this app quits, so the next app joins it rather than
  * start another. It has no idle exit; its idle models unload as any server's do, and Fornax4j Studio's Stop server (or
  * {@code kill PID}) ends it. Two apps that start one at once end up on one: the second server exits as already
- * running, and its app joins the first.
+ * running, and its app joins the first. So do two threads of one app: {@link #connect} may be called from any thread,
+ * and calls at once each run a launcher, with no lock in this process, as the server's own lock on the data directory
+ * already settles which one serves, across apps as within one; each such call costs a launcher's start.
  *
  * <p>An app that has to keep its own server (its own data directory, models or keys) starts one itself, with
  * {@code --no-discovery}, and doesn't call this. Starting one isn't available on Windows yet: there, a server already
