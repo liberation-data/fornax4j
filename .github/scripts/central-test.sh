@@ -668,7 +668,8 @@ kept_by() {
     BASH_ENV=/dev/null TMPDIR="$d" ALL_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 NO_PROXY='*' \
     CURL_CA_BUNDLE=/dev/null CURL_HOME="$d" SSL_CERT_FILE=/dev/null SSL_CERT_DIR=/dev/null SSLKEYLOGFILE=/dev/null \
     'BASH_FUNC_jq%%=() { :; }' \
-    'BASH_FUNC_compgen%%=() { :; }' \
+    'BASH_FUNC_compgen%%=() { :; }' 'BASH_FUNC_unset%%=() { :; }' 'BASH_FUNC_exit%%=() { :; }' \
+    'BASH_FUNC_exec%%=() { :; }' \
     "$1" exists org.example thing 1.0 > /dev/null 2>&1 || true
   if [ -s "$d/kept" ]; then cat "$d/kept"; else echo "(no clean re-exec seen)"; fi
 }
@@ -679,7 +680,7 @@ got_kept=$(kept_by "$here/central.sh")
 # name it sets no value for, or a skip of the re-exec behind one, would pass it. So any change between the prologue's
 # markers fails here until the same change updates this hash, where a reviewer sees it.
 prologue_of() { sed -n '/^# --- prologue: begin/,/^# --- prologue: end/p' "$1"; }   # <central.sh>
-prologue_sha=68dea3d12292da6e968d11f9c7afd41519bece2beb2ee3c8ea20717d6a161c30
+prologue_sha=fc678a570ce6c42778b583a6aa91ed214ed8884c5e64482eaf6d8ece3a2ce7af
 got_sha=$(prologue_of "$here/central.sh" | sha256sum | cut -d' ' -f1)
 if [ -z "$(prologue_of "$here/central.sh")" ]; then bad "central.sh has no prologue markers"
 elif [ "$got_sha" = "$prologue_sha" ]; then echo "ok: central.sh's prologue is the reviewed one"
@@ -708,7 +709,12 @@ mutant "the last name's trailing space stripped" "s/ SHLVL '/ SHLVL'/"
 mutant "the list in an if false" "s/^(pro_keep='.*)$/if false; then \1/; s/^(pro_keep\+='.* SHLVL ')$/\1; fi/"
 mutant "a substring match" 's/\*" \$pro_name "\*/*"$pro_name"*/g'
 mutant "a setting it drops kept (TMPDIR)" "s/ SHLVL '/ SHLVL TMPDIR '/"
-mutant "the builtins left to a function of their name" 's/^POSIXLY_CORRECT=y; unset -f compgen shopt set; unset POSIXLY_CORRECT$/:/'
+mutant "the builtins left to a function of their name" 's/^POSIXLY_CORRECT=y; unset -f .*; unset POSIXLY_CORRECT$/:/'
+mutant "unset, exit and exec left to a function of their name" 's/^(POSIXLY_CORRECT=y; unset -f compgen shopt set) unset export exit exec;/\1;/'
+# ... and the posix mode it takes them back in leaves the script's options as bash starts them (inherit_errexit off)
+errexit=$(env -i PATH=/usr/bin:/bin LC_ALL=C /usr/bin/bash --noprofile --norc -c \
+  "$(sed -n '/^# --- prologue: begin/,/^IFS=/p' "$here/central.sh")"$'\nshopt -q inherit_errexit && echo on || echo off')
+[ "$errexit" = off ] && echo "ok: the prologue leaves inherit_errexit off" || bad "the prologue leaves inherit_errexit $errexit"
 # ... and the hash sees a change the run can't: a kept name it never sets, and a skip of the re-exec
 for m in "s/ SHLVL '/ SHLVL NEVER_SET_X '/" "s/^pro_clean=yes$/pro_clean=yes; [[ -n \${NEVER_SET_Y:-} ]] \&\& pro_clean=skip/"; do
   sed -E "$m" "$here/central.sh" > "$d/mut/central.sh"

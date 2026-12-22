@@ -47,15 +47,16 @@
 # beyond the clean re-exec is out of scope. This is a release-reliability check, not a CI sandbox. The re-exec keeps a
 # setting left in the environment by accident away from curl, and claims no more: what runs before this file's first
 # line is the step's own code (BASH_ENV, the bash that runs it, LD_PRELOAD, a false GITHUB_ACTIONS, the caller), which
-# the steps narrow by running /usr/bin/bash with BASH_ENV empty, and no scrub from in here can undo. The clean re-exec (the
-# prologue below): central.sh first runs itself again under bash --noprofile --norc with only the variables it parses
-# exported (the list is pro_keep), PATH=/usr/bin:/bin and LC_ALL=C, every shell function dropped (so an exported `jq` or
-# `curl` function is gone), and BASH_ENV, BASHOPTS, SHELLOPTS, TMPDIR, IFS and the proxy and CA settings curl would read
-# (HTTPS_PROXY, ALL_PROXY, NO_PROXY, CURL_CA_BUNDLE, SSL_CERT_FILE, SSL_CERT_DIR, SSLKEYLOGFILE...) not exported. It
-# is not `env -i NAME=value`, which would put the Portal token on env's command line. The re-exec is skipped only when
-# the shell is already in that state (no function defined, nothing exported but those names, that PATH and LC_ALL):
-# the check is of the state itself, not of a variable that says so. Off GitHub Actions, CENTRAL_TEST_PATH (directories,
-# for central-test.sh's curl that logs its command line) goes before PATH.
+# the steps narrow (they run /usr/bin/bash; release.yml and plugin.yml set BASH_ENV empty), and no scrub from in here
+# can undo. The clean re-exec (the prologue below): central.sh first runs itself again under bash --noprofile --norc
+# with only the variables it parses exported (the list is pro_keep), PATH=/usr/bin:/bin and LC_ALL=C, every shell
+# function dropped (so an exported `jq` or `curl` function is gone), and BASH_ENV, BASHOPTS, SHELLOPTS, TMPDIR, IFS and
+# the proxy and CA settings curl would read (HTTPS_PROXY, ALL_PROXY, NO_PROXY, CURL_CA_BUNDLE, SSL_CERT_FILE,
+# SSL_CERT_DIR, SSLKEYLOGFILE...) not exported. It is not `env -i NAME=value`, which would put the Portal token on
+# env's command line. The re-exec is skipped only when the shell is already in that state (no function defined, nothing
+# exported but those names, that PATH and LC_ALL): the check is of the state itself, not of a variable that says so.
+# Off GitHub Actions, CENTRAL_TEST_PATH (directories, for central-test.sh's curl that logs its command line) goes
+# before PATH.
 #
 # Everything from outside -- the arguments, the environment, stdin, the state dir's files and the artifacts' contents,
 # and curl's bodies, headers, HTTP codes and exits -- is read in one place, the parse layer (between its begin and end
@@ -97,10 +98,11 @@
 # --- prologue: begin -------------------------------------------------------------------------------------------------
 # The clean re-exec (the threat line above). Nothing here reads a value but to choose what to export.
 # First the builtins it uses back from any function of their name (an exported `compgen` would list nothing to drop):
-# an assignment can't be shadowed, and in posix mode the special builtin unset is found before any function.
-POSIXLY_CORRECT=y; unset -f compgen shopt set; unset POSIXLY_CORRECT
+# an assignment can't be shadowed, and in posix mode the special builtin unset is found before any function. Posix
+# mode leaves inherit_errexit on when it ends, so that goes back off.
+POSIXLY_CORRECT=y; unset -f compgen shopt set unset export exit exec; unset POSIXLY_CORRECT
 { set +x; } 2> /dev/null
-shopt -u nocasematch nocaseglob
+shopt -u nocasematch nocaseglob inherit_errexit
 IFS=$' \t\n'
 pro_keep=' CENTRAL_BUDGET CENTRAL_BACKOFF CENTRAL_BACKOFF_MAX CENTRAL_POLL CENTRAL_PORTAL_URL REPO1_URL GITHUB_API_URL '
 pro_keep+=' CENTRAL_DRY_RUN GITHUB_ACTIONS GITHUB_EVENT_NAME GITHUB_OUTPUT GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_REPOSITORY GH_TOKEN '
