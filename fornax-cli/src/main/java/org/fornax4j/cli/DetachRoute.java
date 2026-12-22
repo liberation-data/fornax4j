@@ -57,8 +57,11 @@ final class DetachRoute {
 
     /**
      * The system property that sets the route: {@code session} for a session of its own whatever the machine has, as
-     * the tests of that route need on a machine with systemd; {@code auto}, or unset, for the order above. Read and
-     * cleared at {@link Detach#init}, so it reaches neither the child nor a worker JVM.
+     * the tests of that route need on a machine with systemd; {@code auto}, or unset, for the order above. Internal,
+     * for tests, so not in the guide. Read and cleared at {@link Detach#init}, so no worker JVM is given it; a child
+     * still has it when it came on the JVM's command line or in {@code JAVA_OPTS}, as its JVM options are copied
+     * ({@link Detach#jvmOptions}) and its environment passed on, but a child serves rather than detaches, so it is
+     * read there only to be cleared.
      */
     static final String ROUTE_PROPERTY = "fornax.detach.route";
 

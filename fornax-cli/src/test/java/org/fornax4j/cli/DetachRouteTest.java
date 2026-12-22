@@ -35,10 +35,21 @@ class DetachRouteTest {
         /** The answer to each command, by its words joined with spaces; a command not given exits 1. */
         Function<String, DetachRoute.Done> answers = c -> new DetachRoute.Done(1, "");
         final List<String> ran = new ArrayList<>();
+        /** Each variable, file and socket it was asked about, a variable's name with a {@code $} before it. */
+        final List<String> probed = new ArrayList<>();
 
-        @Override public String env(String name) { return env.get(name); }
-        @Override public boolean isExecutable(Path p) { return executables.contains(p); }
-        @Override public boolean isSocket(Path p) { return sockets.contains(p); }
+        @Override public String env(String name) {
+            probed.add("$" + name);
+            return env.get(name);
+        }
+        @Override public boolean isExecutable(Path p) {
+            probed.add(p.toString());
+            return executables.contains(p);
+        }
+        @Override public boolean isSocket(Path p) {
+            probed.add(p.toString());
+            return sockets.contains(p);
+        }
         @Override public DetachRoute.Done run(List<String> cmd) {
             String c = String.join(" ", cmd);
             ran.add(c);
@@ -189,6 +200,40 @@ class DetachRouteTest {
         assertEquals(List.of(), h.ran);
         // no systemd-run on a Mac, even one that has the files
         assertEquals(DetachRoute.Kind.SESSION, choose("Mac OS X", null, true, null, FakeHost.systemd(262)).kind());
+    }
+
+    @Test
+    void eachOsAsksOnlyForItsOwnServiceManager() {
+        // a Mac is never asked for systemd's files, variables or commands, nor Linux for launchctl, even where both
+        // are there (a test double, a toolbox, a port)
+        var mac = FakeHost.systemd(262);
+        mac.executables.add(Path.of("/bin/launchctl"));
+        assertEquals(DetachRoute.Kind.SESSION, choose("Mac OS X", "0.4", true, null, mac).kind());
+        assertEquals(List.of("/bin/launchctl"), mac.probed);
+        assertEquals(List.of("/bin/launchctl print gui/501/org.fornax4j.server-0.4"), mac.ran);
+
+        var linux = FakeHost.systemd(262);
+        linux.executables.add(Path.of("/bin/launchctl"));
+        assertEquals(DetachRoute.Kind.SYSTEMD_RUN, choose("Linux", "0.4", true, null, linux).kind());
+        assertTrue(linux.probed.stream().noneMatch(p -> p.contains("launchctl")), linux.probed.toString());
+        assertTrue(linux.ran.stream().noneMatch(c -> c.contains("launchctl")), linux.ran.toString());
+
+        // nor any other system for either, which a session serves
+        var other = FakeHost.systemd(262);
+        other.executables.add(Path.of("/bin/launchctl"));
+        assertEquals(DetachRoute.Kind.SESSION, choose("FreeBSD", "0.4", true, null, other).kind());
+        assertEquals(List.of(), other.probed);
+        assertEquals(List.of(), other.ran);
+    }
+
+    @Test
+    void aLinuxWithoutSystemdIsASessionAskingNoCommand() {
+        // Alpine's OpenRC, a container, WSL without systemd: no systemctl or systemd-run, so nothing is run, and
+        // nothing can say a word on stderr
+        var h = new FakeHost();
+        h.env.put("XDG_RUNTIME_DIR", "/run/user/1000");
+        assertEquals(new DetachRoute.Route(DetachRoute.Kind.SESSION, null), choose("Linux", "0.4", true, null, h));
+        assertEquals(List.of(), h.ran);
     }
 
     @Test
