@@ -31,8 +31,10 @@ import java.util.Set;
  * ({@link org.fornax4j.CoreDumps#offForThisServer}).
  */
 final class Server {
-    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "load", "data-dir", "ctx", "idle-minutes", "parallel", "engine", "progress-file", "shutdown-seconds", "plugins", "voice-plugin", "allowed-models", "require-plugin");
+    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "load", "data-dir", "ctx", "idle-minutes", "parallel", "engine", "progress-file", "shutdown-seconds", "plugins", "voice-plugin", "allowed-models", "require-plugin",
+            Detach.WAIT_OPTION);
     static final Set<String> FLAGS = Set.of("allow-downloads", "no-download-route", "exit-on-stdin-eof", "warm-up", "no-discovery",
+            Detach.FLAG,
             Fit.NO_FULL_WINDOW_CACHE);
     static final Map<String, String> SHORT = Map.of("m", "model");
 
@@ -129,6 +131,14 @@ final class Server {
               --exit-on-stdin-eof  stop when stdin ends: for a program that starts the server with a pipe to its
                                    stdin, which closes when that program ends, however it ends. A terminal,
                                    /dev/null or a file as stdin is refused (Linux and macOS)
+              --detach             start the server apart from this command, which waits until it serves, prints
+                                   its URL, then pid N, and exits: 0 serving, 3 one running already (naming it),
+                                   4 still starting after --wait, 1 it failed (the end of its log shown). The
+                                   server goes on after whatever started it ends: in a session of its own, SIGHUP
+                                   ignored, stdin /dev/null, its output appended to server.log beside server.json,
+                                   set aside as server.log.1 past 10 MiB. Linux and macOS; not with
+                                   --exit-on-stdin-eof or --no-discovery
+              --wait N             how long --detach waits for the server to serve, in seconds (default 120)
               --shutdown-seconds N how long stopping (Ctrl-C, a signal, --exit-on-stdin-eof) waits for a model's
                                    load or call under way before it exits anyway, naming the model in the log
                                    (default 10)
@@ -248,6 +258,9 @@ final class Server {
 
     static int run(Args a, FornaxHub hub, PrintStream out, PrintStream err) throws IOException {
         if (!a.positional().isEmpty()) throw new UsageException("give models with -m (fornax server -m qwen3-4b), not " + a.positional());
+        boolean detach = a.has(Detach.FLAG);
+        if (detach) Detach.check(a, System.getProperty("os.name"));
+        Duration wait = Detach.waitOption(a);
         int port = a.intOption("port", FornaxServer.DEFAULT_PORT);
         if (port < 0 || port > 65535) throw new UsageException("--port must be from 0 to 65535");
         String host = a.option("host", "127.0.0.1");
@@ -300,6 +313,7 @@ final class Server {
                 .languageEngine(engine)
                 .allowDownloads(a.has("allow-downloads")).warmUp(a.has("warm-up"))
                 .downloadRoute(!a.has("no-download-route")).discovery(!a.has("no-discovery"))
+                .requireDiscovery(Detach.child())   // its starter waits for server.json; nobody else is told its URL
                 .pullListener(new PullLine(err, terminal)).log(s -> err.println("[fornax] " + Fmt.name(s)));
         for (String origin : a.all("cors")) b.corsOrigin(origin);
         requirePlugins(a, b);
@@ -325,6 +339,8 @@ final class Server {
         boolean exitOnEof = a.has("exit-on-stdin-eof");
         String stdinRefused = exitOnEof ? StdinCheck.refusal() : null;
         if (stdinRefused != null) throw new Main.Failure(stdinRefused);
+        // every check above made here, so a mistake is said by this command rather than in the detached server's log
+        if (detach) return Detach.start(a, dataDir, wait, out, err);
 
         // every mistake above, a bad keys file and a port in use, are said before any model is downloaded
         StartupProgress progress = progressPath == null ? null

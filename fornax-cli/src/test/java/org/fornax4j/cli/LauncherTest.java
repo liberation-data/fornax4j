@@ -103,6 +103,41 @@ class LauncherTest {
         assertTrue(r.output().contains("FORNAX_CLI_LIB"), r.output());
     }
 
+    /**
+     * The launcher passes its own real path, as one argument, however its folder is named, for fornax server --detach
+     * to start its server through it; and turns FORNAX_DETACHED_CHILD into the child property, given to no process it
+     * starts. A java that prints what it is given shows both.
+     */
+    @Test
+    void passesItsOwnPathAndTurnsTheChildVariableIntoAProperty() throws Exception {
+        Path home = Files.createDirectories(tmp.resolve("a b*[x]"));
+        Files.createDirectories(home.resolve("lib"));
+        Path fornax = Files.copy(install().resolve("bin/fornax"), Files.createDirectories(home.resolve("bin"))
+                .resolve("fornax"));
+        Files.setPosixFilePermissions(fornax, PosixFilePermissions.fromString("rwx------"));
+        Path onPath = Files.createDirectories(tmp.resolve("on path")).resolve("fornax");
+        Files.createSymbolicLink(onPath, fornax);
+        Path java = Files.writeString(tmp.resolve("java"), """
+                #!/bin/sh
+                for a in "$@"; do printf '[%s]\\n' "$a"; done
+                printf 'env [%s]\\n' "${FORNAX_DETACHED_CHILD-unset}"
+                """);
+        Files.setPosixFilePermissions(java, PosixFilePermissions.fromString("rwx------"));
+        String self = "[-D" + Detach.LAUNCHER_PROPERTY + "=" + fornax.toRealPath() + "]";
+        String child = "[-D" + Detach.CHILD_PROPERTY + "=true]";
+
+        Run r = run(onPath, Map.of("FORNAX_JAVA", java.toString(), Detach.CHILD_ENV, "1"), "server");
+        assertEquals(0, r.code(), r.output());
+        List<String> lines = r.output().lines().toList();
+        assertTrue(lines.contains(self), r.output());
+        assertEquals(lines.indexOf(self) + 1, lines.indexOf(child), r.output());
+        assertTrue(lines.contains("env [unset]"), r.output());
+
+        Run plain = run(onPath, Map.of("FORNAX_JAVA", java.toString()), "chat");
+        assertTrue(plain.output().lines().toList().contains(self), plain.output());
+        assertFalse(plain.output().contains(Detach.CHILD_PROPERTY), plain.output());
+    }
+
     /** bin/fornax with placeholders replaced, as an installer writes it into a folder on PATH. */
     Path render(Map<String, String> values) throws IOException {
         String text = Files.readString(install().resolve("bin/fornax"));
