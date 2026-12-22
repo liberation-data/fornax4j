@@ -126,7 +126,7 @@ class FornaxHomeTest {
 
     /**
      * Sets only where 0.4.7 kept them are found there, by reads and pulls alike, and nothing is made, changed or moved
-     * at either place. One warning over two looks says where they are used from, that nothing is needed to keep them
+     * at either place. One warning over two looks says where they are used from, that a later release stops looking
      * there, and where to move them, linking the guide. FineTunes' lock file alone at the new place is no sets.
      */
     @Test void setsOnlyAtTheOldPlaceAreFoundThere() throws Exception {
@@ -141,7 +141,7 @@ class FornaxHomeTest {
         assertEquals(before, everything(tmp));
         assertEquals(List.of("WARNING: Using Fornax4j's fine-tune sets from " + legacy() + ", where it kept them up to"
                 + " 0.4.7. Fornax4j's folder is now " + tmp.resolve("home/.local/share/fornax") + ", and deleting that"
-                + " folder won't remove these sets. To keep them there, nothing is needed; to move them, stop Fornax4j"
+                + " folder won't remove these sets. A later release stops looking there: to move them, stop Fornax4j"
                 + " and move the contents of " + legacy() + " into " + newSets() + ": see"
                 + " https://fornax4j.org/docs/guides/models/#moving-fine-tune-sets-from-an-earlier-folder (#1204)"),
                 said);
@@ -234,6 +234,9 @@ class FornaxHomeTest {
         manifest(old, "a.json");
         assertEquals(old, FornaxHome.sets(null, Map.of("FORNAX_HOME", "~/fx")::get, home.toString()));
         assertEquals(old, FornaxHome.sets("~/fx", Map.<String, String>of()::get, home.toString()));
+        Path xdg = home.resolve(".data/fornax/sets");
+        manifest(xdg, "a.json");
+        assertEquals(xdg, FornaxHome.sets(null, Map.of("XDG_DATA_HOME", "~/.data")::get, home.toString()));
     }
 
     /** A value no path can be, which 0.4.7 failed on and root() takes as unset, doesn't fail sets() either. */

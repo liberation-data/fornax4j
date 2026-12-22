@@ -88,10 +88,10 @@ public final class FornaxHome {
      * only by {@link #sets()}, to find sets kept there. It goes in #1209 ("Remove finding fine-tune sets at their
      * pre-0.4.8 place"), with all the finding: this method, {@link #expandHome(String, String)}, {@link #FOUND},
      * {@link #find}, {@link #MOVING}, {@link #hasSets} and {@link #sameFolder}, the imports only they use, and
-     * FornaxHomeTest's tests from {@code setsOnlyAtTheOldPlaceAreFoundThere} down; then
-     * {@link #sets(String, Function, String)} is {@code root(...).resolve("sets")}, {@link FineTunes#LOCK}, used only
-     * by {@link #hasSets}, can be the literal in {@code FineTunes.locked} again, and the models guide's "Moving
-     * fine-tune sets from an earlier folder" can go, with the changelog's link to it.
+     * FornaxHomeTest from {@code manifest} down; then {@link #sets(String, Function, String)} is
+     * {@code root(...).resolve("sets")}, {@link FineTunes#LOCK}, used only by {@link #hasSets}, can be the literal in
+     * {@code FineTunes.locked} again, and the models guide's "Moving fine-tune sets from an earlier folder" can go,
+     * with the links to it: its environment table's sentence on earlier sets, and the changelog's.
      */
     private static Path legacyRoot(String property, Function<String, String> env, String userHome) {
         if (property != null && !property.isBlank()) return expandHome(property, userHome);
@@ -128,8 +128,8 @@ public final class FornaxHome {
             return sets;
         }
         log.log(Level.WARNING, "Using Fornax4j's fine-tune sets from " + legacy + ", where it kept them up to 0.4.7."
-                + " Fornax4j's folder is now " + root + ", and deleting that folder won't remove these sets. To keep"
-                + " them there, nothing is needed; to move them, stop Fornax4j and move the contents of " + legacy
+                + " Fornax4j's folder is now " + root + ", and deleting that folder won't remove these sets. A later"
+                + " release stops looking there: to move them, stop Fornax4j and move the contents of " + legacy
                 + " into " + sets + ": see " + MOVING + " (#1204)");
         return legacy;
     }
