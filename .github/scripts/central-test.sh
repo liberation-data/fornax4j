@@ -649,8 +649,10 @@ kept=$(PINNED=$pinned bash --noprofile --norc -c "$keep_lines"'
   for n in $PINNED; do [[ $pro_keep == *" $n "* ]] || echo "missing $n"; done
   all=" ${PINNED//[[:space:]]/ } "; for n in $pro_keep; do [[ $all == *" $n "* ]] || echo "extra $n"; done
   echo end' 2>&1) || kept="the check didn't run: $kept"
-# an assignment the grep above can't see (indented, in a branch, after &&) would change the list unchecked
-unseen=$(grep -v '^[[:space:]]*#' "$here/central.sh" | grep -E '(^|[^A-Za-z0-9_])pro_keep\+?=' | grep -vE '^pro_keep\+?=' || true)
+# a write the grep above can't see (indented, in a branch, after &&, or unset, read, printf -v) would change the list
+# unchecked: any non-comment use of the name but a $pro_keep read and those lines fails the pin
+unseen=$(grep -v '^[[:space:]]*#' "$here/central.sh" | grep -E '(^|[^$A-Za-z0-9_])pro_keep([^A-Za-z0-9_]|$)' \
+  | grep -vE '^pro_keep\+?=' || true)
 [ -z "$unseen" ] || kept="a pro_keep line the pin doesn't run: $unseen"
 [ -n "$keep_lines" ] && [ "$kept" = end ] && echo "ok: the kept variables are exactly the pinned list, each matched" \
   || bad "the kept-variable list: ${kept:-no pro_keep lines in central.sh}"
