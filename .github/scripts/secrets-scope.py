@@ -13,7 +13,8 @@ GitHub reads them. A job is in the environment when its `environment` (a string,
 `${{ needs.version.outputs.dry_run != 'true' && 'release' || '' }}`, whose job is in the environment on a real release
 only. A conditional environment counts as in, but such a job runs outside it on a dry run (environment secrets
 empty, a repository copy not, while one exists): so each read there must keep a dry run off the secret (#1171). Its
-step's `if:` holds `DRY_RUN != 'true'`, or the read is written `env.DRY_RUN != 'true' && secrets.<NAME> || ''`.
+step's `if:` is `env.DRY_RUN != 'true'`, or joins it to the rest with && and no ||, or the read is written
+`env.DRY_RUN != 'true' && secrets.<NAME> || ''`.
 
 A read is `secrets.<NAME>` in any string of the job, any case. Anywhere in a workflow, these fail too: a read outside
 any job (a workflow-level env), `secrets: inherit` (every secret the caller can see, handed to a reusable workflow), and
@@ -41,9 +42,12 @@ EXPR = re.compile(r"\$\{\{((?:'[^']*'|[^'}]|\}(?!\}))*)\}\}")
 # `secrets` not followed by .<name>: secrets['x'], toJSON(secrets), secrets alone
 OPAQUE = re.compile(r"(?<![A-Za-z0-9_.])secrets(?!\s*\.\s*[A-Za-z_])", re.IGNORECASE)
 RELEASE = re.compile(r"(?<![a-z0-9_-])release(?![a-z0-9_-])")
-# a dry run's guard: a step's `if:` that holds it, or a read written `env.DRY_RUN != 'true' && secrets.<NAME> || ...`
-NOT_DRY = r"DRY_RUN\s*!=\s*'true'"
-GUARDED_READ = r"DRY_RUN\s*!=\s*'true'\s*&&\s*secrets\s*\.\s*{}(?![A-Za-z0-9_])"
+# a dry run's guard, env.DRY_RUN != 'true': a term of a step's `if:` (guards), or just before the read, as
+# `env.DRY_RUN != 'true' && secrets.<NAME> || ...`
+NOT_DRY = re.compile(r"env\s*\.\s*DRY_RUN\s*!=\s*'true'", re.IGNORECASE)
+GUARD_BEFORE = re.compile(r"(?<![A-Za-z0-9_.])env\s*\.\s*DRY_RUN\s*!=\s*'true'\s*&&\s*$", re.IGNORECASE)
+# an expression's tokens: '...' literals, && and ||, parentheses, and the text between
+TOKEN = re.compile(r"'[^']*'|&&|\|\||[()]|[^'()&|]+|[&|]")
 
 
 def strings(node, key=None):
@@ -85,11 +89,29 @@ def in_release(job):
     return isinstance(env, str) and RELEASE.search(env.lower()) is not None
 
 
+def guards(cond):
+    """Whether a step's `if:` keeps a dry run out: env.DRY_RUN != 'true' is the whole of it, or one of its &&-joined
+    terms, and no || joins it to the rest (in `a || b` either lets the step run; one inside parentheses is the term's)."""
+    m = EXPR.fullmatch(cond.strip())
+    terms, cur, depth = [], "", 0
+    for t in TOKEN.findall(m.group(1) if m else cond):
+        depth += (t == "(") - (t == ")")
+        if depth == 0 and t == "||":
+            return False
+        if depth == 0 and t == "&&":
+            terms.append(cur)
+            cur = ""
+        else:
+            cur += t
+    return any(NOT_DRY.fullmatch(t.strip()) for t in terms + [cur])
+
+
 def unguarded_in_dry_run(name, job):
     """A job whose environment is an expression is in it on some runs only: release.yml's publish job is in it on a real
     release, and outside it, with environment secrets empty, on a dry run. So each read there must keep a dry run off
-    the secret (and off a repository copy while one exists): its step's `if:` holds env.DRY_RUN != 'true', or the read
-    is written env.DRY_RUN != 'true' && secrets.<NAME> || ''. The errors for each read that isn't."""
+    the secret (and off a repository copy while one exists): its step's `if:` is env.DRY_RUN != 'true' or &&-joins it
+    (guards), or the read itself is written env.DRY_RUN != 'true' && secrets.<NAME> || ''. The errors for each read
+    that isn't."""
     env = job.get("environment")
     if isinstance(env, dict):
         env = env.get("name")
@@ -101,7 +123,7 @@ def unguarded_in_dry_run(name, job):
     for i, step in enumerate(steps, 1):
         cond = step.get("if") if isinstance(step, dict) else None
         label = step.get("name") if isinstance(step, dict) and isinstance(step.get("name"), str) else f"step {i}"
-        guarded = isinstance(cond, str) and re.search(NOT_DRY, cond, re.IGNORECASE) is not None
+        guarded = isinstance(cond, str) and guards(cond)
         parts.append((f"job {name}, {label}", step, guarded))
     for where, node, guarded in parts:
         if guarded:
@@ -109,7 +131,7 @@ def unguarded_in_dry_run(name, job):
         for _, s in strings(node):
             for m in READ.finditer(s):
                 n = m.group(1).upper()
-                if n in ENV_ONLY and not re.search(GUARDED_READ.format(re.escape(m.group(1))), s, re.IGNORECASE):
+                if n in ENV_ONLY and not GUARD_BEFORE.search(s[:m.start()]):
                     errors.append(f"{where} reads {n} on a dry run too: guard the step with if: env.DRY_RUN != 'true', or "
                                   f"read it as env.DRY_RUN != 'true' && secrets.{n} || ''")
     return list(dict.fromkeys(errors))

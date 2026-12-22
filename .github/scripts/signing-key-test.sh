@@ -19,6 +19,8 @@ expect() {
 cat > "$d/build.sh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
+# the build gets the key as Gradle's properties alone
+[ -z "${SIGNING_KEY:-}${SIGNING_PASSWORD:-}" ] || { echo "the build was given SIGNING_KEY or SIGNING_PASSWORD"; exit 9; }
 h=$(mktemp -d "$1/gpg-build.XXXX")
 printf '%s' "$ORG_GRADLE_PROJECT_signingInMemoryKey" | GNUPGHOME=$h gpg --batch --quiet --pinentry-mode loopback \
     --passphrase "$ORG_GRADLE_PROJECT_signingInMemoryKeyPassword" --import 2> /dev/null
@@ -46,6 +48,14 @@ DRY_RUN=true SIGNING_TEST_RELEASE_KEY_ID=$rel expect 0 "signing with a throwaway
 [ -f "$d/built" ] || bad "the build didn't run"
 [ "$(cat "$d/id")" != "$rel" ] || bad "the dry run's key is the release's"
 DRY_RUN=true SIGNING_TEST_RELEASE_KEY_ID=$rel expect 0 "All 2 signatures are by $(cat "$d/id") (a throwaway key: a dry run)" check "$d/id" "$d/repo"
+# ... its GnuPG home (and check's) deleted after: TMPDIR left empty
+mkdir "$d/tmp"
+TMPDIR=$d/tmp DRY_RUN=true expect 0 "throwaway" run "$d/id" -- "$d/build.sh" "$d"
+TMPDIR=$d/tmp DRY_RUN=true expect 0 "All 2 signatures" check "$d/id" "$d/repo"
+[ -z "$(ls -A "$d/tmp")" ] || bad "left behind: $(ls -A "$d/tmp")"
+# ... the command's exit is run's
+out=$(DRY_RUN=true "$here/signing-key.sh" run "$d/id" -- sh -c 'exit 3' 2>&1) && got=0 || got=$?
+[ "$got" = 3 ] || bad "a failing build's exit: $got $out"
 # ... each run a new one
 cp "$d/id" "$d/id-first"
 DRY_RUN=true expect 0 "throwaway" run "$d/id" -- "$d/build.sh" "$d"
@@ -54,6 +64,8 @@ DRY_RUN=true expect 0 "throwaway" run "$d/id" -- "$d/build.sh" "$d"
 rm -f "$d/built"
 DRY_RUN=true SIGNING_KEY=$(cat "$d/release.key") SIGNING_PASSWORD=pw-release expect 1 "A dry run was given SIGNING_KEY" run "$d/id" -- "$d/build.sh" "$d"
 [ ! -f "$d/built" ] || bad "built with the release key in a dry run"
+DRY_RUN=true SIGNING_PASSWORD=pw-release expect 1 "A dry run was given SIGNING_PASSWORD" run "$d/id" -- "$d/build.sh" "$d"
+[ ! -f "$d/built" ] || bad "built with the release key's password in a dry run"
 # ... and a dry run's check refuses the release key's id, and signatures that aren't the id's
 echo "$rel" > "$d/id-rel"
 DRY_RUN=true SIGNING_TEST_RELEASE_KEY_ID=$rel expect 1 "A dry run signed with the release key" check "$d/id-rel" "$d/repo"

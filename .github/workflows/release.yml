@@ -27,7 +27,8 @@
 # run, which skips the environment, never has it. In that job it goes only to the steps that do nothing but ask the
 # Portal or upload to it (.github/scripts/central.sh prepare and publish, #1126), which build, download and unpack
 # nothing. Every other job asks repo1.maven.org, which needs no token. portal-token-check.yml checks the environment's
-# token without uploading.
+# token without uploading. The signing key (SIGNING_KEY and SIGNING_PASSWORD) is the environment's alone too (#1171): a
+# dry run signs with a throwaway key (.github/scripts/signing-key.sh).
 name: Release
 
 on:
@@ -717,7 +718,7 @@ jobs:
           .github/scripts/signing-key.sh run "$RUNNER_TEMP/signing-key-id" -- \
               ./gradlew --no-daemon --offline publishToMavenLocal -Pversion="$VERSION" "$NAT" "$ORT" "$FF" -Pfornax.natives.require=true -Dmaven.repo.local="$RUNNER_TEMP/m2"
           .github/scripts/signing-key.sh check "$RUNNER_TEMP/signing-key-id" "$RUNNER_TEMP/m2/org/fornax4j"
-          repo="$RUNNER_TEMP/m2/org/fornax4j""
+          repo="$RUNNER_TEMP/m2/org/fornax4j"
           signed() {   # <artifact> <version>: its POM, jar, sources and javadoc, each signed
             for f in "$1-$2.pom" "$1-$2.jar" "$1-$2-sources.jar" "$1-$2-javadoc.jar"; do
               [ -f "$repo/$1/$2/$f" ] || { echo "::error::$f was not built"; exit 1; }

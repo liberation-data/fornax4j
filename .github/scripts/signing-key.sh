@@ -6,10 +6,10 @@
 #   signing-key.sh run <key id file> -- <command...>
 #       Runs <command> (the Gradle build that signs) with ORG_GRADLE_PROJECT_signingInMemoryKey and
 #       ORG_GRADLE_PROJECT_signingInMemoryKeyPassword set, and writes the long id of the key they hold to <key id
-#       file>, for check. With DRY_RUN=true: SIGNING_KEY must be empty (the workflow gives a dry run none; anything else
-#       is a workflow that hands a dry run the release's key), and the key is a new one, made in a temporary GnuPG home
-#       that is deleted after. Otherwise SIGNING_KEY and SIGNING_PASSWORD must both be set: a release with no key fails
-#       here, and never signs with a throwaway one.
+#       file>, for check. With DRY_RUN=true: SIGNING_KEY and SIGNING_PASSWORD must be empty (the workflow gives a dry
+#       run none; anything else is a workflow that hands a dry run the release's key), and the key is a new one, made in a
+#       temporary GnuPG home that is deleted after. Otherwise SIGNING_KEY and SIGNING_PASSWORD must both be set: a
+#       release with no key fails here, and never signs with a throwaway one. Exits with <command>'s exit.
 #   signing-key.sh check <key id file> <dir>
 #       Every .asc under <dir> is a signature by the key run used: its issuer is the id in <key id file>. In a dry run
 #       that id must not be the release's (RELEASE_KEY_ID); in a release it must be.
@@ -42,6 +42,7 @@ case ${1:-} in
     out=$2; shift 3
     if dry; then
       [ -z "${SIGNING_KEY:-}" ] || fail "A dry run was given SIGNING_KEY: the workflow must give a dry run none (it signs with a throwaway key)"
+      [ -z "${SIGNING_PASSWORD:-}" ] || fail "A dry run was given SIGNING_PASSWORD: the workflow must give a dry run none (it signs with a throwaway key)"
       home=$(mktemp -d); trap 'gpgconf --homedir "$home" --kill all 2> /dev/null || true; rm -rf "${home:?}"' EXIT
       pw=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
       [ -z "${GITHUB_ACTIONS:-}" ] || echo "::add-mask::$pw"

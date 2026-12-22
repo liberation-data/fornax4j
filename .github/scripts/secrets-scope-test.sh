@@ -158,6 +158,22 @@ expect 1 "reads SIGNING_PASSWORD on a dry run too"
 # ... nor does a guard on a longer name: SIGNING_KEY_OLD isn't SIGNING_KEY
 wf a.yml "$cond"$'      - run: echo ${{ env.DRY_RUN != \'true\' && secrets.SIGNING_KEY_OLD }}${{ secrets.SIGNING_KEY }}'
 expect 1 "reads SIGNING_KEY on a dry run too"
+# ... nor does a guarded read guard another of the same name beside it
+wf a.yml "$cond"$'      - run: echo ${{ env.DRY_RUN != \'true\' && secrets.SIGNING_KEY || \'\' }}${{ secrets.SIGNING_KEY }}'
+expect 1 "reads SIGNING_KEY on a dry run too"
+# ... nor another name ending in DRY_RUN, in a read or an if:
+wf a.yml "$cond"$'      - run: echo ${{ env.NOT_DRY_RUN != \'true\' && secrets.SIGNING_KEY }}'
+expect 1 "reads SIGNING_KEY on a dry run too"
+wf a.yml "$cond"$'      - if: steps.p.outputs.NOT_DRY_RUN != \'true\'\n        run: echo ${{ secrets.SIGNING_KEY }}'
+expect 1 "reads SIGNING_KEY on a dry run too"
+# ... an if: that || joins the guard to the rest runs on a dry run when the rest is true: not guarded
+wf a.yml "$cond"$'      - if: env.DRY_RUN != \'true\' || always()\n        run: echo ${{ secrets.SIGNING_KEY }}'
+expect 1 "reads SIGNING_KEY on a dry run too"
+wf a.yml "$cond"$'      - if: env.DRY_RUN != \'true\' && success() || failure()\n        run: echo ${{ secrets.SIGNING_KEY }}'
+expect 1 "reads SIGNING_KEY on a dry run too"
+# ... but a || inside parentheses beside it is that term's, as release.yml's Publish to Maven Central has it, ${{ }} or not
+wf a.yml "$cond"$'      - if: ${{ always() && env.DRY_RUN != \'true\' && (steps.p.outputs.a == \'x || y\' || steps.p.outputs.a == \'z\') }}\n        run: echo ${{ secrets.SIGNING_KEY }}'
+expect 0 "read only"
 # ... a step whose if: holds the guard, with more to it: guarded; one whose if: doesn't: not
 wf a.yml "$cond"$'      - if: env.DRY_RUN != \'true\' && steps.p.outputs.answer == \'absent\'\n        env:\n          U: ${{ secrets.CENTRAL_PORTAL_USERNAME }}\n        run: true'
 expect 0 "read only"
