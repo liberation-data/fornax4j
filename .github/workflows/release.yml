@@ -1633,7 +1633,13 @@ jobs:
           if [ "$FAKE_PORTAL" = post-5xx ]; then
             # the publish job's log, for the guidance a post-5xx must give
             id=$(jq -r '[.jobs[] | select(.name | startswith("Publish "))][0].id // empty' "$RUNNER_TEMP/jobs.json")
-            [ -z "$id" ] || { gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs" > "$RUNNER_TEMP/publish.log" && log=(--log "$RUNNER_TEMP/publish.log"); }
+            [ -n "$id" ] || { echo "::error::no publish job in this attempt's jobs"; exit 1; }
+            # the log holds the runner's colour codes, which gh refuses to write without --allow-escape-sequences; it
+            # goes to a file the verdict reads, never to the terminal. A log it can't fetch stops the step: an empty
+            # one would read as guidance missing.
+            gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs" > "$RUNNER_TEMP/publish.log"
+            [ -s "$RUNNER_TEMP/publish.log" ] || { echo "::error::the publish job's log came back empty"; exit 1; }
+            log=(--log "$RUNNER_TEMP/publish.log")
           fi
           python3 -I .github/scripts/fake-central.py verdict --scenario "$FAKE_PORTAL" --version "$VERSION" \
               --records "$RUNNER_TEMP/records" --needs "$RUNNER_TEMP/needs.json" --jobs "$RUNNER_TEMP/jobs.json" \
