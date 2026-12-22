@@ -198,7 +198,7 @@ class InstallScriptTest {
 
     /**
      * It records the install: format 1, the installed version's own launcher by its real path (never current, which
-     * the next update swaps), the version, its line by CompatibilityLine's rule, install.sh, and when. 0644, as
+     * the next update swaps), the version, install.sh, and when; no compatibility line, which readers compute. 0644, as
      * nothing in it is secret; written by a rename, so no temporary file is left. Fornax4j's own reader takes it, in
      * every shell the script runs in.
      */
@@ -210,12 +210,11 @@ class InstallScriptTest {
             assertEquals(0, r.code(), s + ": " + r.output());
             Path launcher = data().toRealPath().resolve("fornax-cli-" + VERSION + "/bin/fornax");
             Map<String, Object> rec = record(data());
-            assertEquals(List.of("format", "launcher", "version", "line", "installedBy", "installedAt"),
+            assertEquals(List.of("format", "launcher", "version", "installedBy", "installedAt"),
                     List.copyOf(rec.keySet()), s);
             assertEquals(1L, rec.get("format"), s);
             assertEquals(launcher.toString(), rec.get("launcher"), s);
             assertEquals(VERSION, rec.get("version"), s);
-            assertEquals(org.fornax4j.api.CompatibilityLine.of(VERSION).orElse(null), rec.get("line"), s);
             assertEquals("install.sh", rec.get("installedBy"), s);
             java.time.Instant at = java.time.Instant.parse((String) rec.get("installedAt"));
             long minutes = java.time.Duration.between(at, java.time.Instant.now()).toMinutes();
@@ -286,40 +285,63 @@ class InstallScriptTest {
     }
 
     /**
-     * install.sh's compat_line, which writes the record's line, gives CompatibilityLine.of's line for every version,
-     * in every shell, or none where it can't be sure (whitespace, which Java strips; a major or minor of 19 digits or
-     * more, near a long's limit); never a line Java disagrees with. Run from the script's own functions, without main.
+     * install.sh's install_home, where it writes the versions and the record, and InstallRecord.home, where an app
+     * reads the record, give the same folder for every FORNAX_HOME and XDG_DATA_HOME, in every shell: unset or empty,
+     * relative (taken as unset by both, as an app can't know the folder install.sh was run in), with a space before or
+     * after, ~ (which no shell expands in a variable's value), .. or a trailing slash, and both set. Compared as the
+     * folder each would use: made, as install.sh's main makes it, and by its real path, so that a .. one resolves and
+     * the other keeps is the same folder. Run from the script's own functions, without main. {@code @} is the test's
+     * folder; null is unset; HOME is {@code @/home}, and the shell runs in {@code @/cwd}.
      */
     @Test
-    void theRecordsLineIsCompatibilityLines() throws Exception {
-        List<String> versions = List.of("0.4.7", "0.4.8-SNAPSHOT", "0.10.0", "1.2.3", "10.0.1+g1a2b", "0.4",
-                "1.2", "0.0.0", "0.4.7-rc.1+build.5", "1.2.3-a..b", "0.4.7--", "1.0.0-0123",
-                "999999999999999999.1.0", "1.2.3.4", "0.4.07", "0.04.1", "00.4.1", "01.2.3", "0.4.7-", "0.4.7+",
-                "v0.4.7", "dev", "", "1", "1.", ".4.7", "0.4.7_1", "0.-1.0", "1.2.3-\u03b1", "\u0661.2.3",
-                "99999999999999999999.1.0", "0.4.7\n", "0.4.7\nx", " 0.4.7", "1000000000000000000.0.0");
-        List<String> unsure = List.of(" 0.4.7", "0.4.7\n", "1000000000000000000.0.0");
+    void theInstallHomeIsTheOneAppsLookIn() throws Exception {
+        String[][] table = {
+                {null, null}, {"", ""}, {"", "@/xdg"}, {null, "@/xdg"}, {"@/fx", null}, {"@/fx", "@/xdg"},
+                {"fx", null}, {"fx", "@/xdg"}, {"./fx", "xdg"}, {" @/fx", null}, {" @/fx", "@/xdg"}, {"@/fx ", null},
+                {" ", "@/xdg"}, {"~", null}, {"~/fx", "@/xdg"}, {"@/a/../fx", null}, {"@/fx/", null},
+                {"@/fx//", "@/xdg"}, {null, "xdg"}, {null, "~/.data"}, {null, " @/xdg"}, {null, "@/xdg "},
+                {null, "@/xdg/"}, {null, "@/a/../xdg"}, {"@/fx", "xdg"}, {"fx", "xdg"}, {"", "xdg"},
+        };
         Path script = tmp.resolve("functions.sh");
         String body = Files.readString(Path.of(System.getProperty("fornax.install.script",
                 "../website/public/install.sh")));
         assertTrue(body.endsWith("\nmain \"$@\"\n"), "the script no longer ends by running main");
         Files.writeString(script, body.substring(0, body.length() - "main \"$@\"\n".length()));
-        for (String s : SHELLS.stream().filter(s -> shellThere(s.split(" ")[0])).toList()) {
-            List<String> command = new ArrayList<>(List.of(s.replace(" -s", "").split(" ")));
-            command.addAll(List.of("-c",
-                    ". \"$0\"; for v in \"$@\"; do printf '[%s]\\n' \"$(compat_line \"$v\")\"; done",
-                    script.toString()));
-            command.addAll(versions);
-            Process p = new ProcessBuilder(command).redirectErrorStream(true).start();
-            List<String> out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).lines().toList();
-            assertEquals(0, p.waitFor(), s + ": " + out);
-            assertEquals(versions.size(), out.size(), s + ": " + out);
-            for (int i = 0; i < versions.size(); i++) {
-                String v = versions.get(i), line = out.get(i).substring(1, out.get(i).length() - 1);
-                String java = unsure.contains(v) ? "" : org.fornax4j.api.CompatibilityLine.of(v).orElse("");
-                assertEquals(java, line, s + ": the line of \"" + v + "\"");
+        Path cwd = Files.createDirectories(tmp.resolve("cwd"));
+        Files.createDirectories(tmp.resolve("a"));
+        for (String s : SHELLS.stream().filter(s -> shellThere(s.split(" ")[0])).map(s -> s.replace(" -s", ""))
+                .distinct().toList()) {
+            for (String[] row : table) {
+                String fornaxHome = row[0] == null ? null : row[0].replace("@", tmp.toString());
+                String xdg = row[1] == null ? null : row[1].replace("@", tmp.toString());
+                String what = s + ": FORNAX_HOME " + (row[0] == null ? "unset" : "\"" + row[0] + "\"")
+                        + ", XDG_DATA_HOME " + (row[1] == null ? "unset" : "\"" + row[1] + "\"");
+                List<String> command = new ArrayList<>(List.of(s.split(" ")));
+                command.addAll(List.of("-c", ". \"$0\"; install_home; mkdir -p \"$home\" && cd \"$home\" && pwd -P",
+                        script.toString()));
+                var pb = new ProcessBuilder(command).directory(cwd.toFile());
+                Map<String, String> env = pb.environment();
+                env.remove("FORNAX_HOME");
+                env.remove("XDG_DATA_HOME");
+                env.remove("CDPATH");
+                env.put("HOME", home.toString());
+                if (fornaxHome != null) env.put("FORNAX_HOME", fornaxHome);
+                if (xdg != null) env.put("XDG_DATA_HOME", xdg);
+                Process p = pb.redirectErrorStream(true).start();
+                String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                assertEquals(0, p.waitFor(), what + ": " + out);
+                assertTrue(out.endsWith("\n"), what + ": " + out);
+                Path shells = Path.of(out.substring(0, out.length() - 1)).toRealPath();
+
+                Map<String, String> vars = new HashMap<>();
+                if (fornaxHome != null) vars.put("FORNAX_HOME", fornaxHome);
+                if (xdg != null) vars.put("XDG_DATA_HOME", xdg);
+                Path javas = org.fornax4j.api.internal.InstallRecord.home(vars::get, "Linux", home.toString())
+                        .orElseThrow();
+                Path made = Files.createDirectories(javas).toRealPath();
+                assertEquals(shells, made, what + ": install.sh writes in " + shells + ", apps look in " + javas);
             }
         }
-        for (String v : unsure) assertTrue(org.fornax4j.api.CompatibilityLine.of(v).isPresent(), v);
     }
 
     /**

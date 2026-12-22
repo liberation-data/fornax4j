@@ -506,7 +506,7 @@ class DetachTest {
 
         Path record = versions.resolve("install.json");
         Files.writeString(record, "{\"format\": 1, \"launcher\": \"" + self + "\", \"version\": \"0.4.7\", "
-                + "\"line\": \"0.4\", \"installedBy\": \"install.sh\"}");
+                + "\"installedBy\": \"install.sh\"}");
         Files.setPosixFilePermissions(record, PosixFilePermissions.fromString("rw-r--r--"));
         assertEquals("install.sh", Detach.installedBy(self.toString(), noVars, os, home.toString()));
         assertEquals("install.sh", Detach.installedBy(versions.resolve("current/bin/fornax").toString(), noVars, os,

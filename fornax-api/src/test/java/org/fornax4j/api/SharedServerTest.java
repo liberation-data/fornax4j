@@ -542,10 +542,10 @@ class SharedServerTest {
     }
 
     /** A format 1 record naming {@code launcher}, of {@code version}, with a field of a later writer's. */
-    Path record(Path launcher, String version, String line) throws IOException {
+    Path record(Path launcher, String version) throws IOException {
         return record("{\"format\": 1, \"launcher\": \"" + launcher + "\", \"version\": \"" + version + "\", "
-                + "\"line\": \"" + line + "\", \"installedBy\": \"install.sh\", "
-                + "\"installedAt\": \"2026-12-23T01:02:03Z\", \"later\": {\"x\": [1]}}");
+                + "\"installedBy\": \"install.sh\", \"installedAt\": \"2026-12-23T01:02:03Z\", "
+                + "\"later\": {\"x\": [1]}}");
     }
 
     /** The versioned launcher install.sh records: in fornax-cli-VERSION, never current. */
@@ -559,7 +559,7 @@ class SharedServerTest {
      */
     @Test void theRecordedLauncherIsRun() throws Exception {
         Path recorded = installed("0.4.7");
-        record(recorded, "0.4.7", "0.4");
+        record(recorded, "0.4.7");
         Path current = launcher(installHome().resolve("current/bin/fornax"), serves(0));
         Path link = launcher(home().resolve(".local/bin/fornax"), serves(0));
         Path option = launcher(tmp.resolve("app/fornax"), serves(0));
@@ -580,7 +580,7 @@ class SharedServerTest {
     @Test void theRecordComesAfterTheVariableAndBeforeEveryOther() throws Exception {
         Path variable = launcher(tmp.resolve("var/fornax"), serves(0));
         Path recorded = installed("0.4.7");
-        Path file = record(recorded, "0.4.7", "0.4");
+        Path file = record(recorded, "0.4.7");
         Path current = launcher(installHome().resolve("current/bin/fornax"), serves(0));
         Path link = launcher(home().resolve(".local/bin/fornax"), serves(0));
         Path option = launcher(tmp.resolve("app/fornax"), serves(0));
@@ -631,7 +631,7 @@ class SharedServerTest {
      */
     @Test void aRecordOthersCouldChangeIsRefused() throws Exception {
         Path recorded = installed("0.4.7");
-        Path file = record(recorded, "0.4.7", "0.4");
+        Path file = record(recorded, "0.4.7");
         Path link = launcher(home().resolve(".local/bin/fornax"), serves(0));
         assertEquals(recorded, SharedServer.launcher(null, env()));
 
@@ -683,7 +683,7 @@ class SharedServerTest {
      */
     @Test void aRecordedLauncherThatIsMissingNotExecutableOrSharedIsPassedOver() throws Exception {
         Path recorded = installed("0.4.7");
-        Path file = record(recorded, "0.4.7", "0.4");
+        Path file = record(recorded, "0.4.7");
         Path link = launcher(home().resolve(".local/bin/fornax"), serves(0));
 
         Files.setPosixFilePermissions(recorded, PosixFilePermissions.fromString("rw-------"));
@@ -713,7 +713,7 @@ class SharedServerTest {
     @Test void aRecordOfAnotherLineIsRunAndItsServerRefused() throws Exception {
         infoVersion = "0.5.1";
         Path recorded = installed("0.5.1");
-        record(recorded, "0.5.1", "0.5");
+        record(recorded, "0.5.1");
         Path option = launcher(tmp.resolve("app/fornax"), serves(0));
         var e = assertThrows(IncompatibleServer.class, () -> SharedServer.connect(
                 options().clientVersion("0.4.7").serverCommand(option).build(), env()));
@@ -724,7 +724,7 @@ class SharedServerTest {
 
     /** Windows has no installer yet, so no record is looked for there. */
     @Test void noRecordIsLookedForOnWindows() throws Exception {
-        record(installed("0.4.7"), "0.4.7", "0.4");
+        record(installed("0.4.7"), "0.4.7");
         List<String> searched = new java.util.ArrayList<>(), refused = new java.util.ArrayList<>();
         var windows = new Environment(Map.of(), "Windows 11", home().toString());
         assertTrue(SharedServer.installRecord(windows, searched, refused).isEmpty());

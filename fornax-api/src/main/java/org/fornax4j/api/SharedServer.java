@@ -269,8 +269,8 @@ public final class SharedServer {
      * for the failure should nothing else be found; its path is added to {@code searched} either way. None is read on
      * Windows, which has no installer yet.
      *
-     * <p>The record's {@code version} and {@code line} aren't checked against {@link Options.Builder#versions}: a
-     * record of another line is still the one run, and the server it starts is refused by its version after, as any
+     * <p>The record's {@code version} isn't checked against {@link Options.Builder#versions}: a record of a version
+     * on another line is still the one run, and the server it starts is refused by its version after, as any
      * running one is, with the version found and the range wanted. Passing it over would find the same install again
      * at {@code current}, or else start the app's bundled launcher in place of the user's install, which every other
      * app would then share at the bundled version; and the server's own word on its version, over the connection

@@ -19,20 +19,27 @@ class InstallRecordTest {
                   "format": 1,
                   "launcher": "/home/jo/.local/share/fornax/fornax-cli-0.4.7/bin/fornax",
                   "version": "0.4.7",
-                  "line": "0.4",
                   "installedBy": "install.sh",
                   "installedAt": "2026-12-23T01:02:03Z",
                   "later": {"x": [1, 2]}
                 }
                 """);
         assertEquals(new InstallRecord(Path.of("/home/jo/.local/share/fornax/fornax-cli-0.4.7/bin/fornax"), "0.4.7",
-                "0.4", "install.sh"), r);
+                "install.sh"), r);
     }
 
-    /** Only format and launcher are needed; a line install.sh couldn't read is null. */
+    /** Only format and launcher are needed; the others may be left out or null. */
     @Test void theOtherFieldsMayBeLeftOutOrNull() {
-        var r = InstallRecord.parse("{\"format\": 1, \"launcher\": \"/opt/fornax/bin/fornax\", \"line\": null}");
-        assertEquals(new InstallRecord(Path.of("/opt/fornax/bin/fornax"), null, null, null), r);
+        var r = InstallRecord.parse("{\"format\": 1, \"launcher\": \"/opt/fornax/bin/fornax\", \"version\": null}");
+        assertEquals(new InstallRecord(Path.of("/opt/fornax/bin/fornax"), null, null), r);
+    }
+
+    /** An older record's line, which records no longer have, is ignored as any unknown field is, a string or not. */
+    @Test void anOlderRecordsLineIsIgnored() {
+        for (String line : new String[] {"\"0.4\"", "null", "4"})
+            assertEquals(new InstallRecord(Path.of("/f"), "0.4.7", "install.sh"), InstallRecord.parse("{\"format\": 1, "
+                    + "\"launcher\": \"/f\", \"version\": \"0.4.7\", \"line\": " + line
+                    + ", \"installedBy\": \"install.sh\"}"), line);
     }
 
     /** An installer's name that isn't a short word is read as none, so a server never repeats it. */
@@ -66,7 +73,7 @@ class InstallRecordTest {
                 "/xdg")::get, "Linux", "/home/jo").orElseThrow());
         assertEquals(Path.of("/xdg/fornax"), InstallRecord.home(Map.of("FORNAX_HOME", " /opt/fx", "XDG_DATA_HOME",
                 "/xdg")::get, "Linux", "/home/jo").orElseThrow(),
-                "not stripped: install.sh takes it as a relative path");
+                "not stripped: install.sh takes it as unset too");
         assertEquals(Path.of("/home/jo/.local/share/fornax"), InstallRecord.home(Map.of("FORNAX_HOME", "fx",
                 "XDG_DATA_HOME", "")::get, "Linux", "/home/jo").orElseThrow(), "one not a full path is unset");
         assertTrue(InstallRecord.home(none::get, "Windows 11", "C:\\Users\\jo").isEmpty());

@@ -24,21 +24,23 @@ import java.util.regex.Pattern;
  *
  * <pre>{@code
  * {"format": 1, "launcher": "/home/jo/.local/share/fornax/fornax-cli-0.4.7/bin/fornax", "version": "0.4.7",
- *  "line": "0.4", "installedBy": "install.sh", "installedAt": "2026-12-23T01:02:03Z"}
+ *  "installedBy": "install.sh", "installedAt": "2026-12-23T01:02:03Z"}
  * }</pre>
  *
  * {@code format} is the only field that says how to read the others: a format this code doesn't know is no record, as
  * its fields may mean something else, and an installer that writes one is newer than this reader. Fields it doesn't
  * know are left alone, so a later format 1 writer may add some. {@code launcher} is the full path of the installed
  * version's own launcher, its folder by its real path, never a link such as {@code current} that the next update
- * swaps: so the record and the launcher it names change together, as one rename. {@code version}, {@code line} (the
- * version's {@code CompatibilityLine}) and {@code installedBy} say what was installed, and how, for people and for
- * the server's {@code GET /v1/info} ({@code installedBy} kept only when it is an installer's short name, else null);
- * the lookup trusts the server's own word on its version over the record's.
+ * swaps: so the record and the launcher it names change together, as one rename. {@code version} and
+ * {@code installedBy} say what was installed, and how, for people and for the server's {@code GET /v1/info}
+ * ({@code installedBy} kept only when it is an installer's short name, else null); the lookup trusts the server's own
+ * word on its version over the record's. The record says no compatibility line: a reader that wants one computes
+ * {@code CompatibilityLine.of(version)}, so the rule lives in one place rather than in install.sh as well. A
+ * {@code line} an older record has is ignored, as any field this code doesn't know is.
  *
  * <p>Internal: it is public only so Fornax's own modules can share it, and may change in any release.
  */
-public record InstallRecord(Path launcher, String version, String line, String installedBy) {
+public record InstallRecord(Path launcher, String version, String installedBy) {
     public InstallRecord {
         Objects.requireNonNull(launcher, "launcher");
     }
@@ -58,8 +60,9 @@ public record InstallRecord(Path launcher, String version, String line, String i
     /**
      * The install home on {@code osName}, where install.sh puts the versions and the record, as it resolves it:
      * {@code FORNAX_HOME}, else {@code $XDG_DATA_HOME/fornax}, else {@code ~/.local/share/fornax}, on Linux and macOS
-     * alike, as install.sh is one script for both. A variable that isn't a full path is taken as unset, as
-     * {@code ServerDiscovery} takes {@code XDG_DATA_HOME}. Empty on Windows, which has no installer yet, so no record.
+     * alike, as install.sh is one script for both. A variable that isn't a full path is taken as unset, as install.sh
+     * takes it and {@code ServerDiscovery} takes {@code XDG_DATA_HOME}: InstallScriptTest checks the two agree. Empty
+     * on Windows, which has no installer yet, so no record.
      *
      * @param env the environment, by name; null for unset
      */
@@ -78,7 +81,7 @@ public record InstallRecord(Path launcher, String version, String line, String i
 
     /**
      * {@code s} as a path if it is a full one; else null. Not stripped: install.sh takes a variable as it is, so
-     * {@code " /opt/fx"} is a folder under the one it is run in, never {@code /opt/fx}.
+     * {@code " /opt/fx"} isn't a full path there either, and is taken as unset, never as {@code /opt/fx}.
      */
     public static Path absolute(String s) {
         if (s == null || s.isBlank()) return null;
@@ -155,7 +158,7 @@ public record InstallRecord(Path launcher, String version, String line, String i
         if (launcher == null) throw new IllegalArgumentException("names no launcher by its full path");
         String by = string(m, "installedBy");
         if (!installer(by)) by = null;
-        return new InstallRecord(launcher, string(m, "version"), string(m, "line"), by);
+        return new InstallRecord(launcher, string(m, "version"), by);
     }
 
     /**

@@ -13,8 +13,8 @@
 #      (https://github.com/liberation-data/fornax4j/releases): the latest, or the one FORNAX_VERSION names;
 #   3. checks the zip's SHA-256 against SHA256SUMS, and stops if they differ;
 #   4. unpacks it into ~/.local/share/fornax/fornax-cli-<version>, records it in ~/.local/share/fornax/install.json
-#      (the launcher's path, the version and its compatibility line, so apps that start the shared Fornax4j server
-#      find it), points ~/.local/share/fornax/current at it, deletes the versions it installed there before, and links
+#      (the launcher's path and the version, so apps that start the shared Fornax4j server find it), points
+#      ~/.local/share/fornax/current at it, deletes the versions it installed there before, and links
 #      ~/.local/bin/fornax to current/bin/fornax;
 #   5. looks for Java 22 or newer, which fornax runs on, and if there is none says how to get one. It installs no Java;
 #   6. on Linux, looks which GPU this is and whether its driver is there, and says what is missing. It installs no
@@ -32,7 +32,8 @@
 # on macOS, also ~/Library/Application Support/fornax, where `fornax server` saves its pins.
 #
 #   FORNAX_VERSION   the release to install, such as 0.4.7 (default: the latest)
-#   FORNAX_HOME      the folder the versions go in (default: $XDG_DATA_HOME/fornax, else ~/.local/share/fornax)
+#   FORNAX_HOME      the folder the versions go in, a full path (default: $XDG_DATA_HOME/fornax, else
+#                    ~/.local/share/fornax; either taken as unset when it isn't a full path)
 #   FORNAX_BIN_DIR   the folder the fornax link goes in (default: ~/.local/bin)
 #   FORNAX_DIST_URL  the folder SHA256SUMS and the zips are read from instead of the release, https:// or file://
 #                    (for a mirror, or to try a locally built zip)
@@ -240,21 +241,6 @@ json_string() {
     printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
 }
 
-# The compatibility line of version $1, as CompatibilityLine.java has it: 0.y before 1.0, else the major version
-# alone. Nothing for a version that reads as no line there: a leading zero (0.04.1), a fourth number (1.2.3.4), an
-# empty suffix (0.4.7-); nor, where that would need more than this checks, for one with whitespace (which it strips)
-# or a major or minor of 19 digits or more (which it reads only up to a long's limit), so the record never says a line
-# Fornax4j disagrees with. The case first, as grep reads one line at a time and a newline would pass it.
-compat_line() {
-    case $1 in *[!0-9A-Za-z.+-]*) return 0 ;; esac
-    printf '%s\n' "$1" | LC_ALL=C grep -Eq \
-        '^(0|[1-9][0-9]{0,17})\.(0|[1-9][0-9]{0,17})(\.(0|[1-9][0-9]*))?([-+][0-9A-Za-z.+-]+)?$' || return 0
-    line_major=${1%%.*}
-    line_minor=${1#*.}
-    line_minor=${line_minor%%[!0-9]*}
-    if [ "$line_major" = 0 ]; then echo "0.$line_minor"; else echo "$line_major"; fi
-}
-
 # write_record HOME VERSION WORK: HOME/install.json, the install record (InstallRecord.java), naming the launcher of
 # HOME/fornax-cli-VERSION by its real path, never current, which the next update swaps: so the record and what it
 # names change together. Written in WORK, which is in HOME, then renamed into place, so a reader sees the old record or
@@ -265,14 +251,11 @@ write_record() {
         warn "wrote no install record, as $1 has a control character in its name; apps look in $1/current too"
         return 0
     fi
-    record_line=$(compat_line "$2")
-    if [ -n "$record_line" ]; then record_line="\"$record_line\""; else record_line=null; fi
     {
         printf '{\n'
         printf '  "format": 1,\n'
         printf '  "launcher": %s,\n' "$record_launcher"
         printf '  "version": "%s",\n' "$2"
-        printf '  "line": %s,\n' "$record_line"
         printf '  "installedBy": "install.sh",\n'
         printf '  "installedAt": "%s"\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
         printf '}\n'
@@ -339,10 +322,18 @@ fix_data_dirs() {
     ) || true
 }
 
+# install_home: sets home to the folder the versions and the install record go in: FORNAX_HOME, else
+# $XDG_DATA_HOME/fornax, else ~/.local/share/fornax. A variable that isn't a full path is taken as unset, as the XDG
+# spec says of XDG_DATA_HOME: a relative one would be under the folder this was run in, which an app reading the record
+# can't know. InstallRecord.java finds the record by the same rule, which InstallScriptTest checks against this.
+install_home() {
+    case "${XDG_DATA_HOME:-}" in /*) data=$XDG_DATA_HOME ;; *) data=$HOME/.local/share ;; esac
+    case "${FORNAX_HOME:-}" in /*) home=$FORNAX_HOME ;; *) home=$data/fornax ;; esac
+}
+
 main() {
     platform=$(detect_platform)
-    data=${XDG_DATA_HOME:-$HOME/.local/share}
-    home=${FORNAX_HOME:-$data/fornax}
+    install_home
     bin=${FORNAX_BIN_DIR:-$HOME/.local/bin}
     bin=${bin%/}
     version=${FORNAX_VERSION:-}
