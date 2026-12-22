@@ -1,5 +1,118 @@
 # Changelog
 
+## 0.4.8 (2026-12-23)
+
+The apps of one user on one machine can share one Fornax4j Server, so each model is loaded once for all of them:
+`Fornax.shared()` (or `SharedServer.connect()`) in fornax-api joins the server that is running, or starts one with
+`fornax server --detach`, which goes on after the app that started it quits. A server says its version and
+compatibility line at `GET /v1/info`, so a client can check it is one it can use, and install.sh records each install
+for apps to find its launcher. Fine-tune sets now follow install.sh's rule for `FORNAX_HOME`; sets kept by the old rule
+are found where they are. install.sh no longer fails in a folder with a backslash in its path, and a gate's refusal is
+a public `RefusedException`. Linux and macOS: starting a shared server on Windows is not yet available.
+
+### Behaviour changes
+
+- Fine-tune sets follow install.sh's rule: `-Dfornax.home`, `FORNAX_HOME` and `XDG_DATA_HOME` are each taken only as
+  a full path. If one of them is set to a value that isn't (`FORNAX_HOME=~/fx`, `fx`), your sets are found where they
+  are, and a warning names both folders. See Fine-tune sets below
+  ([#1204](https://github.com/liberation-data/fornax4j/issues/1204)).
+- install.sh takes a `FORNAX_HOME` or `XDG_DATA_HOME` that isn't a full path as unset, and warns of `FORNAX_HOME`; it
+  installs in `~/.local/share/fornax` (or `$XDG_DATA_HOME/fornax`) instead. See Install below
+  ([#1189](https://github.com/liberation-data/fornax4j/issues/1189)).
+- fornax-core's `GateRefusedException` is an `IllegalStateException` now (it was a plain `RuntimeException`), and an
+  in-process listing (`Fornax.models()`) throws a gate's undecided refusal rather than leaving models out. See Gates
+  below ([#1178](https://github.com/liberation-data/fornax4j/issues/1178)).
+- The engines' native sources are unchanged since 0.4.7, so their natives jars are 0.4.7's, not published again. A
+  build that imports the BOM needs no change.
+
+### The shared server
+
+- fornax-api: `SharedServer.connect()` and `Fornax.shared()` join the Fornax4j Server this user's apps share on this
+  machine, or start it when none runs, so each model is loaded once for every app. A running server is found by its
+  `server.json` and its version checked with `GET /v1/info` (by default the client's own line at its version or
+  later; `versions("[0.4.8,0.5)")`, `"0.4"` or `"*"` for others). With none, it runs `fornax server --detach` through
+  `FORNAX_SERVER_COMMAND` (an override), else the launcher install.sh's record names, else install.sh's plain paths
+  (each refused if someone else could change it), else the app's bundled one (`serverCommand`), never one on `PATH`, and
+  finds the server it started; that server keeps running after the app quits. Failures are a `SharedServerException`:
+  `NotInstalled`, `IncompatibleServer`, `ServerStartFailed`, `StartTimedOut` or `NotRunning`. Linux and macOS;
+  starting one on Windows is not yet available (part of [#939](https://github.com/liberation-data/fornax4j/issues/939)).
+- `fornax server --detach` starts a server that goes on after whatever started it ends, on Linux and macOS. It goes
+  through the systemd user unit (`fornax4j-<line>.service`) or launchd agent (`org.fornax4j.server-<line>`) installed
+  for its version line, for a plain `--detach` with no other options; else, on Linux with systemd 250 or later and the
+  user's systemd running, as a transient unit through `systemd-run --user` (`fornax4j-<line>-<hash>.service`), so a
+  desktop app's cgroup scope no longer takes the server along when it stops, its environment passed by name, no value
+  on a command line; else in a session of its own, with SIGHUP ignored and stdin from `/dev/null`. Its output is
+  appended to an owner-only `server.log` beside `server.json`, set aside as `server.log.1` past 10 MiB. The command
+  waits until the server serves (`--wait N` seconds, 120 by default) and prints its URL, then `pid N`, on stdout, and
+  the serving line names the unit and how to stop it. It exits 0 serving; 3 when a server is running for the data
+  directory already, naming it; 4 when the server is still starting after the wait, and goes on; and 1 when it fails
+  to start, with its exit code and the end of its log. It is refused with `--exit-on-stdin-eof` and `--no-discovery`,
+  and on Windows, where it isn't available yet ([#1188](https://github.com/liberation-data/fornax4j/issues/1188),
+  [#1193](https://github.com/liberation-data/fornax4j/issues/1193)).
+- Fornax4j Server's `GET /v1/info`, behind its keys as every route is: its version, its compatibility line (`0.4`
+  while before 1.0), its plugins' names and versions, and how it was installed (`"installed": "install.sh"` for a
+  `fornax server` run by the launcher install.sh recorded, else `unknown`), so a client that found a running server can
+  check it is one it can use. fornax-api's `CompatibilityLine.of(version)` gives the line by the same rule
+  ([#1187](https://github.com/liberation-data/fornax4j/issues/1187),
+  [#1189](https://github.com/liberation-data/fornax4j/issues/1189)).
+- `FornaxServer.Builder.requireDiscovery(true)`: a server that clients must find by its `server.json` fails rather
+  than serves when it can't be, refusing at `build()` a host it writes no file for and stopping at `start()` when it
+  can't write the file; off by default ([#1188](https://github.com/liberation-data/fornax4j/issues/1188)).
+
+### Install
+
+- install.sh records each install in `install.json` in its install home (`$FORNAX_HOME`, by default
+  `~/.local/share/fornax`): format 1, the installed version's launcher by its real path, the version (no compatibility
+  line: `CompatibilityLine.of(version)` gives it), `installedBy: "install.sh"` and when, `0644`, written by a rename.
+  `SharedServer.connect()` starts the server with the launcher the record names, after `FORNAX_SERVER_COMMAND`; the
+  record and the launcher are refused if someone else could change them, and a record of another format, malformed, or
+  naming no executable launcher is passed over. A record of a version on another line is still the one run, and its
+  server refused by its version. Windows has no record yet
+  ([#1189](https://github.com/liberation-data/fornax4j/issues/1189)).
+- install.sh takes a `FORNAX_HOME` or `XDG_DATA_HOME` that isn't a full path as unset, as apps reading the record do,
+  and says so of `FORNAX_HOME` in a warning ([#1189](https://github.com/liberation-data/fornax4j/issues/1189)).
+- install.sh installs into a `FORNAX_HOME` whose path has a backslash in it: its checksum check reads the download
+  from stdin, so GNU `sha256sum` no longer escapes the name and puts a `\` before the hash, which made it refuse the
+  download as a bad one ([#1202](https://github.com/liberation-data/fornax4j/issues/1202)).
+
+### Fine-tune sets
+
+- Fine-tune sets are kept in the folder install.sh installs in and apps look in, by install.sh's rule:
+  `-Dfornax.home`, `FORNAX_HOME` and `XDG_DATA_HOME` are each taken only as a full path, and otherwise as unset. Up to
+  0.4.7 `fornax pull` kept sets where a value that isn't a full path (`~/fx`, `fx`) pointed, not where install.sh
+  installed. Those sets are found where they are, used there while the new folder has none, and nothing is moved; a
+  warning, once a run, names both folders. To move them, see [Moving fine-tune sets from an earlier
+  folder](https://fornax4j.org/docs/guides/models/#moving-fine-tune-sets-from-an-earlier-folder). Finding sets at the
+  old place will be removed in a later release ([#1209](https://github.com/liberation-data/fornax4j/issues/1209));
+  move them before then ([#1204](https://github.com/liberation-data/fornax4j/issues/1204)).
+
+### Gates
+
+- `RefusedException` in fornax-api: a gate's refusal of a model call, or a gate that couldn't decide, which a server's
+  plugin and any in-process caller can catch, with `status()` (403 refused, 503 undecided), `code()` and
+  `isUndecided()`. fornax-core's `GateRefusedException` is one, and is an `IllegalStateException` now (it was a plain
+  `RuntimeException`): a `catch (IllegalStateException e)` around an in-process call catches a gate's refusal too
+  ([#1178](https://github.com/liberation-data/fornax4j/issues/1178)).
+- An in-process listing (`Fornax.models()`) no longer hides a gate that couldn't decide as models left out: it throws
+  the undecided refusal, as a server's listing fails with a 503; a model refused is still left out
+  ([#1178](https://github.com/liberation-data/fornax4j/issues/1178)).
+
+### Release and build
+
+- Builds check the SHA-256 of every dependency they resolve, and the Gradle wrapper pins its distribution's SHA-256
+  ([#1166](https://github.com/liberation-data/fornax4j/issues/1166),
+  [#1168](https://github.com/liberation-data/fornax4j/issues/1168)).
+- The release workflow publishes to Maven Central through one script, which reads a 429 as "can't tell"; the signing
+  key and the Central Portal token are the release environment's alone, and a dry run signs with a throwaway key
+  ([#1126](https://github.com/liberation-data/fornax4j/issues/1126),
+  [#1170](https://github.com/liberation-data/fornax4j/issues/1170),
+  [#1171](https://github.com/liberation-data/fornax4j/issues/1171)).
+
+### The skills plugin
+
+- The skills plugin (0.2.23) runs Fornax4j 0.4.7 through JBang when there's no `fornax` 0.3.14 or newer on your `PATH`
+  ([#1149](https://github.com/liberation-data/fornax4j/issues/1149)).
+
 ## 0.4.7 (2026-12-21)
 
 In 0.4.6, a reply from gpt-oss (or another sliding-window model) on Vulkan could differ from the same prompt read whole

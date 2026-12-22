@@ -44,7 +44,7 @@ The quickest path, and the one to pick unless you need ROCm or CUDA. Linux x86-6
 
    ```kotlin
    dependencies {
-       implementation(platform("org.fornax4j:fornax-bom:0.4.7"))
+       implementation(platform("org.fornax4j:fornax-bom:0.4.8"))
        implementation("org.fornax4j:fornax-llama")
        runtimeOnly("org.fornax4j:fornax-natives-linux-x86_64-vulkan")
    }
@@ -86,7 +86,7 @@ passes the test suite on a Radeon 8060S every night.
 
    ```sh
    git clone https://github.com/liberation-data/fornax4j.git && cd fornax4j
-   git checkout v0.4.7                     # the same version as your Fornax dependencies
+   git checkout v0.4.8                     # the same version as your Fornax dependencies
    HIP_ARCH=gfx1100 native/build.sh hip    # your architecture from step 2
    ```
 
@@ -94,7 +94,7 @@ passes the test suite on a Radeon 8060S every night.
 
    ```kotlin
    dependencies {
-       implementation(platform("org.fornax4j:fornax-bom:0.4.7"))
+       implementation(platform("org.fornax4j:fornax-bom:0.4.8"))
        implementation("org.fornax4j:fornax-llama")
    }
    ```
@@ -124,7 +124,7 @@ suite on an Apple M2 Max every night.
 
    ```kotlin
    dependencies {
-       implementation(platform("org.fornax4j:fornax-bom:0.4.7"))
+       implementation(platform("org.fornax4j:fornax-bom:0.4.8"))
        implementation("org.fornax4j:fornax-llama")
        runtimeOnly("org.fornax4j:fornax-natives-macos-aarch64-metal")
    }
@@ -147,7 +147,7 @@ A CUDA build is possible but hasn't been tested yet; reports are welcome.
 2. **Build and point Fornax4j at the libraries**, as for ROCm:
 
    ```sh
-   git checkout v0.4.7 && native/build.sh cuda
+   git checkout v0.4.8 && native/build.sh cuda
    java --enable-native-access=ALL-UNNAMED -Dfornax.library.path=$PWD/build/native/linux-x86_64-cuda -jar your-app.jar
    ```
 
