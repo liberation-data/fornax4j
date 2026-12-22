@@ -652,10 +652,11 @@ want_kept=$(tr -s '[:space:]' '\n' <<< "$pinned" | grep . | sort)
 mkdir "$d/envbin" "$d/mut"
 printf '#!/bin/sh\ncase "$(tr "\\0" " " < /proc/$PPID/cmdline)" in *--noprofile*) cut -z -d= -f1 < /proc/$PPID/environ | tr "\\0" "\\n" | sort > "%s/kept" ;; esac\nexec "%s/bin/curl" "$@"\n' "$d" "$d" > "$d/envbin/curl"
 chmod +x "$d/envbin/curl"
-# kept_by <central.sh>: the names the clean re-exec that runs curl started with, every pinned one set and canaries
-# beside them: a value for the list itself, near-miss names (a substring match would keep them), the settings the
-# re-exec is there to drop, and an exported function. (A list that takes the caller's value keeps its names one
-# re-exec only: the next, given no list, runs itself again without them, so what reaches curl is what this pins.)
+# kept_by <central.sh> [NAME=value...]: the names the clean re-exec that runs curl started with, every pinned one set
+# and canaries beside them (and the NAME=values given): a value for the list itself, near-miss names (a substring match
+# would keep them), the settings the re-exec is there to drop, and exported functions (jq, and builtins the prologue
+# calls). (A list that takes the caller's value keeps its names one re-exec only: the next, given no list, runs itself
+# again without them, so what reaches curl is what this pins.)
 kept_by() {
   rm -f "$d/kept"; answers "$(pub true)"
   # (a time limit: a list that drops a name bash itself exports, SHLVL, never looks clean, so it runs itself again for ever)
@@ -669,7 +670,7 @@ kept_by() {
     CURL_CA_BUNDLE=/dev/null CURL_HOME="$d" SSL_CERT_FILE=/dev/null SSL_CERT_DIR=/dev/null SSLKEYLOGFILE=/dev/null \
     BASHOPTS=nocasematch SHELLOPTS=noglob IFS=x 'BASH_FUNC_jq%%=() { :; }' \
     'BASH_FUNC_compgen%%=() { :; }' 'BASH_FUNC_unset%%=() { :; }' 'BASH_FUNC_exit%%=() { :; }' \
-    'BASH_FUNC_exec%%=() { :; }' \
+    'BASH_FUNC_exec%%=() { :; }' "${@:2}" \
     "$1" exists org.example thing 1.0 > /dev/null 2>&1 || true
   if [ -s "$d/kept" ]; then cat "$d/kept"; else echo "(no clean re-exec seen)"; fi
 }
@@ -690,7 +691,7 @@ else bad "central.sh's prologue changed (sha256 $got_sha). Before setting prolog
   this test's run shows what reaches curl: it must pass, with no change to the run itself."
 fi
 # ... and nothing runs before it: the shebang as it is, then only comments and blank lines up to the begin marker.
-# Code there (a function the prologue's compgen would call, an if it sits in, BASH_ENV from env -S) is outside the hash.
+# Code there (a builtin the prologue calls turned off, an if it sits in, BASH_ENV from env -S) is outside the hash.
 before_prologue_ok() {   # <central.sh>
   awk 'NR == 1 { if ($0 != "#!/usr/bin/env bash") bad = 1; next } /^# --- prologue: begin/ { exit } !/^(#.*)?$/ { bad = 1 }
     END { exit bad }' "$1"
@@ -724,8 +725,9 @@ for m in "s/ SHLVL '/ SHLVL NEVER_SET_X '/" "s/^pro_clean=yes$/pro_clean=yes; [[
     && echo "ok: the prologue hash catches what the run can't ($m)" || bad "the prologue hash self-test ($m)"
 done
 # ... and the check before it sees what neither can: code before the marker that undoes the cleanup when a variable is
-# set (here every variable then reaches curl), and a shebang that sets BASH_ENV
-for m in "s/^(# --- prologue: begin)/[[ -z \${NEVER_SET_Z:-} ]] || eval 'compgen() { :; }'\n\1/" \
+# set (here compgen turned off: with the variable set, every variable reaches curl), and a shebang that sets BASH_ENV
+undo="s/^(# --- prologue: begin)/[[ -z \${NEVER_SET_Z:-} ]] || enable -n compgen\n\1/"
+for m in "$undo" \
     "1s|.*|#!/usr/bin/env -S BASH_ENV=/dev/null bash|"; do
   sed -E "$m" "$here/central.sh" > "$d/mut/central.sh"
   if cmp -s "$here/central.sh" "$d/mut/central.sh"; then bad "the before-prologue self-test's sed changed nothing ($m)"; continue; fi
@@ -733,6 +735,10 @@ for m in "s/^(# --- prologue: begin)/[[ -z \${NEVER_SET_Z:-} ]] || eval 'compgen
     && [ "$(kept_by "$d/mut/central.sh")" = "$want_kept" ] && ! before_prologue_ok "$d/mut/central.sh" \
     && echo "ok: the before-prologue check catches what the hash and the run can't ($m)" || bad "the before-prologue self-test ($m)"
 done
+sed -E "$undo" "$here/central.sh" > "$d/mut/central.sh"
+[ "$(kept_by "$d/mut/central.sh" NEVER_SET_Z=1)" != "$want_kept" ] \
+  && echo "ok: the before-prologue mutant undoes the cleanup" \
+  || bad "the before-prologue mutant leaves the cleanup whole, so its self-test shows nothing"
 
 [ "$fail" = 0 ] && echo "central.sh: all pass"
 exit $fail
