@@ -1,0 +1,58 @@
+# Checks the `release` environment's secrets without releasing or uploading anything (#1170): that each secret the
+# release's publish job reads is set, and that the Central Portal accepts the environment's Portal token. Run it by hand
+# on main after putting a new token or secret into the environment, before the release that needs it:
+#   gh workflow run portal-token-check.yml --ref main
+# then approve it, as any job in `release`. A dry run of release.yml can't show this: it skips the environment, so it
+# never has the token.
+#
+# An environment secret wins over a repository secret of the same name, so while both are there this checks the
+# environment's. RELEASING.md says how to see which names the environment holds before deleting a repository copy.
+name: Portal token check
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    name: The release environment's secrets
+    # the `release` environment allows main and v* tags; this is for main alone
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Each secret the publish job reads, as true or false alone: no value reaches this step. A secret moved into the
+      # environment gets a line here.
+      - name: Each secret is set
+        env:
+          SET_CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME != '' }}
+          SET_CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD != '' }}
+          SET_FORNAX_MAVEN_TOKEN: ${{ secrets.FORNAX_MAVEN_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for n in $(compgen -e | grep '^SET_'); do
+            if [ "${!n}" = true ]; then echo "${n#SET_} is set"; else echo "::error::${n#SET_} isn't set in the release environment"; missing=1; fi
+          done
+          exit "$missing"
+
+      # One authenticated, read-only question, as the publish job's prepare asks it (.github/scripts/central.sh
+      # published): has fornax-core at the changelog's top version been published? Yes or no is the Portal accepting
+      # the token. Anything else fails: a refused token, or a Portal that couldn't answer (run it again).
+      - name: The Central Portal accepts the token
+        env:
+          CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
+          CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
+        run: |
+          set -euo pipefail
+          v=$(sed -n 's/^## \([0-9][0-9.]*\)\( .*\)\{0,1\}$/\1/p' CHANGELOG.md | head -1)
+          .github/scripts/central.sh published org.fornax4j "$v" fornax-core
+          echo "The Central Portal accepted the release environment's token" | tee -a "$GITHUB_STEP_SUMMARY"
