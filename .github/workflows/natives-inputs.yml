@@ -16,6 +16,7 @@ on:
       - native/patches/**
       - fornax-*/native/**
       - scripts/natives-central.sh
+      - .github/scripts/central.sh
       - .github/workflows/natives-inputs.yml
 
 permissions:
@@ -34,4 +35,4 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: scripts/natives-central.sh natives inputs
+      - run: /usr/bin/bash scripts/natives-central.sh natives inputs

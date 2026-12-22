@@ -162,10 +162,108 @@ has taken hours. The repository is liberation-data/maven's main branch, served b
 **One signed bundle, both places.** The publish job signs into a local repository and checks it, as before, then zips
 what it holds of `org.fornax4j` with each file's checksums: the bundle, kept as the run's artifact
 `maven-bundle-<version>`. `.github/scripts/maven-mirror.sh` pushes the bundle's files to liberation-data/maven, then
-`.github/scripts/central-upload.sh` uploads the same zip to the Central Portal as one deployment and waits until the
-Portal publishes it. A re-run of the job publishes the kept bundle, never a new signing (signatures carry the time
-they were made), and waits on the deployment an earlier attempt uploaded (`central-deployment-<version>`) rather than
-upload it again. A dry run pushes the bundle to a stand-in, twice, and checks it byte for byte.
+`.github/scripts/central.sh publish` uploads the same zip to the Central Portal as one deployment and waits until the
+Portal has validated it. A re-run of the job publishes the kept bundle, never a new signing (signatures carry the time
+they were made), and waits on the deployment an earlier attempt uploaded rather than upload it again. A dry run pushes
+the bundle to a stand-in, twice, and checks it byte for byte.
+
+**Asking Maven Central** ([#1126](https://github.com/liberation-data/fornax4j/issues/1126)). Every question the
+release asks Central, and its one upload, is a subcommand of `.github/scripts/central.sh` (its head lists them). Each
+gives a definite answer (as `answer=` in the step's outputs, which the workflow goes on by) or exits non-zero:
+couldn't tell, which stops that step and is never taken for "not there". A 429, a 5xx, a timeout, an answer that
+doesn't parse, a bad setting or a crash are all couldn't tell. repo1.maven.org's CDN can answer GitHub's runners 429
+for half an hour, so the release asks the Central Portal first, with the same token, and repo1 only when the Portal
+can't tell. The token goes only to steps that do nothing but ask the Portal; it never reaches a command line or the
+log, and neither does any part of an answer but its status code and a deployment's id and state. Every wait has a
+deadline, requests included, and each step a `timeout-minutes` above it. central.sh reads everything from outside (its
+arguments, the environment, stdin, the files it keeps, and every answer: body, header, status and curl's exit) in one
+parse layer, where each value is checked against what it may be before the rest of the script sees it, and only a
+parser decides an answer; `.github/scripts/central-lint-test.sh` fails CI when code outside that layer reads anything
+raw, or when the log is given anything but literals and checked values. The lint is a strong guard, not a proof: a
+reviewer still reads the layer. Before anything else central.sh runs itself again in a clean environment (bash
+`--noprofile --norc`, only the variables it parses exported, `PATH=/usr/bin:/bin`, no shell functions), so a setting
+left in the step's environment by accident (a proxy, CA or key-log setting, an exported function, `BASHOPTS`, `TMPDIR`
+or `IFS`) never reaches curl. That is all it claims. What runs before its first line is the step's own code, out of
+scope: `BASH_ENV`, the `bash` that runs it, `LD_PRELOAD`, a false `GITHUB_ACTIONS`, and the caller
+(`scripts/natives-central.sh`, whose own tools run in the step's environment). The steps keep the two cheap ones
+fixed: they run it as `/usr/bin/bash .github/scripts/central.sh`, and `release.yml` and `plugin.yml` set `BASH_ENV`
+empty. Anyone who controls a step's environment or the runner already has its secrets. This is a release-reliability
+check, not a CI sandbox.
+`scripts/natives-central.sh` logs through `central.sh say`, the same sanitiser.
+
+**One upload, whatever is re-run.** Before the upload, the publish job keeps an artifact
+`central-deployment-<version>`, an intent marker, and uploads only in the attempt that kept it, and only when no run
+of the repository kept one before (`central.sh state-fetch` asks GitHub for that name across every run but a fork's pull
+request's). After the upload it keeps the deployment's id as `central-deployment-<version>-id`, and every later
+attempt or run waits on that deployment rather than upload, once the Portal names it `fornax4j-<version>` (an id of
+any other deployment is couldn't tell). So:
+
+- the Portal says the version is published: nothing is uploaded;
+- an id kept: the job waits on that deployment;
+- not published, and no marker in any run: GitHub's own answer that no attempt got as far as the upload, so it uploads;
+- a marker but no id: the upload may or may not have gone through (the Portal answered anything but a 200 or 201 with a
+  deployment id: a 4xx, a 429, a 5xx, no answer, or the job stopped between the two), and the job stops until someone
+  looks. The upload is sent at most once for a marker and never again on any answer, a 429 included. Its error says how: on
+  central.sonatype.com, Publish, Deployments, find the deployments named `fornax4j-<version>`. PUBLISHED: re-run, and
+  the job finds it published. Still on its way (PUBLISHING, VALIDATED, VALIDATING, PENDING): wait, then re-run.
+  FAILED: release the next patch version. None: delete the `central-deployment-<version>` artifact, then re-run.
+
+The Portal's published:false alone is never "not there" for the upload: a deployment may be VALIDATING or PUBLISHING.
+Nor would repo1's 404 help, as repo1 has nothing of a deployment until it is published. A deployment that FAILED is
+not uploaded again: its errors are on the Portal's Deployments page, and the fix is the next patch version.
+
+**`verify-central`** asks the Portal (in its own step, before any build) whether this release's deployment, or without
+an id the BOM, is PUBLISHED, then waits for repo1 to answer 200 for every file (`served`). When repo1 couldn't be
+asked to the end but the Portal said PUBLISHED, the job goes on and its summary says so (`portal-published`): the
+sample's builds below still resolve from repo1, run again for up to 20 minutes when they fail on a 429, a 5xx or an
+`org.fornax4j` file not found yet. A file still a plain 404 at the end, or a FAILED deployment, fails it.
+
+**The natives jars ride in the same bundle.** The engines', ONNX Runtime's and ffmpeg's jars at their own
+`artifact.version` reach Central only inside a release's one deployment, so their "not there" follows the same rule:
+the `*-central` jobs' `kept` step (`scripts/natives-central.sh <natives> kept`) asks GitHub for the artifacts
+`central-deployment-<release version>` (and, for the engines', `central-deployment-<artifact.version>`, the release
+that first published them), and `check` builds them only when the Portal says no (or repo1 a plain 404) and no run kept
+either. A kept one stops the job, couldn't tell, with what to look at on the Portal's Deployments: wait for PUBLISHED,
+or, for FAILED or none, delete those artifacts and re-run.
+
+**Pointing it elsewhere.** `CENTRAL_PORTAL_URL`, `REPO1_URL` and `GITHUB_API_URL` replace the Portal, repo1 and the
+GitHub API for `central-test.sh` and for a dry run started by hand (`CENTRAL_DRY_RUN=true` on a `workflow_dispatch`
+run). A release, started by its tag, can't: on GitHub Actions, central.sh refuses any of them anywhere else
+(`GITHUB_API_URL` but the runner's own `https://api.github.com`), and refuses `CENTRAL_DRY_RUN=true` there too. Every
+host must be https, but `http://127.0.0.1:<port>` in such a dry run: the fake Portal (below), a stub in the same job.
+(Not a self-signed certificate for 127.0.0.1: curl would trust it only through a CA setting, which central.sh's clean
+re-exec drops on purpose, or a CA put into the runner's trust store for the whole job. The loopback exception is one
+check a release can't reach, since a release can't set a host at all, and it adds no setting.) In a dry run the intent
+and id artifacts are `dryrun-<run id>-central-deployment-<version>[-id]`, and state-fetch looks for those alone: a dry
+run's marker never blocks a release, nor a release's a dry run. And a dry run uploads to `http://127.0.0.1[:<port>]` alone.
+
+**The fake-Portal harness** ([#1126](https://github.com/liberation-data/fornax4j/issues/1126)) lives on the branch
+`central-dryrun-harness`, kept for good: never delete it. Main's `release.yml` has no fake-Portal steps, so the file
+that holds the real secrets carries no fake-mode logic; on that branch, a `fake_portal` input runs the whole release
+workflow as a dry run, Maven Central steps included, against a stub on 127.0.0.1 (`.github/scripts/fake-central.py`,
+playing the Portal, repo1 and GitHub's artifacts API), with central.sh's dry-run support above and no secret, and a
+`fake-portal-verdict` job checks the outcome. **When central.sh or the Central steps of `release.yml` change**, rebase
+the branch onto main, push it (`git push --force-with-lease`), and dispatch all five scenarios, with `<version>` the
+changelog's top version:
+
+```
+gh workflow run release.yml --ref central-dryrun-harness -f dry_run=true -f version=<version> -f fake_portal=throttle
+gh workflow run release.yml --ref central-dryrun-harness -f dry_run=true -f version=<version> -f fake_portal=post-5xx
+gh workflow run release.yml --ref central-dryrun-harness -f dry_run=true -f version=<version> -f fake_portal=stall
+gh workflow run release.yml --ref central-dryrun-harness -f dry_run=true -f version=<version> -f fake_portal=garbage
+gh workflow run release.yml --ref central-dryrun-harness -f dry_run=true -f version=<version> -f fake_portal=happy
+```
+
+Once post-5xx's run ends, `gh run rerun <run id> --failed` for its attempt 2. Read each run's logs (each Central step's
+answer and the stub's requests), not only the verdict. Each must show:
+
+| `fake_portal` | the stub | must show |
+|---|---|---|
+| `throttle` | 429 to every Portal and repo1 request | every Portal and repo1 step can't tell; publish fails at prepare, before any POST |
+| `post-5xx` | as `happy`, but the upload: read whole, then 502 | one POST, publish can't tell with the intent-without-id guidance, nothing sent again; the re-run's prepare finds the intent and stops, no POST |
+| `stall` | takes the connection and never answers | as throttle, each step ending by itself within its `timeout-minutes`, and each job's stub holding a request until its client hung up |
+| `garbage` | 200 with a body that isn't JSON or has the wrong types; repo1 answers bytes that aren't HTTP | can't tell, as throttle |
+| `happy` | not published until the upload; then VALIDATING, PUBLISHING, PUBLISHED, and repo1 serves all | prepare absent, one POST, publishing; verify-central published and served |
 
 **The latest release only.** In the same commit, every `org.fornax4j` artifact there keeps only the versions the new
 BOM names, and the release's own: a natives jar an earlier release published stays while the BOM names it. Central
