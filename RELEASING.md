@@ -216,7 +216,8 @@ not uploaded again: its errors are on the Portal's Deployments page, and the fix
 **`verify-central`** waits for repo1 to answer 200 for every file (`served`), then builds the sample, whose builds
 resolve from repo1, run again for up to 20 minutes when they fail on a 429, a 5xx or an `org.fornax4j` file not found
 yet. A file still a plain 404 at the end fails it; repo1 throttling to the end is couldn't tell: re-run it. A
-deployment the Portal fails has already failed the publish job, which waits until the Portal has validated it.
+deployment the Portal fails while validating it fails the publish job, which waits until it is validated; one that
+fails after that (while PUBLISHING) never reaches repo1, so this job fails on its files, still 404s.
 
 **The natives jars ride in the same bundle.** The engines', ONNX Runtime's and ffmpeg's jars at their own
 `artifact.version` reach Central only inside a release's one deployment, so their "not there" follows the same rule:
@@ -282,8 +283,10 @@ Contents read and write. It expires on 2027-12-15: renew it before then, or the 
 
 `CENTRAL_PORTAL_USERNAME` and `CENTRAL_PORTAL_PASSWORD`, a Portal user token, are secrets of the `release` environment
 and nowhere else ([#1170](https://github.com/liberation-data/fornax4j/issues/1170)): only the publish job, once a
-maintainer approves it, can read them. CI's `secrets-scope.sh` fails a pull request in which any other job reads
-them. A dry run skips the environment, so it never has the token and can't show that it works.
+maintainer approves it, can read them. CI's `secrets-scope.py` fails a pull request in which any other job reads
+them. It catches a mistake, and is no boundary against a change written to get past it, as a pull request can change
+the check too: the boundary is the environment itself, its branch policy (main and `v*` tags) and its required
+reviewer. A dry run skips the environment, so it never has the token and can't show that it works.
 
 **Check it** after putting a new token (or any secret) into the environment, before the release that needs it:
 `gh workflow run portal-token-check.yml --ref main`, then approve it in `release`. It checks that each secret the
@@ -295,7 +298,7 @@ fails it: an answer of 401 or 403 is a refused token, and a 429 or 5xx is the Po
 while both are there the release and the check use the environment's. Put the secret into the environment, see that
 the environment holds the name (`gh api repos/liberation-data/fornax4j/environments/release/secrets --jq
 '.secrets[].name'`), run the check, and only then delete the repository's copy. Each secret moved gets a line in
-`secrets-scope.sh`'s list and in the check's first step.
+`secrets-scope.py`'s list and in the check's first step.
 
 `maven-mirror.sh` is a parameterised copy of drivine4j's. Once both have run cleanly through a release or two, the
 proven one moves to a small shared repository that each project pins by tag.

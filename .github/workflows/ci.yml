@@ -140,10 +140,12 @@ jobs:
           scripts/update-verification-metadata-test.sh
           .github/scripts/verification-hint.sh ./gradlew --no-daemon resolveDependencies
 
-      # The Central Portal token is the release environment's alone (#1170): no job outside it reads it
+      # The Central Portal token is the release environment's alone (#1170): no job outside it reads it. The check
+      # parses the workflows with PyYAML: the runner's, else Ubuntu's own package (never pip).
       - name: Check the release environment's secrets stay in it
         run: |
-          shellcheck -S warning .github/scripts/secrets-scope.sh .github/scripts/secrets-scope-test.sh
+          python3 -I -c 'import yaml' 2> /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q python3-yaml; }
+          shellcheck -S warning .github/scripts/secrets-scope-test.sh
           .github/scripts/secrets-scope-test.sh
 
       # The format check (.editorconfig, and the spotless block in build.gradle): unused imports, tab indents, trailing

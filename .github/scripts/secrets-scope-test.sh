@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# secrets-scope.sh on workflows made up here: a release-environment secret read in the environment passes; read in a
+# secrets-scope.py on workflows made up here: a release-environment secret read in the environment passes; read in a
 # job outside it, outside any job, or through secrets: inherit, secrets[...] or toJSON(secrets), fails, naming the file
 # and job; and this repository's own workflows pass.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
 bad() { echo "FAILED: $*"; exit 1; }
-# expect <exit> <text>: secrets-scope.sh on $d/wf
+# expect <exit> <text>: secrets-scope.py on $d/wf
 expect() {
   local got=0
-  out=$("$here/secrets-scope.sh" "$d/wf" 2>&1) || got=$?
+  out=$(python3 -I "$here/secrets-scope.py" "$d/wf" 2>&1) || got=$?
   [ "$got" = "$1" ] && [[ $out == *"$2"* ]] || bad "expected $1 and '$2', got $got: $out"
 }
 # wf <file> <job yaml>: one workflow whose jobs: holds <job yaml>
@@ -23,6 +23,9 @@ expect 0 "read only"
 # outside the environment: named, with its file and job
 wf a.yml $'  probe:\n    runs-on: ubuntu-24.04\n    steps:\n      - env:\n          U: ${{ secrets.CENTRAL_PORTAL_USERNAME }}\n          P: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}\n        run: true'
 expect 1 "file=$d/wf/a.yml::job probe reads CENTRAL_PORTAL_USERNAME CENTRAL_PORTAL_PASSWORD outside the release environment"
+# several reads on one line, one read twice: each name, once
+wf a.yml $'  probe:\n    steps:\n      - run: echo ${{ secrets.CENTRAL_PORTAL_USERNAME }}:${{ secrets.CENTRAL_PORTAL_PASSWORD }}\n      - run: echo ${{ secrets.CENTRAL_PORTAL_USERNAME }}'
+expect 1 "job probe reads CENTRAL_PORTAL_USERNAME CENTRAL_PORTAL_PASSWORD outside"
 # another environment isn't release; a step's own env named release isn't the job's environment
 wf a.yml $'  probe:\n    environment: github-pages\n    steps:\n      - env:\n          release: ${{ secrets.CENTRAL_PORTAL_USERNAME }}\n        run: true'
 expect 1 "job probe reads CENTRAL_PORTAL_USERNAME"
@@ -71,13 +74,69 @@ expect 1 "file=$d/wf/a.yml::job probe"
 # a .yaml workflow is read too
 wf a.yaml $'  probe:\n    steps:\n      - run: echo ${{ secrets.CENTRAL_PORTAL_USERNAME }}'
 expect 1 "file=$d/wf/a.yaml::job probe"
+# read as YAML: an anchor in the environment's job, aliased into another job, is that job's read too
+wf a.yml "  publish:
+    environment: release
+    env: &creds
+      U: \${{ secrets.CENTRAL_PORTAL_USERNAME }}
+    steps:
+      - run: true
+  verify:
+    env: *creds
+    steps:
+      - run: true"
+expect 1 "job verify reads CENTRAL_PORTAL_USERNAME outside"
+[[ $out != *"job publish"* ]] || bad "flagged the environment's job: $out"
+# ... and through a merge key
+wf a.yml "  publish:
+    environment: release
+    env: &creds
+      U: \${{ secrets.CENTRAL_PORTAL_PASSWORD }}
+    steps:
+      - run: true
+  verify:
+    env:
+      <<: *creds
+      X: y
+    steps:
+      - run: true"
+expect 1 "job verify reads CENTRAL_PORTAL_PASSWORD outside"
+# a quoted job key is a job
+wf a.yml "$in_env"$'\n  \'verify\':\n    steps:\n      - run: echo ${{ secrets.CENTRAL_PORTAL_PASSWORD }}'
+expect 1 "job verify reads CENTRAL_PORTAL_PASSWORD"
+# the environment as a mapping, and in another case: in
+wf a.yml $'  publish:\n    environment:\n      name: release\n      url: https://example.invalid\n    steps:\n      - run: echo ${{ secrets.CENTRAL_PORTAL_USERNAME }}'
+expect 0 "read only"
+wf a.yml $'  publish:\n    environment: Release\n    steps:\n      - run: echo ${{ secrets.CENTRAL_PORTAL_USERNAME }}'
+expect 0 "read only"
+wf a.yml $'  publish:\n    environment:\n      name: pre-release\n    steps:\n      - run: echo ${{ secrets.CENTRAL_PORTAL_USERNAME }}'
+expect 1 "job publish reads CENTRAL_PORTAL_USERNAME outside"
+# release.yml's own form: in on a real release only, which counts as in
+wf a.yml $'  publish:\n    environment: ${{ needs.version.outputs.dry_run != \'true\' && \'release\' || \'\' }}\n    steps:\n      - if: env.DRY_RUN != \'true\'\n        env:\n          U: ${{ secrets.CENTRAL_PORTAL_USERNAME }}\n        run: true'
+expect 0 "read only"
+# a name in a comment is no read
+wf a.yml $'  probe:\n    steps:\n      # not ${{ secrets.CENTRAL_PORTAL_USERNAME }}\n      - run: true'
+expect 0 "read only"
+# nor is the word in a script outside an expression a read of secrets as a whole
+wf a.yml $'  probe:\n    steps:\n      - run: echo no secrets here'
+expect 0 "read only"
+# an if: is an expression without ${{ }}
+wf a.yml $'  probe:\n    steps:\n      - if: toJSON(secrets) != \'\'\n        run: true'
+expect 1 "a form this check can't follow"
+# PyYAML reads `on` as True: a top-level walk that trips on it would miss this
+rm -rf "$d/wf"; mkdir "$d/wf"
+printf 'name: x\non:\n  workflow_dispatch:\n    inputs:\n      u:\n        default: ${{ secrets.CENTRAL_PORTAL_USERNAME }}\njobs:\n  a:\n    runs-on: x\n' > "$d/wf/a.yml"
+expect 1 "reads CENTRAL_PORTAL_USERNAME outside any job"
+# a workflow it can't read as YAML fails, naming it
+rm -rf "$d/wf"; mkdir "$d/wf"; printf 'jobs:\n  a: [\n' > "$d/wf/a.yml"
+expect 1 "file=$d/wf/a.yml::can't read it as YAML"
 # nothing to read
 rm -rf "$d/wf"; mkdir "$d/wf"; expect 2 "no workflows"
 # portal-token-check.yml checks each secret release.yml reads, and each moved into the environment, is set
 check_yml=$here/../workflows/portal-token-check.yml
-for n in $(grep -o 'secrets\.[A-Z_]*' "$here/../workflows/release.yml" | cut -d. -f2) $(sed -n 's/^  \([A-Z_]*\)$/\1/p' "$here/secrets-scope.sh"); do
+for n in $(grep -o 'secrets\.[A-Z_]*' "$here/../workflows/release.yml" | cut -d. -f2) $(python3 -I "$here/secrets-scope.py" --list); do
   grep -q "^          SET_$n: \${{ secrets\.$n != '' }}$" "$check_yml" || bad "portal-token-check.yml doesn't check that $n is set"
 done
 # and this repository's
-"$here/secrets-scope.sh" > /dev/null || bad "this repository's workflows"
-echo "secrets-scope.sh: all pass"
+python3 -I "$here/secrets-scope.py" > /dev/null || bad "this repository's workflows"
+echo "secrets-scope.py: all pass"
