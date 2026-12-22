@@ -390,8 +390,9 @@ out=$(PATH="$d/otherbash:$PATH" GITHUB_ACTIONS=true "$here/natives-central.sh" n
 [ "$rc" = 2 ] && [[ $out == *"$refused"* ]] \
   || { echo "FAILED: another bash first on PATH on Actions: $rc $out"; exit 1; }
 # a bash at a path that would make a workflow command, through say's sanitiser: one line, no command of its own
-mkdir "$d/odd"$'\n'"::error::x"; cp /usr/bin/bash "$d/odd"$'\n'"::error::x/bash"
-out=$(GITHUB_ACTIONS=true "$d/odd"$'\n'"::error::x/bash" "$here/natives-central.sh" nonsense check 2>&1) && rc=0 || rc=$?
+odd="$d/odd"$'\n'"::error::x"   # a bash whose path holds a newline and a workflow command
+mkdir "$odd"; cp /usr/bin/bash "$odd/bash"
+out=$(GITHUB_ACTIONS=true "$odd/bash" "$here/natives-central.sh" nonsense check 2>&1) && rc=0 || rc=$?
 [ "$rc" = 2 ] && [[ $out == *"bash alone"* && $out != *$'\n'* && $out != *"::error::x"* ]] \
   || { echo "FAILED: a bash at an odd path on Actions: $rc $out"; exit 1; }
 out=$(GITHUB_ACTIONS=true /usr/bin/bash "$here/natives-central.sh" nonsense check 2>&1) && rc=0 || rc=$?
