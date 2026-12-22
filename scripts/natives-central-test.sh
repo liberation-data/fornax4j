@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # natives-central.sh against a Maven Central made up here (a local HTTP server, which .github/scripts/central.sh asks as
-# it would repo1.maven.org and the Central Portal): when the release builds ONNX Runtime's jars, when it takes Central's,
+# it would repo1.maven.org): when the release builds ONNX Runtime's jars, when it takes Central's,
 # and each way it refuses to; then ffmpeg's, whose jars hold several libraries each, and the engines'.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -8,8 +8,7 @@ d=$(mktemp -d)
 server=""
 trap '[ -z "$server" ] || kill "$server" 2> /dev/null; rm -rf "${d:?}"' EXIT
 v=1.29.0-1
-# repo1: /maven2/<path> is $d/central/<path> (429 to everything while $d/throttled exists); the Portal's published is
-# true for an artifact named in $d/published; GitHub's artifacts API lists the artifact <name> when $d/artifacts/<name>
+# repo1: /maven2/<path> is $d/central/<path> (429 to everything while $d/throttled exists); GitHub's artifacts API lists the artifact <name> when $d/artifacts/<name>
 # exists (a file holding the intent marker), and serves it as a zip. Each request is logged to $d/log.
 cat > "$d/server.py" <<'PY'
 import http.server, io, json, os, sys, urllib.parse, zipfile, zlib
@@ -19,10 +18,6 @@ class H(http.server.BaseHTTPRequestHandler):
         with open(d + '/log', 'a') as log: log.write(self.command + ' ' + self.path + '\n')
         u = urllib.parse.urlparse(self.path)
         if os.path.exists(d + '/throttled'): code, out = 429, b''
-        elif u.path == '/api/v1/publisher/published':
-            name = urllib.parse.parse_qs(u.query)['name'][0]
-            names = open(d + '/published').read().split() if os.path.exists(d + '/published') else []
-            code, out = 200, json.dumps({'published': name in names}).encode()
         elif u.path == '/repos/org/repo/actions/artifacts':
             name = urllib.parse.parse_qs(u.query)['name'][0]
             arts = [{'id': zlib.crc32(name.encode()), 'name': name, 'expired': False}] if os.path.isfile(d + '/artifacts/' + name) else []
@@ -48,8 +43,8 @@ python3 -I "$d/server.py" "$d" & server=$!
 for _ in $(seq 50); do [ -s "$d/port" ] && break; sleep 0.1; done
 base="http://127.0.0.1:$(cat "$d/port")"
 # off GitHub Actions as far as central.sh knows (it lets tests replace the hosts), with short waits on a throttle
-unset GITHUB_ACTIONS GITHUB_EVENT_NAME PORTAL_ANSWER CENTRAL_PORTAL_USERNAME CENTRAL_PORTAL_PASSWORD GH_TOKEN RELEASE_VERSION
-export REPO1_URL=$base/maven2 CENTRAL_PORTAL_URL=$base GITHUB_API_URL=$base CENTRAL_BUDGET=4 CENTRAL_BACKOFF=1 CENTRAL_BACKOFF_MAX=1
+unset GITHUB_ACTIONS GITHUB_EVENT_NAME CENTRAL_PORTAL_USERNAME CENTRAL_PORTAL_PASSWORD GH_TOKEN RELEASE_VERSION
+export REPO1_URL=$base/maven2 GITHUB_API_URL=$base CENTRAL_BUDGET=4 CENTRAL_BACKOFF=1 CENTRAL_BACKOFF_MAX=1
 # kept's answer, from the step before check: no run kept an upload that may carry the jars (tested below)
 export KEPT_ANSWER=none GITHUB_REPOSITORY=org/repo
 props() {
@@ -128,28 +123,6 @@ on_central; props "${pins[@]}"; : > "$d/log"; expect 0 "on_central=true" check
 GET /maven2/org/fornax4j/fornax-onnxruntime-macos-aarch64/$v/fornax-onnxruntime-macos-aarch64-$v.jar" ] \
     || { echo "FAILED: the requests: $(cat "$d/log")"; exit 1; }
 on_central; rm -rf "$d/central/org/fornax4j/fornax-onnxruntime-macos-aarch64"; expect 1 "but not for macos-aarch64" check
-# the Portal's answer, from the step before (#1126): no is none there, without a request; yes is all there, and a jar
-# repo1 doesn't serve yet is couldn't tell; mixed stops the release; anything else is couldn't tell
-on_central; props; : > "$d/log"; PORTAL_ANSWER=no expect 0 "on_central=false" check
-[ ! -s "$d/log" ] || { echo "FAILED: asked repo1 when the Portal said no: $(cat "$d/log")"; exit 1; }
-props "${pins[@]}"; PORTAL_ANSWER=no expect 1 "delete those lines" check
-PORTAL_ANSWER=yes expect 0 "on_central=true" check
-rm -rf "$d/central/org/fornax4j/fornax-onnxruntime-macos-aarch64"; PORTAL_ANSWER=yes expect 2 "doesn't serve it yet" check
-on_central; PORTAL_ANSWER=mixed expect 1 "but not all: raise artifact.version" check
-PORTAL_ANSWER=maybe expect 2 "PORTAL_ANSWER is" check
-# ... and inputs, on a pull request, never takes it
-rm -rf "$d/central"; props; PORTAL_ANSWER=yes expect 0 "isn't on Maven Central" inputs
-# portal: the Central Portal, asked about each platform's jar (the token's step), answering as central.sh does
-on_central; printf 'fornax-onnxruntime-linux-x86_64 fornax-onnxruntime-macos-aarch64' > "$d/published"; : > "$d/log"
-CENTRAL_PORTAL_USERNAME=user CENTRAL_PORTAL_PASSWORD=secret-pass expect 0 "answer=yes" portal
-grep -qx 'answer=yes' "$d/github-output" || { echo "FAILED: portal wrote no answer=yes"; exit 1; }
-! grep -q /maven2/ "$d/log" || { echo "FAILED: portal asked repo1: $(cat "$d/log")"; exit 1; }
-printf 'fornax-onnxruntime-linux-x86_64' > "$d/published"
-CENTRAL_PORTAL_USERNAME=user CENTRAL_PORTAL_PASSWORD=secret-pass expect 0 "answer=mixed" portal
-rm "$d/published"; CENTRAL_PORTAL_USERNAME=user CENTRAL_PORTAL_PASSWORD=secret-pass expect 0 "answer=no" portal
-touch "$d/throttled"; CENTRAL_PORTAL_USERNAME=user CENTRAL_PORTAL_PASSWORD=secret-pass expect 2 "couldn't tell" portal; rm "$d/throttled"
-[ ! -s "$d/github-output" ] || { echo "FAILED: an answer when the Portal couldn't tell"; exit 1; }
-expect 2 "must be set" portal
 # out of budget: couldn't tell, not a guess
 on_central; props; out=$(NATIVES_PROPERTIES=$d/onnxruntime.properties \
     CENTRAL_BUDGET=0 "$here/natives-central.sh" onnxruntime check 2>&1) && rc=0 || rc=$?
@@ -164,29 +137,25 @@ out=$(CENTRAL_TEST_PATH="$d/slow" NATIVES_PROPERTIES=$d/onnxruntime.properties \
     CENTRAL_BUDGET=5 "$here/natives-central.sh" onnxruntime check 2>&1) && rc=0 || rc=$?
 [ "$rc" = 0 ] && [[ $out == *"on_central=true"* ]] || { echo "FAILED: the budget spent, every jar downloaded: $rc $out"; exit 1; }
 
-# "none there" needs kept's none too (#1126 review): the Portal's no or repo1's 404 can't see a deployment on its way
+# "none there" needs kept's none too (#1126 review): repo1's 404 can't see a deployment on its way
 rm -rf "$d/central"; props
-KEPT_ANSWER=found PORTAL_ANSWER=no expect 2 "may carry them (couldn't tell)" check
+KEPT_ANSWER=found expect 2 "may carry them (couldn't tell)" check
 [ ! -s "$d/github-output" ] || { echo "FAILED: on_central with a kept upload: $(cat "$d/github-output")"; exit 1; }
 KEPT_ANSWER=found expect 2 "Deployments, find the deployments named fornax4j-" check
 KEPT_ANSWER=found expect 2 "delete the artifacts central-deployment-<version> and central-deployment-<version>-id" check
 # ... and a fake-Portal dry run's guidance names its own artifacts (central.sh state-fetch's names there)
 KEPT_ANSWER=found CENTRAL_DRY_RUN=true GITHUB_RUN_ID=77 expect 2 "delete the artifacts dryrun-77-central-deployment-<version> and dryrun-77-central-deployment-<version>-id" check
-KEPT_ANSWER='' PORTAL_ANSWER=no expect 2 "couldn't tell whether any run kept" check
+KEPT_ANSWER='' expect 2 "couldn't tell whether any run kept" check
 KEPT_ANSWER=maybe expect 2 "couldn't tell whether any run kept" check
-# the "no" guard, every way in: the Portal's no (or, when it can't tell, repo1's 404s) without kept=none is never
-# on_central=false, nor any answer; with kept=none it is
+# the "no" guard, every way in: repo1's 404s without kept=none are never on_central=false, nor any answer; with
+# kept=none they are
 rm -rf "$d/central"; props
 for kept in found '' maybe NONE ' none' 'none x'; do
-  for portal in no ''; do
-    KEPT_ANSWER=$kept PORTAL_ANSWER=$portal expect 2 "couldn't tell" check
-    [ ! -s "$d/github-output" ] || { echo "FAILED: kept '$kept', Portal '$portal': $(cat "$d/github-output")"; exit 1; }
-  done
+  KEPT_ANSWER=$kept expect 2 "couldn't tell" check
+  [ ! -s "$d/github-output" ] || { echo "FAILED: kept '$kept': $(cat "$d/github-output")"; exit 1; }
 done
-for portal in no ''; do
-  KEPT_ANSWER=none PORTAL_ANSWER=$portal expect 0 "on_central=false" check
-  grep -qx 'on_central=false' "$d/github-output" || { echo "FAILED: kept none, Portal '$portal': no on_central=false"; exit 1; }
-done
+KEPT_ANSWER=none expect 0 "on_central=false" check
+grep -qx 'on_central=false' "$d/github-output" || { echo "FAILED: kept none: no on_central=false"; exit 1; }
 # ... and inputs, deciding nothing, doesn't need it; nor does "all there"
 KEPT_ANSWER='' expect 0 "isn't on Maven Central" inputs
 on_central; props "${pins[@]}"; KEPT_ANSWER='' expect 0 "on_central=true" check

@@ -22,9 +22,12 @@
 # NO SECRETS WHERE THIRD-PARTY CODE BUILDS. The natives job builds llama.cpp, stable-diffusion.cpp, acestep.cpp,
 # yue2.cpp, whisper.cpp and stems.cpp (fetched by native/build.sh at the commits native/engines.properties pins), so it gets no
 # secrets; only the publish job, which runs Gradle on this repository's own code, sees the signing key and the
-# Central credentials. The Central Portal token (CENTRAL_PORTAL_USERNAME and CENTRAL_PORTAL_PASSWORD) goes only to
-# steps that do nothing but ask the Portal (.github/scripts/central.sh, #1126): the *-central jobs' first step, the
-# publish job's prepare and upload, and verify-central's Portal step. None of them builds, downloads or unpacks a jar.
+# Central credentials. The Central Portal token (CENTRAL_PORTAL_USERNAME and CENTRAL_PORTAL_PASSWORD) is a secret of
+# the `release` environment alone (#1170), so only the publish job, once a maintainer approves it, can read it; a dry
+# run, which skips the environment, never has it. In that job it goes only to the steps that do nothing but ask the
+# Portal or upload to it (.github/scripts/central.sh prepare and publish, #1126), which build, download and unpack
+# nothing. Every other job asks repo1.maven.org, which needs no token. portal-token-check.yml checks the environment's
+# token without uploading.
 name: Release
 
 on:
@@ -135,8 +138,8 @@ jobs:
     name: Natives on Maven Central?
     needs: version
     runs-on: ubuntu-24.04
-    # the Portal's step (7), the kept one (5) and the check's (25)
-    timeout-minutes: 40
+    # the kept step (5) and the check's (25)
+    timeout-minutes: 30
     # actions: read, for central.sh state-fetch to list this repository's artifacts by name
     permissions:
       contents: read
@@ -147,19 +150,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # The Central Portal first, with its token, on this step alone, which downloads nothing (#1126): its answer
-      # (yes, no or mixed) passes to the check. When it can't tell, the step fails, and the check asks repo1 alone.
-      - name: Ask the Central Portal
-        id: portal
-        continue-on-error: true
-        timeout-minutes: 7
-        env:
-          CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
-          CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
-          CENTRAL_BUDGET: 300
-        run: /usr/bin/bash scripts/natives-central.sh natives portal
       # Whether any run kept an upload that may carry these jars (central.sh state-fetch, #1126): "none there" needs
-      # kept=none as well, since neither the Portal's no nor repo1's 404 sees a deployment still on its way.
+      # kept=none as well, since repo1's 404 can't see a deployment still on its way.
       - name: What any run kept of an upload that may carry them
         id: kept
         continue-on-error: true
@@ -172,7 +164,6 @@ jobs:
       - id: check
         timeout-minutes: 25
         env:
-          PORTAL_ANSWER: ${{ steps.portal.outputs.answer }}
           KEPT_ANSWER: ${{ steps.kept.outputs.kept }}
         run: /usr/bin/bash scripts/natives-central.sh natives check
 
@@ -337,14 +328,13 @@ jobs:
   # (native/onnxruntime/onnxruntime.properties), not this release's, and only once (#793). When Maven Central has them
   # there, each must be the jar this commit pins (the library's SHA-256, and SOURCE.txt's version, commit and inputs):
   # then this release neither builds nor publishes them. When it has none, this release builds and publishes them, and
-  # prints the SHA-256 lines to record. Anything else stops the release here, before anything is built. The Portal token
-  # only on the step that asks the Portal, which downloads nothing.
+  # prints the SHA-256 lines to record. Anything else stops the release here, before anything is built. No secrets.
   onnxruntime-central:
     name: ONNX Runtime's jars on Maven Central?
     needs: version
     runs-on: ubuntu-24.04
-    # the Portal's step (7), the kept one (5) and the check's (25)
-    timeout-minutes: 40
+    # the kept step (5) and the check's (25)
+    timeout-minutes: 30
     # actions: read, for central.sh state-fetch to list this repository's artifacts by name
     permissions:
       contents: read
@@ -355,19 +345,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # The Central Portal first, with its token, on this step alone, which downloads nothing (#1126): its answer
-      # (yes, no or mixed) passes to the check. When it can't tell, the step fails, and the check asks repo1 alone.
-      - name: Ask the Central Portal
-        id: portal
-        continue-on-error: true
-        timeout-minutes: 7
-        env:
-          CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
-          CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
-          CENTRAL_BUDGET: 300
-        run: /usr/bin/bash scripts/natives-central.sh onnxruntime portal
       # Whether any run kept an upload that may carry these jars (central.sh state-fetch, #1126): "none there" needs
-      # kept=none as well, since neither the Portal's no nor repo1's 404 sees a deployment still on its way.
+      # kept=none as well, since repo1's 404 can't see a deployment still on its way.
       - name: What any run kept of an upload that may carry them
         id: kept
         continue-on-error: true
@@ -380,7 +359,6 @@ jobs:
       - id: check
         timeout-minutes: 25
         env:
-          PORTAL_ANSWER: ${{ steps.portal.outputs.answer }}
           KEPT_ANSWER: ${{ steps.kept.outputs.kept }}
         run: /usr/bin/bash scripts/natives-central.sh onnxruntime check
 
@@ -394,14 +372,13 @@ jobs:
 
   # ffmpeg's natives jars for fornax-av, fornax-ffmpeg-<os>-<arch> (#894), as ONNX Runtime's: published at artifact.version
   # (native/ffmpeg/ffmpeg.properties), and only once; when Maven Central has them, each must be the jar this commit pins
-  # (its libraries' SHA-256, and SOURCE.txt's version, commit and inputs). The Portal token only on the step that asks
-  # the Portal, which downloads nothing.
+  # (its libraries' SHA-256, and SOURCE.txt's version, commit and inputs). No secrets.
   ffmpeg-central:
     name: ffmpeg's jars on Maven Central?
     needs: version
     runs-on: ubuntu-24.04
-    # the Portal's step (7), the kept one (5) and the check's (25)
-    timeout-minutes: 40
+    # the kept step (5) and the check's (25)
+    timeout-minutes: 30
     # actions: read, for central.sh state-fetch to list this repository's artifacts by name
     permissions:
       contents: read
@@ -412,19 +389,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # The Central Portal first, with its token, on this step alone, which downloads nothing (#1126): its answer
-      # (yes, no or mixed) passes to the check. When it can't tell, the step fails, and the check asks repo1 alone.
-      - name: Ask the Central Portal
-        id: portal
-        continue-on-error: true
-        timeout-minutes: 7
-        env:
-          CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
-          CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
-          CENTRAL_BUDGET: 300
-        run: /usr/bin/bash scripts/natives-central.sh ffmpeg portal
       # Whether any run kept an upload that may carry these jars (central.sh state-fetch, #1126): "none there" needs
-      # kept=none as well, since neither the Portal's no nor repo1's 404 sees a deployment still on its way.
+      # kept=none as well, since repo1's 404 can't see a deployment still on its way.
       - name: What any run kept of an upload that may carry them
         id: kept
         continue-on-error: true
@@ -437,7 +403,6 @@ jobs:
       - id: check
         timeout-minutes: 25
         env:
-          PORTAL_ANSWER: ${{ steps.portal.outputs.answer }}
           KEPT_ANSWER: ${{ steps.kept.outputs.kept }}
         run: /usr/bin/bash scripts/natives-central.sh ffmpeg check
 
@@ -1097,21 +1062,20 @@ jobs:
           gh release upload "v$VERSION" cli-dist/fornax-cli-*.zip cli-dist/SHA256SUMS --clobber
 
   # After a release: wait until Maven Central serves every artifact, then build the sample from Central alone, the
-  # way a user would (built, not run: runners have no GPU to run it on). The Central Portal is asked first whether it
-  # has published the release, as repo1.maven.org's CDN may answer 429 to every probe for half an hour (#1126).
+  # way a user would (built, not run: runners have no GPU to run it on). No secrets: it asks repo1.maven.org alone, as
+  # the Portal token is the release environment's (#1170). repo1's CDN may answer 429 to every probe for half an hour
+  # (#1126): then this job can't tell, and is run again.
   verify-central:
     name: Resolve ${{ needs.version.outputs.version }} from Maven Central
     needs: [version, publish]
     # as release-assets
     if: ${{ !cancelled() && needs.publish.result == 'success' && needs.version.outputs.dry_run != 'true' }}
     runs-on: ubuntu-24.04
-    # each step bounded: state-fetch 5, the Portal's wait 30, repo1's 35, and the sample's builds, which wait out a
-    # throttle for 20 minutes in all (and their downloads)
-    timeout-minutes: 110
-    # actions: read, for central.sh state-fetch to list this repository's artifacts by name
+    # each step bounded: repo1's wait 35, and the sample's builds, which wait out a throttle for 20 minutes in all (and
+    # their downloads)
+    timeout-minutes: 75
     permissions:
       contents: read
-      actions: read
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
@@ -1119,34 +1083,14 @@ jobs:
         with:
           persist-credentials: false
 
-      # The deployment the publish job uploaded, when it uploaded one (central.sh state-fetch, as there)
-      - name: What the publish job kept of its upload
-        timeout-minutes: 5
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: /usr/bin/bash .github/scripts/central.sh state-fetch "$VERSION" "$RUNNER_TEMP/central"
-
-      # Before setup-java or any build, and the only step with the Portal token: has the Portal published this release
-      # (its deployment PUBLISHED, or with no id the BOM published)? A FAILED deployment fails the job below. Couldn't
-      # tell fails only this step: repo1 then decides alone.
-      - name: Ask the Central Portal
-        id: portal
-        continue-on-error: true
-        timeout-minutes: 30
-        env:
-          CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
-          CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
-        run: /usr/bin/bash .github/scripts/central.sh await-published "$VERSION" "$RUNNER_TEMP/central"
-
       # served: repo1.maven.org answered 200 for every file. It polls the first file not there yet and asks about the
-      # rest once each; a 429 to the end is couldn't tell, never missing. 30 minutes, or 10 once the Portal has said
-      # PUBLISHED, as then repo1's throttling is all that is left to wait for.
+      # rest once each; a 429 to the end is couldn't tell, never missing. 30 minutes.
       - name: Wait for repo1.maven.org
         id: served
         continue-on-error: true
         timeout-minutes: 35
         env:
-          CENTRAL_BUDGET: ${{ steps.portal.outputs.answer == 'published' && '600' || '1800' }}
+          CENTRAL_BUDGET: 1800
         run: |
           set -euo pipefail
           {
@@ -1170,25 +1114,18 @@ jobs:
           } > "$RUNNER_TEMP/files"
           /usr/bin/bash .github/scripts/central.sh await-served < "$RUNNER_TEMP/files"
 
-      # served, or the Portal's PUBLISHED when repo1 couldn't be asked to the end (portal-published, said so in the
-      # summary). Anything else fails: a file still a 404, a FAILED deployment, or neither able to tell.
+      # served. Anything else fails: a file still a 404 (missing), or repo1 unable to tell.
       - name: Is it on Maven Central?
         env:
-          PORTAL: ${{ steps.portal.outputs.answer }}
           SERVED: ${{ steps.served.outputs.answer }}
         run: |
           set -euo pipefail
-          if [ "$PORTAL" = failed ]; then
-            echo "::error::The Central Portal failed Fornax4j $VERSION's deployment"; exit 1
-          elif [ "$SERVED" = served ]; then
+          if [ "$SERVED" = served ]; then
             echo "Fornax4j $VERSION: repo1.maven.org serves every file (served)" | tee -a "$GITHUB_STEP_SUMMARY"
           elif [ "$SERVED" = missing ]; then
             echo "::error::repo1.maven.org still answers 404 for a file of Fornax4j $VERSION: see the step above"; exit 1
-          elif [ "$PORTAL" = published ]; then
-            echo "::warning::Fornax4j $VERSION: repo1.maven.org couldn't be asked about every file (throttled); going on the Central Portal's PUBLISHED"
-            echo "Fornax4j $VERSION: **portal-published**. The Central Portal says it is PUBLISHED, but repo1.maven.org couldn't be asked about every file (throttled), so whether it serves them all isn't checked here; the sample's build below resolves from it." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "::error::Couldn't tell whether Maven Central has Fornax4j $VERSION: neither the Central Portal nor repo1.maven.org could say. Re-run the job"; exit 1
+            echo "::error::Couldn't tell whether Maven Central has Fornax4j $VERSION: repo1.maven.org couldn't say (throttled). Re-run the job"; exit 1
           fi
 
       - uses: actions/setup-java@v6

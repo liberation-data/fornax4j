@@ -417,8 +417,6 @@ run "publish: waits on the deployment in flight" 0 publishing "not uploading aga
 answers "$(st PUBLISHED fornax4j-1.2.2)"
 run "publish: an id of another version's deployment" 2 - "no state for deployment $id of fornax4j-1.2.3" "${creds[@]}" -- publish "$d/bundle.zip" 1.2.3 "$d/state"
 [ "$(uploads)" = 0 ] || bad "uploaded beside another version's deployment"
-answers "$(st PUBLISHED fornax4j-1.2.2)"
-run "await-published: an id of another version's deployment" 2 - "no state for deployment" "${creds[@]}" -- await-published 1.2.3 "$d/state"
 answers "$(st FAILED)"
 run "publish: the deployment FAILED" 0 failed "failed deployment $id" "${creds[@]}" -- publish "$d/bundle.zip" 1.2.3 "$d/state"
 answers '{"code": 404, "body": "BODY-MARKER"}'
@@ -448,21 +446,6 @@ answers "$(pub false)"
 run "prepare: attempt 2, no artifact" 0 absent "uploads it" "${creds[@]}" GITHUB_RUN_ATTEMPT=2 -- prepare 1.2.3 "$d/state"
 answers '{"code": 201, "body": "'"$id"'"}' "$(st PUBLISHED)"
 run "publish: attempt 2's upload" 0 published "Uploaded" "${creds[@]}" GITHUB_RUN_ATTEMPT=2 -- publish "$d/bundle.zip" 1.2.3 "$d/state"
-
-# --- await-published -------------------------------------------------------------------------------------------------------
-fresh; echo "$id" > "$d/state/id"
-answers "$(st PUBLISHING)" "$(st PUBLISHED)"
-run "await-published: the deployment" 0 published "is PUBLISHED" "${creds[@]}" CENTRAL_POLL=0 -- await-published 1.2.3 "$d/state"
-answers "$(st FAILED)"
-run "await-published: FAILED" 0 failed "failed deployment" "${creds[@]}" -- await-published 1.2.3 "$d/state"
-fresh; answers "$(pub false)" "$(pub true)"
-run "await-published: no id, the BOM" 0 published "fornax-bom 1.2.3 is published" "${creds[@]}" CENTRAL_POLL=0 -- await-published 1.2.3 "$d/state"
-grep -q '^GET /api/v1/publisher/published?namespace=org.fornax4j&name=fornax-bom&version=1.2.3 ' "$d/log" || bad "the BOM request: $(cat "$d/log")"
-for _ in $(seq 20); do pub false; done > "$d/script"
-run "await-published: not published within the budget" 2 - "still isn't published" "${creds[@]}" CENTRAL_BUDGET=2 CENTRAL_POLL=1 -- await-published 1.2.3 "$d/state"
-for _ in $(seq 40); do echo '{"code": 429, "body": "BODY-MARKER"}'; done > "$d/script"
-run "await-published: the Portal can't tell about the BOM" 2 - "couldn't tell whether fornax-bom" "${creds[@]}" CENTRAL_BUDGET=2 CENTRAL_BACKOFF=1 -- await-published 1.2.3 "$d/state"
-: > "$d/script"
 
 # --- await-served ------------------------------------------------------------------------------------------------------------
 jar a 2.0; jar a 2.0 pom; jar b 2.0
@@ -497,7 +480,7 @@ run "env: an exported jq function" 0 no "it isn't published" "${creds[@]}" 'BASH
 # BASHOPTS=nocasematch: a state "published" would match PUBLISHED and [A-Z_]; with it gone, it is no state
 fresh; echo "$id" > "$d/state/id"
 answers '{"code": 200, "body": {"deploymentName": "fornax4j-1.2.3", "deploymentState": "published"}}'
-run "env: BASHOPTS=nocasematch" 2 - "no state for deployment" "${creds[@]}" BASHOPTS=nocasematch SHELLOPTS=braceexpand:hashall:interactive-comments:noglob -- await-published 1.2.3 "$d/state"
+run "env: BASHOPTS=nocasematch" 2 - "no state for deployment" "${creds[@]}" BASHOPTS=nocasematch SHELLOPTS=braceexpand:hashall:interactive-comments:noglob -- publish "$d/bundle.zip" 1.2.3 "$d/state"
 # BASH_ENV, run before central.sh's first line: what it defines is gone in the shell that runs the checks
 printf 'jq() { echo true; }\nshopt -s nocasematch\nIFS=x\n' > "$d/bash-env"
 answers "$(pub false)"

@@ -171,10 +171,11 @@ the bundle to a stand-in, twice, and checks it byte for byte.
 release asks Central, and its one upload, is a subcommand of `.github/scripts/central.sh` (its head lists them). Each
 gives a definite answer (as `answer=` in the step's outputs, which the workflow goes on by) or exits non-zero:
 couldn't tell, which stops that step and is never taken for "not there". A 429, a 5xx, a timeout, an answer that
-doesn't parse, a bad setting or a crash are all couldn't tell. repo1.maven.org's CDN can answer GitHub's runners 429
-for half an hour, so the release asks the Central Portal first, with the same token, and repo1 only when the Portal
-can't tell. The token goes only to steps that do nothing but ask the Portal; it never reaches a command line or the
-log, and neither does any part of an answer but its status code and a deployment's id and state. Every wait has a
+doesn't parse, a bad setting or a crash are all couldn't tell. The Central Portal token is the `release`
+environment's alone ([below](#the-central-portal-token)), so only the publish job asks the Portal; every other check
+asks repo1.maven.org, whose CDN can answer GitHub's runners 429 for half an hour: then that check can't tell, and its
+job is run again. In the publish job the token goes only to the steps that do nothing but ask the Portal or upload to
+it; it never reaches a command line or the log, and neither does any part of an answer but its status code and a deployment's id and state. Every wait has a
 deadline, requests included, and each step a `timeout-minutes` above it. central.sh reads everything from outside (its
 arguments, the environment, stdin, the files it keeps, and every answer: body, header, status and curl's exit) in one
 parse layer, where each value is checked against what it may be before the rest of the script sees it, and only a
@@ -212,17 +213,17 @@ The Portal's published:false alone is never "not there" for the upload: a deploy
 Nor would repo1's 404 help, as repo1 has nothing of a deployment until it is published. A deployment that FAILED is
 not uploaded again: its errors are on the Portal's Deployments page, and the fix is the next patch version.
 
-**`verify-central`** asks the Portal (in its own step, before any build) whether this release's deployment, or without
-an id the BOM, is PUBLISHED, then waits for repo1 to answer 200 for every file (`served`). When repo1 couldn't be
-asked to the end but the Portal said PUBLISHED, the job goes on and its summary says so (`portal-published`): the
-sample's builds below still resolve from repo1, run again for up to 20 minutes when they fail on a 429, a 5xx or an
-`org.fornax4j` file not found yet. A file still a plain 404 at the end, or a FAILED deployment, fails it.
+**`verify-central`** waits for repo1 to answer 200 for every file (`served`), then builds the sample, whose builds
+resolve from repo1, run again for up to 20 minutes when they fail on a 429, a 5xx or an `org.fornax4j` file not found
+yet. A file still a plain 404 at the end fails it; repo1 throttling to the end is couldn't tell: re-run it. A
+deployment the Portal fails while validating it fails the publish job, which waits until it is validated; one that
+fails after that (while PUBLISHING) never reaches repo1, so this job fails on its files, still 404s.
 
 **The natives jars ride in the same bundle.** The engines', ONNX Runtime's and ffmpeg's jars at their own
 `artifact.version` reach Central only inside a release's one deployment, so their "not there" follows the same rule:
 the `*-central` jobs' `kept` step (`scripts/natives-central.sh <natives> kept`) asks GitHub for the artifacts
 `central-deployment-<release version>` (and, for the engines', `central-deployment-<artifact.version>`, the release
-that first published them), and `check` builds them only when the Portal says no (or repo1 a plain 404) and no run kept
+that first published them), and `check` builds them only when repo1 answers a plain 404 for each and no run kept
 either. A kept one stops the job, couldn't tell, with what to look at on the Portal's Deployments: wait for PUBLISHED,
 or, for FAILED or none, delete those artifacts and re-run.
 
@@ -263,7 +264,7 @@ answer and the stub's requests), not only the verdict. Each must show:
 | `post-5xx` | as `happy`, but the upload: read whole, then 502 | one POST, publish can't tell with the intent-without-id guidance, nothing sent again; the re-run's prepare finds the intent and stops, no POST |
 | `stall` | takes the connection and never answers | as throttle, each step ending by itself within its `timeout-minutes`, and each job's stub holding a request until its client hung up |
 | `garbage` | 200 with a body that isn't JSON or has the wrong types; repo1 answers bytes that aren't HTTP | can't tell, as throttle |
-| `happy` | not published until the upload; then VALIDATING, PUBLISHING, PUBLISHED, and repo1 serves all | prepare absent, one POST, publishing; verify-central published and served |
+| `happy` | not published until the upload; then VALIDATING, PUBLISHING, PUBLISHED, and repo1 serves all | prepare absent, one POST, publishing; verify-central served |
 
 **The latest release only.** In the same commit, every `org.fornax4j` artifact there keeps only the versions the new
 BOM names, and the release's own: a natives jar an earlier release published stays while the BOM names it. Central
@@ -277,6 +278,27 @@ refuses them. Delete those version folders from liberation-data/maven by hand be
 
 **The token** is the `release` environment's secret `FORNAX_MAVEN_TOKEN`: fine-grained, liberation-data/maven only,
 Contents read and write. It expires on 2027-12-15: renew it before then, or the release stops at this step.
+
+### The Central Portal token
+
+`CENTRAL_PORTAL_USERNAME` and `CENTRAL_PORTAL_PASSWORD`, a Portal user token, are secrets of the `release` environment
+and nowhere else ([#1170](https://github.com/liberation-data/fornax4j/issues/1170)): only the publish job, once a
+maintainer approves it, can read them. CI's `secrets-scope.py` fails a pull request in which any other job reads
+them. It catches a mistake, and is no boundary against a change written to get past it, as a pull request can change
+the check too: the boundary is the environment itself, its branch policy (main and `v*` tags) and its required
+reviewer. A dry run skips the environment, so it never has the token and can't show that it works.
+
+**Check it** after putting a new token (or any secret) into the environment, before the release that needs it:
+`gh workflow run portal-token-check.yml --ref main`, then approve it in `release`. It checks that each secret the
+publish job reads is set, then asks the Portal one authenticated, read-only question: whether `fornax-core` at the
+changelog's top version is published. Yes or no is the Portal accepting the token; nothing is uploaded. Anything else
+fails it: an answer of 401 or 403 is a refused token, and a 429 or 5xx is the Portal unable to answer (run it again).
+
+**Moving a secret into the environment.** An environment secret wins over a repository secret of the same name, so
+while both are there the release and the check use the environment's. Put the secret into the environment, see that
+the environment holds the name (`gh api repos/liberation-data/fornax4j/environments/release/secrets --jq
+'.secrets[].name'`), run the check, and only then delete the repository's copy. Each secret moved gets a line in
+`secrets-scope.py`'s list and in the check's first step.
 
 `maven-mirror.sh` is a parameterised copy of drivine4j's. Once both have run cleanly through a release or two, the
 proven one moves to a small shared repository that each project pins by tag.

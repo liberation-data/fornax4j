@@ -12,11 +12,6 @@
 #   hash. Exit 1 when they differ, or some are there and some not, or a pin is missing or left from an earlier version:
 #   the release stops, since it can neither publish that version again nor ship jars unlike what this commit pins.
 #   Exit 2 when it couldn't tell. on_central=... goes to $GITHUB_OUTPUT too, when that is set.
-# natives-central.sh <natives> portal
-#   The release's step before check, the only one with the Central Portal token: asks the Portal whether it has
-#   published each platform's jar at artifact.version (.github/scripts/central.sh published), and answers as that does:
-#   answer=yes (all), no (none) or mixed, to $GITHUB_OUTPUT. Downloads nothing; exits non-zero when it can't tell, and
-#   check then asks repo1.maven.org alone.
 # natives-central.sh <natives> inputs
 #   For a pull request that changes the inputs or the pins (the onnxruntime or ffmpeg workflow): check's every test, so
 #   that what passes the pull request doesn't stop the release after the tag (a version Central has from other inputs, a
@@ -40,24 +35,21 @@
 # of their SHA-256s that unpacking checks them by (natives.sha256): their pin is that list's SHA-256.
 #
 # check and inputs ask repo1.maven.org with one GET of each jar (.github/scripts/central.sh fetch): the jar is wanted
-# when it is there, and a plain 404 says it isn't. With PORTAL_ANSWER (portal's answer, from the step before; check
-# only) they ask the Portal's word instead: no is none there, and nothing is downloaded; yes is all there, and each
-# is downloaded, a 404 then being couldn't tell (repo1 doesn't serve it yet); mixed stops the release. Empty: the
-# Portal couldn't tell, and repo1 decides alone (#1126). Either way "none there" (on_central=false) needs KEPT_ANSWER=none
-# as well (kept's answer, from the step before): the Portal's no and repo1's 404 can't see a deployment still on its
+# when it is there, and a plain 404 says it isn't. repo1 needs no token: the Central Portal's is the release
+# environment's alone (#1170). For check, "none there" (on_central=false) needs KEPT_ANSWER=none as well (kept's answer,
+# from the step before): repo1's 404 can't see a deployment still on its
 # way, so a kept upload of this release (or, for the engines' natives, of the release artifact.version names) is
 # couldn't tell, exit 2, with what to look at; so is an empty KEPT_ANSWER (kept couldn't tell). Another release's bundle
 # could carry these jars at artifact.version only while that release is unfinished; Central would then refuse this
 # release's deployment of the same files (FAILED), never take them twice. Downloads share one budget of 20 minutes, which fits the job's
 # limit, and wait out repo1's 429s within it: Retry-After when given, else gaps growing to 3 minutes. A 429 to the end
-# is exit 2, never "not there". No step that runs this with check or inputs has the Portal token.
+# is exit 2, never "not there". No step that runs this has the Portal token.
 #
 # Every line it logs goes through central.sh say, the one sanitiser: values from the properties file and the jars (a
 # SOURCE.txt line) never reach the log raw. SOURCE.txt is read capped at 64 KiB, NULs dropped.
 #
 # Needs curl, jq, unzip and sha256sum (or shasum). NATIVES_PROPERTIES (in place of the properties file) and
-# CENTRAL_BUDGET (the budget, in seconds) are for the test; REPO1_URL, CENTRAL_PORTAL_URL and GITHUB_API_URL pass to
-# central.sh.
+# CENTRAL_BUDGET (the budget, in seconds) are for the test; REPO1_URL and GITHUB_API_URL pass to central.sh.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 central=$here/../.github/scripts/central.sh
@@ -68,7 +60,7 @@ case $natives in
   onnxruntime) title="ONNX Runtime" ;;
   ffmpeg) title=FFmpeg ;;
   natives) title="Fornax4j natives" ;;
-  *) say error "usage: natives-central.sh onnxruntime|ffmpeg|natives check | portal | kept | inputs | pins <maven repository>"; exit 2 ;;
+  *) say error "usage: natives-central.sh onnxruntime|ffmpeg|natives check | kept | inputs | pins <maven repository>"; exit 2 ;;
 esac
 shift
 artifact=fornax-$natives
@@ -118,10 +110,6 @@ case ${1:-} in
       echo "artifact.sha256.$p=$sha"
     done
     exit 0 ;;
-  portal)
-    artifacts=()
-    for p in "${platforms[@]}"; do artifacts+=("$artifact-$p"); done
-    exec /usr/bin/bash "$central" published org.fornax4j "$v" "${artifacts[@]}" ;;
   kept)
     # central.sh checks RELEASE_VERSION as a version (and refuses anything else); the answers come from its output file
     versions=("${RELEASE_VERSION:-}")
@@ -141,7 +129,7 @@ case ${1:-} in
     [ -z "${GITHUB_OUTPUT:-}" ] || echo "kept=$kept" >> "$GITHUB_OUTPUT"
     exit 0 ;;
   check | inputs) mode=$1 ;;
-  *) say error "usage: natives-central.sh onnxruntime|ffmpeg|natives check | portal | kept | inputs | pins <maven repository>"; exit 2 ;;
+  *) say error "usage: natives-central.sh onnxruntime|ffmpeg|natives check | kept | inputs | pins <maven repository>"; exit 2 ;;
 esac
 
 tmp=$(mktemp -d) || exit 2; trap 'rm -rf "${tmp:?}"' EXIT
@@ -189,29 +177,9 @@ check_source() {
 # check decides the release; inputs, on a pull request, decides nothing
 output() { [ "$mode" = check ] || return 0; echo "on_central=$1"; [ -z "${GITHUB_OUTPUT:-}" ] || echo "on_central=$1" >> "$GITHUB_OUTPUT"; }
 pinned=$(grep -c '^artifact\.sha256\.' "$props")
-portal_answer=${PORTAL_ANSWER:-}
-[ "$mode" = check ] || portal_answer=""
-case $portal_answer in
-  yes | no | '') ;;
-  mixed)
-    # Central takes a release as one deployment, so this is a platform added without a new artifact.version.
-    say error "The Central Portal has published $artifact $v for some of ${platforms[*]} but not all: raise artifact.version"
-    exit 1 ;;
-  *) say error "PORTAL_ANSWER is yes, no, mixed or empty"; exit 2 ;;
-esac
-case $portal_answer in
-  yes) say "The Central Portal says every $artifact-* $v is published" ;;
-  no) say "The Central Portal says no $artifact-* $v is published" ;;
-  *) [ "$mode" = inputs ] || say "The Central Portal couldn't tell: asking repo1.maven.org alone" ;;
-esac
 there=() missing=()
 for p in "${platforms[@]}"; do
-  case $portal_answer in
-    no) missing+=("$p") ;;
-    yes) fetch || { say error "The Central Portal says $artifact-$p $v is published, but repo1.maven.org doesn't serve it yet; run it again"; exit 2; }
-         there+=("$p") ;;
-    *) if fetch; then there+=("$p"); else missing+=("$p"); fi ;;
-  esac
+  if fetch; then there+=("$p"); else missing+=("$p"); fi
 done
 
 if [ "${#there[@]}" = 0 ]; then

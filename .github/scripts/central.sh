@@ -30,8 +30,6 @@
 #       answer; anything else (a 4xx, a 429, a 5xx, a timeout, a body that isn't an id) is can't tell, and the marker
 #       stays, so no attempt uploads again on its own: a person looks at the Portal's Deployments (the error says how).
 #       A dry run (CENTRAL_DRY_RUN=true) uploads to http://127.0.0.1[:<port>] alone: any other Portal is a bad setting.
-#   await-published <version> <state dir>               published | failed
-#       Until the Portal says the deployment (or, with no id, fornax-bom) is PUBLISHED.
 #   await-served                                        served | missing
 #       Lines on stdin, <group> <artifact> <version> [jar|pom]: until repo1 answers 200 for every one. "missing": one
 #       was still a plain 404 when the budget ran out.
@@ -75,7 +73,7 @@
 # CENTRAL_BUDGET seconds, so a server that takes the connection and then stalls holds it no longer than that.
 #
 # Settings (whole seconds): CENTRAL_BUDGET (per subcommand: exists 1200, published and prepare 300, fetch 600,
-# state-fetch 120, publish 2400, await-published 1500, await-served 1800), CENTRAL_BACKOFF (the first wait on a throttle
+# state-fetch 120, publish 2400, await-served 1800), CENTRAL_BACKOFF (the first wait on a throttle
 # without Retry-After, 5, doubling) and CENTRAL_BACKOFF_MAX (180), CENTRAL_POLL (between status asks, 15; between repo1
 # polls of a missing file, doubling to 300). Every wait is at least 1 s, so a 0 from a setting or a Retry-After can't
 # spin. A Retry-After in seconds is honoured; one in any other form (an HTTP date) falls back to the backoff.
@@ -179,7 +177,7 @@ trap on_err ERR
 trap on_signal TERM INT HUP
 
 usage() {
-  say error "usage: central.sh exists <group> <artifact> <version> [jar|pom] | published <group> <version> <artifact>... | fetch <group> <artifact> <version> <file> | state-fetch <version> <state dir> | prepare <version> <state dir> | publish <bundle> <version> <state dir> | await-published <version> <state dir> | await-served < coordinates | say [error|warning|notice] <text>"
+  say error "usage: central.sh exists <group> <artifact> <version> [jar|pom] | published <group> <version> <artifact>... | fetch <group> <artifact> <version> <file> | state-fetch <version> <state dir> | prepare <version> <state dir> | publish <bundle> <version> <state dir> | await-served < coordinates | say [error|warning|notice] <text>"
   exit 64
 }
 
@@ -208,7 +206,7 @@ path_ok() { (( ${#1} <= 4096 )) && [[ $1 =~ $path_re ]]; }
 # parse_command <word>: v_cmd, one of the subcommands, or usage
 parse_command() {
   case $1 in
-    exists | published | fetch | state-fetch | prepare | publish | await-published | await-served | say) v_cmd=$1 ;;
+    exists | published | fetch | state-fetch | prepare | publish | await-served | say) v_cmd=$1 ;;
     *) usage ;;
   esac
 }
@@ -236,7 +234,6 @@ parse_settings() {
     fetch) budget=600 ;;
     state-fetch) budget=120 ;;
     publish) budget=2400 ;;
-    await-published) budget=1500 ;;
     await-served) budget=1800 ;;
   esac
   parse_seconds v_budget "${CENTRAL_BUDGET:-$budget}" || cant "CENTRAL_BUDGET must be a whole number of seconds"
@@ -483,12 +480,6 @@ parse_args() {
       { parse_path v_state "$3" && [[ -d $v_state ]]; } || cant "no state dir"
       need_portal
       parse_state "$v_state" ;;
-    await-published)
-      (( $# == 2 )) || usage
-      parse_version "$1"
-      need_portal
-      v_sid=""
-      if parse_path v_state "$2" && [[ -d $v_state ]]; then parse_state "$v_state"; fi ;;
     await-served)
       (( $# == 0 )) || usage
       parse_served ;;
@@ -743,10 +734,9 @@ intent_stop() {   # an attempt may have uploaded, and nothing says which deploym
   exit 2
 }
 
-# wait_deployment <until>: until deployment v_deployment is PUBLISHING (validated, being published) or PUBLISHED;
+# wait_deployment: until deployment v_deployment is PUBLISHING (validated, being published), PUBLISHED or FAILED;
 # answers. The Portal must name the deployment fornax4j-<version>, as the upload did.
 wait_deployment() {
-  local until=$1
   v_what="the Central Portal, on deployment $v_deployment"
   while :; do
     ask status "fornax4j-$v_version" 60 POST "$v_portal_url/api/v1/publisher/status?id=$v_deployment" \
@@ -754,7 +744,7 @@ wait_deployment() {
     [[ $v_result == state ]] || cant "The Central Portal gave no state for deployment $v_deployment of fornax4j-$v_version (answered $v_code)"
     case $v_deploy_state in
       PUBLISHED) say "Deployment $v_deployment is PUBLISHED"; answer published ;;
-      PUBLISHING) if [[ $until == PUBLISHING ]]; then say "Deployment $v_deployment is PUBLISHING: validated, and Central is publishing it"; answer publishing; fi ;;
+      PUBLISHING) say "Deployment $v_deployment is PUBLISHING: validated, and Central is publishing it"; answer publishing ;;
       FAILED) say error "The Central Portal failed deployment $v_deployment: its validation errors are on central.sonatype.com, Publish, Deployments"; answer failed ;;
     esac
     say "Deployment $v_deployment is $v_deploy_state: asking again in $v_poll s"
@@ -853,7 +843,7 @@ case $v_cmd in
     if [[ -n $v_sid ]]; then
       say "Waiting on deployment $v_sid, which an earlier attempt uploaded; not uploading again"
       v_deployment=$v_sid
-      wait_deployment PUBLISHING
+      wait_deployment
     fi
     [[ $v_intent_present == yes ]] || cant "publish uploads only after prepare answered absent in this attempt"
     this_attempt
@@ -868,24 +858,10 @@ case $v_cmd in
       printf '%s\n' "$v_upload_id" > "$v_state/id"
       say "Uploaded $v_bundle_name for Fornax4j $v_version: deployment $v_upload_id"
       v_deployment=$v_upload_id
-      wait_deployment PUBLISHING
+      wait_deployment
     fi
     say error "The Central Portal answered $v_code (curl $v_crc) to the upload, so it may or may not have taken the bundle. It is not sent again."
     intent_stop ;;
-
-  await-published)
-    if [[ -n $v_sid ]]; then v_deployment=$v_sid; wait_deployment PUBLISHED; fi
-    v_group=org.fornax4j v_artifact=fornax-bom
-    while :; do
-      portal_published
-      case $v_result in
-        yes) say "The Central Portal says fornax-bom $v_version is published"; answer published ;;
-        no) ;;
-        *) cant "The Central Portal couldn't tell whether fornax-bom $v_version is published (answered $v_code)" ;;
-      esac
-      say "fornax-bom $v_version isn't published yet: asking again in $v_poll s"
-      nap "$v_poll" || cant "fornax-bom $v_version still isn't published after this check's $v_budget s"
-    done ;;
 
   await-served)
     # A release appears as one deployment: while the first file isn't there the rest aren't either, so only the first
