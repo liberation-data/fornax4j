@@ -30,11 +30,12 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * loads an agent into the user's own launchd: a developer's Mac and CI skip it.
  *
  * <p>The agent is the one the route looks for, {@code org.fornax4j.server-0.0}: a test build has no line, so the
- * command is given one no release has ({@link DetachRoute#LINE_PROPERTY}), and a test finding that agent loaded already,
- * which it didn't load, is skipped rather than touch it. A plain {@code --detach} uses the default data directory, so
- * the command's JVM is given a home of the test's ({@code -Duser.home}, through {@code JAVA_OPTS}): the default is then
- * under the test's folder, and {@code FORNAX_DATA_DIR} names that same folder too, so that a home not taken would make
- * the route a session's in the test's folder, failing the test, rather than reach the user's data directory.
+ * command is given one no release has ({@link DetachRoute#LINE_PROPERTY}). A test finding that agent loaded already
+ * skips rather than touch it, unless it is a run of this test's left behind ({@link #leftByThisTest}). A plain
+ * {@code --detach} uses the default data directory, so the command's JVM is given a home of the test's
+ * ({@code -Duser.home}, through {@code JAVA_OPTS}): the default is then under the test's folder, and
+ * {@code FORNAX_DATA_DIR} names that same folder too, so that a home not taken would make the route a session's in the
+ * test's folder, failing the test, rather than reach the user's data directory.
  */
 @EnabledOnOs(value = OS.MAC, disabledReason = "launchd is macOS's")
 @EnabledIfEnvironmentVariable(named = "FORNAX_TEST_LAUNCHD", matches = "1",
@@ -60,7 +61,22 @@ class DetachLaunchdTest {
         target = "gui/" + host.uid() + "/" + LABEL;
         assumeTrue(launchctl("print", "gui/" + host.uid()).code() == 0,
                 "no GUI domain for this user: nobody is logged in at the screen");
+        var left = DetachRoute.agentState(LABEL, host);
+        if (left != null && leftByThisTest(left.get("path"))) launchctl("bootout", target);   // stops its run too
         assumeFalse(launchctl("print", target).code() == 0, LABEL + " is loaded, not by this test: left alone");
+    }
+
+    /**
+     * Whether the agent's plist, launchd's {@code path}, is one {@link #bootstrap} wrote into a {@link TempDir}: a run
+     * stopped before {@link #removeTheAgent} (Gradle's Ctrl-C, say) leaves the agent loaded until logout, and every
+     * later run would skip; such a leftover is booted out, while an agent by the label from anywhere else is left
+     * alone.
+     */
+    static boolean leftByThisTest(String plist) {
+        if (plist == null) return false;
+        Path p = Path.of(plist), dir = p.getParent();
+        return p.getFileName().toString().equals(LABEL + ".plist") && dir != null && dir.getFileName() != null
+                && dir.getFileName().toString().startsWith("junit");
     }
 
     @AfterEach
@@ -114,7 +130,8 @@ class DetachLaunchdTest {
         Map<String, String> env = Map.of("JAVA_HOME", System.getProperty("java.home"),
                 "JAVA_OPTS", "-Duser.home=" + home(),
                 "HF_HUB_CACHE", Files.createDirectories(tmp.resolve("hub")).toString(), "HF_HUB_OFFLINE", "1");
-        for (var e : env.entrySet()) xml.append("<key>").append(e.getKey()).append("</key>").append(string(e.getValue()));
+        for (var e : env.entrySet())
+            xml.append("<key>").append(e.getKey()).append("</key>").append(string(e.getValue()));
         xml.append("</dict>\n<key>StandardOutPath</key>").append(string(tmp.resolve("agent.out").toString()));
         xml.append("\n<key>StandardErrorPath</key>").append(string(agentErr().toString()));
         xml.append("\n</dict></plist>\n");
