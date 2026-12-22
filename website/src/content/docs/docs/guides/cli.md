@@ -405,7 +405,9 @@ first use and kept loaded within `--budget-gb`. Any other is refused
 pages unless `--cors` allows their origin. `fornax server keys add|revoke|list` manages the named keys that `--keys`
 takes (or `--api-key K`, one key you choose). With `--exit-on-stdin-eof`, it stops when its stdin ends, for an app
 that starts it as a child process with a pipe to its stdin ([run it as a child
-process](/docs/guides/openai-server/#run-it-as-a-child-process---exit-on-stdin-eof)), and with `--progress-file F` it
+process](/docs/guides/openai-server/#run-it-as-a-child-process---exit-on-stdin-eof)). With `--detach`, it goes on after
+whatever started it ends, on Linux and macOS: the command waits until the server serves, prints its URL and pid, and
+exits ([keep it running on its own](/docs/guides/openai-server/#keep-it-running-on-its-own---detach)). And with `--progress-file F` it
 writes how far its start has got to `F`, for that app's bar ([show its
 startup](/docs/guides/openai-server/#show-its-startup---progress-file)). With `--warm-up`, it runs one small request on
 each `-m` model before it serves, so the first client's doesn't pay the engine's first-run costs ([warm the models
