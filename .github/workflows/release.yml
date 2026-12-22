@@ -5,8 +5,8 @@
 #
 # On a published GitHub Release tagged v<version> (v0.1.0 publishes 0.1.0). The upload waits for a maintainer to
 # approve it in the `release` environment. Run by hand for a dry run, which builds
-# and signs every jar exactly as a release does, and stops before the upload; the signed repository is left as an
-# artifact to look through. A run by hand that isn't a dry run must be on a v* tag.
+# and signs every jar as a release does (with a throwaway key, #1171), and stops before the upload; the signed
+# repository is left as an artifact to look through. A run by hand that isn't a dry run must be on a v* tag.
 # A release also gets, attached on GitHub, the fornax command's distribution for each platform and a SHA256SUMS of
 # them, which install.sh (fornax4j.org/install.sh) installs from; a dry run keeps them as an artifact.
 # It gets the docs as Markdown too, fornax4j-docs-<version>.zip (its format is in RELEASING.md) and every page in one
