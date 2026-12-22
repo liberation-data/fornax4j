@@ -49,6 +49,8 @@ class InstallScriptTest {
      * goes to it on stdin, as it does from curl ... | zsh.
      */
     String shell = "sh";
+    /** The folder install() runs the script in; null for this test's own. */
+    Path dir;
 
     record Run(int code, String output) {}
 
@@ -94,6 +96,7 @@ class InstallScriptTest {
         List<String> command = new ArrayList<>(List.of(shell.split(" ")));
         if (!piped) command.add(script.toString());
         var pb = new ProcessBuilder(command).redirectErrorStream(true);
+        if (dir != null) pb.directory(dir.toFile());
         Map<String, String> e = pb.environment();
         for (String v : List.of("FORNAX_JAVA", "FORNAX_HOME", "FORNAX_BIN_DIR", "FORNAX_VERSION", "XDG_DATA_HOME",
                 "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "XDG_CONFIG_HOME", "XDG_DATA_DIRS",
@@ -341,6 +344,27 @@ class InstallScriptTest {
                 Path made = Files.createDirectories(javas).toRealPath();
                 assertEquals(shells, made, what + ": install.sh writes in " + shells + ", apps look in " + javas);
             }
+        }
+    }
+
+    /**
+     * A FORNAX_HOME that isn't a full path, which install.sh once took under the folder it was run in, is taken as
+     * unset, and install.sh says so, as the user asked for another folder; an empty one, or a full path, says nothing.
+     */
+    @Test
+    void anInstallHomeThatIsntAFullPathIsUnsetAndSaysSo() throws Exception {
+        dir = Files.createDirectories(tmp.resolve("cwd"));
+        Run r = install(Map.of("FORNAX_HOME", "fx"));
+        assertEquals(0, r.code(), r.output());
+        assertTrue(r.output().contains("FORNAX_HOME isn't a full path (fx), so it is taken as unset: installing in "
+                + data()), r.output());
+        assertEquals(List.of(), leftIn(dir));
+        assertEquals(data().toRealPath().resolve("fornax-cli-" + VERSION + "/bin/fornax").toString(),
+                record(data()).get("launcher"));
+        for (String quiet : List.of("", data().toString())) {
+            Run q = install(Map.of("FORNAX_HOME", quiet));
+            assertEquals(0, q.code(), q.output());
+            assertFalse(q.output().contains("isn't a full path"), quiet + ": " + q.output());
         }
     }
 

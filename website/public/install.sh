@@ -334,6 +334,10 @@ install_home() {
 main() {
     platform=$(detect_platform)
     install_home
+    case "${FORNAX_HOME:-}" in
+        '' | /*) ;;
+        *) warn "FORNAX_HOME isn't a full path ($FORNAX_HOME), so it is taken as unset: installing in $home" ;;
+    esac
     bin=${FORNAX_BIN_DIR:-$HOME/.local/bin}
     bin=${bin%/}
     version=${FORNAX_VERSION:-}

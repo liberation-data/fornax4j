@@ -70,9 +70,10 @@ fornax video ltx-2.5-distilled "a fox in the snow at dusk"   # a clip with sound
   `CompatibilityLine.of(version)` gives it. The file is `644`, as nothing in it is secret; apps take it only when no one
   else could change it or a folder above it. Run it again to update, which rewrites the record;
   `FORNAX_VERSION=0.4.7` installs that release, and `FORNAX_HOME` and `FORNAX_BIN_DIR` move the two folders
-  (`XDG_DATA_HOME`, if set, moves the first to `$XDG_DATA_HOME/fornax`; either is ignored unless it is a full path). To
-  uninstall, delete those two: `~/.local/share/fornax`, the record with it, and `~/.local/bin/fornax` (on macOS, also
-  `~/Library/Application Support/fornax`, where `fornax server` saves its pins).
+  (`XDG_DATA_HOME`, if set, moves the first to `$XDG_DATA_HOME/fornax`; either is ignored unless it is a full path,
+  and install.sh says so of `FORNAX_HOME`). To uninstall, delete those two: `~/.local/share/fornax`, the record with
+  it, and `~/.local/bin/fornax` (on macOS, also `~/Library/Application Support/fornax`, where `fornax server` saves its
+  pins).
 - **With Fornax4j Studio:** choose **Install fornax command** from Studio's menu.
   Studio writes a `fornax` launcher into a folder on your `PATH` (`~/.local/bin` on Linux; `/usr/local/bin`, or
   `~/.local/bin`, on macOS). That `fornax` runs on Studio's own Java and engines, so it needs nothing else installed.
