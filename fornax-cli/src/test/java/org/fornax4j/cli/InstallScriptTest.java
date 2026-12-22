@@ -387,6 +387,29 @@ class InstallScriptTest {
         assertEquals(old, Files.readString(data().resolve("install.json")), r.output());
     }
 
+    /**
+     * A record that can't be put in place (a full disk, say) fails the install before current is swapped: the
+     * version installed before stays current, and the record naming it stays too, so the two never disagree.
+     */
+    @Test
+    void aRecordThatCantBeWrittenFailsTheInstallBeforeTheSwap() throws Exception {
+        assertEquals(0, install().code());
+        Path old = script(data().resolve("fornax-cli-0.0.1/bin/fornax"), "exit 0\n");
+        Files.delete(data().resolve("current"));
+        Files.createSymbolicLink(data().resolve("current"), Path.of("fornax-cli-0.0.1"));
+        String record = Files.readString(data().resolve("install.json"))
+                .replace("fornax-cli-" + VERSION + "/", "fornax-cli-0.0.1/").replace(VERSION, "0.0.1");
+        Files.writeString(data().resolve("install.json"), record);
+        // an mv that can't put the record in place, and moves anything else
+        Path fake = script(tmp.resolve("failing-mv/mv"), "for a in \"$@\"; do last=$a; done\n"
+                + "case $last in */install.json) exit 1 ;; esac\nexec /bin/mv \"$@\"\n").getParent();
+        Run r = install(Map.of("PATH", fake + ":" + System.getenv("PATH")));
+        assertNotEquals(0, r.code(), r.output());
+        assertEquals(Path.of("fornax-cli-0.0.1"), Files.readSymbolicLink(data().resolve("current")), r.output());
+        assertTrue(Files.isExecutable(old), r.output());
+        assertEquals(record, Files.readString(data().resolve("install.json")), r.output());
+    }
+
     @Test
     void refusesAZipThatDoesntMatchItsChecksum() throws Exception {
         String sums = Files.readString(dist.resolve("SHA256SUMS")).replaceAll("(?m)^[0-9a-f]{64}", "0".repeat(64));
