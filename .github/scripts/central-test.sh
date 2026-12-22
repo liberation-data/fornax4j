@@ -674,19 +674,19 @@ kept_by() {
 got_kept=$(kept_by "$here/central.sh")
 [ "$got_kept" = "$want_kept" ] && echo "ok: the clean re-exec starts with exactly the pinned variables" \
   || bad "the clean re-exec's variables differ from the pinned list: $(diff <(echo "$want_kept") <(echo "$got_kept") | grep '^[<>]' | tr '\n' ' ')"
-# ... and a tripwire beside it, for a name the run above sets no value for (a kept name it never sees): the names
-# central.sh's pro_keep lines write, as text, are the pinned list too. A change to the list changes both. Any other
-# code line naming the list (indented, double-quoted, `read`, `printf -v`) is written out as it is, and so is a
-# $pro_keep read in any form but central.sh's own match (`$pro_keep" X "` would keep X too), so a name added that way,
-# which this text can't parse and the run never sets, fails here too.
-written_by() {   # <central.sh>
-  sed -nE "s/^pro_keep\+?='(.*)'$/\1/p" "$1" | tr -s '[:space:]' '\n' | grep . | sort
-  grep -v '^[[:space:]]*#' "$1" | grep -E '(^|[^A-Za-z0-9_])pro_keep([^A-Za-z0-9_]|$)' | grep -vE "^pro_keep\+?='.*'$" \
-    | grep -vxE ' *for pro_name in \$\(compgen -e\); do \[\[ \$pro_keep == \*" \$pro_name "\* \]\] \|\| (pro_clean=no|export -n "\$\{pro_name\?\}"|exit 2); done' || true
-}
-written=$(written_by "$here/central.sh")
-[ "$written" = "$want_kept" ] && echo "ok: central.sh's pro_keep lines name exactly the pinned variables" \
-  || bad "central.sh's pro_keep lines differ from the pinned list: $(diff <(echo "$want_kept") <(echo "$written") | grep '^[<>]' | tr '\n' ' ')"
+# ... and the prologue itself, pinned by hash: the run above shows what reaches curl for the names it sets, but a kept
+# name it sets no value for, or a skip of the re-exec behind one, would pass it. So any change between the prologue's
+# markers fails here until the same change updates this hash, where a reviewer sees it.
+prologue_of() { sed -n '/^# --- prologue: begin/,/^# --- prologue: end/p' "$1"; }   # <central.sh>
+prologue_sha=c660a40cfd68340ccbf0dd44b96ef9e92c372bdc6c40dbcf240c2442272ea072
+got_sha=$(prologue_of "$here/central.sh" | sha256sum | cut -d' ' -f1)
+if [ -z "$(prologue_of "$here/central.sh")" ]; then bad "central.sh has no prologue markers"
+elif [ "$got_sha" = "$prologue_sha" ]; then echo "ok: central.sh's prologue is the reviewed one"
+else bad "central.sh's prologue changed (sha256 $got_sha). Before setting prologue_sha in central-test.sh to it, check in the diff:
+  the kept names (pro_keep) are what the re-exec must keep, and the pinned list here says the same; the cleanup (no
+  exported function, PATH and LC_ALL fixed, every other variable dropped) is whole; no new way skips the re-exec. Then
+  this test's run shows what reaches curl: it must pass unchanged."
+fi
 # ... and the pin sees what it is there to see: each of these copies of central.sh changes the set, and must differ
 mutant() {   # <name> <sed script>
   sed -E "$2" "$here/central.sh" > "$d/mut/central.sh"; chmod +x "$d/mut/central.sh"
@@ -699,13 +699,13 @@ mutant "the last name's trailing space stripped" "s/ SHLVL '/ SHLVL'/"
 mutant "the list in an if false" "s/^(pro_keep='.*)$/if false; then \1/; s/^(pro_keep\+='.* SHLVL ')$/\1; fi/"
 mutant "a substring match" 's/\*" \$pro_name "\*/*"$pro_name"*/g'
 mutant "a setting it drops kept (TMPDIR)" "s/ SHLVL '/ SHLVL TMPDIR '/"
-# ... and the tripwire sees a kept name the run sets no value for, which the run can't: in the list's own lines, in
-# a line of another form after them, or in the match that reads the list
-for m in "s/ SHLVL '/ SHLVL NEVER_SET_X '/" "s/^(pro_keep\+=.* SHLVL .)$/&\n  pro_keep+=\" NEVER_SET_X \"/" \
-  's/\[\[ \$pro_keep ==/[[ $pro_keep" NEVER_SET_X " ==/'; do
+# ... and the hash sees a change the run can't: a kept name it never sets, and a skip of the re-exec
+for m in "s/ SHLVL '/ SHLVL NEVER_SET_X '/" "s/^pro_clean=yes$/pro_clean=yes; [[ -n \${NEVER_SET_Y:-} ]] \&\& pro_clean=skip/"; do
   sed -E "$m" "$here/central.sh" > "$d/mut/central.sh"
-  [ "$(written_by "$d/mut/central.sh")" != "$want_kept" ] && [ "$(kept_by "$d/mut/central.sh")" = "$want_kept" ] \
-    && echo "ok: the tripwire catches a kept name the run never sets ($m)" || bad "the tripwire misses a kept name the run never sets ($m)"
+  if cmp -s "$here/central.sh" "$d/mut/central.sh"; then bad "the hash self-test's sed changed nothing ($m)"; continue; fi
+  [ "$(prologue_of "$d/mut/central.sh" | sha256sum | cut -d' ' -f1)" != "$prologue_sha" ] \
+    && [ "$(kept_by "$d/mut/central.sh")" = "$want_kept" ] \
+    && echo "ok: the prologue hash catches what the run can't ($m)" || bad "the prologue hash self-test ($m)"
 done
 
 [ "$fail" = 0 ] && echo "central.sh: all pass"
