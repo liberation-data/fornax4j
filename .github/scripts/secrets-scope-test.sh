@@ -61,6 +61,9 @@ expect 1 "a form this check can't follow"
 rm -rf "$d/wf"; mkdir "$d/wf"
 printf 'name: x\non: push\nenv:\n  U: ${{ secrets.CENTRAL_PORTAL_USERNAME }}\njobs:\n  a:\n    runs-on: x\n' > "$d/wf/a.yml"
 expect 1 "reads CENTRAL_PORTAL_USERNAME outside any job"
+# ... after jobs: too, where it isn't the environment job's before it
+printf 'name: x\non: push\njobs:\n%s\nenv:\n  U: ${{ secrets.CENTRAL_PORTAL_USERNAME }}\n' "$in_env" > "$d/wf/a.yml"
+expect 1 "reads CENTRAL_PORTAL_USERNAME outside any job"
 # the last job of one file is named with that file, not the next
 wf a.yml $'  probe:\n    steps:\n      - run: echo ${{ secrets.CENTRAL_PORTAL_USERNAME }}'
 printf 'name: y\non: push\njobs:\n  other:\n    runs-on: x\n' > "$d/wf/b.yml"
