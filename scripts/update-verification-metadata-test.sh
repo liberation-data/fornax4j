@@ -1,18 +1,32 @@
 #!/usr/bin/env bash
-# update-verification-metadata.sh on a scratch tree, with stand-ins for gradlew and on-central.sh, and no network: a run
-# that rewrites the components and keeps the configuration, with the release's combinations Central decides and the
-# platform directories it made removed; then a run that fails part-way, one stopped by a signal, one where it couldn't
-# tell what Central has, and ones with no version or platform to ask about, each leaving the file as it was.
+# update-verification-metadata.sh on a scratch tree, with a stand-in for gradlew and no network: the root build, then
+# the release's fetch with every natives jar built here and with the combination this tree's pins choose; a Gradle home
+# of its own, cold, with the distribution copied in and the caller's left alone; the platform directories it made, and
+# those settings.gradle makes for them, removed; then a run that fails part-way, one stopped by a signal, and ones with
+# no version or platforms, each leaving the file as it was.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
 t=$d/tree
-mkdir -p "$t/scripts" "$t/gradle" "$t/native/onnxruntime" "$t/native/ffmpeg"
+mkdir -p "$t/scripts" "$t/gradle/wrapper" "$t/native/onnxruntime" "$t/native/ffmpeg"
 cp "$here/update-verification-metadata.sh" "$t/scripts/"
 echo "version=1.2.3-SNAPSHOT" > "$t/gradle.properties"
-printf 'platforms=linux-x86_64-vulkan,macos-aarch64-metal\nartifact.version=0.4.7\n' > "$t/native/natives.properties"
-printf 'platforms=linux-x86_64,macos-aarch64\nartifact.version=1.29.0-1\n' > "$t/native/onnxruntime/onnxruntime.properties"
-printf 'platforms=linux-x86_64\nartifact.version=9.1-1\n' > "$t/native/ffmpeg/ffmpeg.properties"
+echo 'distributionUrl=https\://services.gradle.org/distributions/gradle-9.1.0-bin.zip' > "$t/gradle/wrapper/gradle-wrapper.properties"
+# the caller's Gradle home: its distribution, which the script copies in, and a gradle.properties it must not read
+caller=$d/caller-home
+mkdir -p "$caller/wrapper/dists/gradle-9.1.0-bin" && echo dist > "$caller/wrapper/dists/gradle-9.1.0-bin/marker"
+echo 'fornax.onnxruntime.source=microsoft' > "$caller/gradle.properties"
+caller_before=$(cd "$caller" && find . | sort)
+# props <natives pinned> <onnxruntime pinned> <ffmpeg pinned>: the three properties files, pinned (artifact.sha256
+# lines) or not
+props() {
+  printf 'platforms=linux-x86_64-vulkan,macos-aarch64-metal\nartifact.version=0.4.7\n' > "$t/native/natives.properties"
+  printf 'platforms=linux-x86_64,macos-aarch64\nartifact.version=1.29.0-1\n' > "$t/native/onnxruntime/onnxruntime.properties"
+  printf 'platforms=linux-x86_64\nartifact.version=9.1-1\n' > "$t/native/ffmpeg/ffmpeg.properties"
+  [ "$1" = no ] || echo 'artifact.sha256.linux-x86_64-vulkan=aa' >> "$t/native/natives.properties"
+  [ "$2" = no ] || echo 'artifact.sha256.linux-x86_64=bb' >> "$t/native/onnxruntime/onnxruntime.properties"
+  [ "$3" = no ] || echo 'artifact.sha256.linux-x86_64=cc' >> "$t/native/ffmpeg/ffmpeg.properties"
+}
 cat > "$d/before.xml" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <verification-metadata>
@@ -27,87 +41,103 @@ cat > "$d/before.xml" <<'EOF'
 </verification-metadata>
 EOF
 
-# Merges a component into the file as Gradle would, and logs its flags and the platform directories there; fails on
-# try $d/fail-on, and on try $d/term-on signals the script, as a Ctrl-C would
+# Merges a component into the file as Gradle would, and logs its flags, the platform directories there and its Gradle
+# home; makes settings.gradle's project directory for each platform directory there, as settings.gradle would; fails
+# on try $d/fail-on, and on try $d/term-on signals the script, as a Ctrl-C would. --stop only stops.
 cat > "$t/gradlew" <<EOF
 #!/bin/sh
+[ "\$1" = --stop ] && exit 0
 n=\$(( \$(cat "$d/tries" 2> /dev/null || echo 0) + 1 )); echo "\$n" > "$d/tries"
-echo "\$* dirs:\$(cd build 2> /dev/null && find . -mindepth 2 -type d | sort | tr '\n' ' ')" >> "$d/args"
+echo "\$* dirs:\$(cd build 2> /dev/null && find native onnxruntime ffmpeg -mindepth 1 -maxdepth 1 -type d 2> /dev/null | sort | tr '\n' ' ')" >> "$d/args"
+echo "\$GRADLE_USER_HOME \$(cat "\$GRADLE_USER_HOME/wrapper/dists/gradle-9.1.0-bin/marker" 2> /dev/null) \$(ls "\$GRADLE_USER_HOME" | tr '\n' ' ')" >> "$d/homes"
+for k in native onnxruntime ffmpeg; do
+  for p in \$(cd build/\$k 2> /dev/null && ls); do
+    case \$k in native) mkdir -p "build/fornax-natives/\$p" ;; *) mkdir -p "build/fornax-\$k/\$p" ;; esac
+  done
+done
 [ "\$n" != "\$(cat "$d/fail-on" 2> /dev/null)" ] || exit 1
 [ "\$n" != "\$(cat "$d/term-on" 2> /dev/null)" ] || { kill -TERM "\$PPID"; exit 0; }
 sed -i.bak "s|</components>|      <component group=\"new\" name=\"try\$n\"/>\\\\
    </components>|" gradle/verification-metadata.xml; rm -f gradle/verification-metadata.xml.bak
 EOF
-# on-central.sh's answers: 0 for the artifacts named in $d/there, 1 for the rest; 2 for all when $d/throttled exists
-cat > "$d/on-central" <<EOF
-#!/bin/sh
-echo "\$*" >> "$d/asked"
-[ -e "$d/throttled" ] && exit 2
-grep -qx "\$2" "$d/there"
-EOF
-chmod +x "$t/gradlew" "$d/on-central"
+chmod +x "$t/gradlew"
 
 fail=0
-run() {   # run <expected exit>: the script on a fresh file and tree
-  rm -rf "$t/build" "$d/tries" "$d/args" "$d/asked"
+bad() { echo "FAILED: $*"; fail=1; }
+run() {   # run <expected exit>: the script on a fresh file, with a fresh build/ unless $keep_build
+  [ -n "${keep_build:-}" ] || rm -rf "$t/build"
+  rm -f "$d/tries" "$d/args" "$d/homes"
   cp "$d/before.xml" "$t/gradle/verification-metadata.xml"
   local rc=0
-  out=$(ON_CENTRAL=$d/on-central "$t/scripts/update-verification-metadata.sh" 2>&1) || rc=$?
-  [ "$rc" = "$1" ] || { echo "FAILED: exit $rc, not $1: $out"; fail=1; }
+  out=$(UPDATE_VERIFICATION_CALLER_GRADLE_HOME=$caller GRADLE_USER_HOME=$caller "$t/scripts/update-verification-metadata.sh" 2>&1) || rc=$?
+  [ "$rc" = "$1" ] || bad "exit $rc, not $1: $out"
 }
 unchanged() {   # <name>
-  cmp -s "$d/before.xml" "$t/gradle/verification-metadata.xml" || { echo "FAILED: $1 changed the file"; fail=1; }
-  [ ! -e "$t/build" ] || { echo "FAILED: $1 left build/: $(find "$t/build")"; fail=1; }
+  cmp -s "$d/before.xml" "$t/gradle/verification-metadata.xml" || bad "$1 changed the file"
+  [ ! -e "$t/build" ] || bad "$1 left build/: $(find "$t/build")"
 }
+line() { sed -n "${1}p" "$d/args"; }
 
-# Central has the engines' and ffmpeg's jars, not ONNX Runtime's: the root build, then four release combinations
-printf 'fornax-natives-linux-x86_64-vulkan\nfornax-ffmpeg-linux-x86_64\n' > "$d/there"
-: > "$d/fail-on"; : > "$d/term-on"
+# Every kind pinned, as this tree is: the root build, every natives jar built here, then all from Central
+props yes yes yes; : > "$d/fail-on"; : > "$d/term-on"
 run 0
-[ "$(cat "$d/tries")" = 5 ] || { echo "FAILED: $(cat "$d/tries") Gradle runs, not 5: $(cat "$d/args")"; fail=1; }
-grep -q 'reason="kept"' "$t/gradle/verification-metadata.xml" || { echo "FAILED: the configuration went"; fail=1; }
-grep -q 'name="gone"' "$t/gradle/verification-metadata.xml" && { echo "FAILED: a component nothing resolves stayed"; fail=1; }
-for n in 1 2 3 4 5; do
-  grep -q "name=\"try$n\"" "$t/gradle/verification-metadata.xml" || { echo "FAILED: run $n's component is missing"; fail=1; }
-done
-head -1 "$d/args" | grep -q -- '--refresh-dependencies .*--write-verification-metadata sha256 .*publishToMavenLocal -Dmaven.repo.local=[^ ]* dirs:./native/linux-x86_64-vulkan $' \
-  || { echo "FAILED: the root build: $(head -1 "$d/args")"; fail=1; }
-grep -q -- '-Pversion=1.2.3 -Pfornax.natives.central=true -Pfornax.onnxruntime.central=false -Pfornax.ffmpeg.central=true resolveDependencies spotlessCheck dirs:./onnxruntime/linux-x86_64 ./onnxruntime/macos-aarch64 $' "$d/args" \
-  || { echo "FAILED: no release run that builds only ONNX Runtime: $(cat "$d/args")"; fail=1; }
-grep -q -- '-Pfornax.natives.central=false -Pfornax.onnxruntime.central=false -Pfornax.ffmpeg.central=false resolveDependencies spotlessCheck dirs:./ffmpeg/linux-x86_64 ./native/linux-x86_64-vulkan ./native/macos-arm64-metal ./onnxruntime/linux-x86_64 ./onnxruntime/macos-aarch64 $' "$d/args" \
-  || { echo "FAILED: no release run that builds them all: $(cat "$d/args")"; fail=1; }
-[ ! -e "$t/build" ] || { echo "FAILED: left build/: $(find "$t/build")"; fail=1; }
-grep -q 'Wrote gradle/verification-metadata.xml (5 components)' <<< "$out" || { echo "FAILED: no count: $out"; fail=1; }
-want='org.fornax4j fornax-natives-linux-x86_64-vulkan 0.4.7 pom
-org.fornax4j fornax-onnxruntime-linux-x86_64 1.29.0-1 pom
-org.fornax4j fornax-ffmpeg-linux-x86_64 9.1-1 pom'
-[ "$(cat "$d/asked")" = "$want" ] || { echo "FAILED: Central asked, not once for each natives' first platform: $(cat "$d/asked")"; fail=1; }
+[ "$(cat "$d/tries")" = 3 ] || bad "$(cat "$d/tries") Gradle runs, not 3: $(cat "$d/args")"
+grep -q 'reason="kept"' "$t/gradle/verification-metadata.xml" || bad "the configuration went"
+! grep -q 'name="gone"' "$t/gradle/verification-metadata.xml" || bad "a component nothing resolves stayed"
+for n in 1 2 3; do grep -q "name=\"try$n\"" "$t/gradle/verification-metadata.xml" || bad "run $n's component is missing"; done
+grep -q 'Wrote gradle/verification-metadata.xml (3 components)' <<< "$out" || bad "no count: $out"
+[[ $(line 1) =~ ^--no-daemon\ .*--write-verification-metadata\ sha256\ resolveDependencies\ spotlessCheck\ build\ -x\ test\ publishToMavenLocal\ -Dmaven.repo.local=[^\ ]+\ dirs:native/linux-x86_64-vulkan\ $ ]] \
+  || bad "the root build: $(line 1)"
+! grep -q -- --refresh-dependencies "$d/args" || bad "--refresh-dependencies, with a cold Gradle home of its own: $(cat "$d/args")"
+[[ $(line 2) == *'-Pversion=1.2.3 -Pfornax.natives.central=false -Pfornax.onnxruntime.central=false -Pfornax.ffmpeg.central=false resolveDependencies spotlessCheck dirs:ffmpeg/linux-x86_64 native/linux-x86_64-vulkan native/macos-arm64-metal onnxruntime/linux-x86_64 onnxruntime/macos-aarch64 ' ]] \
+  || bad "the release with every natives jar built here: $(line 2)"
+[[ $(line 3) == *'-Pversion=1.2.3 -Pfornax.natives.central=true -Pfornax.onnxruntime.central=true -Pfornax.ffmpeg.central=true resolveDependencies spotlessCheck dirs:' ]] \
+  || bad "the release the pins choose: $(line 3)"
+[ ! -e "$t/build" ] || bad "left build/: $(find "$t/build")"
+# ... in a Gradle home of its own: not the caller's, the distribution copied in, nothing else there, and gone after
+home=$(head -1 "$d/homes" | cut -d' ' -f1)
+[ "$home" != "$caller" ] && [[ $home == */gradle-home ]] || bad "Gradle's home is $home"
+[ "$(sort -u "$d/homes" | wc -l)" = 1 ] && [[ $(head -1 "$d/homes") == "$home dist wrapper " ]] || bad "the Gradle home's contents: $(cat "$d/homes")"
+[ ! -e "$home" ] || bad "the Gradle home is left: $home"
+[ "$(cd "$caller" && find . | sort)" = "$caller_before" ] || bad "the caller's Gradle home changed"
+[ "$(cat "$caller/wrapper/dists/gradle-9.1.0-bin/marker")" = dist ] || bad "the caller's distribution changed"
+# ... without the caller's distribution: none copied, the wrapper downloads its own
+mv "$caller/wrapper/dists/gradle-9.1.0-bin" "$d/dist-aside"
+run 0; [[ $(head -1 "$d/homes") == *"/gradle-home  "* ]] || bad "a distribution from nowhere: $(head -1 "$d/homes")"
+mv "$d/dist-aside" "$caller/wrapper/dists/gradle-9.1.0-bin"
 
-# A machine that built the natives keeps its own directory
-cp "$d/before.xml" "$t/gradle/verification-metadata.xml"
-mkdir -p "$t/build/native/linux-x86_64-vulkan" && touch "$t/build/native/linux-x86_64-vulkan/libllama.so"
-rm -f "$d/tries"; ON_CENTRAL=$d/on-central "$t/scripts/update-verification-metadata.sh" > /dev/null 2>&1 \
-  || { echo "FAILED: a run with natives built"; fail=1; }
-[ -e "$t/build/native/linux-x86_64-vulkan/libllama.so" ] || { echo "FAILED: the built natives went"; fail=1; }
+# ONNX Runtime not pinned (a new artifact.version): its jars built here in the release's run too
+props yes no yes; run 0
+[ "$(cat "$d/tries")" = 3 ] || bad "$(cat "$d/tries") runs with ONNX Runtime unpinned"
+[[ $(line 3) == *'-Pfornax.natives.central=true -Pfornax.onnxruntime.central=false -Pfornax.ffmpeg.central=true resolveDependencies spotlessCheck dirs:onnxruntime/linux-x86_64 onnxruntime/macos-aarch64 ' ]] \
+  || bad "the release with ONNX Runtime built here: $(line 3)"
+# Nothing pinned: the run with every natives jar built here is the release's, so no third
+props no no no; run 0
+[ "$(cat "$d/tries")" = 2 ] || bad "$(cat "$d/tries") runs with nothing pinned, not 2: $(cat "$d/args")"
+
+# A machine that built the natives keeps its own directory, and the project directories it had already
+props yes yes yes
+mkdir -p "$t/build/native/linux-x86_64-vulkan" "$t/build/fornax-natives/linux-x86_64-vulkan"
+touch "$t/build/native/linux-x86_64-vulkan/libllama.so" "$t/build/fornax-natives/linux-x86_64-vulkan/kept"
+keep_build=1 run 0
+[ -e "$t/build/native/linux-x86_64-vulkan/libllama.so" ] || bad "the built natives went"
+[ -e "$t/build/fornax-natives/linux-x86_64-vulkan/kept" ] || bad "a project directory that was there went"
+[ "$(cd "$t/build" && find . -mindepth 2 -maxdepth 2 | sort | tr '\n' ' ')" = "./fornax-natives/linux-x86_64-vulkan ./native/linux-x86_64-vulkan " ] \
+  || bad "left behind: $(cd "$t/build" && find . -mindepth 2 -maxdepth 2 | sort | tr '\n' ' ')"
+rm -rf "$t/build"
 
 # Part-way, by a failure or a signal: the file as it was, the directories gone
-echo 3 > "$d/fail-on"; run 1; unchanged "a failed run"
-grep -q 'is left as it was' <<< "$out" || { echo "FAILED: no word of the restore: $out"; fail=1; }
+echo 2 > "$d/fail-on"; run 1; unchanged "a failed run"
+grep -q 'is left as it was' <<< "$out" || bad "no word of the restore: $out"
 : > "$d/fail-on"; echo 2 > "$d/term-on"; run 143; unchanged "a signalled run"
 : > "$d/term-on"
 
-# Couldn't tell what Central has: fails, rather than leave the release's Central combinations out of the file
-touch "$d/throttled"; run 1; unchanged "a run that couldn't ask Central"
-grep -q "couldn't tell" <<< "$out" || { echo "FAILED: no word of Central: $out"; fail=1; }
-[ "$(wc -l < "$d/asked")" = 1 ] && [ ! -e "$d/tries" ] || { echo "FAILED: asked on, or ran Gradle, after Central couldn't tell"; fail=1; }
-rm -f "$d/throttled"
-# A properties file with no artifact.version (or no platforms) to ask about: fails, rather than call it not on Central
-cp "$t/native/ffmpeg/ffmpeg.properties" "$d/ffmpeg.properties"
+# A properties file with no artifact.version (or no platforms): fails before Gradle runs
 echo 'platforms=linux-x86_64' > "$t/native/ffmpeg/ffmpeg.properties"; run 1; unchanged "a run with no artifact.version"
-grep -q 'has no artifact.version' <<< "$out" || { echo "FAILED: no word of the version: $out"; fail=1; }
-printf 'artifact.version=9.1-1\n' > "$t/native/ffmpeg/ffmpeg.properties"; run 1; unchanged "a run with no platforms"
-[ ! -e "$d/tries" ] || { echo "FAILED: ran Gradle with nothing to ask Central"; fail=1; }
-cp "$d/ffmpeg.properties" "$t/native/ffmpeg/ffmpeg.properties"
+grep -q 'has no artifact.version or platforms' <<< "$out" || bad "no word of the version: $out"
+[ ! -e "$d/tries" ] || bad "ran Gradle with no artifact.version"
+printf 'artifact.version=9.1-1\nartifact.sha256.linux-x86_64=cc\n' > "$t/native/ffmpeg/ffmpeg.properties"; run 1; unchanged "a run with no platforms"
+[ ! -e "$d/tries" ] || bad "ran Gradle with no platforms"
 
 [ "$fail" = 0 ] && echo "update-verification-metadata-test.sh: all passed"
 exit "$fail"
