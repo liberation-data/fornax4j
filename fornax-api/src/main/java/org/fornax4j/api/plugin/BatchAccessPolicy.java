@@ -23,11 +23,12 @@ public interface BatchAccessPolicy extends AccessPolicy {
      *   <li>the whole answer within the one time limit the server gives the call ({@link #TIME_LIMIT}, 5 seconds), the
      *   same as a lone {@link #decide} gets, not one per action.</li>
      * </ul>
-     * Where a promise is broken, or the call throws, the server fails every action in the call closed: a 503 with a
-     * generic message, each action recorded as asked, since all were handed to it. A listing's model may still be
-     * asked of {@link #decide} alone, as the fallback: one the server found only after this call, one that changed
-     * since, or one the server's allowed-models file lets through only once another has been (a catalogue set's
-     * optional group, after its set).
+     * Where the server sees a promise broken (an answer of another length, null, holding a null or anything but a
+     * {@link Decision}, or late), or the call throws, it fails every action in the call closed: a 503 with a generic
+     * message, each action recorded as asked, since all were handed to it. What each decision means it can't check:
+     * that promise is the policy's to keep. A listing's model may still be asked of {@link #decide} alone, as the
+     * fallback: one the server found only after this call, one that changed since, or one the server's allowed-models
+     * file lets through only once another has been (a catalogue set's optional group, after its set).
      *
      * @param actions what is asked, for one request: never empty, and read-only
      */
