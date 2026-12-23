@@ -2518,6 +2518,34 @@ class AccessTest {
     }
 
     /**
+     * A request's log line says a raw memory error's status as the reply's, 409, without deciding on a holder: the
+     * body it would build only to read the status from asks the gate of each one ({@link Access#knowing}).
+     */
+    @Test void theLogLineOfAMemoryErrorDecidesOnNoHolder() throws Exception {
+        start(b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+        Access access = server.access();
+        var refusal = poolsRefusal();
+        var weighed = new java.util.concurrent.atomic.AtomicInteger();
+        String[] line = {null};
+        int[] replied = {0};
+        String id = "log-" + System.nanoTime();
+        assertThrows(IllegalStateException.class, () -> access.runAs(Caller.of("alice"), id, () -> {
+            access.knows(key -> {
+                weighed.incrementAndGet();
+                return true;
+            });
+            line[0] = ChatLog.ending(refusal, null, false);
+            assertEquals(0, weighed.get(), "the line decided on a holder");
+            replied[0] = ApiError.server(refusal).status;
+            throw new IllegalStateException("failed after");
+        }));
+        assertEquals("refused 409", line[0]);
+        assertEquals(409, replied[0], "the reply's status, as the line says it");
+        assertEquals(1, weighed.get(), "the reply's body weighs its holder");
+    }
+
+    /**
      * Holders whose pool keys can't be had, one each (none in the refusal's chain, or not as many as it has holders),
      * can't be weighed, so every one is hidden, whatever would be decided on them; with their keys they are weighed.
      */
