@@ -223,7 +223,10 @@ final class ApiError extends RuntimeException {
         int at = message.indexOf(held);
         if (at < 0) return model + " doesn't fit in memory just now";
         String told = NoRoomException.held(shown.stream().filter(h -> !pinCap || h.pinned()).toList());
-        return message.substring(0, at) + told + message.substring(at + held.length());
+        String rest = message.substring(at + held.length());
+        // naming none, what requests hold is said as the pool says it when no model holds any (ModelPool#noRoomFor)
+        if (told.isEmpty() && rest.startsWith(", and ")) rest = ": " + rest.substring(", and ".length());
+        return message.substring(0, at) + told + rest;
     }
 
     /**

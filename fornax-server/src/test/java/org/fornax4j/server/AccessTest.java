@@ -2533,6 +2533,24 @@ class AccessTest {
     }
 
     /**
+     * With every holder hidden while requests hold memory of their own, the message says what they hold as the pool
+     * says it when no model holds any (": requests running hold"), not after an "and" that follows no list.
+     */
+    @Test void aMemoryErrorHidingEveryHolderSaysWhatRequestsHoldAsThePoolDoes() throws Exception {
+        long g = 1L << 30;
+        try (var pool = new org.fornax4j.ModelPool(10 * g, null); var held = pool.hold("work", 2 * g)) {
+            pool.acquire("CHAT:" + OTHER, 4 * g, () -> () -> {}).close();
+            var refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:" + CHAT, 5 * g, 1,
+                    org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+            String all = (String) get(ApiError.insufficientMemory(refused, k -> true).body(), "error", "message");
+            String part = ": " + OTHER + " (loaded, 4 GB) holds it, and requests running hold 2 GB";
+            assertTrue(all.contains(part), all);
+            assertEquals(all.replace(part, ": requests running hold 2 GB"),
+                    get(ApiError.insufficientMemory(refused, k -> false).body(), "error", "message"));
+        }
+    }
+
+    /**
      * A key that names no use ({@link org.fornax4j.LocalModels#key}: a use, a colon, an id), or one the pool holds no
      * decision for, is hidden: no model is told of without the gate's yes on it. The model's own key is decided on.
      */
@@ -2548,6 +2566,22 @@ class AccessTest {
             known[2] = knowing.test("NOT_A_USE:" + OTHER);
         });
         assertArrayEquals(new boolean[] {true, false, false}, known);
+    }
+
+    /**
+     * A loaded model another name shares (the same files) is decided on as the name the 409 tells it by, the one
+     * that loaded it, never as the other: a caller who may know of {@link #CHAT} but not {@link #OTHER} isn't told
+     * of {@link #OTHER} for {@link #CHAT}'s decision, kept for the same pool key, whichever was decided on last.
+     */
+    @Test void aSharedLoadIsDecidedOnAsTheNameItIsToldBy() throws Exception {
+        withRules();
+        otherHiddenFromAlice();
+        for (String id : List.of(OTHER, CHAT, OTHER))   // OTHER's decision then the last used, CHAT's first
+            assertEquals(200, sendAs("POST", "/v1/models/" + id + "/load", null, "admin").statusCode());
+        boolean[] known = {true};
+        server.access().runAs(Caller.of("alice"), null, () -> known[0] = Access.knowing()
+                .test(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, OTHER)));
+        assertFalse(known[0], "told of by the other name's decision");
     }
 
     /**

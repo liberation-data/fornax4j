@@ -450,8 +450,8 @@ final class Access implements AutoCloseable {
      * {@link ApiError#insufficientMemory}): a model a listing leaves out for the caller is one it may not be told of
      * anywhere else either. Each answer is the gate's decision, made once per call and recorded as any other; a refusal,
      * or a failure to decide (a 503), is a no, so a policy that is down hides rather than tells. A refusal hides only
-     * its model, and the rest are decided on, to be listed; after a failure the predicate decides on no more, every
-     * model asked of it after a no, so that a policy that is down holds a 409 up once, not once for each holder. A
+     * its model, and the rest are decided on, to be listed; after a failure the predicate decides on no more, and every
+     * model asked of it after is a no, so that a policy that is down holds a 409 up once, not once for each holder. A
      * refusal found so is no refusal of the request, which asked for nothing it was refused: {@link #check} doesn't
      * mark the call {@link Call#refused} for it ({@link #KNOWING}), so a 409 is recorded as failed, as it is without
      * rules, while a refusal on another thread of the same call meanwhile (a stream's model thread) still marks it.
