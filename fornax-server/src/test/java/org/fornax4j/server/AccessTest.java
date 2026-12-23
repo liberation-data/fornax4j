@@ -2551,6 +2551,71 @@ class AccessTest {
     }
 
     /**
+     * The budget's message with two holders while requests hold memory, each hidden in turn and both: the message the
+     * pool words for the holders shown alone, byte for byte, the "and" before what requests hold kept while one is
+     * named; the body's holders the shown ones.
+     */
+    @Test void aMemoryErrorHidingSomeHoldersWhileRequestsHoldMemoryIsWordedAsThePoolWordsIt() throws Exception {
+        long g = 1L << 30;
+        try (var pool = new org.fornax4j.ModelPool(10 * g, null, 0, 10 * g); var held = pool.hold("work", g)) {
+            pool.acquire("CHAT:" + OTHER, 4 * g, () -> () -> {}).close();
+            pool.acquire("CHAT:" + THIRD, 3 * g, () -> () -> {}).close();
+            var refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:" + CHAT, 5 * g, 1,
+                    org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+            String start = CHAT + " needs 5 GB; 2 GB of the 10 GB budget is free", end = " of their own. Nothing is"
+                    + " unloaded to make room for an explicit load or a pin: unload or unpin a model first, or raise"
+                    + " the budget";
+            Map<Predicate<String>, List<Object>> said = new java.util.LinkedHashMap<>();
+            said.put(k -> true, List.of(": " + OTHER + " (loaded, 4 GB), " + THIRD + " (loaded, 3 GB) hold it, and "
+                    + "requests running hold 1 GB", List.of(OTHER, THIRD)));
+            said.put(k -> !k.endsWith(OTHER), List.of(": " + THIRD + " (loaded, 3 GB) holds it, and requests running "
+                    + "hold 1 GB", List.of(THIRD)));
+            said.put(k -> !k.endsWith(THIRD), List.of(": " + OTHER + " (loaded, 4 GB) holds it, and requests running "
+                    + "hold 1 GB", List.of(OTHER)));
+            said.put(k -> false, List.of(": requests running hold 1 GB", List.of()));
+            for (var s : said.entrySet()) {
+                var body = ApiError.insufficientMemory(refused, s.getKey()).body();
+                assertEquals(start + s.getValue().get(0) + end, get(body, "error", "message"));
+                assertEquals(s.getValue().get(1),
+                        ((List<?>) body.get("holders")).stream().map(h -> get(h, "id")).toList());
+            }
+        }
+    }
+
+    /**
+     * The pin cap's message, which names only the pinned holders: one of two pinned hidden is said as the pool says
+     * one; both, as it says none; an unpinned holder hidden leaves the message as it is, byte for byte, and only its
+     * holders without it.
+     */
+    @Test void aPinCapsMemoryErrorHidingSomeHoldersIsWordedAsThePoolWordsIt() throws Exception {
+        long g = (1L << 30) / 10;   // tenths of a GB: a pin is weighed against the machine's free memory too
+        try (var pool = new org.fornax4j.ModelPool(20 * g, null, 0, 8 * g)) {
+            pool.pin("CHAT:" + OTHER, 4 * g, () -> () -> {});
+            pool.pin("CHAT:" + THIRD, 3 * g, () -> () -> {});
+            pool.acquire("CHAT:" + VAD, 2 * g, () -> () -> {}).close();
+            var refused = assertThrows(org.fornax4j.NoRoomException.class,
+                    () -> pool.pin("CHAT:" + CHAT, 2 * g, () -> () -> {}));
+            String start = CHAT + " can't be pinned: it needs 0.2 GB, and 0.1 GB of the 0.8 GB pin cap is free",
+                    end = ". Unpin a model first, or raise the pin cap";
+            String both = ": " + OTHER + " (pinned, 0.4 GB), " + THIRD + " (pinned, 0.3 GB) hold it";
+            Map<Predicate<String>, List<Object>> said = new java.util.LinkedHashMap<>();
+            said.put(k -> true, List.of(both, List.of(OTHER, THIRD, VAD)));
+            said.put(k -> !k.endsWith(VAD), List.of(both, List.of(OTHER, THIRD)));
+            said.put(k -> !k.endsWith(OTHER),
+                    List.of(": " + THIRD + " (pinned, 0.3 GB) holds it", List.of(THIRD, VAD)));
+            said.put(k -> k.endsWith(VAD), List.of("", List.of(VAD)));
+            said.put(k -> false, List.of("", List.of()));
+            for (var s : said.entrySet()) {
+                var body = ApiError.insufficientMemory(refused, s.getKey()).body();
+                assertEquals(start + s.getValue().get(0) + end, get(body, "error", "message"));
+                assertEquals(s.getValue().get(1),
+                        ((List<?>) body.get("holders")).stream().map(h -> get(h, "id")).toList());
+                assertEquals(8 * g, ((Number) body.get("pin_cap_bytes")).longValue(), body.toString());
+            }
+        }
+    }
+
+    /**
      * A key that names no use ({@link org.fornax4j.LocalModels#key}: a use, a colon, an id), or one the pool holds no
      * decision for, is hidden: no model is told of without the gate's yes on it. The model's own key is decided on.
      */
