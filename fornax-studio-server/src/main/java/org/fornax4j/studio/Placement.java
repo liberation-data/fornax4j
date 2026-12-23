@@ -132,6 +132,9 @@ final class Placement implements AutoCloseable {
      */
     private record Link(URI server, String shown, Fornax fornax, String key) {
         static final Link NONE = new Link(null, null, null, null);
+
+        /** Only as shown: never the key, nor the URL's user info, which may hold a password. */
+        @Override public String toString() { return "Link[" + shown + "]"; }
     }
 
     private volatile Link link;
@@ -229,7 +232,9 @@ final class Placement implements AutoCloseable {
      * <p>A request the server refuses for the token (a 401: a server restarted since has a new one), or that can't
      * reach it (one that stopped, or restarted on another port), joins it again through {@code join}, once, as another
      * request that failed with it may have done already, and is asked again, once ({@link #asked}); a reply streaming
-     * when the server went is lost with it. Each join after the first is logged, in one line.
+     * when the server went is lost with it, as is one on the old connection when another request's join closes it.
+     * A join that finds the same server, its token unchanged, asks nothing again: a load or download lost on the way
+     * may be under way there already ({@link #again}). Each join after the first is logged, in one line.
      *
      * @param join what joins the server, told of an installed launcher passed over for Studio's own
      *             ({@link SharedServer.Options.Builder#olderInstall}): {@link StudioServer#sharedJoin} for
@@ -288,8 +293,9 @@ final class Placement implements AutoCloseable {
     /**
      * Joins the shared server again, as the connection {@code failed} couldn't be used ({@code cause}: why, or null
      * when it was never joined), and returns the new one: or the one another request has joined since, rather than
-     * join twice. The old client is closed once the new one is in
-     * place, as what it was asking is lost with the server. An installed launcher passed over is logged, in one line,
+     * join twice; or {@code failed} itself when the join finds the same server, with the same token, as there is
+     * nothing to mend ({@link #again}). The old client is closed once the new one is in place, as what it was asking
+     * is lost with the server. An installed launcher passed over is logged, in one line,
      * and kept for the status.
      *
      * @throws ServerFailure when it can't be joined ({@link #NOT_JOINED}, then SharedServer's words, which name the
@@ -314,13 +320,17 @@ final class Placement implements AutoCloseable {
                 throw new ServerFailure(NOT_JOINED + ": " + why + NOTHING_RAN_HERE, e);
             }
             URI at = s.url();
+            if (failed.fornax() != null && at.equals(failed.server()) && s.token().reveal().equals(failed.key())) {
+                shared.notJoined = null;
+                return failed;   // the same server, still there: its connection kept, and the request not sent again
+            }
             Link next = new Link(at, shown(at),
                     Fornax.open(FornaxConfig.builder().server(at, s.token().reveal()).build()), s.token().reveal());
-            if (shared.closed) {
+            link = next;
+            if (shared.closed) {   // after link is set, so that close() or this closes it, whichever is last
                 next.fornax().close();
                 throw new CancellationException("Studio's server is stopping");
             }
-            link = next;
             shared.notJoined = null;
             if (logged)
                 shared.log.accept("joined the shared Fornax4j server again, at " + next.shown() + " (pid " + s.pid()
@@ -572,7 +582,7 @@ final class Placement implements AutoCloseable {
         if (problem != null)
             throw new InvalidServer(problem + NOTHING_RAN_HERE + " (change the server in Settings)", SERVER_UNUSABLE);
         if (joined().fornax() == null) return null;
-        try { return asked(() -> link.fornax().models(), wait); }
+        try { return asked(Fornax::models, wait); }
         catch (RuntimeException e) {
             // Nothing the request said is in a listing: whatever goes wrong with one is the server's (a 404 from a URL
             // that isn't a Fornax4j Server's, or a reply that isn't a list), not the request's 400 nor this one's 500.
@@ -615,7 +625,7 @@ final class Placement implements AutoCloseable {
     /** The model on the server, as the studio's chat and vision engines, its load told to {@code onLoad}. */
     RemoteChat remote(Where where, Consumer<ChatDelta> onLoad) {
         if (!where.remote()) throw new IllegalArgumentException("the model runs here");
-        try { return new RemoteChat(asked(() -> link.fornax().chat(where.serverName())), onLoad, this::failure); }
+        try { return new RemoteChat(asked(f -> f.chat(where.serverName())), onLoad, this::failure); }
         catch (RuntimeException e) { throw failure(e); }
     }
 
@@ -629,7 +639,7 @@ final class Placement implements AutoCloseable {
      */
     <T> T remote(Where where, Class<T> api) {
         if (!where.remote()) throw new IllegalArgumentException("the model runs here");
-        try { return asked(() -> link.fornax().open(where.serverName()).as(api)); }
+        try { return asked(f -> f.open(where.serverName()).as(api)); }
         catch (RuntimeException e) { throw failure(e); }
     }
 
@@ -654,7 +664,7 @@ final class Placement implements AutoCloseable {
         if (problem != null)
             throw new InvalidServer(problem + "; nothing was downloaded (change the server in Settings)", SERVER_UNUSABLE);
         if (joined().fornax() == null) throw new IllegalStateException("no server to download to");
-        try { return asked(() -> link.fornax().download(name, progress)); }
+        try { return asked(f -> f.download(name, progress)); }
         catch (org.fornax4j.api.NoDiskSpaceException e) { throw e; }   // its words name the model and the room
         catch (org.fornax4j.api.HubAccessDeniedException e) { throw e; }   // the server's Hub access, not the server failing
         catch (RuntimeException e) { throw failure(e); }
@@ -818,21 +828,18 @@ final class Placement implements AutoCloseable {
             throw new InvalidServer(problem + "; nothing was asked of a model (change the server in Settings)", SERVER_UNUSABLE);
         Link before = joined();
         if (before.fornax() == null) throw new IllegalStateException("no server to ask");
-        Callable<ModelInfo> act = () -> {
-            Fornax fornax = link.fornax();
-            return switch (action) {
-                case LOAD -> contextLength > 0 ? fornax.load(name, contextLength) : fornax.load(name);
-                case UNLOAD -> fornax.unload(name);
-                case PIN -> contextLength > 0 ? fornax.pin(name, contextLength) : fornax.pin(name);
-                case UNPIN -> fornax.unpin(name);
-            };
+        Function<Fornax, ModelInfo> act = fornax -> switch (action) {
+            case LOAD -> contextLength > 0 ? fornax.load(name, contextLength) : fornax.load(name);
+            case UNLOAD -> fornax.unload(name);
+            case PIN -> contextLength > 0 ? fornax.pin(name, contextLength) : fornax.pin(name);
+            case UNPIN -> fornax.unpin(name);
         };
         var task = new FutureTask<>(() -> {
-            try { return act.call(); }
+            try { return act.apply(before.fornax()); }
             catch (RuntimeException e) {   // the shared server restarted: joined again, and asked again, once
-                if (!rejoins(e)) throw e;
-                rejoin(before, e);
-                return act.call();
+                Link next = again(before, e);
+                if (next == null) throw e;
+                return act.apply(next.fornax());
             }
         });
         Thread.ofVirtual().name("fornax-studio-manage").start(task);
@@ -851,7 +858,7 @@ final class Placement implements AutoCloseable {
             throw new InvalidServer(problem + "; nothing was asked of a model (change the server in Settings)", SERVER_UNUSABLE);
         if (joined().fornax() == null) throw new IllegalStateException("no server to ask");
         try {
-            return asked(() -> link.fornax().estimate(name, contextLengths));
+            return asked(f -> f.estimate(name, contextLengths));
         } catch (ServerFailure | CancellationException | InvalidServer e) {
             throw e;
         } catch (RuntimeException e) {
@@ -992,28 +999,44 @@ final class Placement implements AutoCloseable {
     static final String NOTHING_RAN_HERE = "; nothing ran on this computer instead";
 
     /**
-     * {@code ask}, for at most {@link #askTimeout}: then it is interrupted, which hangs up its request, and the server's
-     * {@link ServerFailure}. Its own exception is thrown as it is.
+     * {@code ask} of the server's client, for at most {@link #askTimeout}: then it is interrupted, which hangs up its
+     * request, and the server's {@link ServerFailure}. Its own exception is thrown as it is.
      */
-    private <T> T asked(Callable<T> ask) { return asked(ask, askTimeout); }
+    private <T> T asked(Function<Fornax, T> ask) { return asked(ask, askTimeout); }
 
     /**
-     * {@link #asked(Callable)}, for at most {@code wait}; with the shared server, once more should it refuse the token
-     * or can't be reached ({@link #rejoins}), once it is joined again ({@link #rejoin}), outside the wait, as a start
-     * takes longer. {@code ask} reads the connection as it runs ({@code link}), so the second ask is of the server
-     * joined again. Never a third: one that fails again is the request's error.
+     * {@link #asked(Function)}, for at most {@code wait}; with the shared server, once more, of the connection
+     * {@link #again} gives, outside the wait, as a start takes longer. Each ask is given the client it is of, so the
+     * second is of the server joined again, and never of the one that failed. Never a third: one that fails again is
+     * the request's error.
      */
-    private <T> T asked(Callable<T> ask, Duration wait) {
+    private <T> T asked(Function<Fornax, T> ask, Duration wait) {
         Link before = link;
-        try { return askedOnce(ask, wait); }
+        try { return askedOnce(() -> ask.apply(before.fornax()), wait); }
         catch (RuntimeException e) {
-            if (!rejoins(e)) throw e;
-            rejoin(before, e);
-            return askedOnce(ask, wait);
+            Link next = again(before, e);
+            if (next == null) throw e;
+            return askedOnce(() -> ask.apply(next.fornax()), wait);
         }
     }
 
-    /** {@code ask}, for at most {@code wait}, as {@link #asked(Callable)} says. */
+    /**
+     * The connection to ask again a request that failed with {@code e} on {@code before}, or null for none: with the
+     * shared server, the one joined again ({@link #rejoin}) after a 401 or a server that can't be reached
+     * ({@link #rejoins}), unless that join finds the same server, with the same token, which may have done the work
+     * already (a load or a download whose reply was lost) and isn't asked twice; or the one another request joined
+     * meanwhile, when {@code e} is {@code before}'s client cut off by that join closing it.
+     */
+    private Link again(Link before, RuntimeException e) {
+        if (shared == null) return null;
+        Link now = link;
+        if (now != before && e instanceof IllegalStateException) return now;
+        if (!rejoins(e)) return null;
+        Link next = rejoin(before, e);
+        return next == before ? null : next;
+    }
+
+    /** {@code ask}, for at most {@code wait}, as {@link #asked(Function)} says. */
     private <T> T askedOnce(Callable<T> ask, Duration wait) {
         var task = new FutureTask<>(ask);
         Thread.ofVirtual().name("fornax-studio-ask").start(task);

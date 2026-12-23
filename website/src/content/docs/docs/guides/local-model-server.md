@@ -259,6 +259,8 @@ when none runs, and it goes on running after Studio quits. Studio uses the insta
 own launcher when there isn't, named by `FORNAX_STUDIO_SERVER_COMMAND` (a full path). If the installed one is too old
 for this Studio, Studio uses its own instead and logs one line saying which one it passed over and why. If the server
 restarts, Studio joins it again the next time a request finds it gone or finds its token refused, and asks once more.
+If the same server is still there, Studio doesn't ask again, so a load or download whose reply was lost isn't sent
+twice.
 The setting for this is on its way to Settings.
 
 With the shared server:

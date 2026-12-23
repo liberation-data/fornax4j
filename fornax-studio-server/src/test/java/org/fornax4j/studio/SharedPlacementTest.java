@@ -169,6 +169,55 @@ class SharedPlacementTest {
     }
 
     /**
+     * A load lost on the way, from a server still there (the join finds the same one, its token unchanged), isn't sent
+     * again: that server may be loading it already. Nor is the connection swapped, which would cut off others' streams.
+     */
+    @Test void aRequestLostOnAServerStillThereIsntAskedAgain() throws Exception {
+        var stub = closed(new StubFornaxServer());
+        var joins = new Joins();
+        joins.servers.add(running(stub.url(), "t"));
+        Placement p = shared(joins);
+        stub.dropManage = true;
+        var task = p.manage("qwen3-0.6b", Placement.Manage.LOAD);
+        assertThrows(RuntimeException.class, () -> p.answer(task, System.nanoTime() + 10_000_000_000L));
+        assertEquals(List.of("load qwen3-0.6b"), stub.manages, "sent once");
+        assertEquals(2, joins.calls.get(), "looked for again, and found the same");
+        assertEquals(List.of(), logged, "not joined again: it was there");
+        stub.dropManage = false;
+        assertEquals("qwen3-0.6b", p.served().getFirst().id(), "its connection kept");
+    }
+
+    /**
+     * A request under way when another request's join closes the old connection is cut off by that close, not by the
+     * server: asked again, once, on the server joined, as one that failed for the server would be.
+     */
+    @Test void aRequestCutOffByAnotherRequestsJoinIsAskedAgainOnTheServerJoined() throws Exception {
+        var old = closed(new StubFornaxServer(true));   // its listing answered while the load is held
+        var next = closed(new StubFornaxServer());
+        old.key = "token-1";
+        next.key = "token-2";
+        var joins = new Joins();
+        joins.servers.addAll(List.of(running(old.url(), "token-1"), running(next.url(), "token-2")));
+        Placement p = shared(joins);
+        var gate = new java.util.concurrent.CountDownLatch(1);
+        old.manageGate = gate;
+        var task = p.manage("qwen3-0.6b", Placement.Manage.LOAD);
+        for (long end = System.nanoTime() + 10_000_000_000L; old.manages.isEmpty() && System.nanoTime() < end; )
+            Thread.sleep(10);
+        assertEquals(List.of("load qwen3-0.6b"), old.manages);
+        old.key = "token-3";   // restarted: the next request is refused, and joins the next server
+        assertEquals("qwen3-0.6b", p.served().getFirst().id());
+        assertEquals(next.url(), p.server());
+        try {
+            assertNotNull(p.answer(task, System.nanoTime() + 10_000_000_000L));
+            assertEquals(List.of("load qwen3-0.6b"), next.manages, "asked again on the server joined");
+        } finally {
+            gate.countDown();
+        }
+        assertEquals(2, joins.calls.get());
+    }
+
+    /**
      * A server that can't be joined at start doesn't stop the backend: the status says why, each request tries again,
      * once, and is that one's error; one that then can be is used, and that is logged.
      */

@@ -755,6 +755,21 @@ class SharedServerTest {
     }
 
     /**
+     * The app's own launcher is checked as any serverCommand is, before the app is told: one that isn't an executable
+     * file is NotInstalled, naming it, and nothing is passed over.
+     */
+    @Test void theAppsOwnLauncherIsCheckedBeforeAnInstallIsPassedOverForIt() throws Exception {
+        Path link = launcher(home().resolve(".local/bin/fornax"), "exit 2");
+        Path missing = tmp.resolve("app/missing/fornax");
+        List<SharedServer.OlderInstall> told = new CopyOnWriteArrayList<>();
+        var e = assertThrows(NotInstalled.class, () -> SharedServer.connect(
+                options().serverCommand(missing).olderInstall(told::add).build(), env()));
+        assertTrue(e.getMessage().contains(missing.toString()), e.getMessage());
+        assertTrue(ran(link));
+        assertEquals(List.of(), told);
+    }
+
+    /**
      * Without olderInstall nothing is passed over, as before; nor with it, an install in the range or newer, a
      * failure other than exit 2, or FORNAX_SERVER_COMMAND's launcher, which an operator named.
      */
