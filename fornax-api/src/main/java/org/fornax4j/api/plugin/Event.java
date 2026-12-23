@@ -35,8 +35,9 @@ import java.util.Objects;
  *                   less the time it was parked for other work, added up; work its calls ran inside another call's
  *                   counts once. Zero for a call that ran none on the GPU (one refused before it ran, a listing, a
  *                   model on the CPU). A call recorded on its own under a request (a video's clip, a saved pin) counts
- *                   its own, which its request's doesn't. Never null as the server gives it; null in an event built
- *                   without it
+ *                   its own, which its request's doesn't. A drawing, clip or transcription cancelled (its client gone,
+ *                   its job deleted) may still be stopping when the record is made: its time is then not in it.
+ *                   Never null as the server gives it; null in an event built without it
  * @param bodySha256 the SHA-256 of its request's body, 64 lower-case hex digits, worked out as the server read it, so
  *                   a record can be tied to exactly the request it came from: never buffered, and never a part. Null
  *                   for a call with no body of its own (the server's own work, a video's clip, a saved pin), and for

@@ -326,7 +326,9 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   with a call id of its own. For a request's own call, `call` is the request's id. Ids are random UUIDs, not counters,
   so ids kept across a restart don't repeat. It also carries `gpuTime`, how long its call's engine calls held the
   GPU (their work once their turn was given, less the time they were parked for other work; zero for a call that ran
-  none on the GPU), and `bodySha256`, the SHA-256 of its request's body, worked out as the server read it and never
+  none on the GPU; a drawing, clip or transcription cancelled, its client gone or its job deleted, may still be
+  stopping when the record is made, and its time is then not in it), and `bodySha256`, the SHA-256 of its request's
+  body, worked out as the server read it and never
   buffered: null for a call with no body of its own (a video's clip, a saved pin, the server's own work), and for a
   request whose body wasn't read to its end (one refused before it was, a `GET`), never a part of one. Each action is
   marked by whether it was handed
