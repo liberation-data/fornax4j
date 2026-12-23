@@ -976,8 +976,9 @@ jobs:
       # between the two) is can't tell, and only a person clears it (the step's error says how). The artifacts are looked
       # up across every run, not only this one's attempts, as a run started again by hand on the same tag shares none of
       # this run's artifacts, and asking repo1.maven.org instead would not help: a deployment in flight isn't on repo1.
+      # A dry run lists them too (it only reads, and finds a release's markers, or none, never writes one), so it meets
+      # this check as the release will: a GitHub token it can't use fails the dry run, not the release (#1248).
       - name: What any run kept of this version's upload
-        if: env.DRY_RUN != 'true'
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}

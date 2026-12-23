@@ -244,9 +244,10 @@ run). A release, started by its tag, can't: on GitHub Actions, central.sh refuse
 host must be https, but `http://127.0.0.1:<port>` in such a dry run: the fake Portal (below), a stub in the same job.
 (Not a self-signed certificate for 127.0.0.1: curl would trust it only through a CA setting, which central.sh's clean
 re-exec drops on purpose, or a CA put into the runner's trust store for the whole job. The loopback exception is one
-check a release can't reach, since a release can't set a host at all, and it adds no setting.) In a dry run the intent
-and id artifacts are `dryrun-<run id>-central-deployment-<version>[-id]`, and state-fetch looks for those alone: a dry
-run's marker never blocks a release, nor a release's a dry run. And a dry run uploads to `http://127.0.0.1[:<port>]` alone.
+check a release can't reach, since a release can't set a host at all, and it adds no setting.) In such a dry run
+the intent and id artifacts are `dryrun-<run id>-central-deployment-<version>[-id]`, and state-fetch looks for those
+alone: a dry run's marker never blocks a release, nor a release's a dry run. And a dry run uploads to
+`http://127.0.0.1[:<port>]` alone.
 
 **The fake-Portal harness** ([#1126](https://github.com/liberation-data/fornax4j/issues/1126)) lives on the branch
 `central-dryrun-harness`, kept for good: never delete it. Main's `release.yml` has no fake-Portal steps, so the file
