@@ -117,7 +117,9 @@ part-downloaded, else null), `pull` (the body `POST /api/models/pull` takes to g
 downloads; with a server, `onDisk`, `sizeBytes` and `pull` are null, as Studio can't read the server's disk. On this
 computer a model without an upsampler is a 400 and an upsampler not on disk a 404 before anything loads; the stream then
 sends a status `upsampling`, and `done` has `revisedPrompt`, the caption drawn from, as the model wrote it (null when
-not upsampled).
+not upsampled). Requests upsample one at a time, the others waiting their turn, and the upsampler's memory is refused,
+not waited for, when the budget can't make room for it beside a model in use. An upsample can't be stopped once begun:
+a page that leaves meanwhile has no image model loaded for it once the upsampler answers.
 
 From Java, `PromptUpsampler` (fornax-sd) asks it through any vision chat, such as a `LlamaModel` loaded with its GGUF and
 projector, or loads, asks and frees it in one call (`PromptUpsampler.upsample(files, request, references, loader)`,

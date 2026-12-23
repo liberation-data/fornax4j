@@ -10,9 +10,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.awt.image.BufferedImage;
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
+import java.net.InetAddress;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -28,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -57,20 +63,35 @@ class UpsampleTest {
 
     /** What the test's loader does first, as it sizes and as it loads: nothing, unless a test breaks something there. */
     private volatile Runnable sizing = () -> {}, loading = () -> {};
+    /** What the upsampler waits for before it answers: nothing, unless a test holds it there. */
+    private volatile CountDownLatch answering = new CountDownLatch(0);
+    /** Upsamplers loaded now, and the most there have been at once. */
+    private final AtomicInteger live = new AtomicInteger(), mostLive = new AtomicInteger();
+    /** What requests held of the pool's budget as each upsampler loaded. */
+    private final List<Long> heldAtLoad = new CopyOnWriteArrayList<>();
 
     private final PromptUpsampler.Loader loader = new PromptUpsampler.Loader() {
         @Override public PromptUpsampler.Model load(Path gguf, Path mmproj) {
             loading.run();
             loads.incrementAndGet();
+            heldAtLoad.add(studio.workingBytes());
+            mostLive.accumulateAndGet(live.incrementAndGet(), Math::max);
             imageLoaded.add(studio.isLoaded(FLUX3));
             return new PromptUpsampler.Model() {
                 @Override public String chatJson(String requestJson, List<BufferedImage> refs) {
                     asked.add(requestJson);
                     images.add(refs.size());
+                    try {
+                        answering.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(e);
+                    }
                     return answer;
                 }
 
                 @Override public void close() {
+                    live.decrementAndGet();
                     closes.incrementAndGet();
                     imageLoaded.add(studio.isLoaded(FLUX3));
                 }
@@ -250,6 +271,8 @@ class UpsampleTest {
         assertEquals(1, loads.get());
         assertEquals(1, closes.get(), "freed");
         assertEquals(List.of(false, false), imageLoaded, "loaded and freed while the image model wasn't loaded");
+        assertEquals(List.of(1000L), heldAtLoad, "its memory held from the budget while it ran");
+        assertEquals(0, studio.workingBytes(), "and given back");
         assertTrue(asked.getFirst().contains("SYSTEM-DRAW") && asked.getFirst().contains("\"a fox\""), asked.getFirst());
         assertEquals(List.of(0), images);
         assertTrue(studio.isLoaded(FLUX3), "then the image model drew");
@@ -275,6 +298,8 @@ class UpsampleTest {
         var tooLong = event(draw(FLUX3, true).body(), "error");
         assertTrue(String.valueOf(tooLong.get("message")).contains("more than the " + Requests.MAX_IMAGE_PROMPT), tooLong.toString());
         assertEquals(2, closes.get(), "freed each time");
+        assertEquals(List.of(1000L, 1000L), heldAtLoad);
+        assertEquals(0, studio.workingBytes(), "its hold given back each time");
         assertFalse(studio.isLoaded(FLUX3));
     }
 
@@ -287,6 +312,7 @@ class UpsampleTest {
             var r = draw(FLUX3, true);
             assertEquals("BROKEN-LOAD", event(r.body(), "error").get("message"), r.body());
             assertTrue(events(r.body(), "done").isEmpty(), r.body());
+            assertEquals(0, studio.workingBytes(), "the hold given back: " + broken);
         }
         assertFalse(studio.isLoaded(FLUX3));
     }
@@ -305,6 +331,7 @@ class UpsampleTest {
         };
         var r = draw(FLUX3, true);
         assertTrue(String.valueOf(event(r.body(), "error").get("message")).contains(prompts), r.body());
+        assertEquals(0, studio.workingBytes(), "the hold given back");
         assertEquals(0, loads.get());
         assertFalse(studio.isLoaded(FLUX3));
     }
@@ -317,7 +344,132 @@ class UpsampleTest {
         var error = event(r.body(), "error");
         assertTrue(String.valueOf(error.get("message")).contains("upsampling its prompt"), error.toString());
         assertEquals(0, loads.get());
+        assertEquals(0, studio.workingBytes());
         assertFalse(studio.isLoaded(FLUX3));
+        bytes = 1000;
+        assertNotNull(event(draw(FLUX3, true).body(), "done").get("revisedPrompt"), "the turn given back: the next one runs");
+    }
+
+    /**
+     * The image model already loaded when the upsampler's memory can't be had beside it stays loaded: the hold is
+     * refused, nothing unloaded for it, and nothing kept of the budget. (Studio pins no model here, so a loaded one is
+     * the case there is.)
+     */
+    @Test void aLoadedImageModelStaysLoadedWhenTheUpsamplerCantFitBesideIt() throws Exception {
+        putUpsampler();
+        assertEquals(200, draw(FLUX3, false).statusCode());
+        assertTrue(studio.isLoaded(FLUX3));
+        bytes = 1L << 50;
+        var error = event(draw(FLUX3, true).body(), "error");
+        assertTrue(String.valueOf(error.get("message")).contains("upsampling its prompt"), error.toString());
+        assertTrue(studio.isLoaded(FLUX3), "not unloaded for a hold that can't fit");
+        assertEquals(0, loads.get());
+        assertEquals(0, studio.workingBytes());
+    }
+
+    // ---- one at a time, and a page that leaves ----
+
+    /** A request's stream as it comes, its lines read until one contains {@code until}. */
+    private BufferedReader streaming(Object... body) throws Exception {
+        var req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/image"))
+                .POST(HttpRequest.BodyPublishers.ofString(Json.write(Json.obj(body)))).build();
+        return new BufferedReader(new InputStreamReader(client.send(req, HttpResponse.BodyHandlers.ofInputStream()).body(),
+                StandardCharsets.UTF_8));
+    }
+
+    private static String readUntil(BufferedReader in, String until) throws IOException {
+        var seen = new StringBuilder();
+        for (String line; (line = in.readLine()) != null; ) {
+            seen.append(line).append('\n');
+            if (line.contains(until)) return seen.toString();
+        }
+        throw new AssertionError("no " + until + " in:\n" + seen);
+    }
+
+    /**
+     * Two requests that upsample at once take turns: the second waits for the first's upsampler to be freed, so one
+     * is loaded at a time, though the budget has room for both; then each draws from its own caption.
+     */
+    @Test void twoUpsamplesTakeTurns() throws Exception {
+        putUpsampler();
+        answering = new CountDownLatch(1);
+        Object[] body = {"model", FLUX3, "prompt", "a fox", "steps", 1, "width", 256, "height", 256, "upsample", true};
+        try (var first = streaming(body); var second = streaming(body)) {
+            readUntil(first, "upsampling");
+            readUntil(second, "upsampling");
+            long until = System.nanoTime() + 2_000_000_000L;
+            while (loads.get() < 1 && System.nanoTime() < until) Thread.sleep(10);
+            Thread.sleep(300);   // time for a second load, were it not waiting its turn
+            assertEquals(1, loads.get(), "the second waits for the first");
+            assertEquals(1000, studio.workingBytes(), "and holds nothing of the budget while it waits");
+            answering.countDown();
+            assertTrue(readUntil(first, "event: done").contains("event: done"));
+            assertTrue(readUntil(second, "event: done").contains("event: done"));
+        }
+        assertEquals(2, loads.get());
+        assertEquals(1, mostLive.get(), "one upsampler loaded at a time");
+        assertEquals(0, studio.workingBytes());
+    }
+
+    /** The body of an image request, its stream read until {@code until} and then the connection closed. */
+    private void leaveAfter(String until, Object... body) throws Exception {
+        try (Socket s = new Socket(InetAddress.getLoopbackAddress(), server.port())) {
+            s.setSoTimeout(5000);
+            byte[] b = Json.write(Json.obj(body)).getBytes(StandardCharsets.UTF_8);
+            OutputStream out = s.getOutputStream();
+            out.write(("POST /api/image HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\nContent-Type: application/json\r\n"
+                    + "Content-Length: " + b.length + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+            out.write(b);
+            out.flush();
+            readUntil(new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8)), until);
+        }
+    }
+
+    /**
+     * A page that leaves while its prompt is upsampled doesn't have the image model loaded for it: the upsample, which
+     * can't be stopped, answers, is freed, and the request ends there.
+     */
+    @Test void aPageThatLeavesWhileUpsamplingLoadsNoImageModel() throws Exception {
+        putUpsampler();
+        long was = Sse.keepAliveMillis;
+        Sse.keepAliveMillis = 50;   // so that the page's going is found while the upsampler runs
+        try {
+            answering = new CountDownLatch(1);
+            leaveAfter("upsampling", "model", FLUX3, "prompt", "a fox", "steps", 1, "width", 256, "height", 256, "upsample", true);
+            long until = System.nanoTime() + 2_000_000_000L;
+            while (loads.get() < 1 && System.nanoTime() < until) Thread.sleep(10);
+            Thread.sleep(500);   // keep-alives meanwhile find the page gone
+            answering.countDown();
+            until = System.nanoTime() + 2_000_000_000L;
+            while (closes.get() < 1 && System.nanoTime() < until) Thread.sleep(10);
+            Thread.sleep(500);   // time for the image model to load, were it to
+            assertEquals(1, closes.get(), "the upsampler freed");
+            assertFalse(studio.isLoaded(FLUX3), "the image model never loaded for a page that has gone");
+            assertEquals(0, studio.workingBytes());
+        } finally {
+            Sse.keepAliveMillis = was;
+        }
+    }
+
+    /** A page that leaves while it waits its turn gives the turn up: its upsampler never loads. */
+    @Test void aPageThatLeavesWhileWaitingItsTurnGivesItUp() throws Exception {
+        putUpsampler();
+        long was = Sse.keepAliveMillis;
+        Sse.keepAliveMillis = 50;
+        answering = new CountDownLatch(1);
+        Object[] body = {"model", FLUX3, "prompt", "a fox", "steps", 1, "width", 256, "height", 256, "upsample", true};
+        try (var first = streaming(body)) {
+            readUntil(first, "upsampling");
+            leaveAfter("upsampling", body);
+            Thread.sleep(2500);   // the waiting request asks each second whether its page is still there
+            answering.countDown();
+            readUntil(first, "event: done");
+            Thread.sleep(500);
+            assertEquals(1, loads.get(), "the second, gone, never loaded the upsampler");
+            assertEquals(0, studio.workingBytes());
+        } finally {
+            Sse.keepAliveMillis = was;
+        }
     }
 
     /** Image models stubbed, the upsampler is a stub too: it loads nothing and marks its caption as a stub's. */

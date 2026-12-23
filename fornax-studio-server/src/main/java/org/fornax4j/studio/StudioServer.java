@@ -1114,9 +1114,12 @@ public final class StudioServer {
      * downloaded for a request. In the stream, a status {@code {"state": "upsampling", "model", "sizeBytes", "ranOn"}}
      * comes first, then the upsampler is loaded, asked and freed, its memory held from the pool's budget meanwhile,
      * before the image model loads ({@link #upsampled}); a caption the model left empty, or one longer than an image
-     * prompt may be, is the stream's error. With a server it is sent as fornax-api's {@code withUpsample}, which the
-     * server does as one call, its refusals (no upsampler, one not on its disk, a caption too long) the stream's error,
-     * and {@code revisedPrompt} is the server's {@code revised_prompt}.
+     * prompt may be, is the stream's error. One request upsamples at a time, the others waiting their turn, and the
+     * upsampler's memory is refused (the stream's error), not waited for, when the pool can't make room for it. An
+     * upsample can't be stopped once begun, as its engine has no stop hook: a page that leaves meanwhile is found gone
+     * when it ends, and the image model isn't loaded for it. With a server it is sent as fornax-api's
+     * {@code withUpsample}, which the server does as one call, its refusals (no upsampler, one not on its disk, a
+     * caption too long) the stream's error, and {@code revisedPrompt} is the server's {@code revised_prompt}.
      *
      * <p>With a server the image is drawn there ({@link #imageOnServer}): by fornax-api's {@code ImageMaker}, or with
      * reference images its {@code ImageEditor}, on the model the server serves with that trait. A server's model that is
@@ -1184,6 +1187,7 @@ public final class StudioServer {
                 sse.send("error", failed(e));
                 return;
             }
+            if (!sse.open()) return;   // the page left while the prompt was upsampled: the image model isn't loaded for it
             try (var lease = leaseSaying(sse, drawn, Engines.Painter.class)) {
                 long t0 = System.nanoTime();
                 var img = lease.model().paint(request, (s, n, secs) -> sse.stream("progress", Json.obj("step", s, "steps", n, "secondsPerStep", secs)));
@@ -1288,10 +1292,14 @@ public final class StudioServer {
 
     /**
      * The upsampler's caption for the prompt and references, as the image is to be drawn from it
-     * ({@link PromptUpsampler#drawable}): a status {@code upsampling} first, then the model loaded by the studio's
-     * loader ({@link Studio#upsamplers}), asked, and freed before the image model is leased, with its memory held
-     * from the pool's budget meanwhile ({@link Studio#hold}: idle models unloaded to make room, as for a load, or
-     * refused when there is none). The caption is the model's, as it gave it.
+     * ({@link PromptUpsampler#drawable}): a status {@code upsampling} first, then the studio's turn to upsample
+     * waited for, as one request upsamples at a time ({@link Studio#upsampling}), then the model loaded by the
+     * studio's loader ({@link Studio#upsamplers}), asked, and freed before the image model is leased, with its memory
+     * held from the pool's budget meanwhile: idle models unloaded to make room, as for a load, or refused, not waited
+     * for, when there is none (another request's model drawing can't be unloaded). A page that leaves while the turn
+     * is waited for gives it up; once the upsampler is asked it can't be stopped (its engine has no stop hook), so a
+     * page that leaves then is found gone after it answers, and the image model isn't loaded for it. The caption is
+     * the model's, as it gave it.
      *
      * @throws IllegalStateException for a caption the model left empty or one too long to draw, which is the
      *                               stream's error: the model's answer, not the request, was at fault
@@ -1301,7 +1309,8 @@ public final class StudioServer {
         PromptUpsampler.Loader loader = studio.upsamplers();
         long bytes = PromptUpsampler.bytes(files, loader);
         sse.send("status", Json.obj("state", "upsampling", "model", m.id(), "sizeBytes", bytes, "ranOn", Placement.THIS_COMPUTER));
-        try (var held = studio.hold(m.id() + " upsampling its prompt", bytes)) {
+        // held before the image model's lease, against ModelPool.hold's order: the upsampler runs and is freed first
+        try (var held = studio.upsampling(m.id() + " upsampling its prompt", bytes, sse::open)) {
             return PromptUpsampler.drawable(PromptUpsampler.upsample(files, prompt, refs, loader));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
