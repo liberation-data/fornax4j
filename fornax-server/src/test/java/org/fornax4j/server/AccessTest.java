@@ -2226,6 +2226,28 @@ class AccessTest {
     }
 
     /**
+     * A model loaded whose files are gone from disk since is still decided on, as what it was decided on when loaded:
+     * it is hidden from a caller the rules refuse, not named because its files can no longer be read.
+     */
+    @Test void aMemoryErrorHidesALoadedModelWhoseFilesAreGone() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherHiddenFromAlice();
+        otherLoaded(f -> 600 * MB);
+        for (var p : ModelCatalog.require(OTHER).parts())
+            Files.delete(dir.resolve("models").resolve(p.primary().file()));
+
+        var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertFalse(r.body().contains(OTHER), "names the hidden model: " + r.body());
+        assertEquals(List.of(), get(json(r), "holders"), r.body());
+        Event e = recordOf("alice", 409, CHAT);
+        assertTrue(e.actions().stream().anyMatch(a -> a.kind().equals("info") && a.model().equals(OTHER)),
+                "decided on, not skipped: " + e.actions());
+    }
+
+    /**
      * A chat whose model doesn't fit beside a pinned one is the same 409, by the request's own load, which tells its
      * refusal by id before the server does ({@code NoRoomException#told}): the hidden model is still not named, nor in a
      * streamed chat's.
@@ -2402,6 +2424,7 @@ class AccessTest {
     @Test void aRefusalOnAnotherThreadWhileTheHoldersAreDecidedOnIsKept() throws Exception {
         filesOfTheirOwn();
         withRules();
+        otherLoaded(f -> 100 * MB);   // a holder: what the 409 decides on
         var asking = new CountDownLatch(1);
         var refusedThere = new CountDownLatch(1);
         decide = (c, a) -> {
@@ -2447,6 +2470,8 @@ class AccessTest {
     @Test void aKeptDecisionIsARefusalWhereverItIsAskedFrom() throws Exception {
         filesOfTheirOwn();
         withRules();
+        otherLoaded(f -> 100 * MB);   // holders: what the 409 decides on
+        assertEquals(200, sendAs("POST", "/v1/models/" + THIRD + "/load", null, "admin").statusCode());
         var asked = new java.util.concurrent.atomic.AtomicInteger();
         decide = (c, a) -> {
             if (!c.name().equals("alice") || !a.kind().equals("info")) return Decision.allow();
