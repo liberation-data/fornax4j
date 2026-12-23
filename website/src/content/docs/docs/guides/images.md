@@ -111,12 +111,13 @@ flux3-klein --with pup` first; one that isn't there is refused as an unknown mod
 refuses the request.
 
 Fornax4j Studio's backend takes it as `"upsample": true` on `POST /api/image`, here or on a server. Its model list gives
-a preset whose set has an upsampler the default `upsampler`: `onDisk`, `sizeBytes` (its files' once on disk, else null),
-`pull` (the body `POST /api/models/pull` takes to get it, `{"id": "flux3-klein", "with": ["pup"]}`), `command` (`fornax
-pull flux3-klein --with pup`), and its `title` and `license`, to show before it downloads; with a server, `onDisk`,
-`sizeBytes` and `pull` are null, as Studio can't read the server's disk. On this computer a model without an upsampler
-is a 400 and one not on disk a 404 before anything loads; the stream then sends a status `upsampling`, and `done` has
-`revisedPrompt`, the caption drawn from, as the model wrote it (null when not upsampled).
+a preset whose set has an upsampler the default `upsampler`: `onDisk`, `sizeBytes` (its files', once each is on disk or
+part-downloaded, else null), `pull` (the body `POST /api/models/pull` takes to get it, `{"id": "flux3-klein", "with":
+["pup"]}`), `command` (`fornax pull flux3-klein --with pup`), and its `title` and `license`, to show before it
+downloads; with a server, `onDisk`, `sizeBytes` and `pull` are null, as Studio can't read the server's disk. On this
+computer a model without an upsampler is a 400 and an upsampler not on disk a 404 before anything loads; the stream then
+sends a status `upsampling`, and `done` has `revisedPrompt`, the caption drawn from, as the model wrote it (null when
+not upsampled).
 
 From Java, `PromptUpsampler` (fornax-sd) asks it through any vision chat, such as a `LlamaModel` loaded with its GGUF and
 projector, or loads, asks and frees it in one call (`PromptUpsampler.upsample(files, request, references, loader)`,
