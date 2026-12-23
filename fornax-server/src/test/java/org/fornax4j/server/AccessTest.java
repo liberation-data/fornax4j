@@ -1280,6 +1280,11 @@ class AccessTest {
         assertTrue(c.actions().stream().allMatch(a -> a.call().equals(c.call()) && a.request().equals(c.request())));
         assertTrue(seen.stream().anyMatch(e -> e.request().equals(c.request()) && e.call().equals(e.request())),
                 "its request's own record has the request's id: " + seen);
+        // its own tally (#1143): a GPU time of its own, never null; and no body of its own
+        assertNotNull(c.gpuTime(), "the clip's runAs binds a tally of its own");
+        assertNull(c.bodySha256(), "a clip has no body of its own");
+        assertTrue(seen.stream().anyMatch(e -> e.call().equals(c.request()) && e.bodySha256() != null),
+                "its request's own record has its body's: " + seen);
     }
 
     /** A video the policy refuses is refused when it is asked for, with its reason: no job is made, and it is recorded. */
@@ -1941,6 +1946,24 @@ class AccessTest {
         Action pin = asked.get(before);
         assertEquals(request, pin.request());
         assertNotEquals(request, pin.call(), "a call id of its own");
+    }
+
+    /**
+     * A call run as its own binds a tally of its own while it runs, so its engine calls' GPU time is its record's, not
+     * the tally of the request it runs inside; that one is bound again after (#1143).
+     */
+    @Test void aCallRunAsItsOwnHasATallyOfItsOwn() throws Exception {
+        withRules();
+        Access access = server.access();
+        var outer = new org.fornax4j.internal.CallTally();
+        org.fornax4j.internal.CallTally[] inside = {null};
+        org.fornax4j.internal.CallTally.call(outer, () -> {
+            access.runAs(Caller.of("alice"), null, () -> inside[0] = org.fornax4j.internal.CallTally.current());
+            assertSame(outer, org.fornax4j.internal.CallTally.current(), "the request's bound again after");
+            return null;
+        });
+        assertNotNull(inside[0]);
+        assertNotSame(outer, inside[0], "a tally of its own");
     }
 
     /** {@code text}'s SHA-256 as UTF-8, in lower-case hex, as a record gives a body's. */

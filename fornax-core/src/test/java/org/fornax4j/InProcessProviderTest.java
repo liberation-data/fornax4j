@@ -1859,6 +1859,33 @@ class InProcessProviderTest {
     }
 
     /**
+     * An async call adds the time it held the GPU to the tally bound where it was made, not to none on the pool's
+     * thread; and a call whose work throws adds the time it held it until then (#1143).
+     */
+    @Test
+    void anAsyncOrFailedCallAddsItsHeldTimeToItsRequestsTally() throws Exception {
+        String path = chatGguf("model.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            var async = new org.fornax4j.internal.CallTally();
+            CompletableFuture<Engine> f = org.fornax4j.internal.CallTally.call(async, () -> p.callAsync(path,
+                    Capability.CHAT, (Engine m, CompletableFuture<Engine> out) -> {
+                        try { Thread.sleep(100); } catch (InterruptedException x) { throw new AssertionError(x); }
+                        return m;
+                    }));
+            f.get(20, TimeUnit.SECONDS);
+            assertTrue(async.held().toMillis() >= 100, "added on the pool's thread, to its request's: " + async.held());
+
+            var failed = new org.fornax4j.internal.CallTally();
+            assertThrows(RuntimeException.class, () -> org.fornax4j.internal.CallTally.call(failed,
+                    () -> p.call(path, Capability.CHAT, (Engine m) -> {
+                        try { Thread.sleep(100); } catch (InterruptedException x) { throw new AssertionError(x); }
+                        throw new IllegalStateException("its work failed");
+                    })));
+            assertTrue(failed.held().toMillis() >= 100, "held until it failed: " + failed.held());
+        }
+    }
+
+    /**
      * A call tells its request's tally when its work starts, after its waits, and when it gives its first output, the
      * first of each kept: what a server's chat line and timings are made of. On the CPU too, where it has no turn (#1086).
      */
