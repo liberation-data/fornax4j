@@ -1914,4 +1914,17 @@ class AccessTest {
             assertTrue(e.actions().stream().allMatch(x -> x.call().equals(e.call())));
         }
     }
+
+    /** A saved pin applied by a call run beside its request (a video's clip, say) keeps that request's id (#1134). */
+    @Test void aPinUnderACallBesideItsRequestKeepsTheRequestsId() throws Exception {
+        withRules();
+        Access access = server.access();
+        String request = java.util.UUID.randomUUID().toString();
+        int before = asked.size();
+        access.runAs(Caller.of("alice"), request,
+                () -> access.savedPin(CHAT, () -> access.check(resolved(CHAT), org.fornax4j.Gate.Kind.PIN)));
+        Action pin = asked.get(before);
+        assertEquals(request, pin.request());
+        assertNotEquals(request, pin.call(), "a call id of its own");
+    }
 }
