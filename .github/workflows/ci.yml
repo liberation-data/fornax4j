@@ -261,7 +261,7 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
         with:
-          # the build job's cache serves both; this one only reads it
+          # the build job's cache serves these jobs too; they only read it
           cache-read-only: true
 
       # The shells InstallScriptTest runs install.sh with besides bash, which FORNAX_TEST_ALL_SHELLS makes it fail on
@@ -274,5 +274,5 @@ jobs:
       - name: Test on Java 22
         env:
           TASKS: ${{ matrix.shard.tasks }}
-        # TASKS unquoted: it is two or three words, Gradle's tasks and its -x
+        # TASKS unquoted, to split into words: one task, or a task, -x and the task it leaves out
         run: ./gradlew --no-daemon $TASKS -Pfornax.testJdk=22 -Porg.gradle.java.installations.fromEnv=JAVA_HOME_22_X64
