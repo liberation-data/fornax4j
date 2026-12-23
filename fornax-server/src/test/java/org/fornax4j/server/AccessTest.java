@@ -2642,6 +2642,51 @@ class AccessTest {
     }
 
     /**
+     * A listing's batch claims none of its actions until it has built them all, as building one may hash its model's
+     * files, seconds for a large one: a lone decide of its first model meanwhile, on another thread of the call, isn't
+     * left waiting on a claim for the time limit, a 503, but claims the action itself and asks the policy about it
+     * once; the batch then leaves it to that decide, and asks about the rest.
+     */
+    @Test void aBatchClaimsNothingUntilItHasBuiltEveryAction() throws Exception {
+        decideAll = (c, as) -> each(as, a -> Decision.allow());
+        decide = (c, a) -> Decision.refuse("asked alone");
+        withRules();
+        Access access = server.access();
+        org.fornax4j.Resolved chat = resolved(CHAT), other = resolved(OTHER);
+        var hashing = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var real = access.sha256;
+        access.sha256 = m -> {
+            if (m.id().equals(OTHER)) {   // the batch's second model: its hashing held
+                hashing.countDown();
+                try { release.await(10, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+            return real.apply(m);
+        };
+        Access.Call c = access.call(Caller.of("alice"));
+        var loneAnswer = new AtomicReference<ApiError>();
+        Thread batch = Thread.ofPlatform().start(() -> org.fornax4j.internal.CallScope.run(c.bound(),
+                () -> access.decideAll(List.of(chat, other), org.fornax4j.Gate.Kind.RUN)));
+        try {
+            assertTrue(hashing.await(10, TimeUnit.SECONDS), "the batch hashing its second model");
+            Thread lone = Thread.ofPlatform().start(() -> loneAnswer.set(decideOn(access, c, chat)));
+            lone.join(Duration.ofSeconds(10));
+            assertFalse(lone.isAlive(), "answered while the batch hashes: " + Arrays.toString(lone.getStackTrace()));
+            assertTrue(batch.isAlive(), "the batch still hashing");
+        } finally { release.countDown(); }
+        batch.join(Duration.ofSeconds(10));
+        assertNotNull(loneAnswer.get(), "refused");
+        assertEquals(403, loneAnswer.get().status, loneAnswer.get().getMessage());
+        assertEquals("asked alone", loneAnswer.get().getMessage());
+        assertEquals(List.of(CHAT), asked.stream().map(Action::model).toList(), "asked alone once: " + asked);
+        assertEquals(List.of(List.of(OTHER)), askedAll.stream().map(as -> as.stream().map(Action::model).toList())
+                .toList(), "the rest together: " + askedAll);
+        assertEquals(Map.of(), handed.moreThanOnce(), "the policy asked once about each");
+        assertEquals(2, c.actions.size(), "each entered once");
+    }
+
+    /**
      * A decide waiting on another's answer for the same action waits within the time limit, then fails closed, the
      * generic 503; interrupted, at once, its interrupt kept. Neither is the action's answer, which is the other's.
      */

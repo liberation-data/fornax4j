@@ -26,6 +26,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -131,6 +132,12 @@ final class Access implements AutoCloseable {
     private final java.util.concurrent.CountDownLatch recorderReady = new java.util.concurrent.CountDownLatch(1);
     /** Whether the recorder's plugin has started: else a record waiting as this closes isn't given. */
     private volatile boolean recorderStarted;
+    /**
+     * The SHA-256 an action is given ({@link #mainSha256}), which may hash the model's main file, seconds for a large
+     * one. Package-private for a test alone, which holds a listing's hashing to see that nothing waits on it
+     * ({@link #decideAll}); the files themselves can't be made slow from here.
+     */
+    volatile Function<Resolved, String> sha256 = Access::mainSha256;
 
     private Access(Supplied<Identifier> identifier, Supplied<AccessPolicy> policy, Supplied<UsageRecorder> recorder,
                    Set<String> allowed, InstantSource clock, Consumer<String> log) {
@@ -611,7 +618,7 @@ final class Access implements AutoCloseable {
 
     /** The action {@code c} asks: {@code kind} of {@code model}. */
     private Action action(Call c, Resolved model, Gate.Kind kind) {
-        String sha = policy != null || recorder != null ? mainSha256(model) : null;   // what they are given
+        String sha = policy != null || recorder != null ? sha256.apply(model) : null;   // what they are given
         // the SHA-256 in it: a main file the Hub keeps in git has none until it is downloaded, so the policy is asked
         // again once it is on disk, as the runtime asks (Gate#check)
         return new Action(kind.name().toLowerCase(Locale.ROOT),
@@ -661,10 +668,10 @@ final class Access implements AutoCloseable {
      * is taken by its action, never by its place. A call that fails (it throws, is late, or answers null, or a map
      * whose keys aren't exactly the actions given, or holding a null or anything but a {@link Decision}) fails each it
      * was asked about, a 503 as for a lone call: none of its answer is taken. Each action is claimed as a lone decide
-     * claims it ({@link #decided}): one decided already for the call, or being decided on another of its threads, isn't
-     * asked again, nor one named twice, and a lone decide of one claimed here waits for its answer. Without a
-     * {@link BatchAccessPolicy} ({@link #decidesTogether}), or with no call bound, nothing: each is decided as
-     * {@link #check} is asked about it.
+     * claims it ({@link #decided}), once every one is built, as building one may hash its model's files: one decided
+     * already for the call, or being decided on another of its threads, isn't asked again, nor one named twice, and a
+     * lone decide of one claimed here waits for its answer. Without a {@link BatchAccessPolicy}
+     * ({@link #decidesTogether}), or with no call bound, nothing: each is decided as {@link #check} is asked about it.
      */
     void decideAll(List<Resolved> models, Gate.Kind kind) {
         Call c = current();
@@ -677,11 +684,14 @@ final class Access implements AutoCloseable {
         List<HandOver> handOvers = new ArrayList<>();
         HandOver whole = null;   // the one call's, for those it is handed (handOvers): theirs settled only through it
         try {
+            // every action built before any is claimed: building one may hash its model's files, seconds for a large
+            // one, and a lone decide waiting on a claim waits only the time limit
+            Set<Action> asked = new LinkedHashSet<>();   // named twice: asked once
             for (Resolved m : models) {
                 // left to check, which refuses it and enters it once, or lets it through
-                if (!passesTheList(m)) continue;
-                Action action = action(c, m, kind);
-                if (claimed.containsKey(action)) continue;   // named twice: asked once
+                if (passesTheList(m)) asked.add(action(c, m, kind));
+            }
+            for (Action action : asked) {
                 var mine = new CompletableFuture<RuntimeException>();
                 if (c.decided.putIfAbsent(action, mine) == null) claimed.put(action, mine);
             }
@@ -762,7 +772,7 @@ final class Access implements AutoCloseable {
                     + " for a decision");
             if (out.put(a, decision) != null) throw new IllegalStateException("it answered twice for an action");
         }
-        return Map.copyOf(out);
+        return out;   // the server's own copy, read once
     }
 
     /**
