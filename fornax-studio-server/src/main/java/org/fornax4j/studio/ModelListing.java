@@ -88,8 +88,10 @@ interface ModelListing {
      * whole), {@code availableBytes} (what is free of it for this model, counting it unloaded) and, where it doesn't fit,
      * {@code reason}: {@code context_too_large} or {@code insufficient_memory}. A server's also says how a pin with the
      * size is weighed, its pin cap with it: {@code pinFits}, {@code pinReason} ({@code pin_cap_exceeded} too),
-     * {@code pinCapBytes} and {@code pinnedBytes}; this computer's says none, as Studio pins on a server alone. Nothing
-     * is loaded.
+     * {@code pinCapBytes} and {@code pinnedBytes}; this computer's says none, as Studio pins on a server alone. A
+     * server's leaves out each of {@code budgetBytes}, {@code availableBytes}, {@code pinCapBytes} and
+     * {@code pinnedBytes} the server didn't say, as for a caller its access policy doesn't let observe it. Nothing is
+     * loaded.
      *
      * @throws IllegalArgumentException for an id this side can't know, no size, more than {@link #MAX_ESTIMATES}, or one
      *                                  below 1

@@ -687,6 +687,21 @@ class ServerLoadTest {
         assertEquals("insufficient_memory", out.get(3).get("reason"));
     }
 
+    /**
+     * An estimate the server gives without its totals (as to a caller its access policy doesn't let observe it) has them
+     * left out, not shown as 0 free: what the size takes and whether it fits stay.
+     */
+    @SuppressWarnings("unchecked")
+    @Test void anEstimateWithoutTheServersTotalsLeavesThemOut() throws Exception {
+        remote.manageStatus = 200;
+        remote.manageBody = "[{\"context_length\": 8192, \"memory_bytes\": 5, \"fits\": true, \"pin_fits\": true}]";
+        var r = post("/api/models/estimate", Json.write(Json.obj("id", "chat:qwen3-0.6b", "contextLengths", List.of(8192))));
+        assertEquals(200, r.statusCode(), r.body());
+        var out = (List<Map<String, Object>>) Json.object(r.body()).get("estimates");
+        assertEquals(Json.obj("contextLength", 8192, "memoryBytes", 5L, "fits", true, "reason", null,
+                "pinFits", true, "pinReason", null), normalised(out.getFirst()));
+    }
+
     /** A pin is weighed by its own check, the server's pin cap with it: a size a load fits may be over the cap. */
     @Test void anEstimateSaysWhetherAPinFitsThePinCap() throws Exception {
         remote.pinCapBytes = 4L << 30;     // 32K's 3 GB is within it beside nothing, not beside 2 GB pinned

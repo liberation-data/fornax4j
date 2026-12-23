@@ -267,13 +267,18 @@ final class ServerModels implements ModelListing {
         int[] sizes = ModelListing.sizes(contextLengths);
         String name = serverName(id, Placement.Manage.LOAD, placement.served());
         List<Map<String, Object>> out = new ArrayList<>();
-        for (ContextEstimate e : placement.estimate(name, sizes))
-            out.add(Json.obj("contextLength", e.contextLength(), "memoryBytes", e.memoryBytes(), "fits", e.fits(),
+        for (ContextEstimate e : placement.estimate(name, sizes)) {
+            var o = Json.obj("contextLength", e.contextLength(), "memoryBytes", e.memoryBytes(), "fits", e.fits(),
                     "budgetBytes", e.budgetBytes(), "availableBytes", e.availableBytes(),
                     "reason", e.reason() == null ? null : e.reason().code(),
                     // a pin's own check, the server's pin cap with it, for the picker's Pin
                     "pinFits", e.pinFits(), "pinReason", e.pinReason() == null ? null : e.pinReason().code(),
-                    "pinCapBytes", e.pinCapBytes(), "pinnedBytes", e.pinnedBytes()));
+                    "pinCapBytes", e.pinCapBytes(), "pinnedBytes", e.pinnedBytes());
+            // a total the server left out (-1: a caller its access policy doesn't let observe it) isn't shown as one
+            for (String total : List.of("budgetBytes", "availableBytes", "pinCapBytes", "pinnedBytes"))
+                if (o.get(total) instanceof Long n && n < 0) o.remove(total);
+            out.add(o);
+        }
         return out;
     }
 

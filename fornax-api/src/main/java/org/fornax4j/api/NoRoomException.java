@@ -103,8 +103,8 @@ public class NoRoomException extends IllegalStateException {
     public long needed() { return needed; }
 
     /**
-     * The bytes free for it (of the pin cap, for a pin refused by that): never negative; 0 from a server that didn't
-     * say, as one leaves it out for a caller its access policy doesn't let see the server's memory.
+     * The bytes free for it (of the pin cap, for a pin refused by that), never negative; -1 from a server that didn't
+     * say, as one leaves it out for a caller its access policy doesn't let see the server's memory: not 0 free.
      */
     public long available() { return available; }
 
