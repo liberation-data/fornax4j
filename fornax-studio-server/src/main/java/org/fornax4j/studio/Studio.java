@@ -23,8 +23,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Semaphore;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
@@ -71,7 +69,7 @@ final class Studio implements AutoCloseable, ModelListing {
     /** What loads an image set's prompt upsampler (fornax-studio#226): llama.cpp's vision chat, or a stub. */
     private final PromptUpsampler.Loader upsamplers;
     /** The turn to run a prompt upsampler ({@link #upsampling}): one at a time, in the order asked. */
-    private final Semaphore upsampling = new Semaphore(1, true);
+    private final UpsampleTurns upsampleTurns = new UpsampleTurns();
 
     Studio(Catalog catalog, long budgetBytes, Duration idleTimeout, Set<Catalog.Kind> stubs, Path outputs) throws IOException {
         this(catalog, budgetBytes, idleTimeout, stubs, outputs, LlamaModel::kvCacheBytes);
@@ -326,9 +324,10 @@ final class Studio implements AutoCloseable, ModelListing {
     /**
      * The studio's turn to run a prompt upsampler of about {@code bytes} ({@link #upsamplers}), its memory held from
      * the pool's budget for the turn ({@link #hold}); closing it gives both back. One request upsamples at a time, the
-     * others waiting in the order they asked, so that two requests never load two copies of a model larger than the
-     * image model's own files. A waiting request asks {@code wanted} each second, and once more when its turn comes,
-     * and gives up once it says no (the page has gone). The hold is not waited for: with no room for it once the turn
+     * others waiting in the order they asked ({@link UpsampleTurns}), so that two requests never load two copies of a
+     * model larger than the image model's own files. A waiting request asks {@code wanted} each second, and once more
+     * when its turn comes, and gives up once it says no (the page has gone: a stream sees that within about a tenth of
+     * a second on Linux and macOS, {@link Sse#open}). The hold is not waited for: with no room for it once the turn
      * comes, as when another request's image model is drawing and can't be unloaded, it is refused, as the pool
      * refuses a hold.
      *
@@ -336,29 +335,23 @@ final class Studio implements AutoCloseable, ModelListing {
      * @throws org.fornax4j.NoRoomException with no room for the hold
      */
     ModelPool.Hold upsampling(String what, long bytes, BooleanSupplier wanted) {
-        try {
-            while (!upsampling.tryAcquire(1, TimeUnit.SECONDS))
-                if (!wanted.getAsBoolean()) throw new CancellationException("the page has gone");
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new CancellationException("interrupted while waiting to upsample");
-        }
+        Runnable giveBack = upsampleTurns.take(wanted);
         ModelPool.Hold held;
         try {
-            // gone since it last asked: a turn that came within the second isn't run
-            if (!wanted.getAsBoolean()) throw new CancellationException("the page has gone");
             held = pool.hold(what, bytes);
         } catch (RuntimeException | Error e) {
-            upsampling.release();
+            giveBack.run();
             throw e;
         }
         var given = new AtomicBoolean();
         return () -> {
             if (!given.compareAndSet(false, true)) return;
-            held.close();
-            upsampling.release();
+            try { held.close(); } finally { giveBack.run(); }
         };
     }
+
+    /** Requests waiting their turn to upsample now ({@link #upsampling}). */
+    int upsamplesWaiting() { return upsampleTurns.waiting(); }
 
     /** What requests hold of the pool's budget now of their own ({@link #hold}, {@link #upsampling}). */
     long workingBytes() { return pool.workingBytes(); }

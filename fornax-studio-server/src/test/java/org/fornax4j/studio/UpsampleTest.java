@@ -42,6 +42,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * An image drawn here from a prompt the model's prompt upsampler rewrote (fornax-studio#226): the preset's
@@ -430,70 +431,87 @@ class UpsampleTest {
         }
     }
 
-    /**
-     * A page that leaves while its prompt is upsampled doesn't have the image model loaded for it: the upsample, which
-     * can't be stopped, answers, is freed, and the request ends there.
-     */
-    @Test void aPageThatLeavesWhileUpsamplingLoadsNoImageModel() throws Exception {
-        putUpsampler();
-        long was = Sse.keepAliveMillis;
-        Sse.keepAliveMillis = 50;   // so that the page's going is found while the upsampler runs
-        try {
-            answering = new CountDownLatch(1);
-            leaveAfter("upsampling", "model", FLUX3, "prompt", "a fox", "steps", 1, "width", 256, "height", 256, "upsample", true);
-            long until = System.nanoTime() + 2_000_000_000L;
-            while (loads.get() < 1 && System.nanoTime() < until) Thread.sleep(10);
-            Thread.sleep(500);   // keep-alives meanwhile find the page gone
-            answering.countDown();
-            until = System.nanoTime() + 2_000_000_000L;
-            while (closes.get() < 1 && System.nanoTime() < until) Thread.sleep(10);
-            Thread.sleep(500);   // time for the image model to load, were it to
-            assertEquals(1, closes.get(), "the upsampler freed");
-            assertFalse(studio.isLoaded(FLUX3), "the image model never loaded for a page that has gone");
-            assertEquals(0, studio.workingBytes());
-        } finally {
-            Sse.keepAliveMillis = was;
+    /** Waits up to five seconds for {@code done}, true once it is. */
+    private static boolean eventually(BooleanSupplier done) throws InterruptedException {
+        long until = System.nanoTime() + 5_000_000_000L;
+        while (!done.getAsBoolean()) {
+            if (System.nanoTime() > until) return false;
+            Thread.sleep(5);
         }
+        return true;
     }
 
-    /** A page that leaves while it waits its turn gives the turn up: its upsampler never loads. */
-    @Test void aPageThatLeavesWhileWaitingItsTurnGivesItUp() throws Exception {
+    /** That a page's closed connection can be seen with nothing written ({@link org.fornax4j.http.ClientWatch}). */
+    private static void assumeTheWatchSees() {
+        String os = System.getProperty("os.name", "");
+        assumeTrue(os.equals("Linux") || os.startsWith("Mac"), "a closed connection is seen on Linux and macOS only");
+        assertTrue(Sse.keepAliveMillis >= 15_000, "no keep-alive meanwhile: the watch alone sees the page go");
+    }
+
+    /**
+     * A page that leaves while its prompt is upsampled doesn't have the image model loaded for it: the upsample, which
+     * can't be stopped, answers, is freed, and the request ends there. Its going is seen with nothing written (no
+     * keep-alive is due), as the connection's close.
+     */
+    @Test void aPageThatLeavesWhileUpsamplingLoadsNoImageModel() throws Exception {
+        assumeTheWatchSees();
         putUpsampler();
-        long was = Sse.keepAliveMillis;
-        Sse.keepAliveMillis = 50;
+        answering = new CountDownLatch(1);
+        leaveAfter("upsampling", "model", FLUX3, "prompt", "a fox", "steps", 1, "width", 256, "height", 256, "upsample", true);
+        assertTrue(eventually(() -> loads.get() == 1));
+        Thread.sleep(1000);   // ten of the watch's looks at the closed connection
+        answering.countDown();
+        assertTrue(eventually(() -> closes.get() == 1), "the upsampler freed");
+        Thread.sleep(500);   // time for the image model to load, were it to
+        assertFalse(studio.isLoaded(FLUX3), "the image model never loaded for a page that has gone");
+        assertEquals(0, studio.workingBytes());
+    }
+
+    /**
+     * A page that leaves while it waits its turn gives the turn up when it next asks, within a second: its upsampler
+     * never loads, and the turn's holder is not waited for.
+     */
+    @Test void aPageThatLeavesWhileWaitingItsTurnGivesItUp() throws Exception {
+        assumeTheWatchSees();
+        putUpsampler();
         answering = new CountDownLatch(1);
         Object[] body = {"model", FLUX3, "prompt", "a fox", "steps", 1, "width", 256, "height", 256, "upsample", true};
         try (var first = streaming(body)) {
             readUntil(first, "upsampling");
+            assertTrue(eventually(() -> loads.get() == 1));
             leaveAfter("upsampling", body);
-            Thread.sleep(2500);   // the waiting request asks each second whether its page is still there
+            assertTrue(eventually(() -> studio.upsamplesWaiting() == 1), "the second waits its turn");
+            assertTrue(eventually(() -> studio.upsamplesWaiting() == 0), "and gives it up, the first still upsampling");
+            assertEquals(1, live.get());
             answering.countDown();
             readUntil(first, "event: done");
-            Thread.sleep(500);
-            assertEquals(1, loads.get(), "the second, gone, never loaded the upsampler");
-            assertEquals(0, studio.workingBytes());
-        } finally {
-            Sse.keepAliveMillis = was;
         }
+        assertEquals(1, loads.get(), "the second, gone, never loaded the upsampler");
+        assertEquals(0, studio.workingBytes());
     }
 
     /** A request waiting for its turn ({@link Studio#upsampling}) on another thread, and what became of it. */
     private record Waiter(Thread thread, CompletableFuture<Object> outcome) {}
 
+    /** A request that waits its turn as the {@code queued}th waiter, and on it adds its name to {@code served}. */
     @SuppressWarnings("try")   // the turn is held for the block, not used in it
-    private Waiter waiting(BooleanSupplier wanted) throws InterruptedException {
+    private Waiter waiting(String name, BooleanSupplier wanted, List<String> served, int queued) throws InterruptedException {
         var outcome = new CompletableFuture<Object>();
         var t = new Thread(() -> {
-            try (var held = studio.upsampling("second", 1000, wanted)) {
+            try (var held = studio.upsampling(name, 1000, wanted)) {
+                served.add(name);
                 outcome.complete("ran");
             } catch (RuntimeException e) {
                 outcome.complete(List.of(e, Thread.currentThread().isInterrupted()));
             }
         });
         t.start();
-        long until = System.nanoTime() + 2_000_000_000L;
-        while (t.getState() != Thread.State.TIMED_WAITING && System.nanoTime() < until) Thread.sleep(5);
+        assertTrue(eventually(() -> studio.upsamplesWaiting() == queued || outcome.isDone()), name + " queued");
         return new Waiter(t, outcome);
+    }
+
+    private Waiter waiting(BooleanSupplier wanted) throws InterruptedException {
+        return waiting("second", wanted, new CopyOnWriteArrayList<>(), 1);
     }
 
     /** That the turn is free, one turn alone, and nothing of the budget held: the next runs, the one after waits. */
@@ -506,23 +524,69 @@ class UpsampleTest {
             assertTrue(System.nanoTime() - t0 > 900_000_000L, "the one after waited: no second turn given back");
         }
         assertEquals(0, studio.workingBytes());
+        assertEquals(0, studio.upsamplesWaiting(), "no ticket left behind");
     }
 
     /**
-     * A turn that comes after its page left, before the request asked again, isn't run; a wait that is interrupted
-     * gives up its place with the interrupt kept; and a turn closed twice gives back once. None keeps the turn.
+     * Requests waiting their turn are served in the order they asked, however often each asks meanwhile whether its
+     * page is there: asking again doesn't cost a request its place.
+     */
+    @Test void waitingRequestsAreServedInTheOrderTheyAsked() throws Exception {
+        long was = UpsampleTurns.pollMillis;
+        UpsampleTurns.pollMillis = 2;   // each waiter asks many times while it waits
+        try {
+            var first = studio.upsampling("first", 1000, () -> true);
+            List<String> served = new CopyOnWriteArrayList<>();
+            var waiters = new ArrayList<Waiter>();
+            for (String name : List.of("a", "b", "c", "d")) waiters.add(waiting(name, () -> true, served, waiters.size() + 1));
+            Thread.sleep(100);   // some fifty asks each: not a race, as each keeps its place however many there are
+            first.close();
+            for (var w : waiters) assertEquals("ran", w.outcome().get(5, TimeUnit.SECONDS));
+            assertEquals(List.of("a", "b", "c", "d"), served);
+        } finally {
+            UpsampleTurns.pollMillis = was;
+        }
+        turnFree();
+    }
+
+    /**
+     * A turn that comes after its page left, before the request asked again, isn't run; a request whose page leaves
+     * while it waits gives up its place, holding up nobody behind it; a wait that is interrupted gives up its place
+     * with the interrupt kept; and a turn closed twice gives back once. None keeps the turn.
      */
     @Test void aTurnIsGivenUpByAPageGoneJustBeforeItComesOrByAnInterrupt() throws Exception {
-        var first = studio.upsampling("first", 1000, () -> true);
-        var wanted = new AtomicBoolean(true);
-        var gone = waiting(wanted::get);
-        wanted.set(false);
-        first.close();
-        first.close();   // twice: given back once
-        assertInstanceOf(CancellationException.class, ((List<?>) gone.outcome().get(5, TimeUnit.SECONDS)).get(0));
+        long was = UpsampleTurns.pollMillis;
+        UpsampleTurns.pollMillis = TimeUnit.HOURS.toMillis(1);   // no ask while it waits: only the one on its turn
+        try {
+            var first = studio.upsampling("first", 1000, () -> true);
+            var wanted = new AtomicBoolean(true);
+            var asked = new AtomicInteger();
+            var gone = waiting(() -> { asked.incrementAndGet(); return wanted.get(); });
+            wanted.set(false);
+            first.close();
+            first.close();   // twice: given back once
+            assertInstanceOf(CancellationException.class, ((List<?>) gone.outcome().get(5, TimeUnit.SECONDS)).get(0));
+            assertEquals(1, asked.get(), "asked once, as its turn came");
+        } finally {
+            UpsampleTurns.pollMillis = was;
+        }
         turnFree();
 
-        first = studio.upsampling("first", 1000, () -> true);
+        UpsampleTurns.pollMillis = 2;
+        try {
+            var first = studio.upsampling("first", 1000, () -> true);
+            var gone = waiting(() -> false);   // gone while it waits: it gives up as it asks, the first still upsampling
+            assertInstanceOf(CancellationException.class, ((List<?>) gone.outcome().get(5, TimeUnit.SECONDS)).get(0));
+            List<String> served = new CopyOnWriteArrayList<>();
+            var behind = waiting("behind", () -> true, served, 1);
+            first.close();
+            assertEquals("ran", behind.outcome().get(5, TimeUnit.SECONDS), "not held up by the one that gave up");
+        } finally {
+            UpsampleTurns.pollMillis = was;
+        }
+        turnFree();
+
+        var first = studio.upsampling("first", 1000, () -> true);
         var interrupted = waiting(() -> true);
         interrupted.thread().interrupt();
         var out = (List<?>) interrupted.outcome().get(5, TimeUnit.SECONDS);

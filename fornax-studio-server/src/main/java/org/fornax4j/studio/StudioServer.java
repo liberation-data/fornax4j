@@ -1298,8 +1298,9 @@ public final class StudioServer {
      * held from the pool's budget meanwhile: idle models unloaded to make room, as for a load, or refused, not waited
      * for, when there is none (another request's model drawing can't be unloaded). A page that leaves while the turn
      * is waited for gives it up; once the upsampler is asked it can't be stopped (its engine has no stop hook), so a
-     * page that leaves then is found gone after it answers, and the image model isn't loaded for it. The caption is
-     * the model's, as it gave it.
+     * page that leaves then is found gone after it answers, and the image model isn't loaded for it. A page that closes
+     * its connection is seen gone within about a tenth of a second on Linux and macOS ({@link Sse#open}). The caption
+     * is the model's, as it gave it.
      *
      * @throws IllegalStateException for a caption the model left empty or one too long to draw, which is the
      *                               stream's error: the model's answer, not the request, was at fault
@@ -1999,9 +2000,9 @@ public final class StudioServer {
     }
 
     /**
-     * The work {@code call} starts on the server, waited for while the page is there: a page that leaves (its stream's
-     * keep-alive fails) cancels it, which hangs up. Its failure is the server's, as {@link Placement#failure} reports it,
-     * as a chat's is ({@link RemoteChat}).
+     * The work {@code call} starts on the server, waited for while the page is there: a page that leaves (its connection
+     * seen closed, or its stream's keep-alive failing) cancels it, which hangs up. Its failure is the server's, as
+     * {@link Placement#failure} reports it, as a chat's is ({@link RemoteChat}).
      */
     private <T> T onServer(Sse sse, Supplier<? extends Future<T>> call) {
         try {

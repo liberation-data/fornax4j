@@ -651,7 +651,7 @@ public final class ModelPool implements AutoCloseable {
         @Override void close();
     }
 
-    /** What requests hold now of their own ({@link #hold}). */
+    /** Bytes requests hold now of their own ({@link #hold}), a snapshot. */
     public long workingBytes() {
         synchronized (budgetLock) { return working; }
     }
