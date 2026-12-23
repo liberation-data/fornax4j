@@ -215,7 +215,11 @@ public final class FornaxConfig {
                 + "(localhost, 127.0.0.1, ::1)");
     }
 
-    private static boolean loopback(String host) {
+    /**
+     * Whether {@code host}, as a URL spells it, is this machine: {@code localhost}, a {@code 127.x.y.z} literal or
+     * {@code [::1]}. Decided by the spelling alone, with no lookup.
+     */
+    static boolean loopback(String host) {
         String h = host.toLowerCase(Locale.ROOT);
         return h.equals("localhost") || h.matches("127(\\.\\d{1,3}){3}") || h.equals("[::1]");   // not 127.0.0.1.evil.com
     }
