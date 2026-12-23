@@ -324,7 +324,12 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   action it lists carries that `call`, so a policy can match each decision to its own record: one request can have
   several calls under it (a video's clips, a saved pin decided as `(server)`) deciding the same action at once, each
   with a call id of its own. For a request's own call, `call` is the request's id. Ids are random UUIDs, not counters,
-  so ids kept across a restart don't repeat. Each action is marked by whether it was handed
+  so ids kept across a restart don't repeat. It also carries `gpuTime`, how long its call's engine calls held the
+  GPU (their work once their turn was given, less the time they were parked for other work; zero for a call that ran
+  none on the GPU), and `bodySha256`, the SHA-256 of its request's body, worked out as the server read it and never
+  buffered: null for a call with no body of its own (a video's clip, a saved pin, the server's own work), and for a
+  request whose body wasn't read to its end (one refused before it was, a `GET`), never a part of one. Each action is
+  marked by whether it was handed
   to the policy (`asked(i)`): true for one it allowed or refused, and for one whose call to it threw, answered null or
   was late, as the policy may have kept its decision on it; false for one the allowed-models file refused, one the
   policy wasn't called for (64 calls to it still running, a call timed out before it began, the server closing), and every action with no policy. A call's
