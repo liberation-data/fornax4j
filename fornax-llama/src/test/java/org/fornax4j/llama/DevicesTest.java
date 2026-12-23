@@ -38,6 +38,14 @@ class DevicesTest {
         List<Devices.Device> d = Devices.parse(VULKAN);
         assertEquals("AMD Radeon 8060S Graphics (RADV GFX1151) (Vulkan, radv Mesa 26.2.8, 96 GB)", d.get(0).label());
         assertEquals("AMD RYZEN AI MAX+ 395 w/ Radeon 8060S (CPU, 128 GB)", d.get(1).label());
+        assertEquals(d.get(0).label(), d.get(0).label(true));
+    }
+
+    @Test
+    void aLabelWithoutMemoryNamesTheDeviceItsBackendAndDriverAlone() {
+        List<Devices.Device> d = Devices.parse(VULKAN);
+        assertEquals("AMD Radeon 8060S Graphics (RADV GFX1151) (Vulkan, radv Mesa 26.2.8)", d.get(0).label(false));
+        assertEquals("AMD RYZEN AI MAX+ 395 w/ Radeon 8060S (CPU)", d.get(1).label(false));
     }
 
     @Test

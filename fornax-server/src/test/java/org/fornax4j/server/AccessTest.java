@@ -2267,6 +2267,7 @@ class AccessTest {
         Map<String, Object> unseen = FornaxServer.deviceList(List.of(gpu), false).getFirst();
         assertEquals(List.of("name", "description", "backend", "type", "driver", "label"), List.copyOf(unseen.keySet()));
         assertEquals("AMD Radeon 8060S Graphics (Vulkan, radv Mesa 26.2.8)", unseen.get("label"));
+        assertEquals(gpu.label(false), unseen.get("label"), "the device's own label without its memory");
         // no driver, and no description: named by its name, as the device's own label words it without memory
         var cpu = new org.fornax4j.llama.Devices.Device("CPU", "", "CPU", org.fornax4j.llama.Devices.Type.CPU,
                 java.util.Optional.empty(), 130_000_000_000L, 130_000_000_000L);
