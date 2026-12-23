@@ -561,7 +561,8 @@ model opened before asks for its traits at its first use there, `capabilities()`
 model the server joined doesn't have fails then with `UnknownModelException`.
 
 Requests that find the server gone at once make one join between them. A download the restart stopped fails, unless
-the server joined has the model whole on disk; download it again. A video's job is gone with its server.
+the server joined has the model whole on disk; download it again. A video's job is gone with its server: it fails
+with a `ServerUnreachableException` saying the server restarted, not as cancelled; ask for it again.
 `onRejoin(listener)` is told of each server joined again (never the first), for a log line, on the thread of the
 request that found the old one gone (an async request's own thread); what it throws is dropped. Once the `Fornax` is
 closed it never joins again, so nothing starts the shared server for an app that has closed: a call then fails as on

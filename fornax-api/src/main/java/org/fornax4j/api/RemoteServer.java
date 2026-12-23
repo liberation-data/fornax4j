@@ -2124,9 +2124,13 @@ final class RemoteServer {
      * Asks after a video job until it is done, failed or gone, or the future is done otherwise (cancelled, or failed by
      * {@code progress}): {@code progress} told each change of what it says ({@link #videoProgress}), the clip fetched
      * once it is completed ({@link #clip}), and its failure thrown as the route's error would be ({@link #videoFailure}).
+     * A shared server that restarts takes its jobs with it: a job the server joined since doesn't have fails as a
+     * {@link ServerUnreachableException} naming that server, as a download lost so does ({@link #restartedDuring}),
+     * rather than as cancelled, which an app may take for its own cancel.
      */
     private void follow(String id, Replied got, Consumer<VideoProgress> progress, CompletableFuture<Video> out,
                         AtomicBoolean ended) {
+        long on = got.at().generation();
         try {
             VideoProgress told = null;
             while (!out.isDone()) {
@@ -2153,8 +2157,14 @@ final class RemoteServer {
                 }
                 Thread.sleep(videoPoll);
                 try { got = videoJob(get("videos/" + pathSegment(id))); }
-                catch (CancellationException gone) {   // deleted on the server, by another client, or expired
+                catch (CancellationException gone) {
+                    // on the server it was posted to: deleted, by another client, or expired; on one joined since,
+                    // which never had it: lost with the server it ran on, not cancelled
                     ended.set(true);
+                    Endpoint now = endpoint;
+                    if (now.generation() != on) throw new ServerUnreachableException(now.shown(), new IOException(
+                            "the shared server restarted while it made video " + id + ", and the job stopped with "
+                            + "it; ask for it again"));
                     throw gone;
                 }
             }

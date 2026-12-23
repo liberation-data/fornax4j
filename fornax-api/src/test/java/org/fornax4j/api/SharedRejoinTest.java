@@ -619,6 +619,23 @@ class SharedRejoinTest {
         }
     }
 
+    /** A video job the restart took with it isn't said to be cancelled, which an app may take for its own cancel. */
+    @Test void aVideoJobTheRestartStoppedFailsAsRestarted() throws Exception {
+        Stub a = stub("tok-a");
+        a.capabilities = "\"video\"";
+        try (Fornax fornax = shared(a)) {
+            CompletableFuture<Video> clip = fornax.videoMaker("m").videoAsync(VideoRequest.of("a kiln"), p -> {});
+            die(a);
+            Stub b = current = stub("tok-b");
+            b.capabilities = "\"video\"";
+            var e = assertThrows(ExecutionException.class, () -> clip.get(20, TimeUnit.SECONDS));
+            var lost = assertInstanceOf(ServerUnreachableException.class, e.getCause());
+            assertTrue(lost.getMessage().contains("restarted while it made video video_1"), lost.getMessage());
+            assertEquals(b.url() + "/v1", lost.server());
+            assertEquals(0, b.count("POST /v1/videos tok-b"), "the job isn't posted again");
+        }
+    }
+
     // ---- the token ----
 
     @Test void theTokenIsInNoMessage() throws Exception {
@@ -714,7 +731,7 @@ class SharedRejoinTest {
     /**
      * A stand-in for one run of the shared server: a port and a token of its own, every route refused (401) for
      * another token, and the routes these tests take: {@code /health} (and discovery's challenge), the model list and
-     * one model, a load, a download, and a chat, plain or streamed. It records each request as
+     * one model, a load, a download, a video job, and a chat, plain or streamed. It records each request as
      * {@code "METHOD path token"}, and can die as a server does: mid-load, mid-stream.
      */
     static final class Stub implements AutoCloseable {
@@ -742,6 +759,8 @@ class SharedRejoinTest {
         volatile boolean onDisk = true;
         /** Whether it has the model at all: else asking for it is a 404, as a server without it answers. */
         volatile boolean hasModel = true;
+        /** Whether a video job was posted to it: else it has none, and asking for one is a 404. */
+        volatile boolean posted;
         final List<String> requests = new CopyOnWriteArrayList<>();
         /** Each request's {@link Priority#HEADER}, or {@code "-"} for none, in order. */
         final List<String> priorities = new CopyOnWriteArrayList<>();
@@ -783,6 +802,10 @@ class SharedRejoinTest {
 
         private static final String MODEL = "{\"id\": \"m\", \"object\": \"model\", \"capabilities\": [%s], "
                 + "\"state\": {\"status\": \"%s\"}%s}";
+
+        /** A video job, {@code video_1}, in the status given. */
+        private static final String VIDEO = "{\"id\": \"video_1\", \"object\": \"video\", \"model\": \"m\", "
+                + "\"status\": \"%s\"}";
 
         private String model(String status) {
             return MODEL.formatted(capabilities, status, onDisk ? ", \"disk_bytes\": 100, \"size_bytes\": 100" : "");
@@ -840,6 +863,18 @@ class SharedRejoinTest {
                         return;
                     }
                     send(ex, 200, downloadingPolls.getAndDecrement() > 0 ? downloading(10) : model("not_loaded"));
+                }
+                case "POST /v1/videos" -> {
+                    posted = true;
+                    send(ex, 200, VIDEO.formatted("queued"));
+                }
+                case "GET /v1/videos/video_1" -> {
+                    if (!posted) {   // a run that never had it, as a server restarted since answers
+                        send(ex, 404, "{\"error\": {\"message\": \"no video video_1 here\", \"code\": "
+                                + "\"video_not_found\"}}");
+                        return;
+                    }
+                    send(ex, 200, VIDEO.formatted("in_progress"));
                 }
                 case "POST /v1/models/m/download" -> send(ex, 200, downloadingPolls.get() > 0 ? downloading(0)
                         : model("not_loaded"));

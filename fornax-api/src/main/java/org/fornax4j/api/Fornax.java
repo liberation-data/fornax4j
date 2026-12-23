@@ -107,10 +107,10 @@ public final class Fornax implements AutoCloseable {
      * again, whatever it was: it fails as it did, and the next request finds the server gone and joins it again. One
      * join serves every request that finds the server gone at once. A request whose second sending fails too fails
      * so, with no third. A download whose server restarted fails, unless the server joined has the model whole on
-     * disk; a video's job is gone with its server. A model opened before asks the server joined for its traits at its
-     * first use there, {@link Model#capabilities}, {@link Model#is} and {@link Model#as} included, as that server may
-     * be another version: so those can fail as a request does, and a model it doesn't have is
-     * {@link UnknownModelException}. {@link SharedServer.Options.Builder#onRejoin} is told of each server joined so.
+     * disk; a video's job is gone with its server, and fails so, as a {@link ServerUnreachableException}, not as
+     * cancelled. A model opened before asks the server joined for its traits at its first use there,
+     * {@link Model#capabilities}, {@link Model#is} and {@link Model#as} included, as that server may be another
+     * version: so those can fail as a request does, and a model it doesn't have is {@link UnknownModelException}. {@link SharedServer.Options.Builder#onRejoin} is told of each server joined so.
      * Once this is closed it never joins again, so nothing starts the shared server for an app that has closed.
      *
      * @throws SharedServerException         when there is no server to join, as
