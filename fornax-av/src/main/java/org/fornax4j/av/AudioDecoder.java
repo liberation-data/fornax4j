@@ -391,7 +391,10 @@ public final class AudioDecoder implements AutoCloseable {
         return new Held(in.integer(), in.longValue(), in.longValue(), in.integer(), in.longValue());
     }
 
-    /** For tests: how many of the worker's streams are decoding now, not waiting for input or for room, nor ended. */
+    /**
+     * For tests: how many of the worker's streams are decoding now, not waiting for input or for room, nor ended. A
+     * closed stream counts until its decoding thread ends.
+     */
     int workingInWorker() { return new Wire.In(call("streams.working", new byte[0], null, e -> {})).integer(); }
 
     /**

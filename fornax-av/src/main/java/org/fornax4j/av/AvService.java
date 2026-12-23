@@ -5,6 +5,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayDeque;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -37,6 +38,8 @@ public final class AvService implements WorkerService {
 
     private final Shim shim;
     private final Map<Long, Session> sessions = new ConcurrentHashMap<>();
+    /** Streams whose decoding thread runs, closed ones too: for tests, which wait until none of them is working. */
+    private final Set<Session> live = ConcurrentHashMap.newKeySet();
     /** What the streams hold, across all of them. */
     private final Budget budget;
     /** Streams' ids, from a random start: a stream from an earlier worker never names one in this (a crash, then a restart). */
@@ -69,7 +72,7 @@ public final class AvService implements WorkerService {
             case "stream.close" -> { Session s = sessions.remove(in.longValue()); if (s != null) s.close(); yield ok(0); }
             case "confinement" -> new Wire.Out().string(Sandbox.applied()).toBytes();
             case "streams" -> budget.held(sessions.size());   // for tests
-            case "streams.working" -> new Wire.Out().integer((int) sessions.values().stream().filter(Session::working).count()).toBytes();   // for tests
+            case "streams.working" -> new Wire.Out().integer((int) live.stream().filter(Session::working).count()).toBytes();   // for tests
             default -> throw new IllegalArgumentException("fornax-av's worker has no method " + method);
         };
     }
@@ -190,6 +193,7 @@ public final class AvService implements WorkerService {
         synchronized boolean takePcm(long n, Decoding d, java.util.function.BooleanSupplier past) {
             if (!fits(n) && !past.getAsBoolean() && !d.cancelled) {
                 paused++;
+                d.pausedFor = n;
                 d.waiting(true);   // this wait for a pull isn't decoding time
                 try {
                     while (!fits(n) && !past.getAsBoolean() && !d.cancelled) wait(100);
@@ -198,6 +202,7 @@ public final class AvService implements WorkerService {
                     return false;
                 } finally {
                     d.waiting(false);
+                    d.pausedFor = 0;
                     paused--;
                 }
             }
@@ -207,6 +212,11 @@ public final class AvService implements WorkerService {
         }
 
         private boolean fits(long n) { return unread + pcm + n <= bytes || pcm == 0; }
+
+        /** For tests: {@code d} is paused for room, and stays so until a call makes some (not just woken to look). */
+        synchronized boolean pausedNow(Decoding d, java.util.function.BooleanSupplier past) {
+            return d.pausedFor != 0 && !fits(d.pausedFor) && !past.getAsBoolean() && !d.cancelled;
+        }
 
         synchronized void releasePcm(long n) {
             if (n == 0) return;
@@ -233,6 +243,7 @@ public final class AvService implements WorkerService {
         private int at;            // in the first chunk
         private boolean ended, discarded;
         private long held;         // bytes of the budget the chunks hold
+        private boolean reading;   // its decoder waits in read for the next chunk
 
         /** Queues {@code b} for the decoder: false, and nothing queued, when it doesn't fit the budget. */
         synchronized boolean add(byte[] b) {
@@ -245,6 +256,9 @@ public final class AvService implements WorkerService {
         }
 
         synchronized void end() { ended = true; notifyAll(); }
+
+        /** For tests: {@code d} waits for the next chunk, and waits on until a call feeds, ends or cancels it. */
+        synchronized boolean waitingNow(Decoding d) { return reading && chunks.isEmpty() && !ended && !d.cancelled; }
 
         /** No more is read: what is queued is dropped, and its bytes go back to the budget. */
         synchronized void discard() {
@@ -259,12 +273,14 @@ public final class AvService implements WorkerService {
         @Override public synchronized int read(MemorySegment buf, int size, Decoding d) {
             if (chunks.isEmpty() && !ended) {
                 d.waiting(true);
+                reading = true;
                 try {
                     while (chunks.isEmpty() && !ended && !d.cancelled) wait(100);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return -1;
                 } finally {
+                    reading = false;
                     d.waiting(false);
                 }
             }
@@ -307,17 +323,25 @@ public final class AvService implements WorkerService {
         Session(Decoding.Limits limits) { this.limits = limits; }
 
         void start() {
+            live.add(this);
             thread = Thread.ofPlatform().name("fornax-av-stream").daemon(true).start(this::decode);
         }
 
         /**
          * For tests: its decoding is working, not waiting for input or for room, nor ended. A stream not working holds
-         * what it holds until a call changes it, so a test that waits until none is working sees what it asserts.
+         * what it holds until a call changes it, so a test that waits until none is working sees what it asserts. A
+         * decoder woken to look again (a feed, a pull, a close) is working until it waits once more: the wait's own
+         * condition is looked at, under the monitor it waits on, not the mark it clears only once it runs again.
          */
         synchronized boolean working() {
             Thread t = thread;
-            return t != null && t.isAlive() && (decoding == null || !decoding.waitingNow());
+            if (t != null && !t.isAlive()) return false;
+            Decoding d = decoding;
+            return d == null || !(input.waitingNow(d) || budget.pausedNow(d, this::mayPassBudget));
         }
+
+        /** Its caller waits in finish with nothing queued: its decoder may take its next block past the budget. */
+        private boolean mayPassBudget() { return finishing && pcm == 0; }
 
         private void decode() {
             Decoding.Failure f = null;
@@ -344,6 +368,7 @@ public final class AvService implements WorkerService {
                 ended = true;
                 notifyAll();
             }
+            live.remove(this);   // nothing it holds changes from here
         }
 
         /**
@@ -356,7 +381,7 @@ public final class AvService implements WorkerService {
                 if (info == null) { info = i; outRate = d.outRate; outChannels = d.outChannels; }
             }
             long n = (long) block.length * Float.BYTES;
-            if (!budget.takePcm(n, d, () -> finishing && pcm == 0)) return;   // cancelled: nothing more is wanted
+            if (!budget.takePcm(n, d, this::mayPassBudget)) return;   // cancelled: nothing more is wanted
             synchronized (this) {
                 if (forgotten) {   // forgotten while it paused: what it took goes straight back
                     budget.releasePcm(n);
