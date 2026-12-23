@@ -1186,7 +1186,8 @@ class AccessTest {
                 new String[]{"GET", "/v1/models/" + upper}, new String[]{"POST", "/v1/models/" + upper + "/download"},
                 new String[]{"DELETE", "/v1/models/" + CHAT + "/download"},
                 new String[]{"DELETE", "/v1/models/" + OTHER + "/pin"},
-                new String[]{"POST", "/v1/models/" + VIDEO + "/unload"});
+                new String[]{"POST", "/v1/models/" + VIDEO + "/unload"}, new String[]{"GET", "/health"},
+                new String[]{"GET", "/v1/models/" + CHAT + "/estimate"});
         for (String[] route : routes) {
             var r = sendAs(route[0], route[1], null, "alice");
             if (route[1].contains(OTHER) || route[1].contains(VIDEO))
@@ -1195,6 +1196,23 @@ class AccessTest {
         assertEquals(200, chatAs(upper, "alice").statusCode());
         assertFalse(handed.none(), "asked");
         assertEquals(Map.of(), handed.moreThanOnce(), asked.toString());
+    }
+
+    /**
+     * A call's {@code observe} is kept by its action as its others are: asked of the policy once, however many times
+     * the call asks, and a refusal of it is a view with less in it, so it never marks the call refused.
+     */
+    @Test void anObserveIsAskedOncePerCallAndRefusesNoCall() throws Exception {
+        withRules();
+        decide = (c, a) -> a.kind().equals("observe") ? Decision.refuse("not an operator") : Decision.allow();
+        Access access = server.access();
+        Access.Call c = access.call(Caller.of("alice"));
+        asked.clear();
+        for (int i = 0; i < 3; i++) assertFalse(access.observes(c), "refused: " + i);
+        assertEquals(List.of(new Action("observe", null, "(server)", null, c.id)), asked);
+        assertEquals(Map.of(), handed.moreThanOnce(), asked.toString());
+        assertFalse(c.refused, "a lessened view, not a refused call");
+        assertEquals(1, c.actions.size(), "entered once");
     }
 
     /** A supplier named that no plugin of the server has stops the start: a missing jar never means no rules. */
