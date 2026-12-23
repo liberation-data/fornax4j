@@ -2709,8 +2709,70 @@ class AccessTest {
     }
 
     /**
-     * Until {@code t} has ended, or waits on another decide's answer for the same action (or on the map it is kept
-     * in): so that it overlaps the call it races, rather than starting after it.
+     * A lone decide waiting on a batch's claim for the same action is answered as the batch's call fails: the generic
+     * 503, as the batch's own decide is, the policy not asked again alone.
+     */
+    @Test void aLoneDecideWaitingOnABatchThatFailsIsA503() throws Exception {
+        assertALoneDecideWaitingOnTheBatchIsA503(false);
+    }
+
+    /** So is one waiting on a batch whose call is late, cut off at its time limit. */
+    @Test void aLoneDecideWaitingOnABatchThatIsLateIsA503() throws Exception {
+        assertALoneDecideWaitingOnTheBatchIsA503(true);
+    }
+
+    /**
+     * A batch's call held until a lone decide of its action waits on its claim, then failing: throwing once released,
+     * or, {@code late}, never released, so cut off at its time limit.
+     */
+    private void assertALoneDecideWaitingOnTheBatchIsA503(boolean late) throws Exception {
+        var inCall = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var cutOff = new CountDownLatch(1);
+        decideAll = (c, as) -> {
+            inCall.countDown();
+            try {
+                if (!release.await(Access.TIMEOUT.toSeconds() * 3, TimeUnit.SECONDS)) fail("never cut off");
+            } catch (InterruptedException e) {
+                cutOff.countDown();
+                return each(as, a -> Decision.allow());   // late: ignored
+            }
+            throw new IllegalStateException("down");
+        };
+        decide = (c, a) -> Decision.allow();
+        withRules();
+        Access access = server.access();
+        org.fornax4j.Resolved chat = resolved(CHAT);
+        Access.Call c = access.call(Caller.of("alice"));
+        var batchAnswer = new AtomicReference<ApiError>();
+        var loneAnswer = new AtomicReference<ApiError>();
+        Thread batch = Thread.ofPlatform().start(() -> org.fornax4j.internal.CallScope.run(c.bound(), () -> {
+            access.decideAll(List.of(chat), org.fornax4j.Gate.Kind.RUN);
+            batchAnswer.set(decideOn(access, c, chat));
+        }));
+        Thread lone;
+        try {
+            assertTrue(inCall.await(10, TimeUnit.SECONDS), "the batch's call made");
+            lone = Thread.ofPlatform().start(() -> loneAnswer.set(decideOn(access, c, chat)));
+            awaitParkedOrDone(lone);
+        } finally { if (!late) release.countDown(); }
+        batch.join(Duration.ofSeconds(10));
+        lone.join(Duration.ofSeconds(10));
+        assertFalse(batch.isAlive() || lone.isAlive(), "both answered");
+        if (late) assertTrue(cutOff.await(10, TimeUnit.SECONDS), "the late call cut off");
+        for (var answer : List.of(batchAnswer, loneAnswer)) {
+            assertNotNull(answer.get(), "failed closed");
+            assertEquals(503, answer.get().status, answer.get().getMessage());
+            assertEquals("the server couldn't decide on the request just now", answer.get().getMessage());
+        }
+        assertEquals(1, askedAll.size(), askedAll.toString());
+        assertTrue(asked.isEmpty(), "not asked again alone: " + asked);
+        assertEquals(1, c.actions.size(), "entered once");
+    }
+
+    /**
+     * Until {@code t} has ended, or waits on another decide's answer for the same action: so that it overlaps the call
+     * it races, rather than starting after it.
      */
     private static void awaitParkedOrDone(Thread t) {
         long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
@@ -2718,8 +2780,7 @@ class AccessTest {
             Thread.State state = t.getState();
             if (state == Thread.State.TERMINATED) return;
             if (state != Thread.State.RUNNABLE && Arrays.stream(t.getStackTrace()).anyMatch(f ->
-                    f.getClassName().equals(java.util.concurrent.CompletableFuture.class.getName())
-                            || f.getClassName().equals(java.util.concurrent.ConcurrentHashMap.class.getName())))
+                    f.getClassName().equals(java.util.concurrent.CompletableFuture.class.getName())))
                 return;
             Thread.onSpinWait();
         }
