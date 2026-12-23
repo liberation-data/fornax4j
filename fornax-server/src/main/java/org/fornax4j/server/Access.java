@@ -133,9 +133,9 @@ final class Access implements AutoCloseable {
     /** Whether the recorder's plugin has started: else a record waiting as this closes isn't given. */
     private volatile boolean recorderStarted;
     /**
-     * Told of each model as an action is built for it, before its main file's SHA-256 ({@link #mainSha256}), which may
-     * hash the file, seconds for a large one: for tests, which hold a listing's hashing to see that nothing waits on it
-     * ({@link #decideAll}).
+     * Told of each model as an action is built for it with a policy or recorder to give it to, before its main file's
+     * SHA-256 ({@link #mainSha256}), which may hash the file, seconds for a large one: for tests, which hold a
+     * listing's hashing to see that nothing waits on it ({@link #decideAll}).
      */
     volatile Consumer<Resolved> hashing = m -> {};
 
