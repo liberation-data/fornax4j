@@ -11,11 +11,14 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -52,8 +55,12 @@ class UpsampleTest {
     /** Whether the image model was loaded when the upsampler loaded, and when it closed: never, as it is freed first. */
     private final List<Boolean> imageLoaded = new CopyOnWriteArrayList<>();
 
+    /** What the test's loader does first, as it sizes and as it loads: nothing, unless a test breaks something there. */
+    private volatile Runnable sizing = () -> {}, loading = () -> {};
+
     private final PromptUpsampler.Loader loader = new PromptUpsampler.Loader() {
         @Override public PromptUpsampler.Model load(Path gguf, Path mmproj) {
+            loading.run();
             loads.incrementAndGet();
             imageLoaded.add(studio.isLoaded(FLUX3));
             return new PromptUpsampler.Model() {
@@ -70,7 +77,10 @@ class UpsampleTest {
             };
         }
 
-        @Override public long bytes(Path gguf, Path mmproj) { return bytes; }
+        @Override public long bytes(Path gguf, Path mmproj) {
+            sizing.run();
+            return bytes;
+        }
     };
 
     @BeforeEach void start() throws Exception {
@@ -268,6 +278,37 @@ class UpsampleTest {
         assertFalse(studio.isLoaded(FLUX3));
     }
 
+    /** An upsampler that fails to load, its native library's LinkageError too, is the stream's error in its words. */
+    @Test void anUpsamplerThatFailsToLoadIsTheStreamsError() throws Exception {
+        putUpsampler();
+        for (Runnable broken : List.<Runnable>of(() -> { throw new IllegalStateException("BROKEN-LOAD"); },
+                () -> { throw new UnsatisfiedLinkError("BROKEN-LOAD"); })) {
+            loading = broken;
+            var r = draw(FLUX3, true);
+            assertEquals("BROKEN-LOAD", event(r.body(), "error").get("message"), r.body());
+            assertTrue(events(r.body(), "done").isEmpty(), r.body());
+        }
+        assertFalse(studio.isLoaded(FLUX3));
+    }
+
+    /** Its system prompts file gone once the request was accepted is the stream's error, naming the file. */
+    @Test void aSystemPromptsFileThatCantBeReadIsTheStreamsError() throws Exception {
+        putUpsampler();
+        var prompts = group().parts().stream().filter(p -> p.role().equals(ModelCatalog.UPSAMPLER_PROMPTS)).findFirst()
+                .orElseThrow().primary().file();
+        sizing = () -> {   // asked after the files are found, before the prompts are read
+            try (var files = Files.walk(cache)) {
+                for (Path p : files.filter(p -> p.getFileName().toString().equals(prompts)).toList()) Files.delete(p);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        };
+        var r = draw(FLUX3, true);
+        assertTrue(String.valueOf(event(r.body(), "error").get("message")).contains(prompts), r.body());
+        assertEquals(0, loads.get());
+        assertFalse(studio.isLoaded(FLUX3));
+    }
+
     /** Its memory is held from the pool's budget: one that can't have it is the stream's error, nothing loaded. */
     @Test void anUpsamplerThePoolHasNoRoomForIsTheStreamsError() throws Exception {
         putUpsampler();
@@ -291,6 +332,12 @@ class UpsampleTest {
                                 "steps", 1, "width", 256, "height", 256, "upsample", true)))).build(), HttpResponse.BodyHandlers.ofString());
                 assertEquals("(stub) a fox", event(r.body(), "done").get("revisedPrompt"), r.body());
                 assertEquals(0L, events(r.body(), "status").getFirst().get("sizeBytes"), "a stub holds nothing");
+                // an edit's user turn is in parts, the request in the last of them
+                var edit = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + s.port() + "/api/image"))
+                        .POST(HttpRequest.BodyPublishers.ofString(Json.write(Json.obj("model", FLUX3, "prompt", "a fox",
+                                "steps", 1, "image", List.of(png()), "upsample", true)))).build(), HttpResponse.BodyHandlers.ofString());
+                var caption = String.valueOf(event(edit.body(), "done").get("revisedPrompt"));
+                assertTrue(caption.startsWith("(stub) ") && caption.contains("User request: a fox"), edit.body());
             } finally {
                 s.stop();
             }

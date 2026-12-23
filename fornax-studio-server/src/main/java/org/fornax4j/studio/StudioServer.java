@@ -2276,11 +2276,11 @@ public final class StudioServer {
     private List<String> groups(Map<String, Object> body, String id) {
         List<String> with = strings(body, "with");
         if (with.isEmpty()) return with;
+        pulls.including(id, with);   // before the server's refusal, whose command would otherwise name what can't be got
         if (placement.onServer())
             throw new IllegalArgumentException("with is for a set pulled to this computer; a Fornax4j Server's download takes "
                     + "no optional group: run fornax pull " + (id == null ? "<set>" : id.strip()) + " --with "
                     + String.join(",", with) + " on the server");
-        pulls.including(id, with);
         return with;
     }
 

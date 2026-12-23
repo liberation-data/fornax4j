@@ -261,6 +261,10 @@ class ServerRunsTest {
         assertEquals(400, pull.statusCode(), pull.body());
         assertTrue(pull.body().contains("run fornax pull flux3-klein --with pup on the server"), pull.body());
         assertTrue(remote.downloads.isEmpty(), "nothing asked of the server: " + remote.downloads);
+        // a group the set hasn't isn't sent to the server's shell either: the refusal is the set's own
+        var unknown = post("/api/models/pull", Json.obj("id", "flux3-klein", "with", List.of("nope")));
+        assertEquals(400, unknown.statusCode(), unknown.body());
+        assertTrue(unknown.body().contains("flux3-klein has no optional nope; it has pup"), unknown.body());
         var plan = post("/api/models/plan", Json.obj("id", "flux3-klein", "with", List.of("pup")));
         assertEquals(400, plan.statusCode(), plan.body());
         assertTrue(plan.body().contains("run fornax pull flux3-klein --with pup on the server"), plan.body());
