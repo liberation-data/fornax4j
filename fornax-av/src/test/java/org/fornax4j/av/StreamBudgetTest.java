@@ -132,7 +132,8 @@ class StreamBudgetTest {
             }
 
             // fed in turn, a refused chunk tried again next round, never pulled: until every feed is refused with a
-            // decoder paused for a pull (the streams' PCM is many times the budget)
+            // decoder paused for a pull (the streams' PCM is many times the budget), or the budget spent by decoders
+            // that kept up with the feeds, none of them yet with input that needs more room (#1240)
             long filling = System.nanoTime() + Duration.ofSeconds(60).toNanos();
             while (true) {
                 boolean any = false;
@@ -147,8 +148,8 @@ class StreamBudgetTest {
                 AudioDecoder.Held h = d.heldInWorker();
                 assertTrue(h.total() <= budget, "within the budget: " + h);
                 if (any) continue;
-                if (h.paused() > 0) break;
-                assertTrue(System.nanoTime() < filling, "decoders pause for a pull once the budget is full: " + h);
+                if (h.paused() > 0 || h.total() > budget - chunk) break;
+                assertTrue(System.nanoTime() < filling, "feeds are taken until the budget is spent: " + h);
                 Thread.sleep(50);
             }
             AudioDecoder.Held full = d.heldInWorker();
@@ -395,6 +396,8 @@ class StreamBudgetTest {
                     new org.fornax4j.Wire.Out().longValue(s.id).bytes(new byte[(int) budget]).toBytes(), up.timeLimit(), x -> {}));
             assertEquals(AvException.Reason.BACKLOGGED.ordinal() + 1, r.status(), r.message());
             assertEquals(starts, d.worker().starts(), "the worker stood");
+            // PCM is given back only by a pull: once some is held, the pull returns it, however slow the decoder
+            until(d, x -> x.pcm() > 0, "the stream decodes");
             assertTrue(s.pull().left().length > 0, "and the stream goes on");
         }
     }
