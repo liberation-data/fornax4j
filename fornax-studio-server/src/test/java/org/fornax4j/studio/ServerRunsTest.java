@@ -197,6 +197,70 @@ class ServerRunsTest {
         assertEquals(3, remote.work.size(), "a blank one isn't sent");
     }
 
+    /**
+     * {@code upsample} goes to the server as fornax-api's {@code withUpsample}, on a draw and on an edit, for the server
+     * to find its upsampler on its own disk (fornax-studio#226): nothing is looked up here, and done's revisedPrompt is
+     * the server's caption, as it gave it; without it nothing is sent and revisedPrompt is null.
+     */
+    @Test void upsampleGoesToTheServerAndItsCaptionComesBack() throws Exception {
+        var done = event(post("/api/image", Json.obj("model", "image:flux2-klein", "prompt", "a fox", "seed", 7,
+                "upsample", true)).body(), "done");
+        assertEquals(true, remote.work.getFirst().get("upsample"), remote.work.getFirst().toString());
+        assertEquals(StubFornaxServer.REVISED + "a fox", done.get("revisedPrompt"));
+        var edited = event(post("/api/image", Json.obj("model", "image:flux2-klein", "prompt", "make it night", "seed", 5,
+                "image", List.of(png(64, 64)), "upsample", true)).body(), "done");
+        assertEquals("/v1/images/edits", remote.work.get(1).get("path"));
+        assertEquals("true", remote.work.get(1).get("upsample"), "an edit's form carries it too");
+        assertEquals(StubFornaxServer.REVISED + "make it night", edited.get("revisedPrompt"));
+        var plain = event(post("/api/image", Json.obj("model", "image:flux2-klein", "prompt", "a fox", "upsample", false)).body(), "done");
+        assertFalse(remote.work.get(2).containsKey("upsample"), "false: not sent");
+        assertTrue(plain.containsKey("revisedPrompt") && plain.get("revisedPrompt") == null, plain.toString());
+        var bad = post("/api/image", Json.obj("model", "image:flux2-klein", "prompt", "a fox", "upsample", "yes"));
+        assertEquals(400, bad.statusCode(), bad.body());
+        assertTrue(bad.body().contains("upsample is a boolean: true or false"), bad.body());
+        assertEquals(3, remote.work.size(), "one that isn't a boolean isn't sent");
+    }
+
+    /** The server's refusal of an upsample (its upsampler isn't on its disk) is the stream's error, in its words. */
+    @Test void aServersRefusalToUpsampleIsTheStreamsError() throws Exception {
+        remote.workStatus = 404;
+        remote.workBody = Json.write(Json.obj("error", Json.obj("message", "flux3-klein's prompt upsampler is not downloaded SERVER-WORDS",
+                "code", "model_not_found", "param", "upsample")));
+        var error = event(post("/api/image", Json.obj("model", "image:flux2-klein", "prompt", "a fox", "upsample", true)).body(), "error");
+        assertTrue(String.valueOf(error.get("message")).contains("SERVER-WORDS"), error.toString());
+        assertEquals(List.of(), Files.list(studio.outputs()).toList(), "nothing written");
+    }
+
+    /**
+     * With a server, an image preset whose set has an upsampler says so in its defaults, but not whether the server has
+     * it on its disk, which Studio can't read: onDisk and sizeBytes are null, and pull too, as a server's download
+     * route takes no optional group; command is what to run there. A pull with {@code with} is a 400 saying so.
+     */
+    @Test void withAServerTheUpsamplerDefaultClaimsNothingOfItsDisk() throws Exception {
+        remote.served = Map.of("flux3-klein", List.of("image", "image_edit"), "flux2-klein", List.of("image", "image_edit"));
+        var models = Json.list(Json.object(call("GET", "/api/models", null).body()), "models");
+        Map<?, ?> klein3 = null, klein2 = null;
+        for (Object o : models) {
+            var m = (Map<?, ?>) o;
+            if (m.get("id").equals("image:flux3-klein")) klein3 = m;
+            if (m.get("id").equals("image:flux2-klein")) klein2 = m;
+        }
+        assertNotNull(klein3, models.toString());
+        assertNotNull(klein2, models.toString());
+        var upsampler = (Map<?, ?>) ((Map<?, ?>) klein3.get("defaults")).get("upsampler");
+        assertNotNull(upsampler, klein3.toString());
+        assertTrue(upsampler.containsKey("onDisk") && upsampler.get("onDisk") == null, upsampler.toString());
+        assertNull(upsampler.get("sizeBytes"));
+        assertTrue(upsampler.containsKey("pull") && upsampler.get("pull") == null, upsampler.toString());
+        assertEquals("fornax pull flux3-klein --with pup", upsampler.get("command"));
+        assertFalse(((Map<?, ?>) klein2.get("defaults")).containsKey("upsampler"), klein2.toString());
+
+        var pull = post("/api/models/pull", Json.obj("id", "flux3-klein", "with", List.of("pup")));
+        assertEquals(400, pull.statusCode(), pull.body());
+        assertTrue(pull.body().contains("run fornax pull flux3-klein --with pup on the server"), pull.body());
+        assertTrue(remote.downloads.isEmpty(), "nothing asked of the server: " + remote.downloads);
+    }
+
     @Test void whatAModelTakesOfReferenceImagesIsCheckedBeforeTheServerIsAskedToDraw() throws Exception {
         var none = post("/api/image", Json.obj("model", "image:qwen-image-edit", "prompt", "night"));
         assertEquals(400, none.statusCode(), none.body());

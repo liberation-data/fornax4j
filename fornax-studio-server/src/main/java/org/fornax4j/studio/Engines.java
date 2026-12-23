@@ -7,6 +7,7 @@ import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.llama.LlamaModel;
 import org.fornax4j.llama.SpeechRecognition;
 import org.fornax4j.sd.DiffusionModel;
+import org.fornax4j.sd.PromptUpsampler;
 import org.fornax4j.sd.VideoGeneration;
 import org.fornax4j.sd.Sd;
 import org.fornax4j.whisper.Transcript;
@@ -415,6 +416,29 @@ final class Engines {
     }
 
     private static String stubHeard(Audio audio) { return String.format(Locale.ROOT, "(stub) %.1f seconds of audio.", audio.seconds()); }
+
+    /**
+     * A prompt upsampler that loads nothing and holds no memory: its caption is the user turn's text marked as a
+     * stub's, so a page run with image models stubbed shows a revised prompt it can tell from the request.
+     */
+    static PromptUpsampler.Loader stubUpsampler() {
+        return new PromptUpsampler.Loader() {
+            @Override public PromptUpsampler.Model load(Path gguf, Path mmproj) {
+                return new PromptUpsampler.Model() {
+                    @Override public String chatJson(String requestJson, List<BufferedImage> images) {
+                        Object user = Json.get(Json.parse(requestJson), "messages", 1, "content");
+                        String text = user instanceof String s ? s : String.valueOf(user instanceof List<?> parts
+                                ? Json.get(parts.getLast(), "text") : "");
+                        return Json.write(Json.obj("message", Json.obj("content", "(stub) " + text.strip())));
+                    }
+
+                    @Override public void close() {}
+                };
+            }
+
+            @Override public long bytes(Path gguf, Path mmproj) { return 0; }
+        };
+    }
 
     /** Takes a moment per step, then paints a gradient with the prompt on it, marked as a stub. */
     static Painter stubPainter() {

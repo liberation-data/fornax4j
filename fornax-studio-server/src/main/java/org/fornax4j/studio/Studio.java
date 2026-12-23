@@ -10,6 +10,7 @@ import org.fornax4j.hub.ModelFacts;
 import org.fornax4j.hub.ModelSet;
 import org.fornax4j.hub.TextEncoders;
 import org.fornax4j.llama.LlamaModel;
+import org.fornax4j.sd.PromptUpsampler;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -62,6 +63,8 @@ final class Studio implements AutoCloseable, ModelListing {
      * model that isn't the catalogue's ({@link Catalog#traits}); none while chat is stubbed, but in tests.
      */
     private final Function<Path, Set<Capability>> templates;
+    /** What loads an image set's prompt upsampler (fornax-studio#226): llama.cpp's vision chat, or a stub. */
+    private final PromptUpsampler.Loader upsamplers;
 
     Studio(Catalog catalog, long budgetBytes, Duration idleTimeout, Set<Catalog.Kind> stubs, Path outputs) throws IOException {
         this(catalog, budgetBytes, idleTimeout, stubs, outputs, LlamaModel::kvCacheBytes);
@@ -90,6 +93,19 @@ final class Studio implements AutoCloseable, ModelListing {
      */
     Studio(Catalog catalog, long budgetBytes, Duration idleTimeout, Set<Catalog.Kind> stubs, Path outputs,
            ToLongBiFunction<String, Integer> kvCache, Function<Path, Set<Capability>> templates) throws IOException {
+        // a stub image model's prompt is rewritten by a stub, so that nothing loads on the GPU for it either
+        this(catalog, budgetBytes, idleTimeout, stubs, outputs, kvCache, templates,
+                stubs.contains(Catalog.Kind.image) ? Engines.stubUpsampler() : PromptUpsampler.LLAMA);
+    }
+
+    /**
+     * {@link #Studio(Catalog, long, Duration, Set, Path, ToLongBiFunction, Function)}, with an image set's prompt
+     * upsampler loaded by {@code upsamplers} ({@link #upsamplers}): a test's.
+     */
+    Studio(Catalog catalog, long budgetBytes, Duration idleTimeout, Set<Catalog.Kind> stubs, Path outputs,
+           ToLongBiFunction<String, Integer> kvCache, Function<Path, Set<Capability>> templates,
+           PromptUpsampler.Loader upsamplers) throws IOException {
+        this.upsamplers = upsamplers;
         this.kvCache = kvCache;
         this.templates = templates;
         this.catalog = catalog;
@@ -292,6 +308,13 @@ final class Studio implements AutoCloseable, ModelListing {
      * {@link org.fornax4j.NoRoomException} naming {@code what} when there is none. Close it when done.
      */
     ModelPool.Hold hold(String what, long bytes) { return pool.hold(what, bytes); }
+
+    /**
+     * What loads an image set's prompt upsampler ({@link PromptUpsampler#LLAMA}, or with image models stubbed a stub):
+     * it isn't one of the pool's models, as it is loaded, asked and freed within a request, but its memory is held
+     * from the pool's budget meanwhile ({@link #hold}).
+     */
+    PromptUpsampler.Loader upsamplers() { return upsamplers; }
 
     /**
      * Unloads the model, and its variants with another text encoder ({@link #withTextEncoder}), which no listing names
