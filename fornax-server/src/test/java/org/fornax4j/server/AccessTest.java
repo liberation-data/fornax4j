@@ -2268,6 +2268,27 @@ class AccessTest {
     }
 
     /**
+     * A loaded model whose files are gone from disk since, which the caller is allowed {@code info} on, is still named:
+     * decided on as the model kept for its pool key, not read again from its files.
+     */
+    @Test void aMemoryErrorNamesALoadedModelWhoseFilesAreGoneToACallerWhoMayKnowOfIt() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherLoaded(f -> 600 * MB);
+        for (var p : ModelCatalog.require(OTHER).parts())
+            Files.delete(dir.resolve("models").resolve(p.primary().file()));
+
+        var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertEquals(OTHER, get(json(r), "holders", 0, "id"), r.body());
+        assertTrue(((String) get(json(r), "error", "message")).contains(OTHER), r.body());
+        Event e = recordOf("alice", 409, CHAT);
+        assertTrue(e.actions().stream().anyMatch(a -> a.kind().equals("info") && a.model().equals(OTHER)),
+                "decided on and allowed: " + e.actions());
+    }
+
+    /**
      * A chat whose model doesn't fit beside a pinned one is the same 409, by the request's own load, which tells its
      * refusal by id before the server does ({@code NoRoomException#told}): the hidden model is still not named, nor in a
      * streamed chat's.
