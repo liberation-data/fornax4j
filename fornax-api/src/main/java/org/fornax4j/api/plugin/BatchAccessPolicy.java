@@ -1,0 +1,35 @@
+package org.fornax4j.api.plugin;
+
+import java.util.List;
+
+/**
+ * An {@link AccessPolicy} that decides many actions of one request in one call: where the server has many to decide
+ * at once (a model listing's {@code info} on each model it lists, {@code GET /v1/models/{id}} included, and the answer
+ * to a download or its cancel, which lists its model as the listing does), it asks {@link #decideAll} for them
+ * together, under one of the 64 places and one time limit, rather than {@link #decide} on each. For a plugin that
+ * does better with them at once, one that records each decision durably before it answers, for example, which can
+ * then do so in one write rather than one per action. Every other action is asked of {@link #decide}, as for any
+ * policy. A policy that implements only {@link AccessPolicy} (a lambda, for one) is asked {@link #decide} on each
+ * action, each a call of its own with its own time limit.
+ */
+public interface BatchAccessPolicy extends AccessPolicy {
+
+    /**
+     * Whether {@code caller} may do each of {@code actions} now. An implementation promises:
+     * <ul>
+     *   <li>exactly one decision for each action, in the order given;</li>
+     *   <li>no null list, and no null in it;</li>
+     *   <li>each decision means what a lone {@link #decide} of its action would answer;</li>
+     *   <li>the whole answer within the one time limit the server gives the call ({@link #TIME_LIMIT}, 5 seconds), the
+     *   same as a lone {@link #decide} gets, not one per action.</li>
+     * </ul>
+     * Where a promise is broken, or the call throws, the server fails every action in the call closed: a 503 with a
+     * generic message, each action recorded as asked, since all were handed to it. A listing's model may still be
+     * asked of {@link #decide} alone, as the fallback: one the server found only after this call, one that changed
+     * since, or one the server's allowed-models file lets through only once another has been (a catalogue set's
+     * optional group, after its set).
+     *
+     * @param actions what is asked, for one request: never empty, and read-only
+     */
+    List<Decision> decideAll(Caller caller, List<Action> actions) throws Exception;
+}

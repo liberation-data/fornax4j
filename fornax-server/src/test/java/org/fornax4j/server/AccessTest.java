@@ -3,6 +3,7 @@ package org.fornax4j.server;
 import org.fornax4j.MemoryReader;
 import org.fornax4j.api.plugin.AccessPolicy;
 import org.fornax4j.api.plugin.Action;
+import org.fornax4j.api.plugin.BatchAccessPolicy;
 import org.fornax4j.api.plugin.Caller;
 import org.fornax4j.api.plugin.Decision;
 import org.fornax4j.api.plugin.Event;
@@ -30,7 +31,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
+import java.util.AbstractList;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -41,9 +46,17 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.BiFunction;
 import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -70,9 +83,8 @@ class AccessTest {
 
     /**
      * How many times the rules' policy was handed each action, by every way in: one action at a time
-     * ({@link AccessPolicy#decide}), or many at once, which a way of deciding several in one go would count through
-     * {@link #handed(java.util.Collection)}, so a check that each reaches the policy at most once per call counts it
-     * too. An action carries its request's id, so counting by action counts within a call.
+     * ({@link AccessPolicy#decide}), or many at once ({@link BatchAccessPolicy#decideAll}), counted through
+     * {@link #handed(java.util.Collection)}, so a check that each reaches the policy at most once per call counts both. An action carries its request's id, so counting by action counts within a call.
      */
     static final class PolicyCalls {
         private final Map<Action, java.util.concurrent.atomic.AtomicInteger> times =
@@ -94,6 +106,15 @@ class AccessTest {
         boolean none() { return times.isEmpty(); }
     }
     private volatile BiFunction<Caller, Action, Decision> decide = (c, a) -> Decision.allow();
+    /**
+     * Set before the server starts: the rules' policy is then a {@link BatchAccessPolicy}, deciding many actions
+     * together as this answers, and each call to its {@code decideAll} is counted in {@link #askedAll}; null for a
+     * plain {@link AccessPolicy}.
+     */
+    private volatile BiFunction<Caller, List<Action>, List<Decision>> decideAll;
+    private final List<List<Action>> askedAll = new CopyOnWriteArrayList<>();
+    /** What the rules supply for a plain {@link AccessPolicy}, given its lambda: that lambda itself by default. */
+    private volatile UnaryOperator<AccessPolicy> plainPolicy = p -> p;
     /** Who a request is for, by its {@code X-Caller} header; null for no one. */
     private volatile Identifier identifier = head -> head.header("x-caller") == null ? null : Caller.of(head.header("x-caller"));
     private final BlockingQueue<Event> records = new LinkedBlockingQueue<>();
@@ -117,11 +138,24 @@ class AccessTest {
         @Override public Optional<Identifier> identifier() { return Optional.of(head -> identifier.identify(head)); }
 
         @Override public Optional<AccessPolicy> accessPolicy() {
-            return Optional.of((caller, action) -> {
+            AccessPolicy one = (caller, action) -> {
                 handed.handed(action);
                 asked.add(action);
                 askedFor.add(caller);
                 return decide.apply(caller, action);
+            };
+            if (decideAll == null) return Optional.of(plainPolicy.apply(one));
+            return Optional.of(new BatchAccessPolicy() {
+                @Override public Decision decide(Caller caller, Action action) throws Exception {
+                    return one.decide(caller, action);
+                }
+
+                @Override public List<Decision> decideAll(Caller caller, List<Action> actions) {
+                    handed.handed(actions);
+                    askedAll.add(List.copyOf(actions));
+                    askedFor.add(caller);
+                    return AccessTest.this.decideAll.apply(caller, actions);
+                }
             });
         }
 
@@ -397,7 +431,7 @@ class AccessTest {
         var decided = askedFor.stream().map(Caller::name).filter(n -> !n.startsWith("(")).toList();
         assertEquals(java.util.Set.of("laptop", "phone"), java.util.Set.copyOf(decided), "the policy decides for the name");
         assertEquals("laptop", decided.getLast(), "the renewed key's too");
-        List<String> recorded = new java.util.ArrayList<>();
+        List<String> recorded = new ArrayList<>();
         while (recorded.size() < byName.size()) {
             Event e = records.poll(10, TimeUnit.SECONDS);
             assertNotNull(e, "recorded: " + recorded);
@@ -437,6 +471,19 @@ class AccessTest {
      * let through once its set, listed, has been.
      */
     @Test void aSetsGroupIsDecidedOnByItsSet() throws Exception {
+        String image = imageSetWithItsUpsampler();
+        start(b -> b.allowedModels(allowed(CHAT + "\n")));
+        var e = assertThrows(org.fornax4j.GateRefusedException.class,
+                () -> engines.runtime().groupForCall(image, ModelCatalog.UPSAMPLER, Map.of()));
+        assertEquals(403, ApiError.server(e).status);
+        server.close();
+        start(b -> b.allowedModels(allowed(image + "\n")));
+        engines.runtime().forCall(image, org.fornax4j.api.Capability.IMAGE);
+        assertFalse(engines.runtime().groupForCall(image, ModelCatalog.UPSAMPLER, Map.of()).files().isEmpty());
+    }
+
+    /** An image set and its prompt upsampler group, on disk: the set's id. */
+    private String imageSetWithItsUpsampler() throws java.io.IOException {
         String image = "flux3-klein";
         var set = ModelCatalog.require(image);
         for (var p : set.parts()) {
@@ -450,14 +497,7 @@ class AccessTest {
             Files.write(f, p.role().equals(ModelCatalog.UPSAMPLER_PROMPTS) ? "{}".getBytes()
                     : ProviderEnginesTest.header(1024));
         }
-        start(b -> b.allowedModels(allowed(CHAT + "\n")));
-        var e = assertThrows(org.fornax4j.GateRefusedException.class,
-                () -> engines.runtime().groupForCall(image, ModelCatalog.UPSAMPLER, Map.of()));
-        assertEquals(403, ApiError.server(e).status);
-        server.close();
-        start(b -> b.allowedModels(allowed(image + "\n")));
-        engines.runtime().forCall(image, org.fornax4j.api.Capability.IMAGE);
-        assertFalse(engines.runtime().groupForCall(image, ModelCatalog.UPSAMPLER, Map.of()).files().isEmpty());
+        return image;
     }
 
     /** A gate refusal that isn't the list's (a file changed after it was decided on) is a 503 naming no path. */
@@ -541,11 +581,11 @@ class AccessTest {
         onStart = ctx -> ctx.fornax().load(CHAT);
         start(List.of(OTHER), b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
                 .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
-        Map<String, String> by = new java.util.HashMap<>();
+        Map<String, String> by = new HashMap<>();
         for (int i = 0; i < asked.size(); i++) by.putIfAbsent(asked.get(i).model(), askedFor.get(i).name());
         assertEquals("(server)", by.get(OTHER), asked + " " + askedFor);
         assertEquals("(plugin rules)", by.get(CHAT), asked + " " + askedFor);
-        Map<String, Event> recorded = new java.util.HashMap<>();
+        Map<String, Event> recorded = new HashMap<>();
         for (int i = 0; i < 2; i++) {
             Event e = records.poll(10, TimeUnit.SECONDS);
             assertNotNull(e, "recorded: " + recorded);
@@ -565,7 +605,7 @@ class AccessTest {
      */
     @Test void aSuppliersPluginStartsBeforeTheServersOwnWork() throws Exception {
         List<String> seen = new CopyOnWriteArrayList<>();
-        var ready = new java.util.concurrent.atomic.AtomicBoolean();
+        var ready = new AtomicBoolean();
         onStart = ctx -> {
             seen.add("start");
             ready.set(true);
@@ -587,7 +627,7 @@ class AccessTest {
      */
     @Test void aRecordIsGivenOnlyOnceItsRecordersPluginHasStarted() throws Exception {
         List<String> seen = new CopyOnWriteArrayList<>();
-        var recorderStarted = new java.util.concurrent.atomic.AtomicBoolean();
+        var recorderStarted = new AtomicBoolean();
         onStart = ctx -> {
             seen.add("policy start");
             ctx.fornax().load(CHAT);
@@ -813,7 +853,7 @@ class AccessTest {
         Action run = asked.stream().filter(a -> a.kind().equals("run")).findFirst().orElseThrow();
         assertEquals("alice", askedFor.get(asked.indexOf(run)).name());
         assertEquals(run.request(), asked.get(pin).request(), "the pin carries the request's id");
-        Map<String, Event> by = new java.util.HashMap<>();
+        Map<String, Event> by = new HashMap<>();
         for (int i = 0; i < 2; i++) {
             Event e = records.poll(10, TimeUnit.SECONDS);
             assertNotNull(e, "recorded: " + by);
@@ -915,7 +955,7 @@ class AccessTest {
         assertEquals(2, chats.size(), chats.toString());
         assertTrue(chats.get(0).startsWith("chat " + CHAT + " interactive finished "), chats.get(0));
         assertTrue(chats.get(1).startsWith("chat " + CHAT + " interactive refused 403 "), chats.get(1));
-        for (String l : java.util.stream.Stream.concat(requests.stream(), chats.stream()).toList())
+        for (String l : Stream.concat(requests.stream(), chats.stream()).toList())
             for (String who : List.of("alice", "bob", "eve", "key="))
                 assertFalse(l.contains(who), l);
     }
@@ -1163,9 +1203,23 @@ class AccessTest {
     /**
      * Each action reaches the policy at most once per call, on every route that decides on several models in one
      * (a listing, a model by id, a download's start and cancel, an unpin or unload of a saved pin not here), with the
-     * model asked for by several spellings and by the path of its file ({@link PolicyCalls}).
+     * model asked for by several spellings and by the path of its file ({@link PolicyCalls}); and so with a policy
+     * that decides a listing together, across its {@code decideAll} and its {@code decide}.
      */
     @Test void eachActionReachesThePolicyAtMostOncePerCall() throws Exception {
+        handedOncePerCallOnEveryRoute();
+        assertTrue(askedAll.isEmpty(), "a plain policy is asked decide alone: " + askedAll);
+    }
+
+    /** {@link #eachActionReachesThePolicyAtMostOncePerCall}, with a {@link BatchAccessPolicy}. */
+    @Test void eachActionReachesABatchPolicyAtMostOncePerCall() throws Exception {
+        decideAll = (c, as) -> as.stream().map(a -> Decision.allow()).toList();
+        handedOncePerCallOnEveryRoute();
+        assertFalse(askedAll.isEmpty(), "a listing decided together");
+        assertFalse(asked.isEmpty(), "and the routes' own actions alone");
+    }
+
+    private void handedOncePerCallOnEveryRoute() throws Exception {
         String path = fileOf(CHAT), upper = CHAT.toUpperCase(java.util.Locale.ROOT);
         for (String gone : List.of(OTHER, VIDEO))   // saved as pinned, not on disk now
             for (var p : ModelCatalog.require(gone).parts())
@@ -1241,7 +1295,7 @@ class AccessTest {
      * where the point was named, the builder's own apart from the plugins file's.
      */
     @Test void aRequiredPluginNotNamedForItsPointStopsTheStart() throws Exception {
-        var started = new java.util.concurrent.atomic.AtomicBoolean();
+        var started = new AtomicBoolean();
         onStart = ctx -> started.set(true);
         var e = assertThrows(IllegalArgumentException.class, () -> start(b -> rules(b)
                 .requirePlugin("rules", Set.of(FornaxServer.Point.DECISION))));
@@ -1320,7 +1374,7 @@ class AccessTest {
 
     /** A plugin required for no point, loaded and started, meets the requirement: the server starts. */
     @Test void aRequirementOfNoPointIsMetByThePluginLoaded() throws Exception {
-        var started = new java.util.concurrent.atomic.AtomicBoolean();
+        var started = new AtomicBoolean();
         onStart = ctx -> started.set(true);
         start(b -> rules(b).requirePlugin("rules", Set.of()));
         assertTrue(started.get(), "started");
@@ -1363,7 +1417,7 @@ class AccessTest {
      * models out, as the server's listing fails.
      */
     @Test void aPluginsCallTheGateCouldNotDecideOnIsAnUndecidedRefusal() throws Exception {
-        var context = new java.util.concurrent.atomic.AtomicReference<PluginContext>();
+        var context = new AtomicReference<PluginContext>();
         onStart = context::set;
         withRules();
         var load = assertInstanceOf(org.fornax4j.api.RefusedException.class,
@@ -1412,7 +1466,7 @@ class AccessTest {
         System.getProperties().put(key, events);
         try {
             Path jar = PluginJars.jar(dir, "echo");
-            var lines = new java.util.ArrayList<>(PluginJars.entry("echo", jar, key,
+            var lines = new ArrayList<>(PluginJars.entry("echo", jar, key,
                     "probe = org.fornax4j.api.RefusedException,org.fornax4j.GateRefusedException"));
             lines.addAll(List.of("caller = rules", "decision = rules", "record = rules"));
             Path file = PluginJars.file(dir, lines);
@@ -1561,7 +1615,7 @@ class AccessTest {
         Event e = records.poll(10, TimeUnit.SECONDS);
         assertNotNull(e, "recorded");
         assertEquals(e.actions().size(), e.asked().size());
-        Map<String, Boolean> byModel = new java.util.HashMap<>();
+        Map<String, Boolean> byModel = new HashMap<>();
         for (int i = 0; i < e.actions().size(); i++) byModel.put(e.actions().get(i).model(), e.asked(i));
         assertEquals(true, byModel.get(CHAT), "allowed: " + byModel);
         assertEquals(true, byModel.get(OTHER), "refused by the policy: " + byModel);
@@ -1628,7 +1682,7 @@ class AccessTest {
         var s = new Access.Supplied<>("closing", new Object(), getClass().getClassLoader(), inFlight);
         access.close();
         var h = new Access.HandOver();
-        var entered = new java.util.concurrent.atomic.AtomicBoolean();
+        var entered = new AtomicBoolean();
         var x = assertThrows(IllegalStateException.class,
                 () -> access.call(s, h, () -> { entered.set(true); return null; }, Duration.ofSeconds(5)));
         assertTrue(x.getMessage().contains("closing"), x.getMessage());
@@ -1641,22 +1695,22 @@ class AccessTest {
     /** An action not handed to the policy, as {@value Access#MAX_IN_FLIGHT} calls to it are still running, is unmarked. */
     @Test void anActionThePolicyWasntCalledForIsUnmarked() throws Exception {
         withRules();
-        var hold = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var hold = new AtomicBoolean(true);
         decide = (c, a) -> {
             while (hold.get()) {   // deaf to its interrupt
                 Thread.interrupted();
-                java.util.concurrent.locks.LockSupport.parkNanos(10_000_000);
+                LockSupport.parkNanos(10_000_000);
             }
             return Decision.allow();
         };
         try {
-            List<Thread> late = new java.util.ArrayList<>();
+            List<Thread> late = new ArrayList<>();
             for (int i = 0; i < Access.MAX_IN_FLIGHT; i++)
                 late.add(Thread.ofVirtual().start(() -> {
                     try { chatAs(CHAT, "alice"); } catch (Exception x) { throw new IllegalStateException(x); }
                 }));
             for (Thread t : late) t.join();
-            List<Event> lateRecords = new java.util.ArrayList<>();
+            List<Event> lateRecords = new ArrayList<>();
             for (int i = 0; i < Access.MAX_IN_FLIGHT; i++) {
                 Event e = records.poll(10, TimeUnit.SECONDS);
                 assertNotNull(e, "recorded");
@@ -1730,17 +1784,17 @@ class AccessTest {
      */
     @Test void callsPastTheirTimeLimitCountUntilTheyEnd() throws Exception {
         withRules();
-        var hold = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var hold = new AtomicBoolean(true);
         identifier = head -> {
             while (hold.get()) {   // deaf to its interrupt
                 Thread.interrupted();
-                java.util.concurrent.locks.LockSupport.parkNanos(10_000_000);
+                LockSupport.parkNanos(10_000_000);
             }
             return Caller.of("alice");
         };
         var head = new org.fornax4j.api.plugin.RequestHead("GET", "/v1/models", Map.of(), null);
         Access access = server.access();
-        List<Thread> late = new java.util.ArrayList<>();
+        List<Thread> late = new ArrayList<>();
         for (int i = 0; i < Access.MAX_IN_FLIGHT; i++)
             late.add(Thread.ofVirtual().start(() -> assertThrows(ApiError.class, () -> access.identify(head))));
         for (Thread t : late) t.join();
@@ -1874,6 +1928,530 @@ class AccessTest {
         return engines.runtime().models().resolve(model, org.fornax4j.api.Capability.CHAT, false);
     }
 
+    // ---- a listing decided at once (AccessPolicy.decideAll) ----
+
+    /** Every action of {@code e}, without its request's id, which differs from one listing to the next. */
+    private static List<List<Object>> withoutIds(Event e) {
+        return e.actions().stream().map(a -> Arrays.<Object>asList(a.kind(), a.use(), a.model(), a.sha256()))
+                .toList();
+    }
+
+    /** The models a listing's body lists, in its order. */
+    private static List<String> listedIds(String body) {
+        var m = Pattern.compile("\"id\"\\s*:\\s*\"([^\"]+)\"").matcher(body);
+        List<String> out = new ArrayList<>();
+        while (m.find()) out.add(m.group(1));
+        return out;
+    }
+
+    /**
+     * A listing asks a policy that decides many actions together once, for the {@code info} of every model it lists,
+     * not once per model, and never asks its {@code decide}; each action is recorded as asked.
+     */
+    @Test void aListingAsksThePolicyOnceForAllItsModels() throws Exception {
+        decideAll = (c, as) -> as.stream().map(a -> Decision.allow()).toList();
+        withRules();
+        var r = sendAs("GET", "/v1/models", null, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(1, askedAll.size(), "one call: " + askedAll);
+        assertTrue(asked.isEmpty(), "decide not called: " + asked);
+        List<Action> given = askedAll.getFirst();
+        assertTrue(given.size() >= 2, "every model listed, in the one call: " + given);
+        assertTrue(given.stream().allMatch(a -> a.kind().equals("info")), given.toString());
+        assertEquals(listedIds(r.body()), given.stream().map(Action::model).toList(), "each model it lists, in order");
+        assertEquals("alice", askedFor.getFirst().name());
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.COMPLETED, e.outcome());
+        assertEquals(given, e.actions(), "the record's actions are those asked, in order");
+        assertTrue(e.asked().stream().allMatch(b -> b), e.asked().toString());
+    }
+
+    /**
+     * The decisions are taken in the order of the actions: refusing every other one by its place leaves out exactly the
+     * models in those places, and lists the rest in order.
+     */
+    @Test void aListingTakesEachDecisionInItsActionsPlace() throws Exception {
+        decideAll = (c, as) -> IntStream.range(0, as.size())
+                .mapToObj(i -> i % 2 == 1 ? Decision.refuse("odd") : Decision.allow()).toList();
+        withRules();
+        var r = sendAs("GET", "/v1/models", null, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        List<Action> given = askedAll.getFirst();
+        assertTrue(given.size() >= 2, given.toString());
+        List<String> even = new ArrayList<>();
+        for (int i = 0; i < given.size(); i += 2) even.add(given.get(i).model());
+        assertEquals(even, listedIds(r.body()));
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.COMPLETED, e.outcome(), "left out, as refused: answered in full");
+    }
+
+    /**
+     * A policy that answers a list of another length, null, or a list with a null or a non-decision in it (made
+     * through a raw type) fails the listing closed (503), as a lone call that fails does, each action recorded as
+     * asked.
+     */
+    @Test void aListingWhosePolicyAnswersAWrongListFailsClosed() throws Exception {
+        decideAll = (c, as) -> as.stream().skip(1).map(a -> Decision.allow()).toList();
+        withRules();
+        List<BiFunction<Caller, List<Action>, List<Decision>>> wrong = List.of(
+                (c, as) -> as.stream().skip(1).map(a -> Decision.allow()).toList(),
+                (c, as) -> Stream.concat(as.stream(), as.stream()).map(a -> Decision.allow()).toList(),
+                (c, as) -> null,
+                (c, as) -> { var out = new ArrayList<Decision>(); as.forEach(a -> out.add(null)); return out; },
+                (c, as) -> rawList(as.stream().map(a -> "allow").toList()));
+        for (var w : wrong) {
+            decideAll = w;
+            var r = sendAs("GET", "/v1/models", null, "alice");
+            assertEquals(503, r.statusCode(), r.body());
+            Event e = records.poll(10, TimeUnit.SECONDS);
+            assertNotNull(e, "recorded");
+            assertEquals(Event.Outcome.FAILED, e.outcome());
+            assertEquals(503, e.status());
+            assertFalse(e.asked().isEmpty());
+            assertTrue(e.asked().stream().allMatch(b -> b), "handed to it: " + e.asked());
+        }
+        assertTrue(logged.stream().anyMatch(l -> l.contains("plugin rules failed deciding")
+                && l.contains("decisions for")), logged.toString());
+        assertTrue(logged.stream().anyMatch(l -> l.contains("plugin rules failed deciding: it answered null")),
+                logged.toString());
+        assertTrue(logged.stream().anyMatch(l -> l.contains("it answered null for an action of")), logged.toString());
+        assertTrue(logged.stream().anyMatch(l -> l.contains("it answered a java.lang.String for a decision")),
+                logged.toString());
+    }
+
+    /** {@code list} as a list of decisions, as a plugin's raw type can make it, whatever it holds. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static List<Decision> rawList(List<?> list) { return (List) list; }
+
+    /**
+     * The list a policy answers is the plugin's code too: one that throws as it is read fails the listing closed (503),
+     * logged as the policy's failure, read on the policy's thread within its time limit rather than on the request's.
+     */
+    @Test void aListingWhosePolicyAnswersAListThatThrowsFailsClosed() throws Exception {
+        decideAll = (c, as) -> new AbstractList<>() {
+            @Override public Decision get(int i) { throw new IllegalStateException("unreadable"); }
+            @Override public int size() { return as.size(); }
+        };
+        withRules();
+        var r = sendAs("GET", "/v1/models", null, "alice");
+        assertEquals(503, r.statusCode(), r.body());
+        assertTrue(logged.stream().anyMatch(l -> l.contains("plugin rules failed deciding") && l.contains("unreadable")),
+                logged.toString());
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.FAILED, e.outcome());
+    }
+
+    /** A policy that throws deciding a listing together fails it closed (503), as one throwing alone does. */
+    @Test void aListingWhosePolicyThrowsTogetherFailsClosed() throws Exception {
+        decideAll = (c, as) -> { throw new IllegalStateException("down"); };
+        withRules();
+        assertEquals(503, sendAs("GET", "/v1/models", null, "alice").statusCode());
+        assertEquals(1, askedAll.size(), "asked once, not again model by model: " + askedAll);
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.FAILED, e.outcome());
+    }
+
+    /**
+     * A listing's one call has one time limit: past it, the call is interrupted, the listing is a 503, and each action
+     * is recorded as asked, as a lone call that is late is.
+     */
+    @Test void aListingWhosePolicyIsLateFailsClosed() throws Exception {
+        var interrupted = new CountDownLatch(1);
+        decideAll = (c, as) -> {
+            try { new CountDownLatch(1).await(Access.TIMEOUT.toSeconds() * 3, TimeUnit.SECONDS); }
+            catch (InterruptedException e) { interrupted.countDown(); }
+            return as.stream().map(a -> Decision.allow()).toList();   // late: ignored
+        };
+        withRules();
+        long t0 = System.nanoTime();
+        var r = sendAs("GET", "/v1/models", null, "alice");
+        long took = System.nanoTime() - t0;
+        assertEquals(503, r.statusCode(), r.body());
+        assertTrue(took < Access.TIMEOUT.toNanos() * 2, "one time limit, not one per model: " + took / 1_000_000 + " ms");
+        assertTrue(interrupted.await(5, TimeUnit.SECONDS), "the policy's thread was interrupted");
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.FAILED, e.outcome());
+        assertEquals(503, e.status());
+        assertTrue(e.asked().size() >= 2 && e.asked().stream().allMatch(b -> b), "handed to it, though late: " + e.asked());
+    }
+
+    /**
+     * A policy that doesn't override {@code decideAll} decides a listing as before, model by model through its
+     * {@code decide}; and one that does is recorded with the very same actions, in the same order, each asked.
+     */
+    @Test void aListingDecidedTogetherIsRecordedAsOneDecidedAlone() throws Exception {
+        withRules();
+        var before = sendAs("GET", "/v1/models", null, "alice");
+        assertEquals(200, before.statusCode(), before.body());
+        Event alone = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(alone, "recorded");
+        assertEquals(alone.actions(), asked, "decide asked of each, in the record's order");
+        assertTrue(askedAll.isEmpty());
+        server.close();
+
+        decideAll = (c, as) -> as.stream().map(a -> Decision.allow()).toList();
+        withRules();
+        var after = sendAs("GET", "/v1/models", null, "alice");
+        assertEquals(200, after.statusCode(), after.body());
+        Event together = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(together, "recorded");
+        assertEquals(1, askedAll.size());
+        assertEquals(withoutIds(alone), withoutIds(together));
+        assertEquals(alone.asked(), together.asked());
+        assertEquals(listedIds(before.body()), listedIds(after.body()));
+    }
+
+    /**
+     * A model the allowed-models file refuses isn't handed to the policy deciding a listing together: its action is
+     * recorded unasked, as when decided alone, and the rest asked in one call.
+     */
+    @Test void aListingDecidedTogetherHandsThePolicyOnlyWhatTheFileLets() throws Exception {
+        decideAll = (c, as) -> as.stream().map(a -> Decision.allow()).toList();
+        start(b -> b.allowedModels(allowed(CHAT + "\n" + OTHER + "\n"))
+                .plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+        assertEquals(200, sendAs("GET", "/v1/models", null, "alice").statusCode());
+        assertEquals(1, askedAll.size());
+        assertEquals(Set.of(CHAT, OTHER), askedAll.getFirst().stream().map(Action::model).collect(
+                Collectors.toSet()));
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        Map<String, Boolean> byModel = new HashMap<>();
+        for (int i = 0; i < e.actions().size(); i++) byModel.put(e.actions().get(i).model(), e.asked(i));
+        assertEquals(true, byModel.get(CHAT), byModel.toString());
+        assertEquals(false, byModel.get(VIDEO), "refused by the file, never asked: " + byModel);
+    }
+
+    /**
+     * A listing whose every model the allowed-models file refuses hands the policy nothing: it is never asked
+     * {@code decideAll} with no actions, as its contract promises, and the listing is answered, empty.
+     */
+    @Test void aListingTheFileRefusesWhollyNeverAsksThePolicy() throws Exception {
+        decideAll = (c, as) -> as.stream().map(a -> Decision.allow()).toList();
+        start(b -> b.allowedModels(allowed("# none yet\n\n"))
+                .plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+        var r = sendAs("GET", "/v1/models", null, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(List.of(), listedIds(r.body()));
+        assertTrue(askedAll.isEmpty(), "never asked with nothing to decide: " + askedAll);
+        assertTrue(asked.isEmpty(), asked.toString());
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertFalse(e.asked().isEmpty(), "each model's info decided, by the file");
+        assertTrue(e.asked().stream().noneMatch(b -> b), "none handed to the policy: " + e.asked());
+    }
+
+    /**
+     * Deciding together for a call that has ended asks nothing and keeps each as "the request has ended" (503), as a
+     * lone decision does; those decided already for a call are not asked again; and with no call bound, nothing.
+     */
+    @Test void decidingTogetherAsksOnlyWhatACallHasYetToDecide() throws Exception {
+        decideAll = (c, as) -> as.stream().map(a -> Decision.allow()).toList();
+        withRules();
+        Access access = server.access();
+        org.fornax4j.Resolved chat = resolved(CHAT), other = resolved(OTHER);
+        access.decideAll(List.of(chat), org.fornax4j.Gate.Kind.RUN);   // no call bound
+        assertTrue(askedAll.isEmpty(), askedAll.toString());
+
+        Access.Call c = access.call(Caller.of("alice"));
+        assertNull(decideOn(access, c, chat), "decided alone first");
+        org.fornax4j.internal.CallScope.run(c.bound(),
+                () -> access.decideAll(List.of(chat, other, other), org.fornax4j.Gate.Kind.RUN));
+        assertEquals(1, askedAll.size());
+        assertEquals(List.of(OTHER), askedAll.getFirst().stream().map(Action::model).toList(), "each once, the rest");
+        assertNull(decideOn(access, c, other), "kept as decided");
+        assertEquals(1, askedAll.size());
+        assertEquals(2, c.actions.size());
+
+        Access.Call ended = access.call(Caller.of("alice"));
+        access.record(ended, Event.Outcome.CANCELLED, 499);
+        org.fornax4j.internal.CallScope.run(ended.bound(),
+                () -> access.decideAll(List.of(chat), org.fornax4j.Gate.Kind.RUN));
+        assertEquals(1, askedAll.size(), "not asked");
+        ApiError e = decideOn(access, ended, chat);
+        assertNotNull(e);
+        assertEquals(503, e.status);
+        assertEquals("the request has ended", e.getMessage());
+        assertTrue(ended.actions.isEmpty());
+    }
+
+    /**
+     * Decided together, a set's optional group whose set hasn't passed the allowed-models file yet is left out of the
+     * batch and decided alone as the listing reaches it, as it would be with no batch: refused by the file (a 403)
+     * where its set was refused or failed, asked of {@code decide} alone once its set is let through; and handed in
+     * with the batch once its set has passed.
+     */
+    @Test void decidingTogetherLeavesASetsGroupToBeDecidedAloneAfterItsSet() throws Exception {
+        String image = imageSetWithItsUpsampler();
+        decideAll = (c, as) -> as.stream().map(a -> a.model().equals(image) ? Decision.refuse("no images")
+                : Decision.allow()).toList();
+        start(b -> b.allowedModels(allowed(image + "\n"))
+                .plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+        Access access = server.access();
+        org.fornax4j.Resolved set = engines.runtime().models().resolve(image, org.fornax4j.api.Capability.IMAGE, false);
+        Access.Call probe = access.call(Caller.of("alice"));
+        org.fornax4j.Resolved group = org.fornax4j.internal.CallScope.call(probe.bound(),
+                () -> assertThrows(org.fornax4j.GateRefusedException.class,
+                        () -> engines.runtime().groupForCall(image, ModelCatalog.UPSAMPLER, Map.of()))).model();
+        assertNotNull(group, "the group, as the runtime resolves it");
+        List<org.fornax4j.Resolved> both = List.of(set, group);
+
+        Access.Call refused = access.call(Caller.of("alice"));
+        org.fornax4j.internal.CallScope.run(refused.bound(), () -> access.decideAll(both, org.fornax4j.Gate.Kind.RUN));
+        assertEquals(List.of(set.id()), askedAll.getFirst().stream().map(Action::model).toList(),
+                "the group, not through the file yet, left out");
+        assertEquals(403, decideOn(access, refused, set).status);
+        assertEquals(403, decideOn(access, refused, group).status, "its set refused: the file's, as decided alone");
+
+        decideAll = (c, as) -> { throw new IllegalStateException("down"); };
+        Access.Call failed = access.call(Caller.of("alice"));
+        org.fornax4j.internal.CallScope.run(failed.bound(), () -> access.decideAll(both, org.fornax4j.Gate.Kind.RUN));
+        assertEquals(503, decideOn(access, failed, set).status);
+        assertEquals(403, decideOn(access, failed, group).status, "its set not let through: the file's, as alone");
+        assertTrue(asked.isEmpty(), "decide never asked: " + asked);
+
+        decideAll = (c, as) -> as.stream().map(a -> Decision.allow()).toList();
+        askedAll.clear();
+        Access.Call c = access.call(Caller.of("alice"));
+        org.fornax4j.internal.CallScope.run(c.bound(), () -> access.decideAll(both, org.fornax4j.Gate.Kind.RUN));
+        assertEquals(List.of(set.id()), askedAll.getFirst().stream().map(Action::model).toList());
+        assertNull(decideOn(access, c, set));
+        assertTrue(asked.isEmpty(), asked.toString());
+        assertNull(decideOn(access, c, group), "let through after its set, as decided alone");
+        assertEquals(List.of(group.id()), asked.stream().map(Action::model).toList(), "asked of decide alone");
+
+        askedAll.clear();
+        asked.clear();
+        Access.Call after = access.call(Caller.of("alice"));
+        org.fornax4j.internal.CallScope.run(after.bound(), () -> access.decideAll(both, org.fornax4j.Gate.Kind.RUN));
+        assertEquals(List.of(set.id(), group.id()), askedAll.getFirst().stream().map(Action::model).toList(),
+                "its set through the file now: both handed in, in one call");
+        assertNull(decideOn(access, after, set));
+        assertNull(decideOn(access, after, group));
+        assertTrue(asked.isEmpty(), "decide never asked: " + asked);
+    }
+
+    /** A hand-over for many is made final with each of them: begun, they are all begun; given up on, none is. */
+    @Test void aHandOverForManySettlesEach() {
+        var settled = new AtomicInteger();
+        var a = new Access.HandOver(settled::incrementAndGet);
+        var b = new Access.HandOver(settled::incrementAndGet);
+        var all = Access.HandOver.of(List.of(a, b));
+        assertTrue(all.begin());
+        assertTrue(a.began() && b.began());
+        assertEquals(2, settled.get(), "each settled once");
+        assertFalse(a.giveUp(), "final");
+        var c = new Access.HandOver();
+        var none = Access.HandOver.of(List.of(c));
+        assertTrue(none.giveUp());
+        assertFalse(c.began());
+        assertFalse(c.begin(), "given up on: final");
+    }
+
+    /**
+     * Given up on once it has begun, as a listing gives up on its call past the time limit just as the policy's thread
+     * begins it, a hand-over for many leaves each it holds begun: each was handed to the policy, so recorded asked.
+     */
+    @Test void aHandOverForManyBegunStaysBegunGivenUp() {
+        var settled = new AtomicInteger();
+        var a = new Access.HandOver(settled::incrementAndGet);
+        var b = new Access.HandOver(settled::incrementAndGet);
+        var all = Access.HandOver.of(List.of(a, b));
+        assertTrue(all.begin());
+        assertFalse(all.giveUp(), "begun: final");
+        assertTrue(a.began() && b.began(), "each still begun");
+        assertEquals(2, settled.get(), "each settled once");
+    }
+
+    /**
+     * A listing whose one call is refused a place ({@value Access#MAX_IN_FLIGHT} calls still running) never makes it,
+     * and each action it would have handed over is still made final, unasked: the listing is a 503 and recorded, its
+     * end not left waiting on any of them.
+     */
+    @Test void aListingRefusedAPlaceSettlesEachItWouldHaveHanded() throws Exception {
+        decideAll = (c, as) -> as.stream().map(a -> Decision.allow()).toList();
+        withRules();
+        var hold = new AtomicBoolean(true);
+        decide = (c, a) -> {
+            while (hold.get()) {   // deaf to its interrupt: keeps its place
+                Thread.interrupted();
+                LockSupport.parkNanos(10_000_000);
+            }
+            return Decision.allow();
+        };
+        try {
+            List<Thread> late = new ArrayList<>();
+            for (int i = 0; i < Access.MAX_IN_FLIGHT; i++)
+                late.add(Thread.ofVirtual().start(() -> {
+                    try { chatAs(CHAT, "alice"); } catch (Exception x) { throw new IllegalStateException(x); }
+                }));
+            for (Thread t : late) t.join();
+            for (int i = 0; i < Access.MAX_IN_FLIGHT; i++) assertNotNull(records.poll(10, TimeUnit.SECONDS), "recorded");
+            var r = sendAs("GET", "/v1/models", null, "bob");
+            assertEquals(503, r.statusCode(), r.body());
+            assertTrue(askedAll.isEmpty(), "never called: " + askedAll);
+            Event e = records.poll(10, TimeUnit.SECONDS);
+            assertNotNull(e, "recorded, its end not waiting");
+            assertEquals("bob", e.caller().name());
+            assertTrue(e.asked().size() >= 2, e.actions().toString());
+            assertTrue(e.asked().stream().noneMatch(b -> b), "not handed to it: " + e.asked());
+        } finally { hold.set(false); }
+    }
+
+    /**
+     * A plain {@link AccessPolicy}, a lambda, is asked about a listing model by model, one {@code decide} for each, each
+     * its own call on a thread of its own, with its own time limit: never in one call for them all, which would hold a
+     * policy that takes a while over each to one time limit for the lot.
+     */
+    @Test void aListingAsksALambdaPolicyOneCallPerModel() throws Exception {
+        aListingAsksOneCallPerModel();
+    }
+
+    /**
+     * So is a {@link java.lang.reflect.Proxy} of {@link AccessPolicy} (a mock's, say): it isn't a
+     * {@link BatchAccessPolicy}, whatever methods it answers, so the server never asks it {@code decideAll}.
+     */
+    @Test void aListingAsksAProxyPolicyOneCallPerModel() throws Exception {
+        plainPolicy = p -> (AccessPolicy) java.lang.reflect.Proxy.newProxyInstance(AccessPolicy.class.getClassLoader(),
+                new Class<?>[] {AccessPolicy.class}, (proxy, m, args) -> {
+                    try { return m.invoke(p, args); }
+                    catch (java.lang.reflect.InvocationTargetException e) { throw e.getCause(); }
+                });
+        aListingAsksOneCallPerModel();
+    }
+
+    private void aListingAsksOneCallPerModel() throws Exception {
+        List<Thread> on = new CopyOnWriteArrayList<>();
+        decide = (c, a) -> {
+            on.add(Thread.currentThread());
+            return Decision.allow();
+        };
+        withRules();
+        assertFalse(server.access().decidesTogether());
+        var r = sendAs("GET", "/v1/models", null, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(asked.size() >= 2, asked.toString());
+        assertEquals(listedIds(r.body()), asked.stream().map(Action::model).toList(), "one decide per model, in order");
+        assertEquals(asked.size(), Set.copyOf(on).size(), "each decide its own call: " + on);
+    }
+
+    /** A {@link BatchAccessPolicy} decides together; any other policy doesn't. */
+    @Test void onlyABatchAccessPolicyDecidesTogether() throws Exception {
+        decideAll = (c, as) -> as.stream().map(a -> Decision.allow()).toList();
+        withRules();
+        assertTrue(server.access().decidesTogether());
+    }
+
+    /**
+     * A model the listing's gathering pass didn't find (one downloaded as the policy decides the rest) is decided on
+     * alone as the listing reaches it, through {@code decide}: listed, never left undecided.
+     */
+    @Test void aModelTheGatheringMissedIsDecidedAlone() throws Exception {
+        List<Path> files = ModelCatalog.require(OTHER).parts().stream()
+                .map(p -> dir.resolve("models").resolve(p.primary().file())).toList();
+        for (Path f : files) Files.delete(f);
+        decideAll = (c, as) -> {
+            if (askedAll.size() == 1)   // between the gathering pass and the listing: it is on disk now
+                for (Path f : files)
+                    try { Files.write(f, ProviderEnginesTest.header(1024)); }
+                    catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+            return as.stream().map(a -> Decision.allow()).toList();
+        };
+        withRules();
+        var r = sendAs("GET", "/v1/models", null, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(1, askedAll.size(), askedAll.toString());
+        assertFalse(askedAll.getFirst().stream().anyMatch(a -> a.model().equals(OTHER)), "not gathered: " + askedAll);
+        assertEquals(List.of(OTHER), asked.stream().map(Action::model).toList(), "decided alone: " + asked);
+        assertEquals("info", asked.getFirst().kind());
+        assertTrue(listedIds(r.body()).contains(OTHER), r.body());
+    }
+
+    /**
+     * What answers through the listing is decided through the one call too: {@code GET /v1/models/{id}} (a 404 for a
+     * model refused, a 200 for one let through), and a download's answer and its cancel's, whose own action alone is
+     * asked of {@code decide}.
+     */
+    @Test void whatAnswersThroughTheListingIsDecidedTogether() throws Exception {
+        decideAll = (c, as) -> as.stream().map(a -> a.model().equals(OTHER) ? Decision.refuse("not that one")
+                : Decision.allow()).toList();
+        withRules();
+        assertEquals(200, sendAs("GET", "/v1/models/" + CHAT, null, "alice").statusCode());
+        assertEquals(404, sendAs("GET", "/v1/models/" + OTHER, null, "alice").statusCode());
+        assertEquals(2, askedAll.size(), askedAll.toString());
+        assertTrue(asked.isEmpty(), "decide not called: " + asked);
+        var d = sendAs("POST", "/v1/models/" + CHAT + "/download", null, "alice");
+        assertEquals(200, d.statusCode(), d.body());
+        assertEquals(3, askedAll.size(), askedAll.toString());
+        var x = sendAs("DELETE", "/v1/models/" + CHAT + "/download", null, "alice");
+        assertEquals(200, x.statusCode(), x.body());
+        assertEquals(4, askedAll.size(), askedAll.toString());
+        assertFalse(asked.isEmpty(), "the download and its cancel decided alone");
+        assertTrue(asked.stream().noneMatch(a -> a.kind().equals("info")), "no info decided alone: " + asked);
+    }
+
+    /**
+     * The request's thread interrupted while it waits on the one call fails each action closed, the 503 a lone call's
+     * interrupt gives, and keeps its interrupt.
+     */
+    @Test void anInterruptDuringTheOneCallFailsClosed() throws Exception {
+        var started = new CountDownLatch(1);
+        decideAll = (c, as) -> {
+            started.countDown();
+            try { new CountDownLatch(1).await(30, TimeUnit.SECONDS); }
+            catch (InterruptedException e) { /* cancelled: answers late, ignored */ }
+            return as.stream().map(a -> Decision.allow()).toList();
+        };
+        withRules();
+        Access access = server.access();
+        org.fornax4j.Resolved chat = resolved(CHAT);
+        Access.Call c = access.call(Caller.of("alice"));
+        var interrupted = new AtomicBoolean();
+        var outcome = new AtomicReference<ApiError>();
+        Thread t = Thread.ofVirtual().start(() -> org.fornax4j.internal.CallScope.run(c.bound(), () -> {
+            access.decideAll(List.of(chat), org.fornax4j.Gate.Kind.RUN);
+            interrupted.set(Thread.interrupted());
+            outcome.set(decideOn(access, c, chat));
+        }));
+        assertTrue(started.await(10, TimeUnit.SECONDS), "the call made");
+        t.interrupt();
+        t.join(Duration.ofSeconds(10));
+        assertTrue(interrupted.get(), "its interrupt kept");
+        assertNotNull(outcome.get(), "failed closed");
+        assertEquals(503, outcome.get().status);
+        assertEquals("the server couldn't decide on the request just now", outcome.get().getMessage());
+        assertEquals(1, askedAll.size(), "not asked again: " + askedAll);
+        assertTrue(asked.isEmpty(), asked.toString());
+    }
+
+    /**
+     * A gathering pass that throws leaves its thread gathering for no one: those it reached are given, and a listing
+     * after on the same thread is gathered and decided together, not left gathering for the one that failed.
+     */
+    @Test void aGatheringPassThatThrowsLeavesItsThreadClear() throws Exception {
+        decideAll = (c, as) -> as.stream().map(a -> Decision.allow()).toList();
+        withRules();
+        Access.Call c = server.access().call(Caller.of("alice"));
+        List<Engines.Listed> listed = org.fornax4j.internal.CallScope.call(c.bound(), () -> {
+            var reached = engines.gathered(() -> {
+                engines.models();   // gathering: each model's info gathered, none decided
+                throw new IllegalStateException("broken");
+            });
+            assertFalse(reached.isEmpty(), "those it reached");
+            assertTrue(askedAll.isEmpty(), askedAll.toString());
+            return engines.models();
+        });
+        assertEquals(1, askedAll.size(), "the listing after decided together: " + askedAll);
+        assertFalse(listed.isEmpty(), "and listed");
+    }
+
     /** {@link Access#check} of a run on {@code model} for {@code c}, bound here: null if allowed, else what it threw. */
     private ApiError decideOn(Access access, Access.Call c, org.fornax4j.Resolved model) {
         return org.fornax4j.internal.CallScope.call(c.bound(), () -> {
@@ -1943,11 +2521,11 @@ class AccessTest {
         Access access = server.access();
         org.fornax4j.Resolved model = resolved(CHAT);
         int n = 3_000, inRecord = 0, refused = 0;
-        Map<String, ApiError> outcomes = new java.util.HashMap<>();
-        List<Access.Call> calls = new java.util.ArrayList<>();
+        Map<String, ApiError> outcomes = new HashMap<>();
+        List<Access.Call> calls = new ArrayList<>();
         var random = new java.util.Random(1137);
         int lead = 0;
-        var arrived = new java.util.concurrent.atomic.AtomicInteger();
+        var arrived = new AtomicInteger();
         var done = new java.util.concurrent.CyclicBarrier(2);
         // Set before meeting and read after done, so the meeting and the barrier order them between the threads.
         Access.Call[] round = {null};
@@ -1984,7 +2562,7 @@ class AccessTest {
             decider.interrupt();
             decider.join();   // gone before the next test, on a failure too: a meet gives up within 10 s
         }
-        Map<String, Event> byRequest = new java.util.HashMap<>();
+        Map<String, Event> byRequest = new HashMap<>();
         for (int i = 0; i < n; i++) {
             Event e = records.poll(10, TimeUnit.SECONDS);
             assertNotNull(e, "recorded: " + i);
@@ -2020,7 +2598,7 @@ class AccessTest {
      * Two threads meeting for {@code round} (from 0) of a race: each counts itself in and spins until both have, so
      * both are running as they leave, and neither waits on a wake-up.
      */
-    private static void meet(java.util.concurrent.atomic.AtomicInteger arrived, int round)
+    private static void meet(AtomicInteger arrived, int round)
             throws InterruptedException, java.util.concurrent.TimeoutException {
         arrived.incrementAndGet();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
