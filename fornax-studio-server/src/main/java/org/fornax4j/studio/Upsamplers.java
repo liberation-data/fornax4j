@@ -30,7 +30,8 @@ final class Upsamplers {
      * this computer's disk, as the hub's status has it), {@code sizeBytes} (the group's files' sizes where the disk
      * knows each, present or part-downloaded, else null: a size not on disk is the Hub's, which a listing never asks;
      * {@code /api/models/plan} with {@code with} does), {@code pull} (what {@code /api/models/pull} takes to get it:
-     * {@code {id, with}}) and {@code command} (the same as {@code fornax pull} takes it, for the page to show).
+     * {@code {id, with}}), {@code command} (the same as {@code fornax pull} takes it, for the page to show), and the
+     * group's {@code title} and {@code license} (its own, else the set's), for the page to say before it downloads.
      *
      * <p>With a server ({@code hub} null) the group is the server's to have: Studio can't read the server's disk and
      * its listing doesn't say, so {@code onDisk} and {@code sizeBytes} are null (not known, never claimed), and
@@ -40,12 +41,16 @@ final class Upsamplers {
      */
     static Map<String, Object> preset(ModelSet set, FornaxHub hub) {
         String command = "fornax pull " + set.id() + " --with " + ModelCatalog.UPSAMPLER;
-        if (hub == null) return Json.obj("onDisk", null, "sizeBytes", null, "pull", null, "command", command);
+        var group = set.optionalGroup(ModelCatalog.UPSAMPLER).orElseThrow();
+        String title = group.title(), license = group.license() != null ? group.license() : set.license();
+        if (hub == null) return Json.obj("onDisk", null, "sizeBytes", null, "pull", null, "command", command,
+                "title", title, "license", license);
         ModelStatus s = hub.status(set.group(ModelCatalog.UPSAMPLER));
         boolean known = s.parts().stream().allMatch(p -> p.size() >= 0);
         return Json.obj("onDisk", s.available(),
                 "sizeBytes", known ? s.parts().stream().mapToLong(ModelStatus.PartStatus::size).sum() : null,
-                "pull", Json.obj("id", set.id(), "with", List.of(ModelCatalog.UPSAMPLER)), "command", command);
+                "pull", Json.obj("id", set.id(), "with", List.of(ModelCatalog.UPSAMPLER)), "command", command,
+                "title", title, "license", license);
     }
 
     /**

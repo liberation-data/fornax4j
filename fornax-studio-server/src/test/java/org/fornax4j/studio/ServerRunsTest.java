@@ -253,12 +253,17 @@ class ServerRunsTest {
         assertNull(upsampler.get("sizeBytes"));
         assertTrue(upsampler.containsKey("pull") && upsampler.get("pull") == null, upsampler.toString());
         assertEquals("fornax pull flux3-klein --with pup", upsampler.get("command"));
+        assertEquals("FLUX 3 Image Klein prompt upsampler", upsampler.get("title"));
+        assertTrue(String.valueOf(upsampler.get("license")).startsWith("Apache-2.0"), "the group's own licence, said before it downloads");
         assertFalse(((Map<?, ?>) klein2.get("defaults")).containsKey("upsampler"), klein2.toString());
 
         var pull = post("/api/models/pull", Json.obj("id", "flux3-klein", "with", List.of("pup")));
         assertEquals(400, pull.statusCode(), pull.body());
         assertTrue(pull.body().contains("run fornax pull flux3-klein --with pup on the server"), pull.body());
         assertTrue(remote.downloads.isEmpty(), "nothing asked of the server: " + remote.downloads);
+        var plan = post("/api/models/plan", Json.obj("id", "flux3-klein", "with", List.of("pup")));
+        assertEquals(400, plan.statusCode(), plan.body());
+        assertTrue(plan.body().contains("run fornax pull flux3-klein --with pup on the server"), plan.body());
     }
 
     @Test void whatAModelTakesOfReferenceImagesIsCheckedBeforeTheServerIsAskedToDraw() throws Exception {

@@ -165,6 +165,8 @@ class UpsampleTest {
         assertTrue(missing.containsKey("sizeBytes") && missing.get("sizeBytes") == null, "not known from the disk: " + missing);
         assertEquals(Json.obj("id", "flux3-klein", "with", List.of("pup")), missing.get("pull"));
         assertEquals("fornax pull flux3-klein --with pup", missing.get("command"));
+        assertEquals("FLUX 3 Image Klein prompt upsampler", missing.get("title"));
+        assertTrue(String.valueOf(missing.get("license")).startsWith("Apache-2.0"), "the group's own licence, said before it downloads");
         assertFalse(defaults(FLUX2).containsKey("upsampler"), "flux2-klein has none");
         assertEquals(16L, defaults(FLUX3).get("steps"), "the preset's own defaults stay");
 

@@ -517,6 +517,30 @@ class PullsTest {
         assertTrue(first.stream().anyMatch(e -> e.startsWith("done ")), first.toString());
     }
 
+    /**
+     * A pull with a group while the set's download with it is under way watches it, as does one without the group:
+     * one download, the group's files in each done.
+     */
+    @Test void aPullWithAGroupWatchesADownloadWithIt() throws Exception {
+        chunk = 10_000;
+        hold = new CountDownLatch(1);
+        List<String> first = new CopyOnWriteArrayList<>(), second = new CopyOnWriteArrayList<>(), plain = new CopyOnWriteArrayList<>();
+        var a = pullStreaming("{\"id\": \"tiny\", \"with\": [\"extra\"]}", first);
+        await(() -> first.stream().anyMatch(e -> e.startsWith("progress ")));
+        var b = pullStreaming("{\"id\": \"song:tiny\", \"with\": [\"extra\"]}", second);
+        var c = pullStreaming("{\"id\": \"tiny\"}", plain);
+        await(() -> !second.isEmpty() && !plain.isEmpty());   // attached while the first is held
+        hold.countDown();
+        a.get(30, TimeUnit.SECONDS);
+        b.get(30, TimeUnit.SECONDS);
+        c.get(30, TimeUnit.SECONDS);
+        for (var watcher : List.of(second, plain)) {
+            assertTrue(watcher.getFirst().startsWith("start ") && watcher.getFirst().contains("\"attached\":true"), watcher.toString());
+            assertTrue(watcher.stream().anyMatch(e -> e.startsWith("done ") && e.contains("extra.gguf")), watcher.toString());
+        }
+        assertEquals(List.of("dit.gguf", "vae.gguf", "extra.gguf"), gets, "one download: " + gets);
+    }
+
     @Test void aSecondRequestWatchesTheDownloadUnderWay() throws Exception {
         chunk = 10_000;
         hold = new CountDownLatch(1);
