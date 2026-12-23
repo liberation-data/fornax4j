@@ -719,10 +719,11 @@ public final class FornaxServer implements AutoCloseable {
             if (observes) return Json.obj("name", d.name(), "description", d.description(), "backend", d.backend(),
                     "type", d.type().name().toLowerCase(Locale.ROOT), "driver", driver(d),
                     "memory_total", d.totalBytes(), "memory_free", d.freeBytes(), "label", d.label());
-            // a device that reports no memory has none in its label
-            var unsized = new Devices.Device(d.name(), d.description(), d.backend(), d.type(), d.driver(), 0, 0);
+            // the label from the fields given, as Device#label words it, and no memory
+            String label = (d.description().isBlank() ? d.name() : d.description()) + " (" + d.backend()
+                    + d.driver().map(v -> ", " + v.label()).orElse("") + ")";
             return Json.obj("name", d.name(), "description", d.description(), "backend", d.backend(),
-                    "type", d.type().name().toLowerCase(Locale.ROOT), "driver", driver(d), "label", unsized.label());
+                    "type", d.type().name().toLowerCase(Locale.ROOT), "driver", driver(d), "label", label);
         }).toList();
     }
 

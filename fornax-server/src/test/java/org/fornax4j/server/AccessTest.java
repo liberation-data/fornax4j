@@ -2267,6 +2267,13 @@ class AccessTest {
         Map<String, Object> unseen = FornaxServer.deviceList(List.of(gpu), false).getFirst();
         assertEquals(List.of("name", "description", "backend", "type", "driver", "label"), List.copyOf(unseen.keySet()));
         assertEquals("AMD Radeon 8060S Graphics (Vulkan, radv Mesa 26.2.8)", unseen.get("label"));
+        // no driver, and no description: named by its name, as the device's own label words it without memory
+        var cpu = new org.fornax4j.llama.Devices.Device("CPU", "", "CPU", org.fornax4j.llama.Devices.Type.CPU,
+                java.util.Optional.empty(), 130_000_000_000L, 130_000_000_000L);
+        Map<String, Object> cpuUnseen = FornaxServer.deviceList(List.of(cpu), false).getFirst();
+        assertEquals("CPU (CPU)", cpuUnseen.get("label"));
+        assertEquals(new org.fornax4j.llama.Devices.Device("CPU", "", "CPU", org.fornax4j.llama.Devices.Type.CPU,
+                java.util.Optional.empty(), 0, 0).label(), cpuUnseen.get("label"), "worded as the device words it");
     }
 
     /**
