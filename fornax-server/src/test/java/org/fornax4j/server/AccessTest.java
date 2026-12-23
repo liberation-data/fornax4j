@@ -523,6 +523,8 @@ class AccessTest {
         for (Event e : recorded.values()) {
             assertEquals(Event.Outcome.COMPLETED, e.outcome());
             assertEquals(0, e.status(), "no HTTP status for the server's own work");
+            assertEquals(e.request(), e.call(), "no request behind it: its call's id is its request's too (#1134)");
+            assertTrue(e.actions().stream().allMatch(a -> a.call().equals(e.call()) && a.request().equals(e.request())));
         }
         assertTrue(recorded.get("(server)").actions().stream().anyMatch(a -> a.model().equals(OTHER)), recorded.toString());
         assertTrue(recorded.get("(plugin rules)").actions().stream().anyMatch(a -> a.model().equals(CHAT)), recorded.toString());
