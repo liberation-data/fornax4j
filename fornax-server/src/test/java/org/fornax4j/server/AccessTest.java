@@ -1043,6 +1043,17 @@ class AccessTest {
         assertNull(decideOn(access, second, asListed), "listed, after one not listed");
     }
 
+    /**
+     * Without an allowed-models file, the name a model was asked by decides nothing, so a request by another spelling
+     * of its id asks the policy once, as one by the id does, though the runtime finds it again by its id.
+     */
+    @Test void aRequestByAnotherSpellingIsDecidedOnOnce() throws Exception {
+        withRules();
+        var r = chatAs(CHAT.toUpperCase(java.util.Locale.ROOT), "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(1, asked.stream().filter(a -> a.kind().equals("run")).count(), asked.toString());
+    }
+
     /** A supplier named that no plugin of the server has stops the start: a missing jar never means no rules. */
     @Test void aSupplierNamedThatNoPluginHasStopsTheStart() {
         var e = assertThrows(IllegalArgumentException.class, () -> start(b -> b.decisionFrom("nobody")));
