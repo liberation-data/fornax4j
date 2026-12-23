@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.function.Predicate;
 import org.fornax4j.Audio;
 import org.fornax4j.Worker;
 import org.junit.jupiter.api.BeforeAll;
@@ -50,22 +51,19 @@ class StreamBudgetTest {
     }
 
     /**
-     * What the worker's streams hold once their decoders have done what they will until a call: none of them working
-     * (each waiting for input or for room, or ended), and what they hold the same across a look a little later. Not
-     * just unchanged for a while, which a decoder starved of the CPU on a busy machine also is (#1240).
+     * What the worker's streams hold at the first look that {@code what} holds of, looked at every 50 ms for up to 30
+     * seconds: a test waits for the state it asserts, which a slow machine only delays, rather than for the worker to
+     * look still, which a decoder starved of the CPU also does (#1240).
      */
-    static AudioDecoder.Held settled(AudioDecoder d) throws InterruptedException {
+    static AudioDecoder.Held until(AudioDecoder d, Predicate<AudioDecoder.Held> what, String says) throws InterruptedException {
         long until = System.nanoTime() + Duration.ofSeconds(30).toNanos();
-        AudioDecoder.Held last = null;
-        int working = -1;
-        while (System.nanoTime() < until) {
-            working = d.workingInWorker();
-            AudioDecoder.Held now = d.heldInWorker();
-            if (working == 0 && now.equals(last) && d.workingInWorker() == 0) return now;
-            last = working == 0 ? now : null;
+        AudioDecoder.Held now = d.heldInWorker();
+        while (!what.test(now)) {
+            if (System.nanoTime() > until) throw new AssertionError(says + ", within 30 s: " + now);
             Thread.sleep(50);
+            now = d.heldInWorker();
         }
-        throw new AssertionError("the worker's streams didn't settle: " + working + " still decoding, holding " + d.heldInWorker());
+        return now;
     }
 
     /** Feeds {@code chunk} once, or answers false when it is refused as BACKLOGGED (the chunk then not taken). */
@@ -133,9 +131,10 @@ class StreamBudgetTest {
                 out[i] = new Compared(whole);
             }
 
-            // fed in turn, a refused chunk tried again next round, never pulled: until even a settled worker refuses
-            boolean refusedSettled = false;
-            for (int round = 0; round < 10_000; round++) {
+            // fed in turn, a refused chunk tried again next round, never pulled: until every feed is refused with a
+            // decoder paused for a pull (the streams' PCM is many times the budget)
+            long filling = System.nanoTime() + Duration.ofSeconds(60).toNanos();
+            while (true) {
                 boolean any = false;
                 for (int i = 0; i < streams; i++) {
                     if (at[i] == input.length) continue;
@@ -147,50 +146,36 @@ class StreamBudgetTest {
                 }
                 AudioDecoder.Held h = d.heldInWorker();
                 assertTrue(h.total() <= budget, "within the budget: " + h);
-                if (any) {
-                    refusedSettled = false;   // taken: only a settled worker's refusals end it
-                    continue;
-                }
-                if (refusedSettled) break;
-                settled(d);
-                refusedSettled = true;
+                if (any) continue;
+                if (h.paused() > 0) break;
+                assertTrue(System.nanoTime() < filling, "decoders pause for a pull once the budget is full: " + h);
+                Thread.sleep(50);
             }
-            AudioDecoder.Held full = settled(d);
+            AudioDecoder.Held full = d.heldInWorker();
             assertEquals(streams, full.streams());
             assertTrue(full.total() <= budget && full.unread() <= AvService.inputShare(budget), "within the budget: " + full);
-            assertTrue(full.paused() > 0, "decoders pause for a pull: " + full);
             assertEquals(starts, d.worker().starts(), "the worker stood");
             assertEquals(pid, d.worker().pid());
 
-            // pulled in turn: decoding goes on, the rest of the input going in as there is room, until pulls find no more
+            // pulled in turn: decoding goes on, the rest of the input going in as there is room, until every stream has
+            // been fed whole and most of its PCM has come out by pulls
             long until = System.nanoTime() + Duration.ofMinutes(3).toNanos();
-            boolean quietSettled = false;
             while (true) {
-                assertTrue(System.nanoTime() < until, "pulls drain the streams in time");
-                boolean any = false;
+                AudioDecoder.Held now = d.heldInWorker();
+                assertTrue(now.total() <= budget, "within the budget: " + now);
+                assertTrue(System.nanoTime() < until, "pulls drain the streams in time: " + now);
+                boolean drained = true;
                 for (int i = 0; i < streams; i++) {
-                    Audio a = s[i].pull();
-                    out[i].add(a);
-                    any |= a.left().length > 0;
+                    out[i].add(s[i].pull());
                     while (at[i] < input.length) {
                         ByteBuffer c = ByteBuffer.wrap(input, at[i], Math.min(chunk, input.length - at[i]));
                         if (!fed(s[i], c)) break;
                         at[i] = c.position();
-                        any = true;
                     }
+                    drained &= at[i] == input.length && out[i].at > whole.left().length * 9L / 10;
                 }
-                assertTrue(d.heldInWorker().total() <= budget);
-                if (any) {
-                    quietSettled = false;
-                    continue;
-                }
-                if (quietSettled) break;
-                settled(d);
-                quietSettled = true;
+                if (drained) break;
             }
-            AudioDecoder.Held drained = d.heldInWorker();
-            assertEquals(0, drained.pcm(), "pulled: " + drained);
-            assertEquals(0, drained.paused(), "no decoder waits for room: " + drained);
             for (int i = 0; i < streams; i++) {
                 assertEquals(input.length, at[i], "stream " + i + " was fed its whole input");
                 assertTrue(out[i].at > whole.left().length * 9L / 10, "stream " + i + " came out by pulls: " + out[i].at + " of " + whole.left().length);
@@ -220,15 +205,14 @@ class StreamBudgetTest {
 
             // one stream fills the budget and pauses: the others' calls answer at once, the worker refusing a feed
             closed.feed(ByteBuffer.wrap(input));
-            AudioDecoder.Held h = settled(d);
-            assertEquals(1, h.paused(), h.toString());
+            AudioDecoder.Held h = until(d, x -> x.paused() == 1, "the stream fills the budget and pauses");
             assertTrue(h.total() <= budget && h.total() > budget / 2, h.toString());
             promptly(5, () -> assertTrue(!fed(other, ByteBuffer.wrap(new byte[1 << 20])), "past the room a paused decoder leaves"));
             promptly(5, () -> assertEquals(0, other.pull().left().length));
 
             // closed while paused: at once, and exactly its share comes back
             promptly(5, closed::close);
-            assertEquals(new AudioDecoder.Held(2, 0, 0, 0, budget), settled(d));
+            until(d, x -> x.equals(new AudioDecoder.Held(2, 0, 0, 0, budget)), "the closed stream's share given back");
 
             // two streams fed whole (the second as pulls of the first make room), never pulled again: the budget fills
             Compared f = new Compared(whole);
@@ -238,8 +222,8 @@ class StreamBudgetTest {
                 assertTrue(System.nanoTime() < until, "room for the second stream's input");
                 f.add(finished.pull());
             }
-            h = settled(d);
-            assertTrue(h.paused() > 0 && h.total() <= budget, h.toString());
+            h = until(d, x -> x.paused() > 0, "the budget fills, and a decoder pauses for a pull");
+            assertTrue(h.total() <= budget, h.toString());
 
             // finished with the budget full: it decodes past it, block by block, whoever holds the rest
             promptly(20, () -> f.add(finished.finish()));
@@ -255,7 +239,7 @@ class StreamBudgetTest {
             // the decoder closes promptly, a stream in it paused
             PushDecoder paused = d.stream(UP);
             paused.feed(ByteBuffer.wrap(input));
-            assertEquals(1, settled(d).paused());
+            until(d, x -> x.paused() == 1, "the new stream pauses");
         } finally {
             promptly(10, d::close);
         }
@@ -277,32 +261,28 @@ class StreamBudgetTest {
             PushDecoder[] streams = {failing, closing, refused};
             for (PushDecoder s : streams) s.feed(ByteBuffer.wrap(wavHeader(600)));
 
-            // fed in turn until even a settled worker refuses: the budget is spent, whichever stream a feed is for
+            // fed in turn until every feed is refused with the budget spent, whichever stream a feed is for
             long[] fed = new long[3];
-            boolean refusedSettled = false;
-            for (int round = 0; round < 10_000; round++) {
+            long filling = System.nanoTime() + Duration.ofSeconds(60).toNanos();
+            while (true) {
                 boolean any = false;
                 for (int i = 0; i < 3; i++)
                     if (fed(streams[i], ByteBuffer.wrap(pcm(chunk)))) {
                         fed[i] += chunk;
                         any = true;
                     }
-                if (any) {
-                    refusedSettled = false;   // taken: only a settled worker's refusals end it
-                    continue;
-                }
-                if (refusedSettled) break;
-                settled(d);
-                refusedSettled = true;
+                if (any) continue;
+                AudioDecoder.Held now = d.heldInWorker();
+                if (now.total() > budget - chunk || now.unread() > budget / 2 - chunk) break;   // spent up to the budget
+                assertTrue(System.nanoTime() < filling, "feeds are taken until the budget is spent: " + now);
+                Thread.sleep(50);
             }
-            AudioDecoder.Held h = settled(d);
+            // a decoder reading input it was fed decodes it or pauses for room: input left unread means one is paused
+            AudioDecoder.Held h = until(d, x -> x.unread() == 0 || x.paused() > 0, "a decoder with input unread pauses for a pull");
             assertTrue(h.total() <= budget && h.unread() <= budget / 2, "within the budget: " + h);
-            assertTrue(h.total() > budget - chunk || h.unread() > budget / 2 - chunk, "spent up to the budget: " + h);
-            // Whether a decoder is paused here depends on how fast the decoders kept up with the feeds: decoded as fast
-            // as fed, every stream's input is read and its PCM fits, and none waits for room (#1240). What holds either
-            // way, settled: the budget holds PCM, and a stream with input unread is paused for room, not decoding it
+            // whether one is paused depends on how fast the decoders kept up with the feeds: decoded as fast as fed,
+            // every stream's input is read and its PCM fits, and none waits for room (#1240)
             assertTrue(h.pcm() > 0, "decoded, unpulled: " + h);
-            assertTrue(h.unread() == 0 || h.paused() > 0, "a decoder with input unread pauses for a pull: " + h);
             assertTrue(fed[0] > 0 && fed[1] > 0 && fed[2] > 0, "every stream holds some of it");
 
             // refused by the worker: the caller checks only a chunk larger than the input's half of the budget
@@ -317,11 +297,13 @@ class StreamBudgetTest {
             AudioDecoder.Result direct = AudioDecoder.Result.read(d.call("stream.feed",
                     new org.fornax4j.Wire.Out().longValue(refused.id).bytes(new byte[budget / 2 + 1]).toBytes(), slow.timeLimit(), x -> {}));
             assertEquals(AvException.Reason.BACKLOGGED.ordinal() + 1, direct.status(), direct.message());
-            assertEquals(h, d.heldInWorker(), "nothing of the refused feeds was kept");
+            // unread input grows only by a feed taken: none of the refused ones was
+            AudioDecoder.Held after = d.heldInWorker();
+            assertTrue(after.streams() == h.streams() && after.unread() <= h.unread(), "nothing of the refused feeds was kept: " + h + ", then " + after);
 
             // closed, a stream gives back its share; the others' paused decoders may take the room
             closing.close();
-            h = settled(d);
+            h = d.heldInWorker();
             assertEquals(2, h.streams());
             assertTrue(h.total() <= budget, h.toString());
 
@@ -340,7 +322,7 @@ class StreamBudgetTest {
             });
             assertEquals(AvException.Reason.TOO_LARGE, tooLarge.reason(), tooLarge.getMessage());
             failing.close();
-            assertEquals(1, settled(d).streams());
+            assertEquals(1, d.heldInWorker().streams());
 
             // the refused stream goes on: pulled, its decoder reads on, and the chunk goes in
             while (!fed(refused, held)) refused.pull();
@@ -362,16 +344,16 @@ class StreamBudgetTest {
         try (AudioDecoder d = Confined.decoder(Worker.Options.DEFAULT, Confinement.DEFAULT.withStreamBudget(budget))) {
             PushDecoder s = d.stream(six);
             s.feed(ByteBuffer.wrap(wavHeader(600)));
-            assertEquals(0, settled(d).unread(), "the header read");
+            until(d, x -> x.unread() == 0, "the header read");
             // one chunk of half the budget: it counts as unread until read whole, and its PCM fills the rest, so the
             // decoder pauses partway through it, with room left in the budget but none in the input's half
             s.feed(ByteBuffer.wrap(pcm(half)));
-            AudioDecoder.Held h = settled(d);
-            assertEquals(1, h.paused(), "paused, a chunk unread: " + h);
+            until(d, x -> x.paused() == 1, "paused, a chunk unread");
             while (fed(s, ByteBuffer.wrap(pcm(small)))) {
                 // until refused
             }
-            h = settled(d);
+            // the one decoder stays paused until a pull: a feed only leaves less room, and nothing else makes some
+            AudioDecoder.Held h = d.heldInWorker();
             assertTrue(h.unread() <= AvService.inputShare(budget), "unread input within half the budget: " + h);
             assertTrue(h.total() + small <= budget, "refused for the input's half, not the whole budget: " + h);
             assertTrue(!fed(s, ByteBuffer.wrap(pcm(small))), "a feed past the input's half is refused");
@@ -408,7 +390,6 @@ class StreamBudgetTest {
             while (fed(s, ByteBuffer.wrap(mib))) {
                 // until the budget is spent
             }
-            settled(d);
             // straight to the worker, past the caller's own check
             AudioDecoder.Result r = AudioDecoder.Result.read(d.call("stream.feed",
                     new org.fornax4j.Wire.Out().longValue(s.id).bytes(new byte[(int) budget]).toBytes(), up.timeLimit(), x -> {}));

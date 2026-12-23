@@ -90,8 +90,6 @@ final class Decoding implements AutoCloseable {
     private volatile long waited;            // nanos spent waiting: for a stream's next chunk, or for room for output
     private volatile long waitingSince;      // 0 unless waiting now
     volatile boolean cancelled;
-    /** The bytes of the block it waits for room for, 0 unless it does: guarded by the stream budget's monitor. */
-    long pausedFor;
     private volatile boolean done;
     private long inputBytes;
     private Failure inputFailure;            // why the read callback failed, when it was this side's limit
