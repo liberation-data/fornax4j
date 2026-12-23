@@ -11,6 +11,10 @@ import java.util.TreeMap;
  * What an {@link Identifier} is given of a request: its method, path, headers (by lower-case name) and client
  * address, once its {@code Host} and {@code Origin} are checked and before its body is read.
  *
+ * <p>A later release may add components at the end. Read it by its accessors, and build one (in a plugin's tests) with
+ * a constructor kept for older code; deconstructing it with a record pattern, or calling its canonical constructor,
+ * may need changing when one is added.
+ *
  * @param method  its method, as sent ({@code GET}, {@code POST}, ...)
  * @param path    its path, decoded, without its query
  * @param headers its headers, each name in lower case with its values in the order sent

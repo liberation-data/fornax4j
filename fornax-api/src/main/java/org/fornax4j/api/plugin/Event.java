@@ -6,8 +6,13 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * A record of one request to the server, or of the server's own work, given to a {@link UsageRecorder} once it ends:
- * only one that decided on a model, or that was refused or failed before its caller was known.
+ * A record of one call to the server, given to a {@link UsageRecorder} once it ends: a request's own call, the server's
+ * own work, or a call run later or beside a request under it (a video's clip, a saved pin); only one that decided on a
+ * model, or that was refused or failed before its caller was known.
+ *
+ * <p>A later release may add components at the end. Read it by its accessors, and build one (in a plugin's tests) with
+ * a constructor kept for older code; deconstructing it with a record pattern, or calling its canonical constructor,
+ * may need changing when one is added.
  *
  * @param caller  who it was for; null for a request refused before it was known
  * @param actions what it asked of models, each as decided, in order: those the policy wasn't asked about too
@@ -15,11 +20,12 @@ import java.util.Objects;
  * @param status  its HTTP status; 0 for the server's own work
  * @param started when it began
  * @param ended   when it ended
- * @param request its id: one per request, unique for the server's life; a video's clip, made after its request ended
- *                and recorded on its own, has its request's
+ * @param request its request's id: a random UUID, one per request; a call recorded on its own under a request (a
+ *                video's clip, made after its request ended; a saved pin) has its request's
  * @param asked   for each of {@code actions}, in the same order, whether it was handed to the server's access policy
  *                ({@link #asked(int)}); as long as {@code actions}
- * @param call    the id of the call it records: every one of {@code actions} carries it ({@link Action#call}), so each
+ * @param call    the id of the call it records: as the server gives it, every one of {@code actions} carries it
+ *                ({@link Action#call}), so each
  *                record matches only the decisions made for it. A random UUID, as request ids are, never a counter, so
  *                ids kept across a restart don't repeat. For a request's own call it is {@code request}; a call recorded
  *                on its own under a request (a video's clip, a saved pin decided as {@code (server)}) has an id of its

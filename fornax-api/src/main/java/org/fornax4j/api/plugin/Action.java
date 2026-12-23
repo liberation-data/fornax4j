@@ -6,11 +6,15 @@ import java.util.Objects;
  * What a caller asks of a model, as an {@link AccessPolicy} decides on it and a record ({@link Event}) holds it: asked
  * once the model's name is resolved to its files, and before any is downloaded, loaded or read.
  *
+ * <p>A later release may add components at the end. Read it by its accessors, and build one (in a plugin's tests) with
+ * a constructor kept for older code; deconstructing it with a record pattern, or calling its canonical constructor,
+ * may need changing when one is added.
+ *
  * <p>Every kind reaches {@code decide}, for requests and for the server's own callers ({@code (server)},
  * {@code (plugin NAME)}) alike: a listing asks {@code info} for each model it lists, a start with models asks
  * {@code load}, and so on, so a policy answers each kind, not only {@code run}. A request's load of a model the server
  * keeps pinned, and that isn't pinned, loaded and well now, asks {@code pin} as {@code (server)}, with the request's
- * id: the pin is the server's setting, and one refused leaves the request's load of the model without it. Each value of {@code kind} and
+ * id and a call id of its own: the pin is the server's setting, and one refused leaves the request's load of the model without it. Each value of {@code kind} and
  * {@code use} below is one this server gives; a later release can add one, so a policy should refuse a value it
  * doesn't know rather than allow it:
  *
