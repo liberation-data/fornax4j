@@ -56,11 +56,11 @@ import java.util.function.Function;
  *
  * <p>With a policy, a recorder or the file, the server sets its runtime's {@link Gate} to {@link #check}, which decides
  * on each model as the runtime resolves it, before anything is downloaded, loaded or read, for the call bound on the
- * thread ({@link Call}, through {@link CallScope}): a request's, the server's own work's, or a plugin's. A decision is
- * made once per call for each action on each model. With a policy or a recorder, work that reaches the gate bound to no
- * call is refused, and where it came from logged once, so a path that hops threads without its call fails closed; with
- * the allowed-models file alone, which doesn't depend on who asks, it is decided on by the file. With none of them, no
- * gate is set and the server works as it did.
+ * thread ({@link Call}, through {@link CallScope}): a request's, the server's own work's, or a plugin's. The policy is
+ * asked once per call for each action on each model. With a policy or a recorder, work that reaches the gate bound to
+ * no call is refused, and where it came from logged once, so a path that hops threads without its call fails closed;
+ * with the allowed-models file alone, which doesn't depend on who asks, it is decided on by the file. With none of
+ * them, no gate is set and the server works as it did.
  *
  * <p>Each call to a plugin's supplier is bounded by {@link #TIMEOUT}, on a thread of its own with its plugin's class
  * loader, and fails closed: a caller that can't be identified, or an action that can't be decided, is answered 503 with
@@ -270,7 +270,14 @@ final class Access implements AutoCloseable {
         final Instant started;
         /** What it decided on, in order, each with whether the policy was asked about it ({@link Event#asked}). */
         final List<Decided> actions = new CopyOnWriteArrayList<>();
-        private final Map<List<Object>, RuntimeException> decided = new ConcurrentHashMap<>();
+        /**
+         * The policy's answer on each action, kept for the rest of it: the policy sees only the caller, fixed for a
+         * call, and the action, which a record compares by value, so it is asked once for each. The allowed-models file
+         * is asked every time instead ({@link #passesTheList}), as what it lets through grows within a call.
+         */
+        private final Map<Action, RuntimeException> decided = new ConcurrentHashMap<>();
+        /** The actions the allowed-models file refused, each entered in what it decided on once ({@link #enter}). */
+        private final Set<Action> notListed = ConcurrentHashMap.newKeySet();
         volatile boolean refused;
         /** Whether its reply failed once its status had gone out (a stream's error event): not answered in full. */
         volatile boolean failedMidReply;
@@ -501,9 +508,10 @@ final class Access implements AutoCloseable {
     private final Set<String> decidedSets = ConcurrentHashMap.newKeySet();
 
     /**
-     * The runtime's gate: decides {@code kind} on {@code model} for the call bound on this thread, once per call for
-     * each, the allowed-models file first ({@link #passesTheList}), then the policy. With no call bound, decided on by
-     * the file alone where there is no policy or recorder, as which models run doesn't depend on who asks; else refused.
+     * The runtime's gate: decides {@code kind} on {@code model} for the call bound on this thread, the allowed-models
+     * file first ({@link #passesTheList}), every time, then the policy, once per call for each action ({@link Action}).
+     * With no call bound, decided on by the file alone where there is no policy or recorder, as which models run
+     * doesn't depend on who asks; else refused.
      *
      * @throws ApiError a 403 for a refusal, with the policy's reason or the file's; a 503 where the policy failed, or for
      *                  work bound to no call with a policy or a recorder
@@ -524,49 +532,55 @@ final class Access implements AutoCloseable {
                     + ": refused (503)");
             throw unavailable("the server couldn't decide on the request just now");
         }
-        // a file with no SHA-256 until it is downloaded (one the Hub keeps in git) is decided on again once it is on
-        // disk, as the runtime asks (Gate#check): equal before and after, so told apart here, without reading a file
-        boolean noSha256 = model.files().stream().anyMatch(f -> f.by() == Resolved.By.GIT_SHA1 && f.onDisk().isEmpty());
-        // kept by id as well as by files, as a policy decides by id; and by the name asked by where there is an
-        // allowed-models file, which decides by either (#listed), so one spelling's decision never stands for another's.
-        // Without one the name decides nothing, so another spelling of an id asks the policy no more than the id does
-        String name = allowed != null ? model.name() : "";
-        RuntimeException outcome = c.decided.computeIfAbsent(List.of(kind, model, model.id(), name, noSha256),
-                k -> decide(c, model, kind));
+        String sha = policy != null || recorder != null ? mainSha256(model) : null;   // what they are given
+        // the SHA-256 in it: a main file the Hub keeps in git has none until it is downloaded, so the policy is asked
+        // again once it is on disk, as the runtime asks (Gate#check)
+        Action action = new Action(kind.name().toLowerCase(Locale.ROOT),
+                model.use().map(u -> u.name().toLowerCase(Locale.ROOT)).orElse(null), model.id(), sha, c.id);
+        if (!passesTheList(model)) {
+            // entered once, not asked: the same action may yet be asked of the policy by a spelling the file lists
+            if (c.notListed.add(action)) {
+                Decided d = c.enter(action);
+                if (d == null) {
+                    c.notListed.remove(action);
+                    throw unavailable("the request has ended");
+                }
+                d.handOver.giveUp();
+            }
+            c.refused = true;
+            throw notListed();
+        }
+        RuntimeException outcome = c.decided.computeIfAbsent(action, a -> ask(c, a));
         if (outcome != ALLOWED) {
             if (outcome instanceof ApiError e && e.status == 403) c.refused = true;   // a failure (503) is no refusal
             throw outcome;
         }
+        passed(model);
     }
 
-    private RuntimeException decide(Call c, Resolved model, Gate.Kind kind) {
-        String sha = policy != null || recorder != null ? mainSha256(model) : null;   // what they are given
-        Action action = new Action(kind.name().toLowerCase(Locale.ROOT),
-                model.use().map(u -> u.name().toLowerCase(Locale.ROOT)).orElse(null), model.id(), sha, c.id);
-        boolean listed = passesTheList(model);
+    /**
+     * The policy's answer on {@code action}, which the allowed-models file has let through, for {@code c}: entered in
+     * what it decided on, so a recorder with no policy still has it once in the record, as not asked. A failure (503)
+     * is kept for the rest of the call as an answer is.
+     */
+    private RuntimeException ask(Call c, Action action) {
         // its record made already, as its request or its work ended (Call#end): nothing it decided now would be in it
         Decided decided = c.enter(action);
         if (decided == null) return unavailable("the request has ended");
         try {
-            if (!listed) return notListed();
-            if (policy != null) {
-                Decision d;
-                try {
-                    d = call(policy, decided.handOver, () -> policy.supplier().decide(c.caller, action), TIMEOUT);
-                }
-                catch (Exception e) {
-                    failed(policy, "deciding", e);
-                    return unavailable("the server couldn't decide on the request just now");
-                }
-                if (d == null) {
-                    failed(policy, "deciding", null);
-                    return unavailable("the server couldn't decide on the request just now");
-                }
-                if (!d.allowed()) return new ApiError(403, "permission_error", d.reason(), null, "forbidden");
+            if (policy == null) return ALLOWED;
+            Decision d;
+            try { d = call(policy, decided.handOver, () -> policy.supplier().decide(c.caller, action), TIMEOUT); }
+            catch (Exception e) {
+                failed(policy, "deciding", e);
+                return unavailable("the server couldn't decide on the request just now");
             }
-        } finally { decided.handOver.giveUp(); }   // never handed over (no policy, refused first): final, not asked
-        passed(model);
-        return ALLOWED;
+            if (d == null) {
+                failed(policy, "deciding", null);
+                return unavailable("the server couldn't decide on the request just now");
+            }
+            return d.allowed() ? ALLOWED : new ApiError(403, "permission_error", d.reason(), null, "forbidden");
+        } finally { decided.handOver.giveUp(); }   // never handed over (no policy): final, not asked
     }
 
     /**

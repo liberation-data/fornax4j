@@ -66,6 +66,33 @@ class AccessTest {
     /** What the plugin was asked to decide, and what it answers: allowed unless {@link #decide} says. */
     private final List<Action> asked = new CopyOnWriteArrayList<>();
     private final List<Caller> askedFor = new CopyOnWriteArrayList<>();
+    private final PolicyCalls handed = new PolicyCalls();
+
+    /**
+     * How many times the rules' policy was handed each action, by every way in: one action at a time
+     * ({@link AccessPolicy#decide}), or many at once, which a way of deciding several in one go would count through
+     * {@link #handed(java.util.Collection)}, so a check that each reaches the policy at most once per call counts it
+     * too. An action carries its request's id, so counting by action counts within a call.
+     */
+    static final class PolicyCalls {
+        private final Map<Action, java.util.concurrent.atomic.AtomicInteger> times =
+                new java.util.concurrent.ConcurrentHashMap<>();
+
+        void handed(Action action) {
+            times.computeIfAbsent(action, a -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
+        }
+
+        void handed(java.util.Collection<Action> actions) { actions.forEach(this::handed); }
+
+        /** The actions handed more than once, with how many times. */
+        Map<Action, Integer> moreThanOnce() {
+            var more = new java.util.LinkedHashMap<Action, Integer>();
+            times.forEach((a, n) -> { if (n.get() > 1) more.put(a, n.get()); });
+            return more;
+        }
+
+        boolean none() { return times.isEmpty(); }
+    }
     private volatile BiFunction<Caller, Action, Decision> decide = (c, a) -> Decision.allow();
     /** Who a request is for, by its {@code X-Caller} header; null for no one. */
     private volatile Identifier identifier = head -> head.header("x-caller") == null ? null : Caller.of(head.header("x-caller"));
@@ -91,6 +118,7 @@ class AccessTest {
 
         @Override public Optional<AccessPolicy> accessPolicy() {
             return Optional.of((caller, action) -> {
+                handed.handed(action);
                 asked.add(action);
                 askedFor.add(caller);
                 return decide.apply(caller, action);
@@ -1052,6 +1080,114 @@ class AccessTest {
         var r = chatAs(CHAT.toUpperCase(java.util.Locale.ROOT), "alice");
         assertEquals(200, r.statusCode(), r.body());
         assertEquals(1, asked.stream().filter(a -> a.kind().equals("run")).count(), asked.toString());
+    }
+
+    /**
+     * With an allowed-models file too, a request by another spelling of an id it lists asks the policy once: the name
+     * is the file's to decide by, not part of what the policy is asked.
+     */
+    @Test void aRequestByAnotherSpellingWithAFileIsDecidedOnOnce() throws Exception {
+        start(b -> b.allowedModels(allowed(CHAT + "\n")).plugin(new Rules(),
+                new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+        var r = chatAs(CHAT.toUpperCase(java.util.Locale.ROOT), "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(1, asked.stream().filter(a -> a.kind().equals("run")).count(), asked.toString());
+    }
+
+    /**
+     * A set's optional group asked for before its set in a call is refused, and let through in the same call once
+     * the set is: the list is asked every time, as what it lets through grows within a call.
+     */
+    @Test void aSetsGroupRefusedBeforeItsSetIsLetThroughOnceItsSetIs() throws Exception {
+        String image = "flux3-klein";
+        var set = ModelCatalog.require(image);
+        for (var p : set.parts()) {
+            Path f = dir.resolve("models").resolve(p.primary().file());
+            Files.createDirectories(f.getParent());
+            Files.write(f, ProviderEnginesTest.header(1024));
+        }
+        for (var p : set.group(ModelCatalog.UPSAMPLER).parts()) {   // in a folder named for each file's repo
+            Path f = dir.resolve("models").resolve(p.primary().repo()).resolve(p.primary().file());
+            Files.createDirectories(f.getParent());
+            Files.write(f, p.role().equals(ModelCatalog.UPSAMPLER_PROMPTS) ? "{}".getBytes()
+                    : ProviderEnginesTest.header(1024));
+        }
+        start(b -> b.allowedModels(allowed(image + "\n")));
+        var runtime = engines.runtime();
+        Access.Call c = server.access().call(Caller.of("alice"));
+        org.fornax4j.internal.CallScope.call(c.bound(), () -> {
+            var e = assertThrows(org.fornax4j.GateRefusedException.class,
+                    () -> runtime.groupForCall(image, ModelCatalog.UPSAMPLER, Map.of()));
+            assertEquals(403, ApiError.server(e).status);
+            runtime.forCall(image, org.fornax4j.api.Capability.IMAGE);
+            assertFalse(runtime.groupForCall(image, ModelCatalog.UPSAMPLER, Map.of()).files().isEmpty());
+            return null;
+        });
+    }
+
+    /**
+     * With an allowed-models file too, a model whose main file the Hub keeps in git is asked of the policy again once
+     * it is downloaded in the same request, with its SHA-256.
+     */
+    @Test void aModelDownloadedMidCallIsAskedAgainWithAFile() throws Exception {
+        try (var hubServer = new org.fornax4j.hub.FakeHub()) {
+            hubServer.add("test-org/Tiny-GGUF", "tiny-Q4_K_M.gguf", ProviderEnginesTest.header(1024), false);
+            FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).endpoint(hubServer.endpoint())
+                    .token(hubServer.token).modelFolders(ModelFolders.none()).offline(false).reserveBytes(0)
+                    .retryDelay(Duration.ofMillis(10)).build();
+            start(hub, true, List.of(), b -> b.allowedModels(allowed("test-org/Tiny-GGUF:Q4_K_M\n")).plugin(new Rules(),
+                    new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                    .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+            var r = chatAs("test-org/Tiny-GGUF:Q4_K_M", "alice");
+            assertEquals(200, r.statusCode(), r.body());
+            List<Action> runs = asked.stream().filter(a -> a.kind().equals("run")).toList();
+            assertEquals(2, runs.size(), runs.toString());
+            assertNull(runs.getFirst().sha256(), "not on disk yet: git's hash alone");
+            assertNotNull(runs.get(1).sha256(), "on disk: its SHA-256");
+        }
+    }
+
+    /** A listing asks the policy about each model once for each kind of action. */
+    @Test void aListingAsksAboutEachModelOncePerKind() throws Exception {
+        withRules();
+        var r = sendAs("GET", "/v1/models", null, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertFalse(asked.isEmpty(), "asked");
+        var times = asked.stream().collect(java.util.stream.Collectors.groupingBy(a -> a.kind() + " " + a.model(),
+                java.util.stream.Collectors.counting()));
+        times.forEach((what, n) -> assertEquals(1, n, what + ": " + asked));
+        for (String id : List.of(CHAT, OTHER)) assertTrue(times.containsKey("info " + id), id + ": " + asked);
+    }
+
+    /**
+     * Each action reaches the policy at most once per call, on every route that decides on several models in one
+     * (a listing, a model by id, a download's start and cancel, an unpin or unload of a saved pin not here), with the
+     * model asked for by several spellings and by the path of its file ({@link PolicyCalls}).
+     */
+    @Test void eachActionReachesThePolicyAtMostOncePerCall() throws Exception {
+        String path = fileOf(CHAT), upper = CHAT.toUpperCase(java.util.Locale.ROOT);
+        for (String gone : List.of(OTHER, VIDEO))   // saved as pinned, not on disk now
+            for (var p : ModelCatalog.require(gone).parts())
+                Files.delete(dir.resolve("models").resolve(p.primary().file()));
+        Path data = Files.createDirectories(dir.resolve("data"));
+        SavedPins.write(data.resolve(SavedPins.FILE), java.util.Set.of(OTHER, VIDEO), Map.of());
+        start(List.of(path), b -> b.dataDir(data).allowedModels(allowed(String.join("\n", CHAT, OTHER, VIDEO, path)))
+                .plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+        List<String[]> routes = List.of(new String[]{"GET", "/v1/models"}, new String[]{"GET", "/v1/models/" + CHAT},
+                new String[]{"GET", "/v1/models/" + upper}, new String[]{"POST", "/v1/models/" + upper + "/download"},
+                new String[]{"DELETE", "/v1/models/" + CHAT + "/download"},
+                new String[]{"DELETE", "/v1/models/" + OTHER + "/pin"},
+                new String[]{"POST", "/v1/models/" + VIDEO + "/unload"});
+        for (String[] route : routes) {
+            var r = sendAs(route[0], route[1], null, "alice");
+            if (route[1].contains(OTHER) || route[1].contains(VIDEO))
+                assertEquals(200, r.statusCode(), "the saved pin let go: " + r.body());
+        }
+        assertEquals(200, chatAs(upper, "alice").statusCode());
+        assertFalse(handed.none(), "asked");
+        assertEquals(Map.of(), handed.moreThanOnce(), asked.toString());
     }
 
     /** A supplier named that no plugin of the server has stops the start: a missing jar never means no rules. */
