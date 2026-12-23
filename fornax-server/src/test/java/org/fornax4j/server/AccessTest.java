@@ -43,6 +43,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 
 import static org.fornax4j.Json.get;
@@ -2460,6 +2461,50 @@ class AccessTest {
         assertEquals(409, refused.statusCode(), refused.body());
         assertEquals(THIRD, get(json(refused), "holders", 0, "id"), "decided on after a refusal: " + refused.body());
         assertEquals(List.of(OTHER, THIRD), asked);
+    }
+
+    /**
+     * With an allowed-models file and no policy, a holder the file doesn't list is hidden from the 409 too, and the
+     * request is recorded as failed. The server's own work is held to the file, so such a holder is one the pool holds
+     * without a decision kept for it (here put in the pool past the gate), which is hidden unasked. And the file's
+     * refusal, found deciding whether the caller may know of a model, hides it and is no refusal of the call.
+     */
+    @Test void aMemoryErrorNamesNoModelTheAllowedModelsFileLeavesOut() throws Exception {
+        start(b -> b.allowedModels(allowed(CHAT + "\n"))
+                .plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").recordFrom("rules"));
+        fake.extra = f -> 600 * MB;
+        engines.runtime().pool().acquire(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, OTHER),
+                600 * MB, () -> () -> {}).close();
+
+        var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertFalse(r.body().contains(OTHER), "names the unlisted model: " + r.body());
+        assertEquals(List.of(), get(json(r), "holders"), r.body());
+        assertEquals(1073741824L, ((Number) get(json(r), "budget_bytes")).longValue(), r.body());
+        assertEquals(Event.Outcome.FAILED, recordOf("alice", 409, CHAT).outcome(), "a 409, not a refusal");
+
+        Access access = server.access();
+        String id = "file-" + System.nanoTime();
+        boolean[] seen = {true, true};
+        assertThrows(IllegalStateException.class, () -> access.runAs(Caller.of("alice"), id, () -> {
+            Access.Call c = Access.current();
+            Predicate<String> byTheFile = key -> {
+                access.check(resolved(OTHER), org.fornax4j.Gate.Kind.INFO);   // the file's 403, as a holder's would be
+                return true;
+            };
+            access.knows(byTheFile);
+            seen[0] = Access.knowing().test(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, OTHER));
+            seen[1] = c.refused;
+            throw new IllegalStateException("failed after");
+        }));
+        assertFalse(seen[0], "hidden by the file");
+        assertFalse(seen[1], "the file's refusal of the 409's own decision is no refusal of the call");
+        Event e;
+        do { e = records.poll(10, TimeUnit.SECONDS); } while (e != null && !e.request().equals(id));
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.FAILED, e.outcome(), e.actions().toString());
     }
 
     /** A pool's own refusal of {@link #CHAT}, {@link #OTHER} holding what it would need, by their pool keys. */
