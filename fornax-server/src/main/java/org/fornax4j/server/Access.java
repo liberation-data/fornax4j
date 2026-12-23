@@ -258,6 +258,9 @@ final class Access implements AutoCloseable {
     /** Whether models are decided on, or recorded: whether the server sets its runtime's gate to {@link #check}. */
     boolean gates() { return policy != null || recorder != null || allowed != null; }
 
+    /** Whether a plugin takes the records: only then is a request's body hashed for its record ({@link BodyHash}). */
+    boolean records() { return recorder != null; }
+
     // ---- calls ----
 
     /**
@@ -277,6 +280,10 @@ final class Access implements AutoCloseable {
         volatile boolean refused;
         /** Whether its reply failed once its status had gone out (a stream's error event): not answered in full. */
         volatile boolean failedMidReply;
+        /** What its engine calls did at the GPU's gate, for its record's {@link Event#gpuTime}; null for none bound. */
+        volatile org.fornax4j.internal.CallTally tally;
+        /** Its request's body's SHA-256, read to its end ({@link BodyHash}), for its record; null for none. */
+        volatile String bodySha256;
 
         Call(Caller caller, String id, String request, Instant started) {
             this.caller = caller;
@@ -420,9 +427,14 @@ final class Access implements AutoCloseable {
         }
         String id = UUID.randomUUID().toString();
         Call c = new Call(caller, id, request != null ? request : id, clock.instant());
+        // a tally of its own: its engine calls' GPU time is its record's, not its request's (a clip, a saved pin)
+        c.tally = new org.fornax4j.internal.CallTally();
         Event.Outcome outcome = Event.Outcome.FAILED;
         try {
-            CallScope.run(c.bound(), work);
+            CallScope.run(c.bound(), () -> org.fornax4j.internal.CallTally.call(c.tally, () -> {
+                work.run();
+                return null;
+            }));
             outcome = Event.Outcome.COMPLETED;
         } finally {
             c.end();   // work it left running decides no more on it: one after its record would be in none
@@ -640,7 +652,8 @@ final class Access implements AutoCloseable {
         if (recorder == null) return;
         List<Decided> decided = List.copyOf(c.actions);
         Event event = new Event(c.caller, decided.stream().map(d -> d.action).toList(), outcome, status, c.started,
-                clock.instant(), c.request, decided.stream().map(d -> d.handOver.began()).toList(), c.id);
+                clock.instant(), c.request, decided.stream().map(d -> d.handOver.began()).toList(), c.id,
+                c.tally == null ? java.time.Duration.ZERO : c.tally.held(), c.bodySha256);
         try {
             records.execute(() -> {
                 try { recorderReady.await(); }

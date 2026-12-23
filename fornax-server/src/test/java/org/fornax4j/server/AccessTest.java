@@ -612,6 +612,10 @@ class AccessTest {
         assertEquals(run.request(), e.request(), "the action carries its request's id");
         assertEquals(e.request(), e.call(), "a request's own call has its request's id");
         assertEquals(e.call(), run.call(), "the action carries its record's call");
+        assertEquals(sha256("{\"model\": \"" + CHAT + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"),
+                e.bodySha256(), "its body's SHA-256, as it was read");
+        assertNotNull(e.gpuTime(), "never null as the server gives it");
+        assertFalse(e.gpuTime().isNegative());
         assertTrue(e.actions().contains(run));
         assertTrue(e.asked(e.actions().indexOf(run)), "asked of the policy");
     }
@@ -796,6 +800,9 @@ class AccessTest {
         assertNotNull(server, by.toString());
         assertEquals(run.request(), server.request());
         assertNotEquals(server.request(), server.call(), "the pin is a call of its own under the request");
+        assertNull(server.bodySha256(), "the pin has no body of its own");
+        assertNotNull(alice.bodySha256(), "the request's own record has its body's");
+        assertEquals(java.time.Duration.ZERO, server.gpuTime(), "the pin's decision ran nothing on the GPU");
         assertEquals(server.call(), asked.get(pin).call(), "the pin carries its own record's call");
         assertEquals(alice.call(), run.call(), "the run carries the request's record's call");
         assertEquals(List.of(asked.get(pin)), server.actions());
@@ -929,6 +936,10 @@ class AccessTest {
         assertEquals(200, r.statusCode(), r.body());
         assertTrue(r.body().contains(CHAT), r.body());
         assertFalse(r.body().contains("\"" + OTHER + "\""), r.body());
+        Event listed = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(listed, "the listing's record");
+        assertNull(listed.bodySha256(), "a GET reads no body: none to hash");
+        assertEquals(java.time.Duration.ZERO, listed.gpuTime(), "a listing runs nothing on the GPU");
         assertEquals(404, sendAs("GET", "/v1/models/" + OTHER, null, "alice").statusCode());
     }
 
@@ -1296,6 +1307,8 @@ class AccessTest {
         assertNull(e.caller(), "no caller: it was refused before it was known");
         assertEquals(Event.Outcome.REFUSED, e.outcome());
         assertEquals(401, e.status());
+        assertNull(e.bodySha256(), "refused before its body was read: no hash, not a part of one");
+        assertEquals(java.time.Duration.ZERO, e.gpuTime());
         identifier = head -> { throw new IllegalStateException("down"); };
         assertEquals(503, chatAs(CHAT, "alice").statusCode());
         e = records.poll(10, TimeUnit.SECONDS);
@@ -1928,5 +1941,11 @@ class AccessTest {
         Action pin = asked.get(before);
         assertEquals(request, pin.request());
         assertNotEquals(request, pin.call(), "a call id of its own");
+    }
+
+    /** {@code text}'s SHA-256 as UTF-8, in lower-case hex, as a record gives a body's. */
+    private static String sha256(String text) throws Exception {
+        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }
 }

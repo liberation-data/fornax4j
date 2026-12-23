@@ -856,6 +856,11 @@ public final class FornaxServer implements AutoCloseable {
                     throw e;
                 }
             }
+            BodyHash body = null;   // its body, hashed as its route reads it, for its record
+            if (call != null) {
+                call.tally = tally;
+                if (access.records()) ex.setStreams(body = new BodyHash(ex.getRequestBody()), null);
+            }
             IOException[] failed = {null};
             // who its work is for (CallScope): with API keys, its key's caller (Guard.Verdict.caller), with the access
             // rules' call, named after the key's name, as its context; else the rules' caller, the one a plugin
@@ -863,16 +868,21 @@ public final class FornaxServer implements AutoCloseable {
             // chat's kept prompt start, #1130) is kept for that one alone, so a name given a new key is a new caller
             CallScope.Bound bound = verdict.caller() != null ? new CallScope.Bound(verdict.caller(), call)
                     : call != null ? call.bound() : null;
-            CallScope.call(bound, () -> CallTally.call(tally, () -> {
-                try {
-                    if (classAsked == null) r.handle(ex);
-                    else Priority.where(classAsked, () -> {
-                        r.handle(ex);
-                        return null;
-                    });
-                } catch (IOException e) { failed[0] = e; }
-                return null;
-            }));
+            try {
+                CallScope.call(bound, () -> CallTally.call(tally, () -> {
+                    try {
+                        if (classAsked == null) r.handle(ex);
+                        else Priority.where(classAsked, () -> {
+                            r.handle(ex);
+                            return null;
+                        });
+                    } catch (IOException e) { failed[0] = e; }
+                    return null;
+                }));
+            } finally {
+                // as its route ends, failed or not: what an error reads of the body after (its drain) is in no hash
+                if (body != null) call.bodySha256 = body.seal();
+            }
             if (failed[0] != null) throw failed[0];
             status[0] = ex.getResponseCode();
         } catch (Base64Json.Cut e) {

@@ -1,5 +1,6 @@
 package org.fornax4j.api.plugin;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
@@ -30,9 +31,20 @@ import java.util.Objects;
  *                ids kept across a restart don't repeat. For a request's own call it is {@code request}; a call recorded
  *                on its own under a request (a video's clip, a saved pin decided as {@code (server)}) has an id of its
  *                own, and its request's as {@code request}
+ * @param gpuTime    how long its engine calls held the GPU: each call's work, once its turn of the GPU was given,
+ *                   less the time it was parked for other work, added up; work its calls ran inside another call's
+ *                   counts once. Zero for a call that ran none on the GPU (one refused before it ran, a listing, a
+ *                   model on the CPU). A call recorded on its own under a request (a video's clip, a saved pin) counts
+ *                   its own, which its request's doesn't. Never null as the server gives it; null in an event built
+ *                   without it
+ * @param bodySha256 the SHA-256 of its request's body, 64 lower-case hex digits, worked out as the server read it, so
+ *                   a record can be tied to exactly the request it came from: never buffered, and never a part. Null
+ *                   for a call with no body of its own (the server's own work, a video's clip, a saved pin), and for
+ *                   a request whose body wasn't read to its end: one refused or failed before it was, or a route that
+ *                   reads none (a {@code GET})
  */
 public record Event(Caller caller, List<Action> actions, Outcome outcome, int status, Instant started, Instant ended,
-                    String request, List<Boolean> asked, String call) {
+                    String request, List<Boolean> asked, String call, Duration gpuTime, String bodySha256) {
 
     /** How its call ended. */
     public enum Outcome {
@@ -60,6 +72,12 @@ public record Event(Caller caller, List<Action> actions, Outcome outcome, int st
             if (asked.size() != actions.size())
                 throw new IllegalArgumentException(asked.size() + " asked for " + actions.size() + " actions");
         }
+    }
+
+    /** An event without {@code gpuTime} and {@code bodySha256}: both null. */
+    public Event(Caller caller, List<Action> actions, Outcome outcome, int status, Instant started, Instant ended,
+                 String request, List<Boolean> asked, String call) {
+        this(caller, actions, outcome, status, started, ended, request, asked, call, null, null);
     }
 
     /** An event of its request's own call ({@code call} is {@code request}). */
