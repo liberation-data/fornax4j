@@ -540,20 +540,20 @@ A server started this way keeps running after the app quits, so the next app joi
 There is no idle exit: its idle models unload as any server's do (after 15 minutes, unless pinned), and Fornax4j
 Studio's Stop server, or `kill PID`, ends it. Closing the `Fornax` cuts off its calls and leaves the server running.
 
-**Versions.** By default, a server on the app's own compatibility line at its version or later: `[0.4.7,0.5)` for an
-app on fornax-api 0.4.7. The app's version is fornax-api's own, from its jar's manifest (`Implementation-Version`);
+**Versions.** By default, a server on the app's own compatibility line at its version or later: `[0.4.8,0.5)` for an
+app on fornax-api 0.4.8. The app's version is fornax-api's own, from its jar's manifest (`Implementation-Version`);
 classes run outside a jar, a build from source or a test, have none, and then no version is checked. `versions(range)`
 takes another:
 
 - `*`: any version, unchecked (a server built from source says `dev`, which only `*` takes);
 - a [compatibility line](/docs/guides/openai-server/#its-version-get-v1info): `0.4` (any 0.4.x, snapshots included)
   or `1`;
-- an interval, as Maven writes them: `[0.4.7,0.5)` (0.4.7 or later before 0.5), `[0.4.7,)` (0.4.7 or later); `[`
+- an interval, as Maven writes them: `[0.4.8,0.5)` (0.4.8 or later before 0.5), `[0.4.8,)` (0.4.8 or later); `[`
   and `]` take their bound, `(` and `)` leave it out. A pre-release is just below its release (`0.4.8-SNAPSHOT` is
   below `0.4.8`), and an upper bound left out leaves out its pre-releases too, so `[0.4,0.5)` never takes a
   `0.5.0-SNAPSHOT`.
 
-A bare version (`0.4.7`) is refused, as it could mean "exactly" or "or later". A server of another version is left
+A bare version (`0.4.8`) is refused, as it could mean "exactly" or "or later". A server of another version is left
 running, as it is other apps' too.
 
 **Other options:** `timeout(duration)`, how long to wait for one to start (30 seconds by default). The launcher is
