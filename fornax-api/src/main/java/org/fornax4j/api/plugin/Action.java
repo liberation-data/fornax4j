@@ -34,8 +34,9 @@ import java.util.Objects;
  * </ul>
  * What stays visible to a caller refused it:
  * <ul>
- *   <li>whether a load fits: an estimate's {@code fits} and {@code pin_fits}, and a 409, always say so, so free
- *       memory can still be worked out over time;</li>
+ *   <li>whether a load fits: an estimate's {@code fits} and {@code pin_fits}, and a 409, always say so. One estimate
+ *       asks up to 16 {@code context_length}s and gives each one's {@code memory_bytes} with them, so a single call
+ *       narrows the free memory and the pin cap's room to one size step;</li>
  *   <li>a video job's own {@code queue_position};</li>
  *   <li>each device's {@code description}, such as its GPU's model, from which its total memory may be
  *       inferred;</li>

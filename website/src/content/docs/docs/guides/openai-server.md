@@ -1163,9 +1163,10 @@ none of them. It keeps only `id`, `pinned`, `needed_bytes`, `max_context_length`
 field a later release adds is left out of it, and adds `visible_holders_bytes`, the sum of the `resident_bytes` of
 the holders the 409 lists (all of them for `budget`, those in use included, so it isn't strictly what unloading them
 would free; the pinned ones alone for `pin_cap`, which makes it the whole pinned total), so a client can still offer
-"the pinned models listed hold 8.5 GB". The message quotes that sum. A refused `observe` hides the server's memory totals, not
-whether a load would fit: the estimate's `fits` and `pin_fits`, and the 409 itself, always say that, so free memory
-can still be seen over time.
+"the pinned models listed hold 8.5 GB". The message quotes that sum. A refused `observe` hides the server's memory
+totals, not whether a load would fit: the estimate's `fits` and `pin_fits`, and the 409 itself, always say that. One
+estimate asks up to 16 `context_length`s and gives each one's `memory_bytes` with them, so a single call narrows the
+free memory and the pin cap's room to one size step.
 
 fornax-api's `Fornax.load`, `unload`, `pin` and `unpin` call these routes when `fornax.server` names the server, and do
 the same in-process otherwise ([fornax-api](/docs/guides/fornax-api/#loading-unloading-and-pinning)). Fornax4j Studio

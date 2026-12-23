@@ -336,7 +336,9 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
     those. Here `observe` is asked only once the request is refused for memory.
 
   A refused `observe` hides the server's memory totals, but some of what the server is doing stays visible:
-  - whether a load fits: `fits`, `pin_fits` and the 409 always answer that, so free memory can still be seen over time;
+  - whether a load fits: `fits`, `pin_fits` and the 409 always answer that. One estimate asks up to 16
+    `context_length`s and gives each one's `memory_bytes` with them, so a single call narrows the free memory and the
+    pin cap's room to one size step;
   - a video job's own `queue_position`;
   - each device's `description`, such as its GPU's model, from which its total memory may be inferred;
   - timings: detection's `waited_ms` and `loaded_ms`, and a stream's comment that its model is loading.
