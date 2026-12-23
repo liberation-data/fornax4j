@@ -3,6 +3,7 @@ package org.fornax4j.studio;
 import java.util.ArrayDeque;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
@@ -16,7 +17,7 @@ import java.util.function.BooleanSupplier;
  * can wait on a write under way, and the queue shouldn't wait with it.
  */
 final class UpsampleTurns {
-    /** How often a waiting request asks whether its page is still there (a test changes it). */
+    /** How often a waiting request asks whether its page is still there (a test changes it; at least 1 ms is used). */
     static volatile long pollMillis = 1_000;
 
     private final ReentrantLock lock = new ReentrantLock();
@@ -26,7 +27,8 @@ final class UpsampleTurns {
 
     /**
      * Waits for the turn, asking {@code wanted} every {@link #pollMillis} and once more when the turn comes; the
-     * returned action gives it back (once: the caller's handle makes it idempotent).
+     * returned action gives it back, once however often it is run, so a second run can't free a turn another request
+     * has since taken.
      *
      * @throws CancellationException once {@code wanted} says no, or the wait is interrupted (the interrupt kept)
      */
@@ -49,7 +51,8 @@ final class UpsampleTurns {
         boolean run = false;
         try { run = wanted.getAsBoolean(); } finally { if (!run) giveBack(); }
         if (!run) throw new CancellationException("the page has gone");
-        return this::giveBack;
+        AtomicBoolean given = new AtomicBoolean();
+        return () -> { if (given.compareAndSet(false, true)) giveBack(); };
     }
 
     /** Requests waiting for the turn now. */
@@ -62,7 +65,7 @@ final class UpsampleTurns {
     private boolean awaitTurn(Object ticket) throws InterruptedException {
         lock.lock();
         try {
-            long left = TimeUnit.MILLISECONDS.toNanos(pollMillis);
+            long left = TimeUnit.MILLISECONDS.toNanos(Math.max(1, pollMillis));   // never a spin on wanted
             while (taken || tickets.peekFirst() != ticket) {
                 if (left <= 0) return false;
                 left = changed.awaitNanos(left);

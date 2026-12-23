@@ -19,6 +19,8 @@ import java.util.concurrent.CancellationException;
  * ({@link ClientWatch}, on Linux and macOS, as fornax-server sees a client go). A write alone notices only once the
  * client's reset has come back, as the first write after a close still succeeds: with only keep-alives going out, up
  * to two of them, half a minute, longer than a model's load. Elsewhere that is still how it is seen.
+ * A client that pipelines another request and then closes reads as there until a write fails, as it does for
+ * {@link ClientWatch}; browsers don't pipeline.
  *
  * <p>A comment is sent every {@link #keepAliveMillis} while nothing else is: a model loading, or a video's decode, can
  * say nothing for minutes, and the studio's proxy (Node's fetch) gives up on a reply silent for five.
