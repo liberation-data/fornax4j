@@ -474,6 +474,7 @@ import java.time.Duration;
 var options = SharedServer.Options.builder()
         .serverCommand(Path.of("/opt/my-app/fornax/bin/fornax"))   // the app's bundled one, if none is installed
         .timeout(Duration.ofSeconds(60))                           // to start one (30 s by default)
+        .onRejoin(s -> System.out.println("joined it again, pid " + s.pid()))   // after a restart
         .build();
 try (Fornax fornax = Fornax.shared(options)) {                     // found, or started and waited for
     System.out.println(fornax.models().size() + " models");
@@ -539,6 +540,26 @@ How it goes:
 A server started this way keeps running after the app quits, so the next app joins it rather than start another.
 There is no idle exit: its idle models unload as any server's do (after 15 minutes, unless pinned), and Fornax4j
 Studio's Stop server, or `kill PID`, ends it. Closing the `Fornax` cuts off its calls and leaves the server running.
+
+**When the shared server restarts.** Any app may stop or restart the shared server, and a restarted server has a new
+token, and may have a new port. A `Fornax` from `Fornax.shared()` joins it again, with the same options, when a
+request finds it gone, and goes on there: the models opened from it before, and a download it follows, go on too.
+Whether a request is sent again depends on whether a server could have acted on it:
+
+- **Sent again, once:** a request the old token was refused for (a 401), or one whose connection was never made (the
+  server not there). No server did anything with it, so it goes once more to the server joined. If that fails too, it
+  is the request's error, with no third try.
+- **Never sent again:** a request lost once it was sent: the server died mid-load, a reply didn't begin in time, a
+  streamed chat was cut off. It may have done its work, and doing it twice (a second load, download or song) is
+  worse than an error, so it fails with a `ServerUnreachableException` ("lost the connection to ..."), and the next
+  request finds the server gone and joins it again. That holds for every route, loads, pins and downloads included.
+  `neverConnected()` on the exception tells the two apart, for an app that retries for itself.
+
+Requests that find the server gone at once make one join between them. A download the restart stopped fails, unless
+the server joined has the model whole on disk; download it again. A video's job is gone with its server.
+`onRejoin(listener)` is told of each server joined again (never the first), for a log line, on the thread of the
+request that found the old one gone; what it throws is dropped. Once the `Fornax` is closed it never joins again, so
+nothing starts the shared server for an app that has closed: a call then fails as on any closed `Fornax`.
 
 **Versions.** By default, a server on the app's own compatibility line at its version or later: `[0.4.8,0.5)` for an
 app on fornax-api 0.4.8. The app's version is fornax-api's own, from its jar's manifest (`Implementation-Version`);

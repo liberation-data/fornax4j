@@ -1,0 +1,608 @@
+package org.fornax4j.api;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.fornax4j.api.ServerDiscovery.RunningServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * {@link Fornax#shared()} across a restart of the shared server (#1214), with no real server: stand-ins for each run of
+ * it ({@link Stub}), each with its own token (and port, unless it is the same one restarted with a new token), and a
+ * join that counts itself and gives the run that is up now. The rule each test holds: a request is sent again, once,
+ * to the server joined again, only when its failure proves that no server acted on it (a 401, a connection never
+ * made); one lost once sent never is, and joins nothing.
+ */
+class SharedRejoinTest {
+    @TempDir Path tmp;
+
+    /** The stand-ins started, stopped after each test. */
+    private final List<Stub> stubs = new CopyOnWriteArrayList<>();
+    /** The run of the shared server a join finds now. */
+    private volatile Stub current;
+    /** The joins made, the first included. */
+    private final AtomicInteger joins = new AtomicInteger();
+    /** The servers {@code onRejoin} was told of, in order. */
+    private final List<RunningServer> told = new CopyOnWriteArrayList<>();
+    /** A join: counted, and the current run's server. */
+    private final Supplier<RunningServer> join = () -> {
+        joins.incrementAndGet();
+        return current.running();
+    };
+
+    @AfterEach void stop() { stubs.forEach(Stub::close); }
+
+    Stub stub(String token) throws IOException {
+        Stub s = new Stub(token);
+        stubs.add(s);
+        return s;
+    }
+
+    /** A Fornax on the stand-in run {@code first}, as {@link Fornax#shared} makes one, joined by {@link #join}. */
+    Fornax shared(Stub first) {
+        current = first;
+        return Fornax.shared(join, told::add);
+    }
+
+    /**
+     * {@code s} stopped, as a server that exits, and a moment for the client's pool to drop the connections it kept to
+     * it: a restart takes seconds, not microseconds.
+     */
+    static void die(Stub s) throws InterruptedException {
+        s.close();
+        Thread.sleep(100);
+    }
+
+    // ---- what is sent again, once ----
+
+    @Test void a401AfterARestartRejoinsAndResendsOnce() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            assertEquals(1, fornax.models().size());
+            a.token = "tok-b";   // restarted on its port, with a new token
+            assertEquals("m", fornax.models().getFirst().id());
+            assertEquals(2, joins.get(), "one join for the 401");
+            assertEquals(List.of("GET /v1/models tok-a", "GET /v1/models tok-a", "GET /v1/models tok-b"), a.requests);
+            assertEquals(1, told.size());
+        }
+    }
+
+    @Test void aRefusedConnectionRejoinsAndResendsOnce() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            fornax.models();
+            die(a);
+            Stub b = current = stub("tok-b");   // restarted on another port
+            assertEquals(ModelInfo.State.LOADED, fornax.load("m").state());
+            assertEquals(2, joins.get());
+            assertEquals(List.of("POST /v1/models/m/load tok-b"), b.requests, "sent once, to the server joined");
+        }
+    }
+
+    /** The second sending's failure is the request's: no third, and no loop. */
+    @Test void aSecond401AfterTheResendIsTheError() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            fornax.models();
+            a.token = "tok-b";
+            a.joinsGive = "tok-c";   // the join hands a token this server doesn't take
+            var e = assertThrows(ServerRefusedException.class, fornax::models);
+            assertEquals(401, e.status());
+            assertEquals(2, joins.get());
+            assertEquals(List.of("GET /v1/models tok-a", "GET /v1/models tok-a", "GET /v1/models tok-c"), a.requests);
+            assertThrows(ServerRefusedException.class, fornax::models);
+            assertEquals(3, joins.get(), "the next request joins again, once");
+            assertEquals(5, a.requests.size());
+        }
+    }
+
+    /** A streamed request (sent off the calling thread) is sent again as a plain one is: the join on a thread of its own. */
+    @Test void anAsyncRequestIsResentAsAPlainOneIs() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            Chat chat = fornax.chat("m");
+            a.token = "tok-b";
+            assertEquals("Hello", chat.chatAsync(List.of(Message.user("hi"))).get(10, TimeUnit.SECONDS).text());
+            assertEquals(2, joins.get());
+            assertEquals(List.of("POST /v1/chat/completions tok-a", "POST /v1/chat/completions tok-b"),
+                    a.requests.subList(1, a.requests.size()));
+        }
+    }
+
+    // ---- what is never sent again ----
+
+    /** A load lost once sent may have run: not sent again, nothing joined; the next request joins. */
+    @Test void aLoadLostMidCallIsNotResentAndTheNextRequestRejoins() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            fornax.models();
+            a.dieOnLoad = true;
+            Stub b = stub("tok-b");
+            current = b;
+            var e = assertThrows(ServerUnreachableException.class, () -> fornax.load("m"));
+            assertFalse(e.neverConnected());
+            assertTrue(e.getMessage().startsWith("lost the connection to " + a.url() + "/v1"), e.getMessage());
+            assertEquals(1, joins.get(), "nothing joined for a request lost once sent");
+            assertEquals(List.of(), b.requests, "and nothing sent again");
+            Thread.sleep(100);
+            assertEquals(1, fornax.models().size());
+            assertEquals(2, joins.get(), "the next request finds the server gone, and joins it again");
+            assertEquals(List.of("GET /v1/models tok-b"), b.requests);
+        }
+    }
+
+    /** A reply that stops coming (read timeout), or never begins (request timeout), is lost: never sent again. */
+    @Test void aTimeoutIsNotResent() throws Exception {
+        Stub a = stub("tok-a");
+        current = a;
+        var timeouts = new FornaxConfig.Timeouts(Duration.ofSeconds(5), Duration.ofMillis(800), Duration.ofMillis(300));
+        var remote = new RemoteServer(URI.create(a.url()), Secret.of("tok-a"), timeouts,
+                RemoteServer.MAX_EVENT_BYTES, new RemoteServer.Rejoin(join, told::add));
+        try {
+            a.stallModels = true;   // the headers, then nothing
+            var read = assertThrows(ServerUnreachableException.class, remote::models);
+            assertFalse(read.neverConnected());
+            assertTrue(read.getMessage().contains("nothing from it for"), read.getMessage());
+            a.stallModels = false;
+            a.slowModels = true;    // no headers in time
+            var request = assertThrows(ServerUnreachableException.class, remote::models);
+            assertFalse(request.neverConnected());
+            assertTrue(request.getMessage().contains("no reply within"), request.getMessage());
+            assertEquals(0, joins.get());
+            assertEquals(2, a.requests.size(), "each sent once");
+        } finally {
+            remote.close();
+        }
+    }
+
+    /** A streamed chat the server dies in fails as lost, and joins nothing; the next request joins. */
+    @Test void aStreamInFlightWhenTheServerDiesFails() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            Chat chat = fornax.chat("m");
+            a.dieMidStream = true;
+            Stub b = stub("tok-b");
+            current = b;
+            var e = assertThrows(ExecutionException.class,
+                    () -> chat.chatAsync(List.of(Message.user("hi"))).get(10, TimeUnit.SECONDS));
+            var lost = assertInstanceOf(ServerUnreachableException.class, e.getCause());
+            assertFalse(lost.neverConnected());
+            assertEquals(1, joins.get());
+            assertEquals(List.of(), b.requests);
+            Thread.sleep(100);
+            assertEquals("Hello", chat.chat(List.of(Message.user("hi"))).text(), "the handle goes on, on the new one");
+            assertEquals(2, joins.get());
+        }
+    }
+
+    // ---- one join ----
+
+    /** Requests that find the server gone at once: one join, which those that come while it runs wait for. */
+    @Test void concurrentFailuresMakeOneJoin() throws Exception {
+        Stub a = stub("tok-a");
+        current = a;
+        AtomicInteger inJoin = new AtomicInteger(), most = new AtomicInteger();
+        try (Fornax fornax = Fornax.shared(() -> {
+            most.accumulateAndGet(inJoin.incrementAndGet(), Math::max);
+            try { if (joins.get() > 0) Thread.sleep(300); }   // a join takes its time: the others come meanwhile
+            catch (InterruptedException e) { throw new IllegalStateException(e); }
+            finally { inJoin.decrementAndGet(); }
+            return join.get();
+        }, told::add)) {
+            fornax.models();
+            die(a);
+            Stub b = current = stub("tok-b");
+            int n = 8;
+            var start = new CountDownLatch(1);
+            List<CompletableFuture<List<ModelInfo>>> calls = new ArrayList<>();
+            try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+                for (int i = 0; i < n; i++)
+                    calls.add(CompletableFuture.supplyAsync(() -> {
+                        try { start.await(); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+                        return fornax.models();
+                    }, pool));
+                start.countDown();
+                for (var c : calls) assertEquals(1, c.get(10, TimeUnit.SECONDS).size());
+            }
+            assertEquals(2, joins.get(), "one join for " + n + " failures at once");
+            assertEquals(1, most.get(), "never two at once");
+            assertEquals(n, b.count("GET /v1/models tok-b"), "each sent once more");
+            assertEquals(1, told.size());
+        }
+    }
+
+    /** A request that read the endpoint before a join takes the one joined, joining nothing itself. */
+    @Test void aRequestThatUsedAnOldGenerationTakesTheNewEndpointWithoutJoining() throws Exception {
+        Stub a = stub("tok-a");
+        current = a;
+        var remote = new RemoteServer(URI.create(a.url()), Secret.of("tok-a"), FornaxConfig.Timeouts.DEFAULT,
+                RemoteServer.MAX_EVENT_BYTES, new RemoteServer.Rejoin(join, told::add));
+        try {
+            RemoteServer.Endpoint old = remote.endpoint();
+            die(a);
+            Stub b = current = stub("tok-b");
+            remote.models();   // joins b
+            assertEquals(1, joins.get());
+            RemoteServer.Endpoint now = remote.endpoint();
+            assertEquals(old.generation() + 1, now.generation());
+            assertSame(now, remote.refresh(old), "the newer one, as it is");
+            assertEquals(1, joins.get(), "no join for it");
+            assertEquals(URI.create(b.url() + "/v1"), now.base());
+        } finally {
+            remote.close();
+        }
+    }
+
+    // ---- close ----
+
+    @Test void afterCloseNothingJoins() throws Exception {
+        Stub a = stub("tok-a");
+        Fornax fornax = shared(a);
+        fornax.models();
+        fornax.close();
+        die(a);
+        current = stub("tok-b");
+        var e = assertThrows(IllegalStateException.class, fornax::models);
+        assertEquals("this Fornax is closed", e.getMessage());
+        assertEquals(1, joins.get());
+    }
+
+    /** A join under way when the Fornax is closed: what it found isn't taken, nothing is sent, and no one is told. */
+    @Test void aJoinThatEndsAfterTheCloseIsNotTaken() throws Exception {
+        Stub a = stub("tok-a");
+        var joining = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        current = a;
+        Fornax fornax = Fornax.shared(() -> {
+            if (joins.incrementAndGet() > 1) {
+                joining.countDown();
+                try { release.await(); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+            }
+            return current.running();
+        }, told::add);
+        fornax.models();
+        die(a);
+        Stub b = current = stub("tok-b");
+        var call = CompletableFuture.supplyAsync(fornax::models, Executors.newVirtualThreadPerTaskExecutor());
+        assertTrue(joining.await(10, TimeUnit.SECONDS));
+        fornax.close();
+        release.countDown();
+        var e = assertThrows(ExecutionException.class, () -> call.get(10, TimeUnit.SECONDS));
+        assertEquals("this Fornax is closed", assertInstanceOf(IllegalStateException.class, e.getCause()).getMessage());
+        assertEquals(List.of(), b.requests);
+        assertEquals(List.of(), told);
+    }
+
+    // ---- what goes on across a restart ----
+
+    @Test void onRejoinIsToldOncePerRejoin() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            fornax.models();
+            assertEquals(List.of(), told, "never of the first join");
+            die(a);
+            Stub b = current = stub("tok-b");
+            fornax.models();
+            fornax.models();
+            die(b);
+            Stub c = current = stub("tok-c");
+            fornax.models();
+            assertEquals(List.of(b.port(), c.port()), told.stream().map(RunningServer::port).toList());
+        }
+    }
+
+    /** A listener that throws is the app's: the request goes on. */
+    @Test void aListenerThatThrowsLeavesTheRequestToGoOn() throws Exception {
+        Stub a = stub("tok-a");
+        current = a;
+        try (Fornax fornax = Fornax.shared(join, s -> { throw new IllegalStateException("the app's"); })) {
+            fornax.models();
+            a.token = "tok-b";
+            assertEquals(1, fornax.models().size());
+        }
+    }
+
+    @Test void aModelHandleOpenedBeforeTheRestartWorksAfterIt() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            Chat chat = fornax.chat("m");
+            die(a);
+            Stub b = current = stub("tok-b");
+            assertEquals("Hello", chat.chat(List.of(Message.user("hi"))).text());
+            assertEquals(List.of("POST /v1/chat/completions tok-b"), b.requests);
+        }
+    }
+
+    /** What /health says is asked again of the server joined: it may take other things. */
+    @Test void healthIsAskedOfTheServerJoined() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            assertEquals(Duration.ofMinutes(15), fornax.idleTimeout("m").orElseThrow());
+            die(a);
+            Stub b = current = stub("tok-b");
+            b.idleMinutes = 30;
+            fornax.models();
+            assertEquals(Duration.ofMinutes(30), fornax.idleTimeout("m").orElseThrow());
+            assertTrue(b.requests.contains("GET /health tok-b"), b.requests.toString());
+        }
+    }
+
+    /** A download the server joined goes on with is followed there to its end. */
+    @Test void downloadPollingContinuesAcrossARestart() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            a.downloadingPolls.set(1000);
+            Download d = fornax.download("m");
+            die(a);
+            Stub b = current = stub("tok-b");
+            b.downloadingPolls.set(1);   // another client's download of it there, done after a poll
+            ModelInfo done = d.result().get(20, TimeUnit.SECONDS);
+            assertEquals(ModelInfo.State.NOT_LOADED, done.state());
+            assertEquals(2, joins.get());
+            assertTrue(b.count("GET /v1/models/m tok-b") >= 2, b.requests.toString());
+            assertEquals(0, b.count("POST /v1/models/m/download tok-b"), "the download isn't started again");
+        }
+    }
+
+    /** One the server joined hasn't, nor the model whole on disk, stopped with the server: never taken for done. */
+    @Test void aDownloadTheRestartStoppedFails() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            a.downloadingPolls.set(1000);
+            Download d = fornax.download("m");
+            die(a);
+            Stub b = current = stub("tok-b");
+            b.onDisk = false;
+            var e = assertThrows(ExecutionException.class, () -> d.result().get(20, TimeUnit.SECONDS));
+            var lost = assertInstanceOf(ServerUnreachableException.class, e.getCause());
+            assertTrue(lost.getMessage().contains("restarted while it downloaded m"), lost.getMessage());
+            assertEquals(b.url() + "/v1", lost.server());
+        }
+    }
+
+    // ---- the token ----
+
+    @Test void theTokenIsInNoMessage() throws Exception {
+        Stub a = stub("tok-a-secret");
+        List<Throwable> failures = new ArrayList<>();
+        try (Fornax fornax = shared(a)) {
+            fornax.models();
+            a.token = "tok-b-secret";
+            a.joinsGive = "tok-c-secret";
+            failures.add(assertThrows(ServerRefusedException.class, fornax::models));
+            a.dieOnLoad = true;
+            a.token = "tok-c-secret";
+            failures.add(assertThrows(ServerUnreachableException.class, () -> fornax.load("m")));
+            Thread.sleep(100);
+            current = null;   // the join fails: no server to join
+            failures.add(assertThrows(ServerUnreachableException.class, fornax::models));
+            assertEquals(1, failures.getLast().getSuppressed().length, "the join's failure, beside the request's");
+            assertFalse(fornax.toString().contains("secret"), fornax.toString());
+        }
+        for (Throwable t : failures) {
+            var trace = new StringWriter();
+            t.printStackTrace(new PrintWriter(trace));
+            assertFalse(trace.toString().contains("secret"), trace.toString());
+        }
+        var e = RemoteServer.Endpoint.of(URI.create("http://me:pw-secret@127.0.0.1:1"), Secret.of("tok-secret"), 3);
+        assertFalse(e.toString().contains("secret"), e.toString());
+    }
+
+    // ---- a Fornax not on the shared server ----
+
+    @Test void aPlainRemoteFornaxNeverRejoins() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = Fornax.open(FornaxConfig.builder().server(URI.create(a.url()), "tok-a").build())) {
+            fornax.models();
+            a.token = "tok-b";
+            assertThrows(ServerRefusedException.class, fornax::models);
+            assertEquals(2, a.requests.size(), "the 401 isn't sent again");
+            die(a);
+            var e = assertThrows(ServerUnreachableException.class, fornax::models);
+            assertTrue(e.neverConnected());
+            assertEquals(0, joins.get());
+        }
+    }
+
+    // ---- the real join ----
+
+    /**
+     * {@link Fornax#shared(SharedServer.Options)} itself: joined again by {@link SharedServer#connect} with its
+     * options, through the server.json the restarted server writes, which it attests, and onRejoin told.
+     */
+    @Test @DisabledOnOs(value = OS.WINDOWS, disabledReason = "owner-only folders, as POSIX has them")
+    void theRealJoinFindsTheRestartedServerByItsServerJson() throws Exception {
+        Path data = tmp.resolve("data");
+        Files.createDirectories(ServerDiscovery.hostDir(data),
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        Stub a = stub("tok-a");
+        a.writeServerJson(data);
+        var options = SharedServer.Options.builder().dataDir(data).start(false).clientVersion(null)
+                .onRejoin(told::add).build();
+        try (Fornax fornax = Fornax.shared(options)) {
+            fornax.models();
+            die(a);
+            Stub b = stub("tok-b");
+            b.writeServerJson(data);
+            assertEquals(1, fornax.models().size());
+            assertEquals(List.of("GET /v1/models tok-b"), b.requests.stream().filter(r -> !r.startsWith("GET /health"))
+                    .toList());
+            assertEquals(List.of(b.port()), told.stream().map(RunningServer::port).toList());
+        }
+    }
+
+    /**
+     * A stand-in for one run of the shared server: a port and a token of its own, every route refused (401) for
+     * another token, and the routes these tests take: {@code /health} (and discovery's challenge), the model list and
+     * one model, a load, a download, and a chat, plain or streamed. It records each request as
+     * {@code "METHOD path token"}, and can die as a server does: mid-load, mid-stream.
+     */
+    static final class Stub implements AutoCloseable {
+        private final HttpServer http;
+        private final CountDownLatch closing = new CountDownLatch(1);
+        volatile String token;
+        /** The token a join is given for it, if not its own: a join that finds a server it doesn't hold the key of. */
+        volatile String joinsGive;
+        volatile int idleMinutes = 15;
+        /** Dies once a load is in: a server lost mid-load. */
+        volatile boolean dieOnLoad;
+        /** Dies once a streamed chat's first chunk is out. */
+        volatile boolean dieMidStream;
+        /** The model list's headers, then nothing: a read timeout. */
+        volatile boolean stallModels;
+        /** No model list's headers until it is closed: a request timeout. */
+        volatile boolean slowModels;
+        /** How many more polls of the model list it as downloading. */
+        final AtomicInteger downloadingPolls = new AtomicInteger();
+        /** Whether the model is whole on disk, once it isn't downloading. */
+        volatile boolean onDisk = true;
+        final List<String> requests = new CopyOnWriteArrayList<>();
+
+        Stub(String token) throws IOException {
+            this.token = token;
+            http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            http.setExecutor(Executors.newVirtualThreadPerTaskExecutor());   // a handler may stop it
+            http.createContext("/", this::handle);
+            http.start();
+        }
+
+        String url() { return "http://127.0.0.1:" + port(); }
+
+        int port() { return http.getAddress().getPort(); }
+
+        RunningServer running() {
+            return new RunningServer(URI.create(url()), port(), ProcessHandle.current().pid(), "0.4.5",
+                    Secret.of(joinsGive != null ? joinsGive : token), Instant.now(), null);
+        }
+
+        long count(String request) { return requests.stream().filter(request::equals).count(); }
+
+        /** Its server.json in {@code data}, as a server that starts writes it, naming this JVM's pid. */
+        void writeServerJson(Path data) throws IOException {
+            ServerDiscoveryTest.ownerOnly(ServerDiscovery.file(data), "{\"format\": 1, \"url\": \"" + url()
+                    + "\", \"port\": " + port() + ", \"pid\": " + ProcessHandle.current().pid() + ", \"version\": "
+                    + "\"0.4.5\", \"token\": \"" + token + "\", \"started\": \"2026-12-23T05:12:09Z\"}");
+        }
+
+        @Override public void close() {
+            closing.countDown();
+            http.stop(0);
+        }
+
+        private static final String MODEL = "{\"id\": \"m\", \"object\": \"model\", \"capabilities\": [\"chat\"], "
+                + "\"state\": {\"status\": \"%s\"}%s}";
+
+        private String model(String status) {
+            return MODEL.formatted(status, onDisk ? ", \"disk_bytes\": 100, \"size_bytes\": 100" : "");
+        }
+
+        /** The model as a download of it lists it, {@code done} bytes of 100 in. */
+        private static String downloading(int done) {
+            return "{\"id\": \"m\", \"object\": \"model\", \"capabilities\": [\"chat\"], \"state\": {\"status\": "
+                    + "\"downloading\", \"downloaded_bytes\": " + done + ", \"total_bytes\": 100}}";
+        }
+
+        private void handle(HttpExchange ex) throws IOException {
+            String path = ex.getRequestURI().getPath(), method = ex.getRequestMethod();
+            String auth = ex.getRequestHeaders().getFirst("Authorization");
+            String challenge = ex.getRequestHeaders().getFirst("X-Desk-Challenge");
+            if (path.equals("/health") && challenge != null && challenge.length() > 23) {   // discovery's: no token
+                ex.getResponseHeaders().set("X-Desk-Attestation",
+                        ServerDiscoveryTest.mac(token, "fornax-attest.v1.", challenge.substring(0, 22)));
+                send(ex, 200, "{\"status\": \"ok\"}");
+                return;
+            }
+            String sent = auth != null && auth.startsWith("Bearer ") ? auth.substring(7) : null;
+            requests.add(method + " " + path + " " + sent);
+            if (!token.equals(sent)) {
+                send(ex, 401, "{\"error\": {\"message\": \"a valid API key is required\"}}");
+                return;
+            }
+            byte[] body = ex.getRequestBody().readAllBytes();
+            switch (method + " " + path) {
+                case "GET /health" -> send(ex, 200, "{\"status\": \"ok\", \"context_sizes\": true, \"idle_minutes\": "
+                        + idleMinutes + "}");
+                case "GET /v1/models" -> {
+                    if (stallModels) {
+                        ex.sendResponseHeaders(200, 0);
+                        ex.getResponseBody().flush();
+                        await();
+                        return;
+                    }
+                    if (slowModels) { await(); return; }
+                    send(ex, 200, "{\"object\": \"list\", \"data\": [" + model("not_loaded") + "]}");
+                }
+                case "GET /v1/models/m" -> send(ex, 200, downloadingPolls.getAndDecrement() > 0 ? downloading(10)
+                        : model("not_loaded"));
+                case "POST /v1/models/m/download" -> send(ex, 200, downloadingPolls.get() > 0 ? downloading(0)
+                        : model("not_loaded"));
+                case "POST /v1/models/m/load" -> {
+                    if (dieOnLoad) { http.stop(0); return; }
+                    send(ex, 200, model("loaded"));
+                }
+                case "POST /v1/chat/completions" -> {
+                    if (!new String(body, StandardCharsets.UTF_8).contains("\"stream\":true")) {
+                        send(ex, 200, "{\"choices\": [{\"message\": {\"role\": \"assistant\", \"content\": \"Hello\"}, "
+                                + "\"finish_reason\": \"stop\"}]}");
+                        return;
+                    }
+                    ex.getResponseHeaders().set("Content-Type", "text/event-stream");
+                    ex.sendResponseHeaders(200, 0);
+                    OutputStream out = ex.getResponseBody();
+                    out.write(chunk("Hel"));
+                    out.flush();
+                    if (dieMidStream) { http.stop(0); return; }
+                    out.write(chunk("lo"));
+                    out.write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
+                    out.close();
+                }
+                default -> send(ex, 404, "{\"error\": {\"message\": \"no route\", \"code\": \"not_found\"}}");
+            }
+        }
+
+        private static byte[] chunk(String text) {
+            return ("data: {\"choices\": [{\"index\": 0, \"delta\": {\"content\": \"" + text + "\"}}]}\n\n")
+                    .getBytes(StandardCharsets.UTF_8);
+        }
+
+        private static void send(HttpExchange ex, int status, String body) throws IOException {
+            byte[] b = body.getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().set("Content-Type", "application/json");
+            ex.sendResponseHeaders(status, b.length);
+            try (OutputStream out = ex.getResponseBody()) { out.write(b); }
+        }
+
+        /** Until it is closed. */
+        private void await() {
+            try { closing.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        }
+    }
+}
