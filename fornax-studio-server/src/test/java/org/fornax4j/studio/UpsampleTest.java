@@ -596,6 +596,40 @@ class UpsampleTest {
         turnFree();
     }
 
+    /**
+     * A request whose check of its page fails, while it waits or as its turn comes, fails with that, and keeps neither
+     * its place nor the turn.
+     */
+    @Test void aCheckThatFailsKeepsNeitherThePlaceNorTheTurn() throws Exception {
+        long was = UpsampleTurns.pollMillis;
+        UpsampleTurns.pollMillis = 2;
+        try {
+            var first = studio.upsampling("first", 1000, () -> true);
+            var failing = waiting(() -> { throw new IllegalStateException("BROKEN-CHECK"); });
+            var out = (List<?>) failing.outcome().get(5, TimeUnit.SECONDS);
+            assertEquals("BROKEN-CHECK", ((RuntimeException) out.get(0)).getMessage());
+            assertTrue(eventually(() -> studio.upsamplesWaiting() == 0), "its place given up while it waited");
+            first.close();
+        } finally {
+            UpsampleTurns.pollMillis = was;
+        }
+        turnFree();
+
+        UpsampleTurns.pollMillis = TimeUnit.HOURS.toMillis(1);   // no ask while it waits: only the one on its turn
+        try {
+            var first = studio.upsampling("first", 1000, () -> true);
+            var broken = new AtomicBoolean();
+            var failing = waiting(() -> { if (broken.get()) throw new IllegalStateException("BROKEN-CHECK"); return true; });
+            broken.set(true);
+            first.close();
+            var out = (List<?>) failing.outcome().get(5, TimeUnit.SECONDS);
+            assertEquals("BROKEN-CHECK", ((RuntimeException) out.get(0)).getMessage());
+        } finally {
+            UpsampleTurns.pollMillis = was;
+        }
+        turnFree();   // the turn it came to given back
+    }
+
     /** Image models stubbed, the upsampler is a stub too: it loads nothing and marks its caption as a stub's. */
     @Test void aStubbedStudiosUpsamplerIsAStub() throws Exception {
         putUpsampler();
