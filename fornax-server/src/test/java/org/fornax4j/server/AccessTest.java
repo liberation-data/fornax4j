@@ -45,6 +45,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 import java.util.function.UnaryOperator;
 
+import static org.fornax4j.Json.get;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -2082,7 +2083,7 @@ class AccessTest {
      * hand-over is final; then no decide enters it, and ending it again is at once.
      */
     @Test void endingACallWaitsForADecideInHandOver() throws Exception {
-        Access.Call c = new Access.Call(Caller.of("alice"), "r", java.time.Instant.now());
+        Access.Call c = new Access.Call(Access.NONE, Caller.of("alice"), "r", java.time.Instant.now());
         Access.Decided d = c.enter(new Action("run", "chat", CHAT, null, c.id));
         assertNotNull(d, "entered");
         boolean[] stillInterrupted = {false};
@@ -2126,5 +2127,234 @@ class AccessTest {
         assertNotNull(r, "recorded");
         assertEquals(List.of(CHAT), r.actions().stream().map(Action::model).toList());
         assertEquals(List.of(true), r.asked());
+    }
+
+    // ---- the memory error's holders ----
+
+    /** A chat model besides {@link #CHAT} and {@link #OTHER}, for a refusal with two holders. */
+    static final String THIRD = "qwen3-coder-30b";
+    private static final long MB = 1L << 20;
+
+    /**
+     * The 409 that {@code main} builds when {@link #OTHER} (loaded, 600 MB) holds the budget and a load of {@link #CHAT}
+     * (600 MB) doesn't fit: what a server with no rules, or rules that hide nothing, still sends byte for byte.
+     */
+    static final String MAIN_409 =
+            "{\"error\":{\"message\":\"qwen3-0.6b needs 0.6 GB; 0.4 GB of the 1 GB budget is free: qwen3-4b (load"
+            + "ed, 0.6 GB) holds it. Nothing is unloaded to make room for an explicit load or a pin: unload or unpi"
+            + "n a model first, or raise the budget\",\"type\":\"invalid_request_error\",\"param\":\"model\",\"code"
+            + "\":\"insufficient_memory\"},\"id\":\"qwen3-0.6b\",\"pinned\":false,\"needed_bytes\":629145850,\"avai"
+            + "lable_bytes\":444595974,\"budget_bytes\":1073741824,\"holders\":[{\"id\":\"qwen3-4b\",\"resident_byt"
+            + "es\":629145850,\"pinned\":false,\"in_use\":false}],\"max_context_length\":32768}";
+
+    /**
+     * The models' files, each its own bytes: with the gate, names whose files are the same share one loaded model, so
+     * {@link #CHAT} would be loaded already as {@link #OTHER} is. {@link #THIRD}'s too.
+     */
+    private void filesOfTheirOwn() throws Exception {
+        int bytes = 2048;
+        for (String id : List.of(OTHER, THIRD)) {
+            for (var p : ModelCatalog.require(id).parts()) {
+                Path f = dir.resolve("models").resolve(p.primary().file());
+                Files.createDirectories(f.getParent());
+                Files.write(f, ProviderEnginesTest.header(bytes));
+            }
+            bytes *= 2;
+        }
+    }
+
+    /** {@link #OTHER} loaded by a caller who may know of it, each model taking {@code bytes} of the budget. */
+    private void otherLoaded(java.util.function.ToLongFunction<org.fornax4j.LocalModels.Found> bytes) throws Exception {
+        fake.extra = bytes;
+        var r = sendAs("POST", "/v1/models/" + OTHER + "/load", null, "admin");
+        assertEquals(200, r.statusCode(), r.body());
+    }
+
+    private static Object json(HttpResponse<String> r) { return org.fornax4j.Json.parse(r.body()); }
+
+    /** The rules refuse alice what a listing reads of {@link #OTHER} (info), and allow everything else. */
+    private void otherHiddenFromAlice() {
+        decide = (c, a) -> c.name().equals("alice") && a.kind().equals("info") && a.model().equals(OTHER)
+                ? Decision.refuse("not yours") : Decision.allow();
+    }
+
+    /**
+     * The next record of a request {@code caller} sent that was answered with {@code status} and decided on
+     * {@code model}: by its status, since a listing's record (a {@code GET /v1/models/{id}} that 404s) decides on every
+     * model too.
+     */
+    private Event recordOf(String caller, int status, String model) throws Exception {
+        for (Event e; (e = records.poll(10, TimeUnit.SECONDS)) != null; )
+            if (e.caller() != null && e.caller().name().equals(caller) && e.status() == status
+                    && e.actions().stream().anyMatch(a -> a.model().equals(model))) return e;
+        throw new AssertionError("no record of " + caller + " for " + model + " with " + status);
+    }
+
+    /**
+     * The 409 for a load that doesn't fit names no model its caller may not know of: not in its holders, not in its
+     * message, and its budget is left out, which with what is free would add up to what the hidden model holds. What the
+     * load needs and what is free stay. The model is hidden by the same decision a listing makes, recorded as any
+     * other, and the request recorded as failed, not refused: the rules refused it nothing it asked for. A caller who
+     * may know of it is told it as before.
+     */
+    @Test void aMemoryErrorNamesNoModelItsCallerMayNotKnowOf() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherHiddenFromAlice();
+        otherLoaded(f -> 600 * MB);
+        assertEquals(404, sendAs("GET", "/v1/models/" + OTHER, null, "alice").statusCode(), "hidden from her listing");
+
+        var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertFalse(r.body().contains(OTHER), "names the hidden model: " + r.body());
+        assertEquals(List.of(), get(json(r), "holders"), r.body());
+        assertFalse(((Map<?, ?>) json(r)).containsKey("budget_bytes"), r.body());
+        assertTrue(((Number) get(json(r), "needed_bytes")).longValue() >= 600 * MB, r.body());
+        assertTrue(((Map<?, ?>) json(r)).containsKey("available_bytes"), r.body());
+        String message = (String) get(json(r), "error", "message");
+        assertTrue(message.startsWith(CHAT + " needs 0.6 GB; 0.4 GB of the budget is free."), message);
+        Event e = recordOf("alice", 409, CHAT);
+        assertEquals(Event.Outcome.FAILED, e.outcome(), "a 409, not a refusal by the rules");
+        assertTrue(e.actions().stream().anyMatch(a -> a.kind().equals("info") && a.model().equals(OTHER)),
+                e.actions().toString());
+
+        var told = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "admin");
+        assertEquals(409, told.statusCode(), told.body());
+        assertTrue(told.body().contains(OTHER), "named to a caller who may know of it: " + told.body());
+        assertTrue(((Map<?, ?>) json(told)).containsKey("budget_bytes"), told.body());
+    }
+
+    /**
+     * A chat whose model doesn't fit beside a pinned one is the same 409, by the request's own load, which tells its
+     * refusal by id before the server does ({@code NoRoomException#told}): the hidden model is still not named, nor in a
+     * streamed chat's.
+     */
+    @Test void aChatsMemoryErrorNamesNoModelItsCallerMayNotKnowOf() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherHiddenFromAlice();
+        otherLoaded(f -> f.id().equals(CHAT) ? 700 * MB : 400 * MB);   // pinned within the 512 MB pin cap
+        assertEquals(200, sendAs("POST", "/v1/models/" + OTHER + "/pin", null, "admin").statusCode());
+        // going over the budget would leave the machine under its 4 GiB floor: refused, not let over
+        Files.writeString(dir.resolve("machine/proc/meminfo"), "MemTotal: " + (16L << 20) + " kB\nMemAvailable: "
+                + ((4L << 20) + 100 * 1024) + " kB\n");
+
+        var r = chatAs(CHAT, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertFalse(r.body().contains(OTHER), "names the hidden model: " + r.body());
+        assertEquals(List.of(), get(json(r), "holders"), r.body());
+        assertFalse(((Map<?, ?>) json(r)).containsKey("budget_bytes"), r.body());
+        var streamed = sendAs("POST", "/v1/chat/completions", "{\"model\": \"" + CHAT + "\", \"stream\": true, "
+                + "\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}", "alice");
+        assertTrue(streamed.body().contains("insufficient_memory"), streamed.body());
+        assertFalse(streamed.body().contains(OTHER), "a stream names the hidden model: " + streamed.body());
+
+        var told = chatAs(CHAT, "admin");
+        assertEquals(409, told.statusCode(), told.body());
+        assertTrue(told.body().contains(OTHER + " (pinned, "), told.body());
+    }
+
+    /**
+     * A pin refused for the pin cap names no pinned model its caller may not know of either, and says no
+     * {@code pin_cap_bytes}, which with what is free of the cap would add up to what the hidden one holds of it.
+     */
+    @Test void aPinCapsMemoryErrorNamesNoModelItsCallerMayNotKnowOf() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherHiddenFromAlice();
+        otherLoaded(f -> f.id().equals(CHAT) ? 200 * MB : 400 * MB);   // with it pinned, 0.1 GB of the 0.5 GB cap is free
+        assertEquals(200, sendAs("POST", "/v1/models/" + OTHER + "/pin", null, "admin").statusCode());
+
+        var r = sendAs("POST", "/v1/models/" + CHAT + "/pin", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertFalse(r.body().contains(OTHER), "names the hidden model: " + r.body());
+        assertEquals(List.of(), get(json(r), "holders"), r.body());
+        assertFalse(((Map<?, ?>) json(r)).containsKey("pin_cap_bytes"), r.body());
+        assertFalse(((Map<?, ?>) json(r)).containsKey("budget_bytes"), r.body());
+        String message = (String) get(json(r), "error", "message");
+        assertTrue(message.startsWith(CHAT + " can't be pinned: it needs 0.2 GB, and 0.1 GB of the pin cap is free."),
+                message);
+
+        var told = sendAs("POST", "/v1/models/" + CHAT + "/pin", null, "admin");
+        assertEquals(409, told.statusCode(), told.body());
+        assertTrue(told.body().contains(OTHER + " (pinned, "), told.body());
+        assertTrue(((Map<?, ?>) json(told)).containsKey("pin_cap_bytes"), told.body());
+    }
+
+    /**
+     * A video job's clip, made after its request ended, that doesn't fit beside a pinned model fails the job with the
+     * same 409, told as its call: the job's error names no model its caller may not know of.
+     */
+    @Test void aVideoJobsMemoryErrorNamesNoModelItsCallerMayNotKnowOf() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherHiddenFromAlice();
+        otherLoaded(f -> f.id().equals(OTHER) ? 400 * MB : 700 * MB);
+        assertEquals(200, sendAs("POST", "/v1/models/" + OTHER + "/pin", null, "admin").statusCode());   // not evicted
+        // going over the budget would leave the machine under its 4 GiB floor: refused, not let over
+        Files.writeString(dir.resolve("machine/proc/meminfo"), "MemTotal: " + (16L << 20) + " kB\nMemAvailable: "
+                + ((4L << 20) + 100 * 1024) + " kB\n");
+        var r = sendAs("POST", "/v1/videos", "{\"model\": \"" + VIDEO + "\", \"prompt\": \"a kiln\", \"frames\": 9}",
+                "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        String id = (String) get(json(r), "id");
+        long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+        HttpResponse<String> job;
+        do {
+            job = sendAs("GET", "/v1/videos/" + id, null, "alice");
+            Thread.sleep(20);
+        } while (!"failed".equals(get(json(job), "status")) && System.nanoTime() < deadline);
+        assertEquals("insufficient_memory", get(json(job), "error", "code"), job.body());
+        assertFalse(job.body().contains(OTHER), "names the hidden model: " + job.body());
+    }
+
+    /** With rules that hide nothing from the caller, the 409 is what it was, byte for byte. */
+    @Test void aMemoryErrorHidingNothingIsAsItWas() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherLoaded(f -> 600 * MB);
+        var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(MAIN_409, r.body());
+    }
+
+    /** With no rules, the 409 is what it was, byte for byte. */
+    @Test void aMemoryErrorWithNoRulesIsAsItWas() throws Exception {
+        filesOfTheirOwn();
+        start(b -> b);
+        fake.extra = f -> 600 * MB;
+        assertEquals(200, send("POST", "/v1/models/" + OTHER + "/load", null, null).statusCode());
+        var r = send("POST", "/v1/models/" + CHAT + "/load", null, null);
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(MAIN_409, r.body());
+    }
+
+    /**
+     * With one holder the caller may know of and one it may not, only the first is listed, as whole as before, and the
+     * message names it alone.
+     */
+    @Test void aMemoryErrorListsOnlyTheHoldersItsCallerMayKnowOf() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherHiddenFromAlice();
+        otherLoaded(f -> f.id().equals(CHAT) ? 600 * MB : 300 * MB);
+        assertEquals(200, sendAs("POST", "/v1/models/" + THIRD + "/load", null, "admin").statusCode());
+
+        var all = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "admin");
+        assertEquals(409, all.statusCode(), all.body());
+        assertEquals(2, ((List<?>) get(json(all), "holders")).size(), all.body());
+        Object third = ((List<?>) get(json(all), "holders")).stream().filter(h -> THIRD.equals(get(h, "id"))).findFirst()
+                .orElseThrow();
+
+        var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertFalse(r.body().contains(OTHER), "names the hidden model: " + r.body());
+        assertEquals(List.of(third), get(json(r), "holders"), "the one she may know of, whole");
+        assertFalse(((Map<?, ?>) json(r)).containsKey("budget_bytes"), r.body());
+        String message = (String) get(json(r), "error", "message");
+        assertTrue(message.contains(": " + THIRD + " (loaded, 0.3 GB) holds some of it."), message);
     }
 }

@@ -94,15 +94,16 @@ public final class NoRoomException extends org.fornax4j.api.NoRoomException {
 
     /**
      * Bytes as the message says them, in GiB as {@code --budget-gb} counts them, so that a 24 GB budget reads "24 GB":
-     * one decimal, none when it is whole.
+     * one decimal, none when it is whole. Public so that a host that words a refusal again (a server leaving out models
+     * its caller may not know of) says its figures as the pool does.
      */
-    static String gb(long bytes) {
+    public static String gb(long bytes) {
         String s = String.format(Locale.ROOT, "%.1f", bytes / (double) (1L << 30));
         return (s.endsWith(".0") ? s.substring(0, s.length() - 2) : s) + " GB";
     }
 
-    /** "llama-8b (pinned, 9 GB)": how the message names a holder. */
-    static String said(Holder h) {
+    /** "llama-8b (pinned, 9 GB)": how the message names a holder; public as {@link #gb} is. */
+    public static String said(Holder h) {
         return h.id() + " (" + (h.pinned() ? "pinned" : h.inUse() ? "in use" : "loaded") + ", " + gb(h.bytes()) + ")";
     }
 

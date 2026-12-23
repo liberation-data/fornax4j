@@ -46,6 +46,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * The server's extension points for an organisation's own rules and records, each a plugin's where the server's
@@ -265,6 +266,8 @@ final class Access implements AutoCloseable {
      * own work's, or a plugin's start. What its decisions are taken for, each kept for the rest of it.
      */
     static final class Call {
+        /** The rules it is a call under: what tells whether its caller may know of a model ({@link #knowing}). */
+        final Access access;
         final Caller caller;
         final String id;
         final Instant started;
@@ -282,7 +285,8 @@ final class Access implements AutoCloseable {
         /** Whether its reply failed once its status had gone out (a stream's error event): not answered in full. */
         volatile boolean failedMidReply;
 
-        Call(Caller caller, String id, Instant started) {
+        Call(Access access, Caller caller, String id, Instant started) {
+            this.access = access;
             this.caller = caller;
             this.id = id;
             this.started = started;
@@ -402,7 +406,7 @@ final class Access implements AutoCloseable {
     private static final RuntimeException ALLOWED = new RuntimeException("allowed", null, false, false) {};
 
     /** A call for {@code caller}, as of now, with a new id. */
-    Call call(Caller caller) { return new Call(caller, UUID.randomUUID().toString(), clock.instant()); }
+    Call call(Caller caller) { return new Call(this, caller, UUID.randomUUID().toString(), clock.instant()); }
 
     /** The call bound on this thread; null for none. */
     static Call current() { return CallScope.context() instanceof Call c ? c : null; }
@@ -417,7 +421,7 @@ final class Access implements AutoCloseable {
             work.run();
             return;
         }
-        Call c = new Call(caller, request != null ? request : UUID.randomUUID().toString(), clock.instant());
+        Call c = new Call(this, caller, request != null ? request : UUID.randomUUID().toString(), clock.instant());
         Event.Outcome outcome = Event.Outcome.FAILED;
         try {
             CallScope.run(c.bound(), work);
@@ -427,6 +431,38 @@ final class Access implements AutoCloseable {
             if (!c.actions.isEmpty())
                 record(c, outcome == Event.Outcome.FAILED && c.refused ? Event.Outcome.REFUSED : outcome, 0);
         }
+    }
+
+    /** What tells whether a call's caller may know of a model, by its pool key ({@link #knowing}); null for none. */
+    private volatile Predicate<String> knows;
+
+    /**
+     * Sets what tells whether the caller of the call bound on the thread may know of a model, by its pool key: the
+     * decision a listing makes to list it, through the runtime's gate ({@link ProviderEngines#mayKnow}). The server sets
+     * it with the gate, so that a call's errors name only models its caller may know of ({@link #knowing}).
+     */
+    void knows(Predicate<String> byPoolKey) { this.knows = byPoolKey; }
+
+    /**
+     * For the call bound on this thread, whether its caller may know of a model, by its pool key; null where nothing is
+     * hidden from it: no call bound, no gate, or the server's own work ({@link #SERVER}), which is told to its log, and so
+     * to whoever runs the server. For an error that names models besides the one asked for (a 409's holders,
+     * {@link ApiError#insufficientMemory}): a model a listing leaves out for the caller is one it may not be told of
+     * anywhere else either. Each answer is the gate's decision, made once per call and recorded as any other; a refusal,
+     * or a failure to decide (a 503), is a no, so a policy that is down hides rather than tells. A refusal found so is
+     * no refusal of the request, which asked for nothing it was refused: the call's {@link Call#refused} is left as it
+     * was, so a 409 is recorded as failed, as it is without rules.
+     */
+    static Predicate<String> knowing() {
+        Call c = current();
+        Predicate<String> knows = c == null ? null : c.access.knows;
+        if (knows == null || c.caller == SERVER) return null;
+        return key -> {
+            boolean refused = c.refused;
+            try { return knows.test(key); }
+            catch (RuntimeException e) { return false; }
+            finally { c.refused = refused; }
+        };
     }
 
     /** The models whose saved pin a request's load didn't apply, each logged once until one is applied again. */

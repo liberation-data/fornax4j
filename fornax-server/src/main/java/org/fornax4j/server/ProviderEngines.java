@@ -1097,6 +1097,26 @@ final class ProviderEngines implements Engines {
         }
     }
 
+    /**
+     * Whether the caller of the call bound on this thread may know of the model under this pool key
+     * ({@link LocalModels#key}: its use, a colon, its id), as {@link #models} decides it to list the model: what a
+     * listing reads of its files ({@link LocalRuntime#sizes}) decided on through the runtime's gate (INFO), once per call
+     * and recorded as any other decision. A variant ({@link LocalModels#VARIANT}) is decided on as its set, by which a
+     * body names it. False where the gate refuses it, or fails to decide (a 503), or for a key that names no use: a
+     * model is told of only when it is known that it may be. True with no gate. For {@link Access#knowing}.
+     */
+    boolean mayKnow(String poolKey) {
+        String key = LocalModels.variantOf(poolKey);
+        int colon = key.indexOf(':');
+        Capability use;
+        try { use = Capability.valueOf(key.substring(0, Math.max(colon, 0))); }
+        catch (IllegalArgumentException e) { return false; }
+        try {
+            runtime.sizes(key.substring(colon + 1), use);
+            return true;
+        } catch (GateRefusedException e) { return false; }
+    }
+
     /** A model's state with its download's: downloading, unless loaded or loading; or saying why its last one failed. */
     private static State state(Downloads.Status d, State pooled) {
         if (d.failed()) {
