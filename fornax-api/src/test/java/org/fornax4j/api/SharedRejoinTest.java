@@ -642,6 +642,54 @@ class SharedRejoinTest {
         }
     }
 
+    /**
+     * A server without keys, restarted on its port before a poll, takes the old token: its listing of a download it
+     * never had is no proof that the download is done, so it is lost unless the server, joined, has the model whole.
+     */
+    @Test void aDownloadRestartedOnAKeylessServersPortFailsAsRestarted() throws Exception {
+        Stub a = stub("tok-a");
+        a.keyless = true;
+        a.downloadingPolls.set(1);
+        a.onDisk = false;
+        try (Fornax fornax = shared(a)) {
+            Download d = fornax.download("m");
+            a.token = "tok-b";   // restarted on its port before the first poll: no download, the model not on disk
+            a.downloadingPolls.set(0);
+            var e = assertThrows(ExecutionException.class, () -> d.result().get(20, TimeUnit.SECONDS));
+            var lost = assertInstanceOf(ServerUnreachableException.class, e.getCause());
+            assertTrue(lost.getMessage().contains("restarted while it downloaded m"), lost.getMessage());
+            assertEquals(2, joins.get(), "the server on its port joined, to ask it as it is");
+            assertEquals(1, a.count("GET /v1/models/m tok-b"), a.requests.toString());
+        }
+    }
+
+    /** Nor is a video job's 404 from a keyless server restarted on its port taken for the job deleted: it was lost. */
+    @Test void aVideoJobRestartedOnAKeylessServersPortFailsAsRestarted() throws Exception {
+        Stub a = stub("tok-a");
+        a.keyless = true;
+        a.capabilities = "\"video\"";
+        try (Fornax fornax = shared(a)) {
+            CompletableFuture<Video> clip = fornax.videoMaker("m").videoAsync(VideoRequest.of("a kiln"), p -> {});
+            a.token = "tok-b";   // restarted on its port, without the job
+            a.posted = false;
+            var e = assertThrows(ExecutionException.class, () -> clip.get(20, TimeUnit.SECONDS));
+            var lost = assertInstanceOf(ServerUnreachableException.class, e.getCause());
+            assertTrue(lost.getMessage().contains("restarted while it made video video_1"), lost.getMessage());
+            assertEquals(0, a.count("DELETE /v1/videos/video_1 tok-a"), "nothing sent for a job it never had");
+        }
+    }
+
+    /** A keyless server that is still the one joined proves it on each poll, so its work goes on to the end. */
+    @Test void aKeylessServersDownloadIsFollowedToItsEnd() throws Exception {
+        Stub a = stub("tok-a");
+        a.keyless = true;
+        a.downloadingPolls.set(3);
+        try (Fornax fornax = shared(a)) {
+            assertEquals(ModelInfo.State.NOT_LOADED, fornax.download("m").result().get(20, TimeUnit.SECONDS).state());
+            assertEquals(1, joins.get(), "no join");
+        }
+    }
+
     /** One the server joined doesn't know at all (a 404) stopped with the server too: it's not said to be cancelled. */
     @Test void aDownloadOfAModelTheServerJoinedLacksFailsAsRestarted() throws Exception {
         Stub a = stub("tok-a");
@@ -1228,6 +1276,8 @@ class SharedRejoinTest {
         private final HttpServer http;
         private final CountDownLatch closing = new CountDownLatch(1);
         volatile String token;
+        /** Whether it lets every token in, as a shared server without API keys does, its last run's included. */
+        volatile boolean keyless;
         /** The token a join is given for it, if not its own: a join that finds a server it doesn't hold the key of. */
         volatile String joinsGive;
         volatile int idleMinutes = 15;
@@ -1336,9 +1386,14 @@ class SharedRejoinTest {
             String path = ex.getRequestURI().getPath(), method = ex.getRequestMethod();
             String auth = ex.getRequestHeaders().getFirst("Authorization");
             String challenge = ex.getRequestHeaders().getFirst("X-Desk-Challenge");
-            if (path.equals("/health") && challenge != null && challenge.length() > 23) {   // discovery's: no token
+            // a challenge made with its token is answered on every response, as a server's is; one made with another
+            // run's isn't
+            String nonce = challenge != null && challenge.length() > 23 ? challenge.substring(0, 22) : null;
+            if (nonce != null && ServerDiscoveryTest.mac(token, "fornax-challenge.v1.", nonce)
+                    .equals(challenge.substring(23)))
                 ex.getResponseHeaders().set("X-Desk-Attestation",
-                        ServerDiscoveryTest.mac(token, "fornax-attest.v1.", challenge.substring(0, 22)));
+                        ServerDiscoveryTest.mac(token, "fornax-attest.v1.", nonce));
+            if (path.equals("/health") && nonce != null && auth == null) {   // discovery's: no token
                 send(ex, 200, "{\"status\": \"ok\"}");
                 return;
             }
@@ -1346,7 +1401,7 @@ class SharedRejoinTest {
             requests.add(method + " " + path + " " + sent);
             String priority = ex.getRequestHeaders().getFirst(Priority.HEADER);
             priorities.add(priority == null ? "-" : priority);
-            if (!token.equals(sent)) {
+            if (!keyless && !token.equals(sent)) {
                 send(ex, 401, "{\"error\": {\"message\": \"a valid API key is required\"}}");
                 return;
             }

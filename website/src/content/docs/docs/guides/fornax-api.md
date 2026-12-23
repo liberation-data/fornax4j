@@ -567,8 +567,10 @@ of several requests (`decide` of a list, in several runs).
 follow-ups (polls, a video's clip, a cancel or a DELETE, and those `close()` sends) go to that server only: never to
 another, whose "not found" would look like the work was stopped, and never through a join, so they never start a
 shared server that someone stopped. That server is gone once another has been joined, or it refuses its token or
-the connection. One that wasn't connected to in time may be alive but busy, and one joined again as the same server
-is the same, so their work goes on, and a poll that fails for a moment is asked again. Once that server is gone:
+the connection, or its reply doesn't prove it holds its token (each follow-up challenges it, as a shared server
+without API keys, restarted on its port, would take the old token). One that wasn't connected to in time may be
+alive but busy, and one joined again as the same server is the same, so their work goes on, and a poll that fails
+for a moment is asked again. Once that server is gone:
 
 - **A download** is asked after once on the shared server as it is now (joining a running one, never starting one).
   If that server is downloading the model too, the download is followed there. If it has the model whole on disk,

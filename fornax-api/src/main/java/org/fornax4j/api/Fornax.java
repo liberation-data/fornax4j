@@ -116,9 +116,11 @@ public final class Fornax implements AutoCloseable {
      * <p>A download and a video are work on the server that answered their first request, and their follow-ups (a
      * poll, a clip, a cancel, a DELETE, and those {@link #close} sends) go to that server alone and never join, so
      * they never start a server someone stopped, nor take another server's "not found" for the work stopped. That
-     * server is gone once another has been joined, or it refuses its token or the connection; one not connected to in
-     * time may be alive but busy, and one joined again as the same is the same, so their work goes on, a poll that
-     * fails for a moment asked again. Once that server is gone, a download is asked after once of the shared server
+     * server is gone once another has been joined, or it refuses its token or the connection, or its reply doesn't
+     * prove it holds that token (a shared server without API keys, restarted on its port, takes the old one, so each
+     * follow-up challenges it, as {@link SharedServer#connect} does); one not connected to in time may be alive but
+     * busy, and one joined again as the same is the same, so their work goes on, a poll that fails for a moment asked
+     * again. Once that server is gone, a download is asked after once of the shared server
      * as it is now, joining a running one but never starting one: followed there if it is downloading the model, done
      * if it has the model whole on disk, else failed as a {@link ServerUnreachableException} saying so; a cancel then
      * sends nothing and throws nothing. A video's job lives in its server's memory alone, so it is lost with it,

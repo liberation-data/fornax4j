@@ -318,10 +318,11 @@ final class RemoteServer {
 
     /**
      * What {@link #on} throws for work whose server is no longer the shared server (another request joined another
-     * server since), or proves gone (a 401, a connection refused): nothing of it is sent anywhere else. Its follower
-     * decides what that means: a download tries adopting it ({@link #adopt}), a video job is over ({@link #as}). It
-     * never reaches an app: {@link #as} makes it the {@link ServerUnreachableException} it stands for. {@code now} is
-     * the endpoint current when it was found, which its message names; {@code why}, a failure that proved it, if any.
+     * server since), or proves gone (a 401, a connection refused, a reply not proved its): nothing of it is sent
+     * anywhere else. Its follower decides what that means: a download tries adopting it ({@link #adopt}), a video job
+     * is over ({@link #as}). It never reaches an app: {@link #as} makes it the {@link ServerUnreachableException} it
+     * stands for. {@code now} is the endpoint current when it was found, which its message names; {@code why}, a
+     * failure that proved it, if any.
      */
     private static final class Lost extends RuntimeException {
         private static final long serialVersionUID = 1L;
@@ -660,18 +661,27 @@ final class RemoteServer {
     /**
      * A download whose server is gone ({@code lost}), asked after once of the shared server as any request is
      * ({@code GET /v1/models/{id}}, {@link #open}: sent once more to the server joined), but with a join that never
-     * starts one ({@link Rejoin#find}): the listing of the server that answered, if it is downloading the model
-     * (another client started it there again), its download then followed there ({@code held} moved to it), or has the
-     * model whole on disk, when the download is done. Anything else (the model not whole there, unknown there, or no server
-     * to ask) is the download lost with the server it ran on ({@link #restartedDuring}), never taken for done or for
-     * cancelled, as a 404 from the server joined isn't the download stopped.
+     * starts one ({@link Rejoin#find}), and made first if no request has joined since the download's server (it is
+     * gone, and one restarted on its port without keys would take the old token, unproved): the listing of the
+     * server that answered, if it is downloading the model (another client started it there again), its download then
+     * followed there ({@code held} moved to it), or has the model whole on disk, when the download is done. Anything
+     * else (the model not whole there, unknown there, or no server to ask) is the download lost with the server it
+     * ran on ({@link #restartedDuring}), never taken for done or for cancelled, as a 404 from the server joined isn't
+     * the download stopped.
      */
     private Replied adopt(AtomicReference<Held> held, Lost lost) {
         String id = held.get().id();
         String doing = "downloaded " + id + ", and the download", again = "download it again";
         Answer a;
-        try { a = send(get(modelPath(id)), new Resend(false)); }
-        catch (RuntimeException e) {
+        try {
+            Resend resend = new Resend(false);
+            Endpoint now = endpoint;
+            if (now.sameServer(held.get().home())) {   // no one has joined since: join what runs there now, if any,
+                resend.spent = true;                    // as a server without keys would take the old token
+                refresh(now, false);
+            }
+            a = send(get(modelPath(id)), resend);
+        } catch (RuntimeException e) {
             if (closed) throw e;
             ServerUnreachableException gone = lost.as(doing, again);
             gone.addSuppressed(e);
@@ -1051,9 +1061,11 @@ final class RemoteServer {
      * would read as the work stopped. On a shared server, it is {@link Lost}, with nothing sent, once another server
      * has been joined since {@code held}'s ({@link Endpoint#sameServer}: a join that found the same one again, after a
      * request couldn't reach it for a moment, leaves its work held), and lost too if it finds its server gone
-     * ({@link #provesGone}: a 401, a restarted server's on its port, or a connection refused). So this, alone, decides
-     * that work was lost to a restart; anything else it meets, a connect that timed out and 404s included, is the
-     * request's own error, as for a server the config names, which is never lost.
+     * ({@link #provesGone}: a 401, a restarted server's on its port, or a connection refused), or a reply that doesn't
+     * prove it holds {@code held}'s token ({@link ServerDiscovery.Challenge}: a restarted server without keys, on its
+     * port, takes the old token, and answers for work it never had). So this, alone, decides that work was lost to a
+     * restart; anything else it meets, a connect that timed out and 404s included, is the request's own error, as for
+     * a server the config names, which is never lost.
      */
     private Opened on(Held held, Call call) {
         checkOpen();
@@ -1061,6 +1073,13 @@ final class RemoteServer {
         boolean fenced = rejoin != null;
         if (fenced && !endpoint.sameServer(home)) throw new Lost(endpoint, null);
         HttpRequest req = build(call, home);
+        // a shared server without keys takes any token, its last run's included, so on its port it says nothing of a
+        // restart: only its answer to a challenge for home's token proves it is home (ServerDiscovery.Challenge)
+        ServerDiscovery.Challenge challenge = fenced && home.key() != null
+                ? ServerDiscovery.Challenge.of(home.key()) : null;
+        if (challenge != null)
+            req = HttpRequest.newBuilder(req, (name, value) -> true)
+                    .header(ServerDiscovery.CHALLENGE_HEADER, challenge.header()).build();
         HttpResponse<InputStream> res;
         try { res = http.send(req, idleBound()); }
         catch (IOException e) {
@@ -1074,6 +1093,11 @@ final class RemoteServer {
         if (fenced && neverActedOn(res, null)) {
             quietlyClose(res.body());
             throw new Lost(endpoint, refused(home, res));
+        }
+        if (challenge != null && !challenge.answeredBy(res)) {
+            quietlyClose(res.body());
+            throw new Lost(endpoint, new UnexpectedReplyException(home.shown(), "answered without proving it holds "
+                    + "the token it was joined with: another run of the shared server, on its port"));
         }
         return new Opened(home, req, res);
     }
