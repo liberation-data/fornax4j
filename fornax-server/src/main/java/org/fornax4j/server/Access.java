@@ -24,8 +24,8 @@ import java.time.InstantSource;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -34,6 +34,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
@@ -280,9 +281,12 @@ final class Access implements AutoCloseable {
         /**
          * The policy's answer on each action, kept for the rest of it: the policy sees only the caller, fixed for a
          * call, and the action, which a record compares by value, so it is asked once for each. The allowed-models file
-         * is asked every time instead ({@link #passesTheList}), as what it lets through grows within a call.
+         * is asked every time instead ({@link #passesTheList}), as what it lets through grows within a call. Each is
+         * claimed atomically by the first decide on it, a listing's or a lone one ({@link Access#decided}), which puts
+         * the answer it will complete: so another thread of the call deciding the same action meanwhile waits for that
+         * answer rather than asking the policy again and entering the action twice.
          */
-        private final Map<Action, RuntimeException> decided = new ConcurrentHashMap<>();
+        private final Map<Action, CompletableFuture<RuntimeException>> decided = new ConcurrentHashMap<>();
         /** The actions the allowed-models file refused, each entered in what it decided on once ({@link #enter}). */
         private final Set<Action> notListed = ConcurrentHashMap.newKeySet();
         volatile boolean refused;
@@ -570,12 +574,39 @@ final class Access implements AutoCloseable {
             c.refused = true;
             throw notListed();
         }
-        RuntimeException outcome = c.decided.computeIfAbsent(action, a -> ask(c, a));
+        RuntimeException outcome = decided(c, action);
         if (outcome != ALLOWED) {
             if (outcome instanceof ApiError e && e.status == 403) c.refused = true;   // a failure (503) is no refusal
             throw outcome;
         }
         passed(model);
+    }
+
+    /**
+     * The answer on {@code action} for {@code c}, kept for the rest of the call: claimed atomically, so that of the
+     * decides on one action in a call, a listing's ({@link #decideAll}) and each lone one, however their threads race,
+     * one asks the policy and enters the action, and the rest wait for its answer ({@link #awaited}).
+     */
+    private RuntimeException decided(Call c, Action action) {
+        var mine = new CompletableFuture<RuntimeException>();
+        var theirs = c.decided.putIfAbsent(action, mine);
+        if (theirs != null) return awaited(theirs);
+        RuntimeException outcome = undecided();   // for an ask that throws: closed, for this and those waiting on it
+        try { outcome = ask(c, action); }
+        finally { mine.complete(outcome); }
+        return outcome;
+    }
+
+    /**
+     * An answer another decide of the call claimed ({@link #decided}), waited for within the time limit, which bounds
+     * the call it waits on too; past it, or interrupted (the interrupt kept), the 503 of a decision not made, not kept.
+     */
+    static RuntimeException awaited(CompletableFuture<RuntimeException> answer) {
+        try { return answer.get(TIMEOUT.toNanos(), TimeUnit.NANOSECONDS); }
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return undecided();
+        } catch (TimeoutException | ExecutionException e) { return undecided(); }
     }
 
     /** The action {@code c} asks: {@code kind} of {@code model}. */
@@ -629,27 +660,32 @@ final class Access implements AutoCloseable {
      * Each action handed over is added to the call's, in order, and marked asked as the one call is made; each answer
      * is taken by its action, never by its place. A call that fails (it throws, is late, or answers null, or a map
      * whose keys aren't exactly the actions given, or holding a null or anything but a {@link Decision}) fails each it
-     * was asked about, a 503 as for a lone call: none of its answer is taken. Actions decided already for the call, and
-     * those named twice, are asked once. Without a {@link BatchAccessPolicy} ({@link #decidesTogether}), or with no call
-     * bound, nothing: each is decided as {@link #check} is asked about it.
+     * was asked about, a 503 as for a lone call: none of its answer is taken. Each action is claimed as a lone decide
+     * claims it ({@link #decided}): one decided already for the call, or being decided on another of its threads, isn't
+     * asked again, nor one named twice, and a lone decide of one claimed here waits for its answer. Without a
+     * {@link BatchAccessPolicy} ({@link #decidesTogether}), or with no call bound, nothing: each is decided as
+     * {@link #check} is asked about it.
      */
     void decideAll(List<Resolved> models, Gate.Kind kind) {
         Call c = current();
         if (!decidesTogether() || c == null) return;
-        Set<Action> pending = new LinkedHashSet<>();
-        for (Resolved m : models) {
-            if (!passesTheList(m)) continue;   // left to check, which refuses it and enters it once, or lets it through
-            Action action = action(c, m, kind);
-            // check-then-act, not atomic: a listing runs on one thread, the only one deciding for its call meanwhile
-            if (!c.decided.containsKey(action)) pending.add(action);
-        }
-        if (pending.isEmpty()) return;
-        Map<Action, RuntimeException> outcomes = new LinkedHashMap<>();
+        // each action claimed here, atomically, as a lone decide claims it (decided): one decided already, or being
+        // decided on another thread of the call, is left to it, and check waits for its answer
+        Map<Action, CompletableFuture<RuntimeException>> claimed = new LinkedHashMap<>();
+        Map<Action, RuntimeException> outcomes = new HashMap<>();
         List<Action> actions = new ArrayList<>();
         List<HandOver> handOvers = new ArrayList<>();
         HandOver whole = null;   // the one call's, for those it is handed (handOvers): theirs settled only through it
         try {
-            for (Action action : pending) {
+            for (Resolved m : models) {
+                // left to check, which refuses it and enters it once, or lets it through
+                if (!passesTheList(m)) continue;
+                Action action = action(c, m, kind);
+                if (claimed.containsKey(action)) continue;   // named twice: asked once
+                var mine = new CompletableFuture<RuntimeException>();
+                if (c.decided.putIfAbsent(action, mine) == null) claimed.put(action, mine);
+            }
+            for (Action action : claimed.keySet()) {
                 Decided decided = c.enter(action);
                 if (decided == null) {   // its record made already (Call#end), as in ask
                     outcomes.put(action, unavailable("the request has ended"));
@@ -671,8 +707,9 @@ final class Access implements AutoCloseable {
             // was handed, begun or not; else each, never handed over, not asked
             if (whole != null) whole.giveUp();
             else for (HandOver h : handOvers) h.giveUp();
+            // then each claimed answered, so no decide waits on one in vain: closed for any it didn't reach
+            claimed.forEach((action, answer) -> answer.complete(outcomes.getOrDefault(action, undecided())));
         }
-        outcomes.forEach(c.decided::putIfAbsent);
     }
 
     /**

@@ -2556,6 +2556,132 @@ class AccessTest {
     }
 
     /**
+     * Two threads of one call asking about the same action at once, a listing's batch and a lone decide, claim it once:
+     * the lone one, arriving while the batch's call is under way, waits for its answer. The policy is asked once, the
+     * action entered once, and both threads are answered alike.
+     */
+    @Test void aBatchAndALoneDecideRacingInOneCallAskThePolicyOnce() throws Exception {
+        var inCall = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        decideAll = (c, as) -> {
+            inCall.countDown();
+            try { release.await(10, TimeUnit.SECONDS); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            return each(as, a -> Decision.refuse("not now"));
+        };
+        decide = (c, a) -> Decision.refuse("asked alone");
+        withRules();
+        Access access = server.access();
+        org.fornax4j.Resolved chat = resolved(CHAT);
+        Access.Call c = access.call(Caller.of("alice"));
+        var batchAnswer = new AtomicReference<ApiError>();
+        var loneAnswer = new AtomicReference<ApiError>();
+        Thread batch = Thread.ofPlatform().start(() -> org.fornax4j.internal.CallScope.run(c.bound(), () -> {
+            access.decideAll(List.of(chat), org.fornax4j.Gate.Kind.RUN);
+            batchAnswer.set(decideOn(access, c, chat));
+        }));
+        Thread lone = null;
+        try {
+            assertTrue(inCall.await(10, TimeUnit.SECONDS), "the batch's call made");
+            lone = Thread.ofPlatform().start(() -> loneAnswer.set(decideOn(access, c, chat)));
+            awaitParkedOrDone(lone);
+        } finally { release.countDown(); }
+        batch.join(Duration.ofSeconds(10));
+        lone.join(Duration.ofSeconds(10));
+        assertEquals(Map.of(), handed.moreThanOnce(), "the policy asked once");
+        assertEquals(1, askedAll.size(), askedAll.toString());
+        assertTrue(asked.isEmpty(), "not asked again alone: " + asked);
+        assertEquals(1, c.actions.size(), "entered once");
+        for (var answer : List.of(batchAnswer, loneAnswer)) {
+            assertNotNull(answer.get(), "refused");
+            assertEquals(403, answer.get().status);
+            assertEquals("not now", answer.get().getMessage());
+        }
+    }
+
+    /**
+     * So do two lone decides of one call on the same action at once: the second waits for the first's answer, the
+     * policy asked once and the action entered once.
+     */
+    @Test void twoLoneDecidesRacingInOneCallAskThePolicyOnce() throws Exception {
+        var inCall = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        decide = (c, a) -> {
+            if (calls.incrementAndGet() == 1) {
+                inCall.countDown();
+                try { release.await(10, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                return Decision.refuse("not now");
+            }
+            return Decision.refuse("asked again");
+        };
+        withRules();
+        Access access = server.access();
+        org.fornax4j.Resolved chat = resolved(CHAT);
+        Access.Call c = access.call(Caller.of("alice"));
+        var first = new AtomicReference<ApiError>();
+        var second = new AtomicReference<ApiError>();
+        Thread one = Thread.ofPlatform().start(() -> first.set(decideOn(access, c, chat)));
+        Thread two = null;
+        try {
+            assertTrue(inCall.await(10, TimeUnit.SECONDS), "the first's call made");
+            two = Thread.ofPlatform().start(() -> second.set(decideOn(access, c, chat)));
+            awaitParkedOrDone(two);
+        } finally { release.countDown(); }
+        one.join(Duration.ofSeconds(10));
+        two.join(Duration.ofSeconds(10));
+        assertEquals(1, calls.get(), "the policy asked once");
+        assertEquals(Map.of(), handed.moreThanOnce());
+        assertEquals(1, c.actions.size(), "entered once");
+        for (var answer : List.of(first, second)) {
+            assertNotNull(answer.get(), "refused");
+            assertEquals(403, answer.get().status);
+            assertEquals("not now", answer.get().getMessage());
+        }
+    }
+
+    /**
+     * A decide waiting on another's answer for the same action waits within the time limit, then fails closed, the
+     * generic 503; interrupted, at once, its interrupt kept. Neither is the action's answer, which is the other's.
+     */
+    @Test void aDecideWaitingOnAnothersAnswerFailsClosedPastTheLimit() {
+        var never = new java.util.concurrent.CompletableFuture<RuntimeException>();
+        long t0 = System.nanoTime();
+        RuntimeException late = Access.awaited(never);
+        long took = System.nanoTime() - t0;
+        assertTrue(took >= Access.TIMEOUT.toNanos(), "waited the limit: " + took / 1_000_000 + " ms");
+        assertTrue(took < Access.TIMEOUT.toNanos() * 2, "and no longer: " + took / 1_000_000 + " ms");
+        Thread.currentThread().interrupt();
+        RuntimeException interrupted = Access.awaited(never);
+        assertTrue(Thread.interrupted(), "its interrupt kept");
+        for (RuntimeException e : List.of(late, interrupted)) {
+            ApiError a = assertInstanceOf(ApiError.class, e);
+            assertEquals(503, a.status);
+            assertEquals("the server couldn't decide on the request just now", a.getMessage());
+        }
+        assertFalse(never.isDone(), "not kept as the answer");
+    }
+
+    /**
+     * Until {@code t} has ended, or waits on another decide's answer for the same action (or on the map it is kept
+     * in): so that it overlaps the call it races, rather than starting after it.
+     */
+    private static void awaitParkedOrDone(Thread t) {
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < until) {
+            Thread.State state = t.getState();
+            if (state == Thread.State.TERMINATED) return;
+            if (state != Thread.State.RUNNABLE && Arrays.stream(t.getStackTrace()).anyMatch(f ->
+                    f.getClassName().equals(java.util.concurrent.CompletableFuture.class.getName())
+                            || f.getClassName().equals(java.util.concurrent.ConcurrentHashMap.class.getName())))
+                return;
+            Thread.onSpinWait();
+        }
+        fail("neither waiting nor done: " + t.getState() + " " + Arrays.toString(t.getStackTrace()));
+    }
+
+    /**
      * A gathering pass that throws leaves its thread gathering for no one: those it reached are given, and a listing
      * after on the same thread is gathered and decided together, not left gathering for the one that failed.
      */
