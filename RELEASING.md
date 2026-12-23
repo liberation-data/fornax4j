@@ -207,7 +207,8 @@ its secrets. This is a release-reliability check, not a CI sandbox.
 of the repository kept one before (`central.sh state-fetch` asks GitHub for that name across every run but a fork's pull
 request's). After the upload it keeps the deployment's id as `central-deployment-<version>-id`, and every later
 attempt or run waits on that deployment rather than upload, once the Portal names it `fornax4j-<version>` (an id of
-any other deployment is couldn't tell). So:
+any other deployment is couldn't tell). A release from before #1126 kept its id under the intent's name, as the one
+file `id`: state-fetch takes that for a kept id (#1251). So:
 
 - the Portal says the version is published: nothing is uploaded;
 - an id kept: the job waits on that deployment;
