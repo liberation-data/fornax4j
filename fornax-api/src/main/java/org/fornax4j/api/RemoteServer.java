@@ -1530,7 +1530,10 @@ final class RemoteServer {
          * Its traits, as listed by the join of the server they were read on. Read again ({@link #traits()}) once a
          * shared server has been joined again since: the server joined may be an upgrade or a downgrade, so the old
          * server's traits would allow what the new one lacks, or refuse what it has. A server the config names is
-         * never joined again, so its model's are read once, at {@link #open}.
+         * never joined again, so its model's are read once, at {@link #open}. A call that itself finds the server gone,
+         * and is sent once more to the one joined ({@link RemoteServer#open(Call)}), was checked against the old
+         * traits, not read again: the server joined refuses, in its own words, what its model can't do, so nothing
+         * runs twice.
          */
         private volatile Traits traits;
 

@@ -556,7 +556,9 @@ Whether a request is sent again depends on whether a server could have acted on 
   `neverConnected()` on the exception tells the two apart, for an app that retries for itself.
 
 The server joined may be another version, so what it takes is asked of it afresh: whether it takes a context size,
-its idle timeout, and the traits of a model opened before (a trait it lacks is refused, one it adds is allowed).
+its idle timeout, and the traits of a model opened before (a trait it lacks is refused, one it adds is allowed). A
+model opened before asks for its traits at its first use there, `capabilities()`, `is()` and `as()` included, so a
+model the server joined doesn't have fails then with `UnknownModelException`.
 
 Requests that find the server gone at once make one join between them. A download the restart stopped fails, unless
 the server joined has the model whole on disk; download it again. A video's job is gone with its server.

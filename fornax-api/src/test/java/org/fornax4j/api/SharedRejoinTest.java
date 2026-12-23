@@ -539,6 +539,37 @@ class SharedRejoinTest {
         }
     }
 
+    /**
+     * A handle whose model the server joined doesn't have: its traits, asked again there, are that server's 404, as
+     * opening it there would be, and its call is never sent.
+     */
+    @Test void aHandleWhoseModelTheServerJoinedLacksIsUnknownThere() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            Chat chat = fornax.chat("m");
+            die(a);
+            Stub b = current = stub("tok-b");
+            b.hasModel = false;
+            fornax.models();   // joins b
+            assertThrows(UnknownModelException.class, () -> ((Model) chat).is(Chat.class));
+            assertThrows(UnknownModelException.class, () -> chat.chat(List.of(Message.user("hi"))));
+            assertEquals(0, b.count("POST /v1/chat/completions tok-b"), b.requests.toString());
+            assertEquals(2, joins.get(), "one join");
+        }
+    }
+
+    /** A question of {@code /health} alone that finds the server restarted joins once, and asks the one joined once. */
+    @Test void aHealthQuestionThatFindsTheRestartJoinsOnceAndAsksAgain() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            a.token = "tok-b";
+            assertTrue(fornax.takesContextSizes("m"));
+            assertTrue(fornax.reportsIdleTimeout("m"));
+            assertEquals(2, joins.get(), "one join");
+            assertEquals(List.of("GET /health tok-a", "GET /health tok-b"), a.requests);
+        }
+    }
+
     /** A download the server joined goes on with is followed there to its end. */
     @Test void downloadPollingContinuesAcrossARestart() throws Exception {
         Stub a = stub("tok-a");
@@ -693,6 +724,8 @@ class SharedRejoinTest {
         volatile String capabilities = "\"chat\"";
         /** Whether the model is whole on disk, once it isn't downloading. */
         volatile boolean onDisk = true;
+        /** Whether it has the model at all: else asking for it is a 404, as a server without it answers. */
+        volatile boolean hasModel = true;
         final List<String> requests = new CopyOnWriteArrayList<>();
         /** Each request's {@link Priority#HEADER}, or {@code "-"} for none, in order. */
         final List<String> priorities = new CopyOnWriteArrayList<>();
@@ -785,8 +818,13 @@ class SharedRejoinTest {
                     if (slowModels) { await(); return; }
                     send(ex, 200, "{\"object\": \"list\", \"data\": [" + model("not_loaded") + "]}");
                 }
-                case "GET /v1/models/m" -> send(ex, 200, downloadingPolls.getAndDecrement() > 0 ? downloading(10)
-                        : model("not_loaded"));
+                case "GET /v1/models/m" -> {
+                    if (!hasModel) {
+                        send(ex, 404, "{\"error\": {\"message\": \"no model m\", \"code\": \"model_not_found\"}}");
+                        return;
+                    }
+                    send(ex, 200, downloadingPolls.getAndDecrement() > 0 ? downloading(10) : model("not_loaded"));
+                }
                 case "POST /v1/models/m/download" -> send(ex, 200, downloadingPolls.get() > 0 ? downloading(0)
                         : model("not_loaded"));
                 case "POST /v1/models/m/load" -> {
