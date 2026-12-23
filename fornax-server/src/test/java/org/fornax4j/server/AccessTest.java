@@ -2359,6 +2359,43 @@ class AccessTest {
     }
 
     /**
+     * A holder the policy fails to decide on is hidden too, as one refused is: the 409 stays a 409, not the 503 the
+     * failure is elsewhere, and names it nowhere. The failure is no refusal: the request is recorded as failed.
+     */
+    @Test void aMemoryErrorHidesAHolderThePolicyFailsToDecideOn() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        decide = (c, a) -> {
+            if (c.name().equals("alice") && a.kind().equals("info") && a.model().equals(OTHER))
+                throw new IllegalStateException("down");
+            return Decision.allow();
+        };
+        otherLoaded(f -> 600 * MB);
+
+        var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertFalse(r.body().contains(OTHER), "names the undecided model: " + r.body());
+        assertEquals(List.of(), get(json(r), "holders"), r.body());
+        assertFalse(((Map<?, ?>) json(r)).containsKey("budget_bytes"), r.body());
+        assertEquals(Event.Outcome.FAILED, recordOf("alice", 409, CHAT).outcome());
+    }
+
+    /**
+     * The server's own work hides nothing from itself: its errors go to its log, for whoever runs the server. A
+     * caller's call, run the same way, has its holders decided on.
+     */
+    @Test void theServersOwnWorkIsToldEveryHolder() throws Exception {
+        withRules();
+        Access access = server.access();
+        boolean[] hides = {true, false};
+        access.runAs(Access.SERVER, null, () -> hides[0] = Access.knowing() != null);
+        access.runAs(Caller.of("alice"), null, () -> hides[1] = Access.knowing() != null);
+        assertFalse(hides[0], "the server's own work");
+        assertTrue(hides[1], "a caller's");
+    }
+
+    /**
      * The 409's own decisions on its holders leave the call's refusals alone, on its own thread only: another thread of
      * the same call (a stream's model thread) refused while one is made is still a refusal, and the call is recorded so.
      */
