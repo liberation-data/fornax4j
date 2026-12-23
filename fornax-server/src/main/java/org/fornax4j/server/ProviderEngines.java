@@ -1100,11 +1100,11 @@ final class ProviderEngines implements Engines {
     /**
      * Whether the caller of the call bound on this thread may know of the model the pool holds under this pool key
      * ({@link LocalModels#key}: its use, a colon, its id), as {@link #models} decides it to list the model: INFO decided
-     * on it through the runtime's gate ({@link LocalRuntime#mayInform}) and recorded as any other decision, on the model
-     * as it was decided on when loaded, so that a model whose files are gone since is decided on still: the same action
-     * a listing asks of the policy, so one already decided on in the call is answered from what the call kept
+     * on it through the runtime's gate ({@link LocalRuntime#mayInform}) and recorded as any other decision, on the
+     * model as it was decided on when loaded, so that a model whose files are gone since is decided on still: the same
+     * action a listing asks of the policy, so one already decided on in the call is answered from what the call kept
      * ({@link Access#check}). A variant ({@link LocalModels#VARIANT}) is decided on as its set, by which a body names
-     * it. True only for the gate's yes: false where it refuses it, or where no decision on the key is kept (a key the
+     * it. True only for the gate's yes: false where it refuses it, or where no model is kept for the key (a key the
      * pool doesn't hold); a failure to decide (a 503) is thrown, for {@link Access#knowing} to decide on no more. True
      * with no gate.
      */

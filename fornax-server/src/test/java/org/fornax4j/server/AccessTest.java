@@ -2467,7 +2467,7 @@ class AccessTest {
     /**
      * With an allowed-models file and no policy, a holder the file doesn't list is hidden from the 409 too, and the
      * request is recorded as failed. The server's own work is held to the file, so such a holder is one the pool holds
-     * without a decision kept for it (here put in the pool past the gate), which is hidden unasked. And the file's
+     * without a model kept for its key (here put in the pool past the gate), which is hidden unasked. And the file's
      * refusal, found deciding whether the caller may know of a model, hides it and is no refusal of the call.
      */
     @Test void aMemoryErrorNamesNoModelTheAllowedModelsFileLeavesOut() throws Exception {
@@ -2637,7 +2637,7 @@ class AccessTest {
     /**
      * A loaded model another name shares (the same files) is decided on as the name the 409 tells it by, the one
      * that loaded it, never as the other: a caller who may know of {@link #CHAT} but not {@link #OTHER} isn't told
-     * of {@link #OTHER} for {@link #CHAT}'s decision, kept for the same pool key, whichever was decided on last.
+     * of {@link #OTHER} for {@link #CHAT}'s model, kept for the same pool key, whichever was decided on last.
      */
     @Test void aSharedLoadIsDecidedOnAsTheNameItIsToldBy() throws Exception {
         withRules();
