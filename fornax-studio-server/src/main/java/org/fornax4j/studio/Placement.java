@@ -740,10 +740,16 @@ final class Placement implements AutoCloseable {
                         x.contextLength() > 0 ? Json.obj("contextLength", x.contextLength()) : Map.of(), e);
             }
             case NoRoomException x -> {
-                var figures = Json.obj("neededBytes", x.needed(), "availableBytes", x.available());
+                var figures = Json.obj("neededBytes", x.needed());
+                // what is free, where the server said it: one may leave it out (a caller its policy doesn't let
+                // observe it), and that isn't 0 free
+                if (x.available() >= 0) figures.put("availableBytes", x.available());
                 if (x.budgetBytes() > 0) figures.put("budgetBytes", x.budgetBytes());
-                // a pin refused for the server's pin cap, not the budget, says the cap
-                if (x.pinCapBytes() >= 0) figures.put("pinCapBytes", x.pinCapBytes());
+                // what refused it, budget or pin cap, told by limit, as the cap may be left out with the totals;
+                // a pin refused for the server's pin cap says the cap where it is known
+                figures.put("limit", x.limit());
+                if (NoRoomException.PIN_CAP.equals(x.limit()) && x.pinCapBytes() >= 0)
+                    figures.put("pinCapBytes", x.pinCapBytes());
                 if (x.maxContextLength() > 0) figures.put("maxContextLength", x.maxContextLength());
                 return new ServerRefusal(attributed(said), REFUSED_NO_ROOM, 409, figures, e);
             }
