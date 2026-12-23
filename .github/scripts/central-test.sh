@@ -108,7 +108,7 @@ run() {
   fi
   [[ $out == *"$text"* ]] || bad "$name: no '$text' in: $out"
   ! grep -qF "${secrets[@]}" <<< "$out" || bad "$name: a token, a body or a header in the output: $out"
-  ! grep -qF -e secret-pass -e "$bearer" -e ghs_SECRET "$d/argv" || bad "$name: a token on curl's command line: $(cat "$d/argv")"
+  ! grep -qF -e secret-pass -e "$bearer" -e ghs_SECRET -e SECRETstateless "$d/argv" || bad "$name: a token on curl's command line: $(cat "$d/argv")"
   # the only workflow commands are central.sh's own, at the start of a line
   ! sed -E 's/^::(error|warning|notice):://' <<< "$out" | grep -qF -e '::' -e '##[' \
     || bad "$name: a workflow command in the output: $out"
