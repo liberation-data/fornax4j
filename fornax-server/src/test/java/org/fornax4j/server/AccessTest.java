@@ -2446,4 +2446,66 @@ class AccessTest {
         assertFalse(object(r).containsKey("visible_holders_bytes"), r.body());
         assertEquals("pin_cap", object(r).get("limit"));
     }
+
+    // ---- observe: the keys of each reduced body, pinned ----
+    // Each test pins the whole body's keys and the reduced body's, exactly: a field added to the whole body fails it,
+    // so whoever adds one decides whether a caller that may not observe the server sees it.
+
+    /** The keys of {@code /health}, whole and reduced. */
+    @Test void healthsKeysArePinned() throws Exception {
+        withRules();
+        var whole = object(sendAs("GET", "/health", null, "alice"));
+        assertEquals(List.of("status", "load", "downloads", "context_sizes", "idle_minutes", "devices", "video",
+                "detection", "budget", "plugins", "gpu"), List.copyOf(whole.keySet()));
+        assertEquals(List.of("name", "version", "url"), List.copyOf(
+                ((Map<?, ?>) org.fornax4j.api.internal.Json.list(whole.get("plugins")).getFirst()).keySet()));
+        decide = (c, a) -> a.kind().equals("observe") ? Decision.refuse("not an operator") : Decision.allow();
+        var reduced = object(sendAs("GET", "/health", null, "alice"));
+        assertEquals(List.of("status", "load", "downloads", "context_sizes", "idle_minutes", "devices", "video",
+                "detection", "plugins"), List.copyOf(reduced.keySet()));
+        assertEquals(List.of("name", "version"), List.copyOf(
+                ((Map<?, ?>) org.fornax4j.api.internal.Json.list(reduced.get("plugins")).getFirst()).keySet()));
+    }
+
+    /** The keys of each device entry in {@code /health}, whole and reduced, with a driver and without. */
+    @Test void aDeviceEntrysKeysArePinned() {
+        var gpu = new org.fornax4j.llama.Devices.Device("Vulkan0", "AMD Radeon 8060S Graphics", "Vulkan",
+                org.fornax4j.llama.Devices.Type.INTEGRATED_GPU,
+                java.util.Optional.of(new org.fornax4j.llama.Devices.Driver("radv", "Mesa 26.2.8")), 96_000_000_000L,
+                40_000_000_000L);
+        var cpu = new org.fornax4j.llama.Devices.Device("CPU", "", "CPU", org.fornax4j.llama.Devices.Type.CPU,
+                java.util.Optional.empty(), 130_000_000_000L, 130_000_000_000L);
+        for (var d : List.of(gpu, cpu)) {
+            assertEquals(List.of("name", "description", "backend", "type", "driver", "memory_total", "memory_free",
+                    "label"), List.copyOf(FornaxServer.deviceList(List.of(d), true).getFirst().keySet()), d.name());
+            assertEquals(List.of("name", "description", "backend", "type", "driver", "label"),
+                    List.copyOf(FornaxServer.deviceList(List.of(d), false).getFirst().keySet()), d.name());
+        }
+        assertEquals(List.of("name", "info"), List.copyOf(
+                ((Map<?, ?>) FornaxServer.deviceList(List.of(gpu), false).getFirst().get("driver")).keySet()));
+    }
+
+    /**
+     * The keys of an estimate's entry, whole and reduced: a size that doesn't fit adds its reason, as a load and as a
+     * pin, in both.
+     */
+    @Test void anEstimateEntrysKeysArePinned() throws Exception {
+        withRules();
+        for (boolean observes : List.of(true, false)) {
+            decide = (c, a) -> a.kind().equals("observe") && !observes ? Decision.refuse("not an operator")
+                    : Decision.allow();
+            var r = estimateAs(CHAT, "alice");
+            assertEquals(200, r.statusCode(), r.body());
+            for (Object o : org.fornax4j.api.internal.Json.list(org.fornax4j.api.internal.Json.parse(r.body()))) {
+                Map<?, ?> m = (Map<?, ?>) o;
+                List<String> expected = new java.util.ArrayList<>(observes
+                        ? List.of("context_length", "memory_bytes", "fits", "budget_bytes", "available_bytes",
+                                "pin_fits", "pin_cap_bytes", "pinned_bytes")
+                        : List.of("context_length", "memory_bytes", "fits", "pin_fits"));
+                if (!Boolean.TRUE.equals(m.get("fits"))) expected.add("reason");
+                if (!Boolean.TRUE.equals(m.get("pin_fits"))) expected.add("pin_reason");
+                assertEquals(expected, List.copyOf(m.keySet()), (observes ? "whole: " : "reduced: ") + r.body());
+            }
+        }
+    }
 }

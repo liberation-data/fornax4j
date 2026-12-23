@@ -976,6 +976,58 @@ class ProviderEnginesTest {
     }
 
     /**
+     * The keys of an {@code insufficient_memory} 409, whole and told without the totals, each holder's too, for the
+     * budget's refusal and the pin cap's: a field added to the whole body fails it, so whoever adds one decides
+     * whether a caller that may not observe the server sees it ({@link ApiError#KEPT_WITHOUT_TOTALS}).
+     */
+    @Test void aRefusalsKeysArePinned() {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            pool.pin("CHAT:a", 40, () -> (AutoCloseable) () -> {});
+            var budget = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
+                    () -> pool.acquire("CHAT:b", 70, 1, org.fornax4j.ModelPool.Admission.STRICT,
+                            () -> (AutoCloseable) () -> {}))).about("b", false);
+            var pinCap = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
+                    () -> pool.pin("CHAT:c", 20, () -> (AutoCloseable) () -> {}))).about("c", false);
+            assertEquals(List.of("error", "id", "pinned", "needed_bytes", "available_bytes", "budget_bytes", "holders",
+                    "limit"), List.copyOf(budget.body().keySet()));
+            assertEquals(List.of("error", "id", "pinned", "needed_bytes", "available_bytes", "budget_bytes", "holders",
+                    "pin_cap_bytes", "limit"), List.copyOf(pinCap.body().keySet()));
+            for (var whole : List.of(budget, pinCap)) {
+                List<?> holders = (List<?>) whole.body().get("holders");
+                assertFalse(holders.isEmpty(), whole.body().toString());
+                for (Object h : holders)
+                    assertEquals(List.of("id", "resident_bytes", "pinned", "in_use"), List.copyOf(((Map<?, ?>) h).keySet()));
+                var told = ApiError.withoutTotals(whole);
+                assertEquals(List.of("error", "id", "pinned", "needed_bytes", "holders", "limit",
+                        "visible_holders_bytes"), List.copyOf(told.body().keySet()), told.body().toString());
+                assertEquals(List.of("message", "type", "param", "code"),
+                        List.copyOf(((Map<?, ?>) told.body().get("error")).keySet()));
+                for (Object h : (List<?>) told.body().get("holders"))
+                    assertEquals(List.of("id", "resident_bytes", "pinned", "in_use"), List.copyOf(((Map<?, ?>) h).keySet()));
+            }
+        }
+    }
+
+    /** A field a later change adds to a 409, or to a holder in it, is left out of it told without the totals. */
+    @Test void aRefusalWithoutTotalsLeavesOutAFieldItDoesntList() {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            pool.acquire("CHAT:a", 30, () -> (AutoCloseable) () -> {}).close();
+            var whole = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
+                    () -> pool.acquire("CHAT:b", 90, 1, org.fornax4j.ModelPool.Admission.STRICT,
+                            () -> (AutoCloseable) () -> {})));
+            // as a later change might add them: one to the body, one to a holder
+            whole.extra.put("free_on_device_bytes", 12L);
+            @SuppressWarnings("unchecked")
+            var holder = (Map<String, Object>) ((List<?>) whole.extra.get("holders")).getFirst();
+            holder.put("loaded_for", "bob");
+            var told = ApiError.withoutTotals(whole).body();
+            assertFalse(told.containsKey("free_on_device_bytes"), told.toString());
+            assertEquals(List.of("id", "resident_bytes", "pinned", "in_use"),
+                    List.copyOf(((Map<?, ?>) ((List<?>) told.get("holders")).getFirst()).keySet()));
+        }
+    }
+
+    /**
      * An edit runs on the image provider's {@link ImageEdits}, leased under IMAGE; it is refused before anything is
      * downloaded or loaded for a set that edits nothing (on model), more images than the set takes (on image), and a
      * mask (on mask), which no catalogue set takes. The first edit model started with is the default for an edit, and
