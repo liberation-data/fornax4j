@@ -347,7 +347,9 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   A policy that fails on `observe` (throws, answers null or is late) gets the same reduced answer (a `200` for `/health`), not a 503, so a
   liveness check keeps working while the policy is down; the request's `Event` is `FAILED` with that `200`, and the
   failure is logged. Without a policy, every caller gets the whole of each, as before, and a recorder alone isn't
-  given a record of each `/health`. A policy that refuses a kind it doesn't know, as it should, gives its callers the
+  given a record of each `/health`. With a policy, every `GET /health`, so every liveness probe, asks it about
+  `observe` and makes an `Event`, where before it asked nothing: a recorder that counts events sees one for each
+  probe. A policy that refuses a kind it doesn't know, as it should, gives its callers the
   reduced view until it allows `observe`.
 - **What.** A `UsageRecorder` is given an `Event` for each request that decided on a model or on `observe`, or was refused: its caller
   (none for a request refused before it was known), its actions, how it ended (`COMPLETED` for a request answered in
