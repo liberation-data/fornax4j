@@ -194,6 +194,7 @@ class PromptUpsamplerTest {
         assertEquals("flux3-klein", klein.id());
         assertEquals(klein, PromptUpsampler.set("FLUX3-KLEIN").orElseThrow());
         assertTrue(PromptUpsampler.set("flux2-klein").isEmpty(), "a set without one");
+        assertTrue(PromptUpsampler.set("flux3-klein+owner/repo:q8_0").isEmpty(), "a fine-tune of it, which has none");
         assertEquals("fornax pull flux3-klein --with pup", PromptUpsampler.pullCommand(klein));
     }
 }

@@ -319,7 +319,7 @@ final class Studio implements AutoCloseable, ModelListing {
     /**
      * What loads an image set's prompt upsampler ({@link PromptUpsampler#LLAMA}, or with image models stubbed a stub):
      * it isn't one of the pool's models, as it is loaded, asked and freed within a request, but its memory is held
-     * from the pool's budget meanwhile ({@link #hold}).
+     * from the pool's budget meanwhile, one request at a time ({@link #upsampling}).
      */
     PromptUpsampler.Loader upsamplers() { return upsamplers; }
 
