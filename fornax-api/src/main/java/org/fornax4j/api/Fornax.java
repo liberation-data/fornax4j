@@ -120,14 +120,14 @@ public final class Fornax implements AutoCloseable {
      * does: the token is fresh at each start, and the server proves it on every reply. So the work's server is still
      * there when it proves it, whatever it answers (a 404 then is the work stopped there); it is gone when a reply
      * doesn't prove it (another run of the server, or another program, on its port), unless that reply is a proxy's
-     * or the server's own uncoded 502, 503 or 504, which a poll asks again. With no reply at all, the discovery file
-     * decides: the server is gone if the file names another run, or none and the server's process is dead; otherwise
-     * it may be alive but busy, and a poll asks again. Once that server is gone, a download is asked after once of the
-     * shared server as it is now, joining a running one but never starting one: followed there if it is downloading
-     * the model, done if it has the model whole on disk, else failed as a {@link ServerUnreachableException} saying
-     * so; a cancel then sends nothing and throws nothing. A video's job lives in its server's memory alone, so it is
-     * lost with it, failing as a {@link ServerUnreachableException}, never as cancelled, with nothing sent to the
-     * server joined.
+     * or the server's own uncoded 502, 503 or 504, which a poll asks again. With no reply at all, the server's process
+     * and the discovery file decide: the server is gone if its process is dead (whatever file a crash left), or the
+     * file names another run; otherwise it may be alive but busy, and a poll asks again. Once that server is gone, a
+     * download is asked after once of the shared server as it is now, joining a running one but never starting one:
+     * followed there if it is downloading the model, done if it has the model whole on disk, else failed as a
+     * {@link ServerUnreachableException} saying so; a cancel then sends nothing and throws nothing. A video's job
+     * lives in its server's memory alone, so it is lost with it, failing as a {@link ServerUnreachableException},
+     * never as cancelled, with nothing sent to the server joined.
      * Nor is a load made again there: a model loaded, pinned or sized on the server before is the new server's to
      * load as it does, so an app that needs it loaded so loads it again in
      * {@link SharedServer.Options.Builder#onRejoin}.

@@ -574,9 +574,9 @@ The token is new at each start, and the server proves it on every reply, refusal
 - **A reply that doesn't** is some other server on its port: the work is lost. The exception is a passing fault, a
   502, 503 or 504 with no error code (a proxy's, or the server's own while its keys file can't be read): it is
   asked again.
-- **No reply at all** (a connection refused, timed out or cut off) is settled by the shared server's discovery file:
-  the server is gone if the file names another run of it, or if there is no file and the server's process has
-  exited. Otherwise it may be alive but busy, and a poll asks again.
+- **No reply at all** (a connection refused, timed out or cut off) is settled by the server's process and the shared
+  server's discovery file: the server is gone if its process has exited (even if a crash left its file behind), or
+  if the file names another run of it. Otherwise it may be alive but busy, and a poll asks again.
 
 Once that server is gone:
 

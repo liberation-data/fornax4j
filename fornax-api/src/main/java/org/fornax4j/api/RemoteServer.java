@@ -339,11 +339,11 @@ final class RemoteServer {
     /**
      * What {@link #on} throws for work whose server, on a shared server, is gone: a reply that doesn't prove it holds
      * the work's token (another run of the server, or another program, on its port), and isn't a passing fault; or no
-     * reply, with the discovery file naming another run, or none and the work's server's process dead
-     * ({@link #gone}). Nothing of it is sent anywhere else. Its follower decides what that means: a download tries
-     * adopting it ({@link #adopt}), a video job is over ({@link #as}). It never reaches an app: {@link #as} makes it
-     * the {@link ServerUnreachableException} it stands for. {@code now} is the endpoint current when it was found,
-     * which its message names; {@code why}, the failure or reply that showed it.
+     * reply, with the work's server's process dead, or the discovery file naming another run ({@link #gone}). Nothing
+     * of it is sent anywhere else. Its follower decides what that means: a download tries adopting it ({@link #adopt}),
+     * a video job is over ({@link #as}). It never reaches an app: {@link #as} makes it the
+     * {@link ServerUnreachableException} it stands for. {@code now} is the endpoint current when it was found, which
+     * its message names; {@code why}, the failure or reply that showed it.
      */
     private static final class Lost extends RuntimeException {
         private static final long serialVersionUID = 1L;
@@ -1098,8 +1098,8 @@ final class RemoteServer {
      *   <li>a reply that doesn't is another server's, and the work {@link Lost}, unless it is a passing fault
      *       ({@link #passing}: a proxy's, or the server's own, uncoded 502, 503 or 504), which is the request's error,
      *       asked again by a poll</li>
-     *   <li>no reply at all (a connection refused, timed out or lost, a reply not begun in time) is settled by the
-     *       discovery file and home's process ({@link #gone}): lost if home is gone, else the request's error, a
+     *   <li>no reply at all (a connection refused, timed out or lost, a reply not begun in time) is settled by
+     *       home's process and the discovery file ({@link #gone}): lost if home is gone, else the request's error, a
      *       passing fault, as home may be alive and busy</li>
      * </ul>
      * A server the config names is never lost: its follow-ups carry no challenge, and their errors are their own.
@@ -1117,7 +1117,7 @@ final class RemoteServer {
         try { res = http.send(req, idleBound()); }
         catch (IOException e) {
             RuntimeException failure = unreachable(home, req, e);
-            if (challenge != null && !closed && gone(home, rejoin.listed().get())) throw new Lost(endpoint, failure);
+            if (challenge != null && !closed && gone(home, rejoin.listed())) throw new Lost(endpoint, failure);
             throw failure;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -1138,15 +1138,20 @@ final class RemoteServer {
     }
 
     /**
-     * Whether {@code home}, which gave no reply to a follow-up, is gone, by what its shared server's discovery file
-     * names now ({@code listed}, read unchecked: {@link Rejoin#listed}): another run (another token), or none and
-     * home's process dead. A file that names home, or none while home's process lives (a server writing its file
-     * again, or seen from inside a pid namespace), may be home alive but busy: not gone. Neither the reply's absence
-     * nor how it failed says more: a refused connection may be a full backlog, and a timeout a stopped server.
+     * Whether {@code home}, which gave no reply to a follow-up, is gone, by its process and by what its shared
+     * server's discovery file names now ({@code listed}, read unchecked, and only while the process lives:
+     * {@link Rejoin#listed}): its process dead, whatever the file says, or the file naming another run (another
+     * token). A dead process is proof: home was joined through {@link ServerDiscovery#find}, which saw it alive, so
+     * this client sees its pid (it isn't in another pid namespace), and a file naming a dead pid is one a crash left,
+     * which {@code find} itself takes for stale. A file that names home, or none (a server writing its file again),
+     * while home's process lives may be home alive but busy: not gone, and asked again, up to a poll's retries, as a
+     * live pid may also be another process's that took the number. Neither the reply's absence nor how it failed
+     * says more: a refused connection may be a full backlog, and a timeout a stopped server.
      */
-    static boolean gone(Endpoint home, Optional<RunningServer> listed) {
-        if (listed.isPresent()) return !listed.get().token().equals(home.key());
-        return !ServerDiscovery.alive(home.pid());
+    static boolean gone(Endpoint home, Supplier<Optional<RunningServer>> listed) {
+        if (!ServerDiscovery.alive(home.pid())) return true;
+        Optional<RunningServer> named = listed.get();
+        return named.isPresent() && !named.get().token().equals(home.key());
     }
 
     /**

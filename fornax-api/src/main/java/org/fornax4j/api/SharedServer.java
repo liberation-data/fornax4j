@@ -173,8 +173,8 @@ public final class SharedServer {
     /**
      * The server the discovery file of {@code o}'s data directory names now, without the stale check
      * ({@link ServerDiscovery#read}: bounded at 2 seconds, and empty for no file or one it refuses): how
-     * {@link Fornax#shared} tells a server that holds work, and doesn't answer, gone (the file names another run, or
-     * none and its process is dead) from busy. Never asks a server anything, and never starts one.
+     * {@link Fornax#shared} tells a server that holds work, doesn't answer, and whose process lives, gone (the file
+     * names another run) from busy. Never asks a server anything, and never starts one.
      */
     static Optional<RunningServer> listed(Options o) {
         return ServerDiscovery.read(ServerDiscovery.file(dataDir(o, Environment.current())));

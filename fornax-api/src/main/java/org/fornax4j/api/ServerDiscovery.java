@@ -452,7 +452,7 @@ public final class ServerDiscovery {
 
     /**
      * Whether a process {@code pid} is alive, as this process can see it: one in another pid namespace (a Flatpak or
-     * Snap client looking out) may be alive and unseen, so a pid not alive is proof only beside other signs.
+     * Snap client looking out) may be alive and unseen, which {@link #find} then takes for stale as it does a dead one.
      */
     static boolean alive(long pid) { return ProcessHandle.of(pid).filter(ProcessHandle::isAlive).isPresent(); }
 

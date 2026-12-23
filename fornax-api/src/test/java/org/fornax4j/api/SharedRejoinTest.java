@@ -978,23 +978,27 @@ class SharedRejoinTest {
     }
 
     /**
-     * A work's server that gives no reply is gone only by its discovery file and its process: the file names another
-     * run (another token), or none and its process is dead. A file that names it, or none while its process lives, is
-     * a server that may be alive but busy; how the request failed (refused, timed out) says nothing either way, and
-     * is a passing fault, asked again.
+     * A work's server that gives no reply is gone only by its process and its discovery file: its process dead,
+     * whatever the file says (one a crash left still names it), or the file naming another run (another token). A
+     * file that names it, or none, while its process lives is a server that may be alive but busy; how the request
+     * failed (refused, timed out) says nothing either way, and is a passing fault, asked again.
      */
-    @Test void aServerThatGivesNoReplyIsGoneByItsFileAndItsProcess() throws Exception {
+    @Test void aServerThatGivesNoReplyIsGoneByItsProcessAndItsFile() throws Exception {
         Stub a = stub("tok-a");
+        a.pid = ProcessHandle.current().pid();
         RemoteServer.Endpoint home = RemoteServer.Endpoint.of(a.running());
+        Optional<RunningServer> itself = Optional.of(a.running());
         a.token = "tok-b";
-        assertTrue(RemoteServer.gone(home, Optional.of(a.running())), "another run named");
+        Optional<RunningServer> another = Optional.of(a.running());
+        assertTrue(RemoteServer.gone(home, () -> another), "another run named");
+        assertFalse(RemoteServer.gone(home, () -> itself), "itself named, and alive");
+        assertFalse(RemoteServer.gone(home, Optional::empty), "none, and alive");
         a.token = "tok-a";
         a.pid = DEAD_PID;
-        assertFalse(RemoteServer.gone(RemoteServer.Endpoint.of(a.running()), Optional.of(a.running())),
-                "itself named, its process dead or not: the file decides");
-        assertTrue(RemoteServer.gone(RemoteServer.Endpoint.of(a.running()), Optional.empty()), "none, and dead");
-        a.pid = ProcessHandle.current().pid();
-        assertFalse(RemoteServer.gone(RemoteServer.Endpoint.of(a.running()), Optional.empty()), "none, and alive");
+        RemoteServer.Endpoint dead = RemoteServer.Endpoint.of(a.running());
+        assertTrue(RemoteServer.gone(dead, () -> itself), "itself named, a crash's file, and dead");
+        assertTrue(RemoteServer.gone(dead, () -> { throw new AssertionError("the file read"); }),
+                "dead: the file not read");
         assertTrue(RemoteServer.passing(new ServerUnreachableException("s", new ConnectException("refused"))));
         assertTrue(RemoteServer.passing(new ServerUnreachableException("s", new HttpConnectTimeoutException("no"))));
     }
@@ -1028,6 +1032,7 @@ class SharedRejoinTest {
      */
     @Test void aDownloadWhoseServerGivesNoReplyIsAdoptedWhereTheFileNamesAnotherRun() throws Exception {
         Stub a = stub("tok-a");
+        a.pid = ProcessHandle.current().pid();   // alive: the file alone tells it gone
         try (Fornax fornax = shared(a)) {
             a.downloadingPolls.set(1000);
             Download d = fornax.download("m");
@@ -1044,6 +1049,7 @@ class SharedRejoinTest {
     /** A video job, likewise: lost at its first poll with no reply, nothing sent to the run the file names. */
     @Test void aVideoWhoseServerGivesNoReplyIsLostWhereTheFileNamesAnotherRun() throws Exception {
         Stub a = stub("tok-a");
+        a.pid = ProcessHandle.current().pid();   // alive: the file alone tells it gone
         a.capabilities = "\"video\"";
         try (Fornax fornax = shared(a)) {
             CompletableFuture<Video> clip = fornax.videoMaker("m").videoAsync(VideoRequest.of("a kiln"), p -> {});
@@ -1068,6 +1074,24 @@ class SharedRejoinTest {
             current = null;
             a.hangUps.set(Integer.MAX_VALUE);
             var e = assertThrows(ExecutionException.class, () -> clip.get(10, TimeUnit.SECONDS));
+            var lost = assertInstanceOf(ServerUnreachableException.class, e.getCause());
+            assertTrue(lost.getMessage().contains("restarted while it made video video_1"), lost.getMessage());
+            assertEquals(1, joins.get(), "no join");
+        }
+    }
+
+    /**
+     * No reply, and the server's process dead, though its discovery file still names it (a crash left it): gone, the
+     * video lost at its first poll, not asked after for the polls' 30 seconds and then failed as unreachable.
+     */
+    @Test void aVideoWhoseServerGivesNoReplyIsLostWhenItsProcessIsDeadThoughItsFileNamesIt() throws Exception {
+        Stub a = stub("tok-a");   // its pid a dead one, and current: the file names it
+        a.capabilities = "\"video\"";
+        try (Fornax fornax = shared(a)) {
+            CompletableFuture<Video> clip = fornax.videoMaker("m").videoAsync(VideoRequest.of("a kiln"), p -> {});
+            awaitRequest(a, "POST /v1/videos tok-a");
+            a.hangUps.set(Integer.MAX_VALUE);
+            var e = assertThrows(ExecutionException.class, () -> clip.get(5, TimeUnit.SECONDS));
             var lost = assertInstanceOf(ServerUnreachableException.class, e.getCause());
             assertTrue(lost.getMessage().contains("restarted while it made video video_1"), lost.getMessage());
             assertEquals(1, joins.get(), "no join");
