@@ -50,7 +50,8 @@ public record ContextEstimate(int contextLength, long memoryBytes, boolean fits,
         INSUFFICIENT_MEMORY,
         /**
          * A pin only: the pinned models with it would be over the pin cap ({@code pin_cap_exceeded}). Its refusal is an
-         * {@code insufficient_memory} 409 whose {@link NoRoomException#pinCapBytes} says the cap.
+         * {@code insufficient_memory} 409 whose {@link NoRoomException#limit} is {@code pin_cap}, and whose
+         * {@link NoRoomException#pinCapBytes} says the cap where the server says it.
          */
         PIN_CAP_EXCEEDED;
 

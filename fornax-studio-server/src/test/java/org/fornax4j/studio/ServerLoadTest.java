@@ -734,6 +734,21 @@ class ServerLoadTest {
         assertEquals("pin_cap", body.get("limit"), "an older server's, told by its pin_cap_bytes");
     }
 
+    /** A pin-cap refusal told in full, its {@code limit} with it, says the cap and what is free, 0 among it. */
+    @Test void aPinCapRefusalInFullSaysItsLimitTheCapAndNothingFree() throws Exception {
+        remote.manageStatus = 409;
+        remote.manageBody = "{\"error\": {\"message\": \"pins would be over the cap\", \"code\": \"insufficient_memory\"}, "
+                + "\"id\": \"qwen3-0.6b\", \"needed_bytes\": 9, \"available_bytes\": 0, \"budget_bytes\": 24, "
+                + "\"pin_cap_bytes\": 12, \"holders\": [], \"limit\": \"pin_cap\"}";
+        var r = sized("/api/models/pin", "chat:qwen3-0.6b", 32768);
+        assertEquals(409, r.statusCode(), r.body());
+        var body = Json.object(r.body());
+        assertEquals("pin_cap", body.get("limit"));
+        assertEquals(12L, ((Number) body.get("pinCapBytes")).longValue());
+        assertEquals(0L, ((Number) body.get("availableBytes")).longValue(), "said as 0: nothing free, kept");
+        assertEquals(24L, ((Number) body.get("budgetBytes")).longValue());
+    }
+
     /**
      * A pin-cap refusal told without the server's totals (as to a caller its access policy doesn't let observe it) is
      * told by its {@code limit}, not by a cap it doesn't give, and has no free figure rather than 0 free.

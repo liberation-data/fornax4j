@@ -216,6 +216,8 @@ class ManageModelsTest {
         reply("POST /v1/models/unseen/pin", 409, "{\"error\":{\"message\":\"the model can't be pinned\","
                 + "\"code\":\"insufficient_memory\"},\"needed_bytes\":600,\"holders\":[],\"limit\":\"pin_cap\","
                 + "\"visible_holders_bytes\":0}");
+        reply("POST /v1/models/full/load", 409, "{\"error\":{\"message\":\"no room\",\"code\":\"insufficient_memory\"},"
+                + "\"needed_bytes\":600,\"available_bytes\":0,\"budget_bytes\":1024,\"limit\":\"budget\"}");
         reply("POST /v1/models/later/load", 409, "{\"error\":{\"message\":\"no room\",\"code\":\"insufficient_memory\"},"
                 + "\"pin_cap_bytes\":512,\"limit\":\"something_newer\"}");
         reply("POST /v1/models/odd/load", 404, "{\"error\":{\"message\":\"no such endpoint\",\"code\":\"not_found\"}}");
@@ -258,6 +260,8 @@ class ManageModelsTest {
             assertEquals(-1, unseen.available(), "left out: not said, not 0 free");
             assertEquals(-1, bare.available(), "a server that doesn't say");
             assertEquals(600, unseen.needed());
+            assertEquals(0, assertThrows(NoRoomException.class, () -> fornax.load("full")).available(),
+                    "said as 0: nothing free, not left out");
             assertEquals("something_newer", assertThrows(NoRoomException.class, () -> fornax.load("later")).limit(),
                     "a later server's value, kept");
             assertEquals(-1, assertThrows(NoRoomException.class, () -> fornax.pin("oddcap")).pinCapBytes(),
@@ -326,6 +330,8 @@ class ManageModelsTest {
         reply("GET /v1/models/object/estimate", 200, fits);
         reply("GET /v1/models/fitswhy/estimate", 200,
                 "[" + fits.replace("}", ",\"reason\":\"insufficient_memory\"}") + "]");
+        reply("GET /v1/models/nothingfree/estimate", 200, "[" + fits.replace("\"available_bytes\":50", "\"available_bytes\":0")
+                .replace("\"pinned_bytes\":20", "\"pinned_bytes\":0") + "]");
         // as told to a caller its access policy doesn't let see the server's memory: the totals left out read as -1, not 0
         reply("GET /v1/models/reduced/estimate", 200,
                 "[{\"context_length\":4096,\"memory_bytes\":10,\"fits\":true,\"pin_fits\":true}]");
@@ -348,6 +354,8 @@ class ManageModelsTest {
             assertThrows(IllegalStateException.class, () -> fornax.estimate("object", 4096));
             assertEquals(List.of(new ContextEstimate(4096, 10, true, 100, 50, null, true, null, 50, 20)),
                     fornax.estimate("fitswhy", 4096));
+            assertEquals(List.of(new ContextEstimate(4096, 10, true, 100, 0, null, true, null, 50, 0)),
+                    fornax.estimate("nothingfree", 4096), "a total said as 0 is 0, not left out");
             assertEquals(List.of(new ContextEstimate(4096, 10, true, -1, -1, null, true, null, -1, -1)),
                     fornax.estimate("reduced", 4096), "without the server-wide totals, not said (#1222)");
         }

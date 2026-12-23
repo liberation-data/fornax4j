@@ -635,7 +635,7 @@ model is listed with `takesContext`, `contextLength` (what it has, or a load wit
 `maxContextLength` (its trained window), `/api/models/load` and `/pin` take an optional `contextLength`, and `POST
 /api/models/estimate` (`{"id", "contextLengths": [...]}`, up to 16) says what each size would take and whether it
 fits now; with a server, also whether a pin would (`pinFits`, `pinReason` such as `pin_cap_exceeded`, `pinCapBytes`
-and `pinnedBytes`). A size past the window is a `400 context_too_large` with `maxContextLength`, one for a model that takes
+and `pinnedBytes`), each of the server's totals left out where it didn't say it. A size past the window is a `400 context_too_large` with `maxContextLength`, one for a model that takes
 none (or for a server older than context sizes, before anything is sent) a `400 context_length_unsupported`, one
 other than the model has a `409 context_mismatch` with its `contextLength`; with a server, its `insufficient_memory`
 409 carries its figures, `pinCapBytes` among them for a pin refused for the server's pin cap, and `limit` (`budget` or
