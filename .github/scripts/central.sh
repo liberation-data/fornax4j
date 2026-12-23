@@ -429,10 +429,12 @@ make_portal_auth() {
   v_portal_auth=$v_tmp/portal.cfg
 }
 need_portal() { [[ -n $v_portal_auth ]] || cant "CENTRAL_PORTAL_USERNAME and CENTRAL_PORTAL_PASSWORD must be set"; }
-# GH_TOKEN, the same way, into github.cfg
+# GH_TOKEN, the same way, into github.cfg. GitHub's installation tokens, github.token among them, are ghs_<app id>_<a
+# JWT> since October 2026: some 520 characters, of a length that varies with what they carry (#1247). So the bound is
+# far above that, and checked apart from the characters, as the other lengths here are.
 make_github_auth() {
   { set +x; } 2> /dev/null
-  [[ ${GH_TOKEN:-} =~ ^[A-Za-z0-9_.-]{1,255}$ ]] || cant "GH_TOKEN must be set"
+  [[ -n ${GH_TOKEN:-} ]] && (( ${#GH_TOKEN} <= 4096 )) && [[ $GH_TOKEN =~ ^[A-Za-z0-9_.-]+$ ]] || cant "GH_TOKEN must be set"
   { printf 'header = "Authorization: Bearer '; printf '%s' "$GH_TOKEN"; printf '"\n'; } > "$v_tmp/github.cfg"
   unset GH_TOKEN
 }
