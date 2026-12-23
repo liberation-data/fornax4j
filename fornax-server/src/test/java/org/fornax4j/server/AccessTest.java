@@ -2400,4 +2400,43 @@ class AccessTest {
         assertNotNull(e, "recorded");
         assertEquals(Event.Outcome.REFUSED, e.outcome(), "refused on the other thread: " + e.actions());
     }
+
+    /**
+     * A refusal is marked where {@link Access#check} gives a decision to its caller, not where it is made: a decision
+     * kept for the rest of the call counts as its first use did not. Decided first for the 409's holders, and refused
+     * there unmarked, the same decision asked by the request itself is a refusal of the call, from what was kept. And a
+     * request's refusal first stays one when the 409 then asks the same, which still hides the model.
+     */
+    @Test void aKeptDecisionIsARefusalWhereverItIsAskedFrom() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        var asked = new java.util.concurrent.atomic.AtomicInteger();
+        decide = (c, a) -> {
+            if (!c.name().equals("alice") || !a.kind().equals("info")) return Decision.allow();
+            asked.incrementAndGet();
+            return Decision.refuse("not yours");
+        };
+        Access access = server.access();
+        String id = "kept-" + System.nanoTime();
+        assertThrows(IllegalStateException.class, () -> access.runAs(Caller.of("alice"), id, () -> {
+            Access.Call c = Access.current();
+            // the 409's first: refused and kept, no refusal of the call
+            assertFalse(Access.knowing().test(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, OTHER)));
+            assertFalse(c.refused, "the 409's own decision");
+            var refused = assertThrows(ApiError.class, () -> access.check(resolved(OTHER), org.fornax4j.Gate.Kind.INFO));
+            assertEquals(403, refused.status);
+            assertTrue(c.refused, "the request's own, from what was kept");
+            // the request's first: the 409 asking the same leaves it refused, and the model hidden
+            var third = assertThrows(ApiError.class, () -> access.check(resolved(THIRD), org.fornax4j.Gate.Kind.INFO));
+            assertEquals(403, third.status);
+            assertFalse(Access.knowing().test(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, THIRD)));
+            assertTrue(c.refused, "still refused");
+            throw new IllegalStateException("failed after");
+        }));
+        assertEquals(2, asked.get(), "each decided once in the call, then kept");
+        Event e;
+        do { e = records.poll(10, TimeUnit.SECONDS); } while (e != null && !e.request().equals(id));
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.REFUSED, e.outcome(), e.actions().toString());
+    }
 }
