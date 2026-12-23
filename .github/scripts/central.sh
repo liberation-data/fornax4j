@@ -134,7 +134,7 @@ declare -i v_deadline=0 v_found=0 v_yes=0 v_no=0 v_i=0 v_wait_for=0 v_pb=0 v_ful
 v_cmd="" v_proto="=https" v_portal_url="" v_repo1_url="" v_api_url="" v_output="" v_mark="" v_repository="" v_level="" v_text=""
 v_group="" v_artifact="" v_version="" v_ext="" v_file="" v_state="" v_bundle="" v_bundle_name="" v_posted=no
 v_sid="" v_intent_present=no v_intent_mark="" v_marker="" v_id="" v_result=unknown v_code=000 v_deploy_state=""
-v_upload_id="" v_artifact_value="" v_what="" v_deployment="" v_artifact_name="" v_artifact_prefix="" v_portal_stub=no
+v_upload_id="" v_artifact_value="" v_artifact_file="" v_got_id=no v_what="" v_deployment="" v_artifact_name="" v_artifact_prefix="" v_portal_stub=no
 declare -i v_budget=0 v_backoff=0 v_backoff_max=0 v_poll=0 v_crc=99 v_retry_after=-1
 v_artifacts=() v_served_g=() v_served_a=() v_served_v=() v_served_ext=() v_ids=()
 
@@ -595,7 +595,7 @@ parse_zip_entry() {
 # names it)
 parse_github_artifacts() {
   local j
-  v_artifact_value=""
+  v_artifact_value="" v_artifact_file=""
   [[ $2 != artifacts ]] || v_ids=()
   parse_exchange retry "$1" || return 0
   case $2:$v_code in
@@ -612,13 +612,21 @@ parse_github_artifacts() {
     zip:200)
       case $3 in
         intent)
-          parse_zip_entry intent
-          parse_intent_marker "$v_tmp/unzip/intent" || cant "The artifact $v_artifact_name isn't an intent marker"
-          v_artifact_value=$v_marker ;;
+          # A release from before #1126 kept its deployment's id under the intent marker's name, as its one file id
+          # (#1251): that is a kept upload with that id, as an -id artifact's is, never a garbled marker
+          if [[ $(unzip -Z1 "$v_tmp/body" < /dev/null 2> /dev/null | head -c 4096) == id ]]; then
+            parse_zip_entry id
+            parse_deployment_id plain "$v_tmp/unzip/id" || cant "The artifact $v_artifact_name doesn't hold a deployment id"
+            v_artifact_value=$v_id v_artifact_file=id
+          else
+            parse_zip_entry intent
+            parse_intent_marker "$v_tmp/unzip/intent" || cant "The artifact $v_artifact_name isn't an intent marker"
+            v_artifact_value=$v_marker v_artifact_file=intent
+          fi ;;
         id)
           parse_zip_entry id
           parse_deployment_id plain "$v_tmp/unzip/id" || cant "The artifact $v_artifact_name doesn't hold a deployment id"
-          v_artifact_value=$v_id ;;
+          v_artifact_value=$v_id v_artifact_file=id ;;
         *) return 0 ;;
       esac
       v_result=got ;;
@@ -826,7 +834,10 @@ case $v_cmd in
       ask zip "$v_kind" 60 GET "$v_api_url/repos/$v_repository/actions/artifacts/${v_ids[0]}/zip" \
           --config "$v_tmp/github.cfg" -L --max-filesize 1048576
       [[ $v_result == got ]] || cant "GitHub didn't give the artifact $v_artifact_name (answered $v_code)"
-      printf '%s\n' "$v_artifact_value" > "$v_state/$v_kind"
+      # an id from both a pre-#1126 artifact and an -id one: two uploads, or one named twice; a person can tell which
+      [[ $v_artifact_file != id || $v_got_id == no ]] || cant "Two artifacts of Fornax4j $v_version name a deployment id"
+      [[ $v_artifact_file != id ]] || v_got_id=yes
+      printf '%s\n' "$v_artifact_value" > "$v_state/$v_artifact_file"
       v_found=$(( v_found + 1 ))
       say "Found $v_artifact_name (artifact ${v_ids[0]})"
     done
