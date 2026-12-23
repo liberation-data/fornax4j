@@ -833,6 +833,25 @@ class SharedServerTest {
         assertTrue(selectorAsked(config, 9));
     }
 
+    /**
+     * The JVM's proxy selector is read at each request: one set after the server's client was made (by a first request)
+     * is still followed, not the one there when it was made.
+     */
+    @Test void aServerElsewhereAsksTheProxySelectorSetAfterItsClientWasMade() {
+        var config = FornaxConfig.builder().server(URI.create("http://192.0.2.1:9"))
+                .connectTimeout(Duration.ofMillis(200)).build();
+        var selector = new RecordingSelector();
+        var before = ProxySelector.getDefault();
+        try (Fornax fornax = Fornax.open(config)) {
+            assertThrows(RuntimeException.class, fornax::models);   // makes the client: nothing answers
+            ProxySelector.setDefault(selector);
+            assertThrows(RuntimeException.class, fornax::models);   // only whether it asked matters
+        } finally {
+            ProxySelector.setDefault(before);
+        }
+        assertTrue(selector.askedAbout(9), selector.asked.toString());
+    }
+
     @Test void theOptionsDefaultsAndBounds() {
         var d = Options.defaults();
         assertEquals(SharedServer.DEFAULT_TIMEOUT, d.timeout());

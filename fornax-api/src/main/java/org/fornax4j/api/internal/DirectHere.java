@@ -7,6 +7,7 @@ import java.net.SocketAddress;
 import java.net.URI;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
  * The proxy selector of a client that may talk to a server on this machine: a URI whose host is loopback by spelling
@@ -23,29 +24,41 @@ public final class DirectHere extends ProxySelector {
     public static final ProxySelector SELECTOR = new DirectHere();
 
     private static final List<Proxy> DIRECT = List.of(Proxy.NO_PROXY);
+    /** Any address in 127.0.0.0/8, all of it loopback, each part a byte as written: not 127.999.0.1, nor 127.0.0.01. */
+    private static final Pattern V4 = Pattern.compile("127(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}");
 
     private DirectHere() {}
 
     /**
      * Whether {@code host}, as a URL spells it, is this machine: {@code localhost}, a {@code 127.x.y.z} literal or
-     * {@code [::1]}, case aside. Decided by the spelling alone, with no lookup; null is no host, so not this machine.
+     * {@code [::1]}, case aside. Decided by the spelling alone, with no lookup, and no other spelling of an address
+     * ({@code 127.1}, {@code 2130706433}) taken; null is no host, so not this machine. The one check: fornax-core's
+     * {@code Loopback} makes it of a Host header too.
      */
     public static boolean loopback(String host) {
         if (host == null) return false;
         String h = host.toLowerCase(Locale.ROOT);   // the whole host matched: not 127.0.0.1.evil.com
-        return h.equals("localhost") || h.matches("127(\\.\\d{1,3}){3}") || h.equals("[::1]");
+        return h.equals("localhost") || h.equals("[::1]") || V4.matcher(h).matches();
     }
 
     @Override public List<Proxy> select(URI uri) {
         if (uri == null) throw new IllegalArgumentException("no URI");   // as ProxySelector's contract says
         if (loopback(uri.getHost())) return DIRECT;
-        ProxySelector jvm = ProxySelector.getDefault();
+        ProxySelector jvm = jvm();
         return jvm == null ? DIRECT : jvm.select(uri);
     }
 
     @Override public void connectFailed(URI uri, SocketAddress sa, IOException ioe) {
-        if (uri == null || loopback(uri.getHost())) return;
-        ProxySelector jvm = ProxySelector.getDefault();
+        if (uri == null || sa == null || ioe == null)
+            throw new IllegalArgumentException("no URI, address or error");   // as ProxySelector's contract says
+        if (loopback(uri.getHost())) return;
+        ProxySelector jvm = jvm();
         if (jvm != null) jvm.connectFailed(uri, sa, ioe);
+    }
+
+    /** The JVM's selector, or null for none: none too when it is this one, which would otherwise ask itself forever. */
+    private static ProxySelector jvm() {
+        ProxySelector jvm = ProxySelector.getDefault();
+        return jvm == SELECTOR ? null : jvm;
     }
 }
