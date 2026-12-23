@@ -324,6 +324,9 @@ class ManageModelsTest {
         reply("GET /v1/models/object/estimate", 200, fits);
         reply("GET /v1/models/fitswhy/estimate", 200,
                 "[" + fits.replace("}", ",\"reason\":\"insufficient_memory\"}") + "]");
+        // as told to a caller its access policy doesn't let see the server's memory: the totals left out read as 0
+        reply("GET /v1/models/reduced/estimate", 200,
+                "[{\"context_length\":4096,\"memory_bytes\":10,\"fits\":true,\"pin_fits\":true}]");
         try (Fornax fornax = remote()) {
             assertEquals(List.of(new ContextEstimate(4096, 10, true, 100, 50, null, true, null, 50, 20)),
                     fornax.estimate("a", 4096));
@@ -343,6 +346,8 @@ class ManageModelsTest {
             assertThrows(IllegalStateException.class, () -> fornax.estimate("object", 4096));
             assertEquals(List.of(new ContextEstimate(4096, 10, true, 100, 50, null, true, null, 50, 20)),
                     fornax.estimate("fitswhy", 4096));
+            assertEquals(List.of(new ContextEstimate(4096, 10, true, 0, 0, null, true, null, 0, 0)),
+                    fornax.estimate("reduced", 4096), "without the server-wide totals (#1222)");
         }
         assertThrows(IllegalArgumentException.class, () -> new ContextEstimate(4096, 10, true, 100, 50,
                 ContextEstimate.Reason.INSUFFICIENT_MEMORY, true, null, 50, 20));

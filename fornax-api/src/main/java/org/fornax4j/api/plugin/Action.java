@@ -23,9 +23,10 @@ import java.util.Objects;
  *       then naming no memory;</li>
  *   <li>an estimate's server-wide totals: {@code budget_bytes}, {@code available_bytes}, {@code pin_cap_bytes} and
  *       {@code pinned_bytes};</li>
- *   <li>an {@code insufficient_memory} 409's totals, the same four, its message quoting none of them: it keeps
- *       {@code needed_bytes}, {@code max_context_length}, {@code limit} and the {@code holders} listed, and adds
- *       {@code visible_holders_bytes}, what those holders would free.</li>
+ *   <li>an {@code insufficient_memory} 409's totals, those of the four it has ({@code budget_bytes},
+ *       {@code available_bytes}, {@code pin_cap_bytes}), its message quoting none of them: it keeps only the model's
+ *       {@code id} and {@code pinned}, {@code needed_bytes}, {@code max_context_length}, {@code limit} and the
+ *       {@code holders} listed, and adds {@code visible_holders_bytes}, what those holders would free.</li>
  * </ul>
  * What stays visible to a caller refused it:
  * <ul>
@@ -61,8 +62,9 @@ import java.util.Objects;
  *                {@code embedding}, {@code rerank}, {@code image}, {@code video}, {@code speech},
  *                {@code transcription}, {@code song}, {@code detection} or {@code stems} (the lower-case names of
  *                {@link org.fornax4j.api.Capability}'s values that a model is resolved for: an image edit is
- *                {@code image}, a {@code POST /v1/decide} or a vision call {@code chat}); null for files run beside a model (a text encoder, a voice detector), which are always
- *                a {@code run}, and for an {@code observe}
+ *                {@code image}, a {@code POST /v1/decide} or a vision call {@code chat}); null for files run beside
+ *                a model (a text encoder, a voice detector), which are always a {@code run}, and for an
+ *                {@code observe}
  * @param model   the model's id, as {@code GET /v1/models} lists it (a catalogue alias's catalogue id, a reference, a
  *                path); for files run beside a model, their name; for an {@code observe}, {@code (server)}
  * @param sha256  the SHA-256 of the model's main file, 64 lower-case hex digits: the Hub's, for a file it keeps in LFS,

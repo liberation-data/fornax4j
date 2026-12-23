@@ -2544,4 +2544,65 @@ class AccessTest {
             }
         }
     }
+
+    /** A refusal for want of memory, as the pool gives one: its message quotes the budget's totals. */
+    private static org.fornax4j.NoRoomException noRoom() {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            pool.acquire("CHAT:a", 30, () -> (AutoCloseable) () -> {}).close();
+            return assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:b", 90, 1,
+                    org.fornax4j.ModelPool.Admission.STRICT, () -> (AutoCloseable) () -> {}));
+        }
+    }
+
+    /**
+     * A stream refused for want of memory once its 200 has gone out ends in an error event told as its caller may see
+     * it: without the totals for a caller refused {@code observe}, whole for one allowed it.
+     */
+    @Test void aStreamsErrorEventForWantOfMemoryIsToldWithoutTheTotals() throws Exception {
+        var refused = noRoom();
+        withRules();
+        fake.failure = refused;
+        String chat = "{\"model\": \"" + CHAT + "\", \"stream\": true, \"messages\": [{\"role\": \"user\", "
+                + "\"content\": \"Hi\"}]}";
+        decide = (c, a) -> a.kind().equals("observe") ? Decision.refuse("not an operator") : Decision.allow();
+        var r = sendAs("POST", "/v1/chat/completions", chat, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.body().contains("insufficient_memory"), r.body());
+        assertTrue(r.body().contains("visible_holders_bytes"), r.body());
+        for (String total : ProviderEnginesTest.TOTALS) assertFalse(r.body().contains(total), total + ": " + r.body());
+        assertFalse(r.body().contains(ApiError.insufficientMemory(refused).getMessage()), r.body());
+        decide = (c, a) -> Decision.allow();
+        r = sendAs("POST", "/v1/chat/completions", chat, "alice");
+        assertTrue(r.body().contains("\"budget_bytes\""), "whole: " + r.body());
+    }
+
+    /**
+     * A clip refused for want of memory, made after its request ended, fails with the message its caller may see: the
+     * one without the totals for a caller refused {@code observe}, decided in its clip's own call; the whole one for a
+     * caller allowed it.
+     */
+    @Test void aClipRefusedForWantOfMemoryFailsWithoutTheTotals() throws Exception {
+        var refused = noRoom();
+        withRules();
+        fake.videoFailure = refused;
+        String withoutTotals = ApiError.withoutTotals(ApiError.insufficientMemory(refused)).getMessage();
+        String whole = ApiError.insufficientMemory(refused).getMessage();
+        assertNotEquals(whole, withoutTotals);
+        for (boolean observes : List.of(false, true)) {
+            decide = (c, a) -> a.kind().equals("observe") && !observes ? Decision.refuse("not an operator")
+                    : Decision.allow();
+            var r = sendAs("POST", "/v1/videos", "{\"model\": \"" + VIDEO + "\", \"prompt\": \"a kiln\", \"frames\": 9}",
+                    "alice");
+            assertEquals(200, r.statusCode(), r.body());
+            String id = (String) object(r).get("id");
+            Map<String, Object> job = Map.of();
+            for (long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+                 !"failed".equals(job.get("status")) && System.nanoTime() < deadline; Thread.sleep(20))
+                job = object(sendAs("GET", "/v1/videos/" + id, null, "alice"));
+            assertEquals("failed", job.get("status"), job.toString());
+            Map<?, ?> error = (Map<?, ?>) job.get("error");
+            assertEquals("insufficient_memory", error.get("code"), job.toString());
+            assertEquals(observes ? whole : withoutTotals, error.get("message"), job.toString());
+        }
+    }
 }
