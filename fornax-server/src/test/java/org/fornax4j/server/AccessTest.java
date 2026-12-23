@@ -2489,7 +2489,8 @@ class AccessTest {
      * With an allowed-models file and no policy, a holder the file doesn't list is hidden from the 409 too, and the
      * request is recorded as failed. The server's own work is held to the file, so such a holder is one the pool holds
      * without a model kept for its key (here put in the pool past the gate), which is hidden unasked. And the file's
-     * refusal, found deciding whether the caller may know of a model, hides it and is no refusal of the call.
+     * refusal, found deciding whether the caller may know of a model, hides it and is no refusal of the call; the same
+     * action asked by the request after is one, its action in the record once, as {@link Access#check} enters it.
      */
     @Test void aMemoryErrorNamesNoModelTheAllowedModelsFileLeavesOut() throws Exception {
         start(b -> b.allowedModels(allowed(CHAT + "\n"))
@@ -2527,6 +2528,27 @@ class AccessTest {
         do { e = records.poll(10, TimeUnit.SECONDS); } while (e != null && !e.request().equals(id));
         assertNotNull(e, "recorded");
         assertEquals(Event.Outcome.FAILED, e.outcome(), e.actions().toString());
+
+        // the 409's first, then the request asking the same: the file's refusal, entered once, is one of the call
+        String asked = "file-asked-" + System.nanoTime();
+        assertThrows(IllegalStateException.class, () -> access.runAs(Caller.of("alice"), asked, () -> {
+            Access.Call c = Access.current();
+            access.knows(key -> {
+                access.check(resolved(OTHER), org.fornax4j.Gate.Kind.INFO);
+                return true;
+            });
+            assertFalse(Access.knowing().test(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, OTHER)));
+            assertFalse(c.refused, "the 409's own decision");
+            var refused = assertThrows(ApiError.class, () -> access.check(resolved(OTHER), org.fornax4j.Gate.Kind.INFO));
+            assertEquals(403, refused.status);
+            assertTrue(c.refused, "the request's own, the action entered already");
+            throw new IllegalStateException("failed after");
+        }));
+        do { e = records.poll(10, TimeUnit.SECONDS); } while (e != null && !e.request().equals(asked));
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.REFUSED, e.outcome(), e.actions().toString());
+        assertEquals(1, e.actions().stream().filter(a -> a.kind().equals("info") && a.model().equals(OTHER)).count(),
+                "entered once: " + e.actions());
     }
 
     /** A pool's own refusal of {@link #CHAT}, {@link #OTHER} holding what it would need, by their pool keys. */
