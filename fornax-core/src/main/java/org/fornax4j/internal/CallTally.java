@@ -8,8 +8,9 @@ import java.util.Objects;
 
 /**
  * What one request's engine calls did at the GPU's gate, added up: the class they ran at, how many times they parked
- * and for how long, and the starved steps they ran. Made by the host that logs the request (Fornax4j Server, one for
- * each request) and bound on its thread while the request runs ({@link #call}); each engine call made there adds its
+ * and for how long, the starved steps they ran, and how long they held the GPU. Made by the host that logs the request
+ * (Fornax4j Server: one for each request, and one for each call it records on its own, such as a video's clip) and
+ * bound on the thread its work runs on ({@link #call}); each engine call made there adds its
  * turn's figures once its turn is closed ({@code InProcessProvider}), so a request whose calls fan out (tool rounds, a
  * chat then speech) has them all. Null where nothing is bound: a call in-process, which counts nothing.
  *
