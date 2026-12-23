@@ -614,8 +614,7 @@ class AccessTest {
         assertEquals(e.call(), run.call(), "the action carries its record's call");
         assertEquals(sha256("{\"model\": \"" + CHAT + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"),
                 e.bodySha256(), "its body's SHA-256, as it was read");
-        assertNotNull(e.gpuTime(), "never null as the server gives it");
-        assertFalse(e.gpuTime().isNegative());
+        assertTrue(e.gpuTime().toNanos() > 0, "its engine call's time on the GPU: " + e.gpuTime());
         assertTrue(e.actions().contains(run));
         assertTrue(e.asked(e.actions().indexOf(run)), "asked of the policy");
     }
@@ -1281,7 +1280,7 @@ class AccessTest {
         assertTrue(seen.stream().anyMatch(e -> e.request().equals(c.request()) && e.call().equals(e.request())),
                 "its request's own record has the request's id: " + seen);
         // its own tally (#1143): a GPU time of its own, never null; and no body of its own
-        assertNotNull(c.gpuTime(), "the clip's runAs binds a tally of its own");
+        assertTrue(c.gpuTime().toNanos() > 0, "the clip's own time on the GPU: " + c.gpuTime());
         assertNull(c.bodySha256(), "a clip has no body of its own");
         assertTrue(seen.stream().anyMatch(e -> e.call().equals(c.request()) && e.bodySha256() != null),
                 "its request's own record has its body's: " + seen);
@@ -1298,6 +1297,8 @@ class AccessTest {
         Event e = records.poll(10, TimeUnit.SECONDS);
         assertNotNull(e, "recorded");
         assertEquals(Event.Outcome.REFUSED, e.outcome());
+        assertEquals(sha256("{\"model\": \"" + VIDEO + "\", \"prompt\": \"a kiln\", \"frames\": 9}"), e.bodySha256(),
+                "read to its end before the route threw: hashed all the same");
     }
 
     /**

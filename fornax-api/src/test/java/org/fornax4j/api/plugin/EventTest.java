@@ -2,6 +2,7 @@ package org.fornax4j.api.plugin;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -63,5 +64,15 @@ class EventTest {
         assertEquals("r1", e.request());
         assertEquals("c2", e.call());
         assertEquals("c2", e.actions().getFirst().call());
+    }
+
+    @Test
+    void anEventBuiltWithoutGpuTimeOrABodyHashHasNeither() {
+        for (Event e : List.of(event(TWO, null),
+                new Event(Caller.of("alice"), TWO, Event.Outcome.COMPLETED, 200, AT, AT, "r1"),
+                new Event(Caller.of("alice"), TWO, Event.Outcome.COMPLETED, 200, AT, AT, "r1", null, "c2"))) {
+            assertNull(e.gpuTime());
+            assertNull(e.bodySha256());
+        }
     }
 }
