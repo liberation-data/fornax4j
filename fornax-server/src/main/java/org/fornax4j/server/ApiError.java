@@ -303,9 +303,10 @@ final class ApiError extends RuntimeException {
     /**
      * A 500 for an unexpected exception: its message (or its class, without one), whose body has each local path cut
      * to its file name, since engine errors name model and cache files and a caller has no business knowing the
-     * directories. Three aren't 500s: a failed model's 503, and the pool's refusals for want of memory and of a model
-     * not loaded, 409s ({@link #insufficientMemory}, {@link #notLoaded}), which reach here from any route, streaming or
-     * not; nor are a load's refusals of a context size ({@link #contextLength}, {@link #contextMismatch}).
+     * directories. Three aren't 500s: a failed model's 503, and the pool's refusals for want of memory (also as the
+     * cause of another) and of a model not loaded, 409s ({@link #insufficientMemory}, {@link #notLoaded}), which reach
+     * here from any route, streaming or not; nor are a load's refusals of a context size ({@link #contextLength},
+     * {@link #contextMismatch}).
      */
     static ApiError server(Throwable e) {
         // the runtime's gate refused it: the server's own refusal where it gave one (Access#check), else one of the
@@ -318,7 +319,10 @@ final class ApiError extends RuntimeException {
         // never the engine's, which may name a pool key (a path), a worker's pid or the backend: the log has that.
         if (e instanceof ModelFailedException)
             return new ApiError(503, "server_error", ModelFailedException.of(e).getMessage(), null, "model_failed");
-        if (e instanceof NoRoomException n) return insufficientMemory(n);
+        // a refusal for want of memory, also wrapped (a load run on another thread): the 409 it is, so a caller that
+        // may not observe the server is told it without the totals (Access#toldTo), never as a 500 that quotes them
+        for (Throwable t = e; t != null; t = t.getCause())
+            if (t instanceof NoRoomException n) return insufficientMemory(n);
         if (e instanceof NotLoadedException n) return notLoaded(n);
         if (e instanceof ContextLengthException c) return contextLength(c);
         if (e instanceof ContextMismatchException c) return contextMismatch(c);

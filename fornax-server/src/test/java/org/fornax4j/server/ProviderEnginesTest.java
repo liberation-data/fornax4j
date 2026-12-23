@@ -1008,6 +1008,26 @@ class ProviderEnginesTest {
         }
     }
 
+    /**
+     * A refusal for want of memory wrapped in another exception, as work run on another thread throws it, is the 409
+     * it is, not a 500 whose message would quote the totals; told without them, it has none.
+     */
+    @Test void aWrappedRefusalIsA409() {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            var refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:a", 170, 1,
+                    org.fornax4j.ModelPool.Admission.STRICT, () -> (AutoCloseable) () -> {}));
+            for (Throwable wrapped : List.of(new RuntimeException(refused),
+                    new java.util.concurrent.CompletionException(new IllegalStateException("load failed", refused)))) {
+                var e = ApiError.server(wrapped);
+                assertEquals(409, e.status, wrapped.toString());
+                assertEquals("insufficient_memory", e.code);
+                assertEquals(ApiError.insufficientMemory(refused).body(), e.body());
+                var told = ApiError.withoutTotals(e).body();
+                for (String total : TOTALS) assertFalse(told.containsKey(total), total + ": " + told);
+            }
+        }
+    }
+
     /** A field a later change adds to a 409, or to a holder in it, is left out of it told without the totals. */
     @Test void aRefusalWithoutTotalsLeavesOutAFieldItDoesntList() {
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
