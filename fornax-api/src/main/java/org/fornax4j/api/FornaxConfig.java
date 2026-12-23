@@ -1,5 +1,7 @@
 package org.fornax4j.api;
 
+import org.fornax4j.api.internal.DirectHere;
+
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.time.Duration;
@@ -215,14 +217,8 @@ public final class FornaxConfig {
                 + "(localhost, 127.0.0.1, ::1)");
     }
 
-    /**
-     * Whether {@code host}, as a URL spells it, is this machine: {@code localhost}, a {@code 127.x.y.z} literal or
-     * {@code [::1]}. Decided by the spelling alone, with no lookup.
-     */
-    static boolean loopback(String host) {
-        String h = host.toLowerCase(Locale.ROOT);
-        return h.equals("localhost") || h.matches("127(\\.\\d{1,3}){3}") || h.equals("[::1]");   // not 127.0.0.1.evil.com
-    }
+    /** Whether {@code host}, as a URL spells it, is this machine ({@link DirectHere#loopback}: asked directly). */
+    static boolean loopback(String host) { return DirectHere.loopback(host); }
 
     private static boolean sameServer(URI a, URI b) {
         return a != null && b != null && a.toString().replaceAll("/+$", "").equalsIgnoreCase(b.toString().replaceAll("/+$", ""));
