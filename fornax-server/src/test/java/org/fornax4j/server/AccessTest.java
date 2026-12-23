@@ -2430,6 +2430,68 @@ class AccessTest {
         assertEquals(Event.Outcome.FAILED, recordOf("alice", 409, CHAT).outcome());
     }
 
+    /** A pool's own refusal of {@link #CHAT}, {@link #OTHER} holding what it would need, by their pool keys. */
+    private static org.fornax4j.NoRoomException poolsRefusal() throws Exception {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            pool.acquire("CHAT:" + OTHER, 60, () -> () -> {}).close();
+            return assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:" + CHAT, 50, 1,
+                    org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+        }
+    }
+
+    /**
+     * Holders whose pool keys can't be had, one each (none in the refusal's chain, or not as many as it has holders),
+     * can't be weighed, so every one is hidden, whatever would be decided on them; with their keys they are weighed.
+     */
+    @Test void aMemoryErrorWhoseHoldersHaveNoKeysHidesThemAll() throws Exception {
+        var told = poolsRefusal().told();
+        for (List<String> keys : java.util.Arrays.<List<String>>asList(null, List.of(),
+                List.of("CHAT:" + OTHER, "CHAT:" + THIRD))) {
+            var body = ApiError.insufficientMemory(told, keys, k -> true).body();
+            assertEquals(List.of(), body.get("holders"), "keys " + keys);
+            assertFalse(((String) get(body, "error", "message")).contains(OTHER), "keys " + keys + ": " + body);
+        }
+        var body = ApiError.insufficientMemory(told, List.of("CHAT:" + OTHER), k -> true).body();
+        assertEquals(OTHER, get(body, "holders", 0, "id"), "with its key: " + body);
+    }
+
+    /**
+     * A key that names no use ({@link org.fornax4j.LocalModels#key}: a use, a colon, an id), or one the pool holds no
+     * decision for, is hidden: no model is told of without the gate's yes on it. The model's own key is decided on.
+     */
+    @Test void aKeyNamingNoUseIsHidden() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherLoaded(f -> 100 * MB);
+        boolean[] known = new boolean[3];
+        server.access().runAs(Caller.of("alice"), null, () -> {
+            var knowing = Access.knowing();
+            known[0] = knowing.test(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, OTHER));
+            known[1] = knowing.test(OTHER);
+            known[2] = knowing.test("NOT_A_USE:" + OTHER);
+        });
+        assertArrayEquals(new boolean[] {true, false, false}, known);
+    }
+
+    /**
+     * A refusal for want of memory that escapes a route, rather than one the route tells, is told as its call too, the
+     * call bound again for it: it names no model its caller may not know of.
+     */
+    @Test void aMemoryErrorEscapingTheRoutesNamesNoModelItsCallerMayNotKnowOf() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherHiddenFromAlice();
+        otherLoaded(f -> 100 * MB);
+        fake.failure = poolsRefusal();   // thrown from the engine's run, out of the route
+        var r = chatAs(CHAT, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertFalse(r.body().contains(OTHER), "names the hidden model: " + r.body());
+        assertEquals(List.of(), get(json(r), "holders"), r.body());
+        var told = chatAs(CHAT, "admin");
+        assertEquals(OTHER, get(json(told), "holders", 0, "id"), "to a caller who may know of it: " + told.body());
+    }
+
     /**
      * The server's own work hides nothing from itself: its errors go to its log, for whoever runs the server. A
      * caller's call, run the same way, has its holders decided on.
