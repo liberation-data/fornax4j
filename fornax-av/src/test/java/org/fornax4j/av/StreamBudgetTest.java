@@ -286,9 +286,20 @@ class StreamBudgetTest {
             assertTrue(h.pcm() > 0, "decoded, unpulled: " + h);
             assertTrue(fed[0] > 0 && fed[1] > 0 && fed[2] > 0, "every stream holds some of it");
 
-            // refused by the worker: the caller checks only a chunk larger than the input's half of the budget
-            ByteBuffer held = ByteBuffer.wrap(pcm(chunk));
-            AvException e = assertThrows(AvException.class, () -> refused.feed(held));
+            // refused by the worker: the caller checks only a chunk larger than the input's half of the budget. Fed
+            // until one is: since the fill, a decoder may have read input (paused with less unread), or be decoding a
+            // chunk it read, and its room is a feed's until the PCM comes (#1240)
+            ByteBuffer held;
+            AvException e = null;
+            do {
+                held = ByteBuffer.wrap(pcm(chunk));
+                try {
+                    refused.feed(held);
+                } catch (AvException x) {
+                    e = x;
+                }
+            } while (e == null);
+            h = d.heldInWorker();
             assertEquals(AvException.Reason.BACKLOGGED, e.reason());
             assertTrue(e.getMessage().contains("(its stream budget is " + budget + " bytes)"), e.getMessage());
             assertEquals(0, held.position(), "a refused chunk isn't taken");
@@ -396,9 +407,13 @@ class StreamBudgetTest {
                     new org.fornax4j.Wire.Out().longValue(s.id).bytes(new byte[(int) budget]).toBytes(), up.timeLimit(), x -> {}));
             assertEquals(AvException.Reason.BACKLOGGED.ordinal() + 1, r.status(), r.message());
             assertEquals(starts, d.worker().starts(), "the worker stood");
-            // PCM is given back only by a pull: once some is held, the pull returns it, however slow the decoder
-            until(d, x -> x.pcm() > 0, "the stream decodes");
-            assertTrue(s.pull().left().length > 0, "and the stream goes on");
+            // PCM is given back only by a pull, however slow the decoder: pulled until some comes (a block counts as
+            // held a moment before a pull can take it)
+            long until = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+            while (s.pull().left().length == 0) {
+                assertTrue(System.nanoTime() < until, "the stream goes on: " + d.heldInWorker());
+                Thread.sleep(50);
+            }
         }
     }
 }
