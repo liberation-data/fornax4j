@@ -510,7 +510,7 @@ class PullsTest {
         String second = call("POST", "/api/models/pull", "{\"id\": \"tiny\", \"with\": [\"extra\"]}").body();
         var error = event(second, "error");
         assertEquals("INVALID", error.get("reason"));
-        assertEquals("tiny is downloading without extra: pull it with extra once that download ends, or cancel it first",
+        assertEquals("tiny is downloading without extra: once that download ends, pull it again with extra, or cancel it first",
                 error.get("message"));
         hold.countDown();
         a.get(30, TimeUnit.SECONDS);

@@ -4,6 +4,7 @@ import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelSet;
 import org.fornax4j.hub.ModelStatus;
+import org.fornax4j.sd.PromptUpsampler;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -19,11 +20,12 @@ import java.util.Map;
 final class Upsamplers {
     private Upsamplers() {}
 
-    /** The catalogue set with an upsampler that {@code id} names (its id or alias, "image:flux3-klein"), or null. */
-    static ModelSet set(String id) {
-        return ModelCatalog.all().stream().filter(s -> s.isNamed(id) && s.optionalGroup(ModelCatalog.UPSAMPLER).isPresent())
-                .findFirst().orElse(null);
-    }
+    /**
+     * The catalogue set with an upsampler that {@code id} names (its id or alias, "image:flux3-klein"), or null
+     * ({@link PromptUpsampler#set}). By name, so a fine-tune of flux3-klein has none, though its steps and reference
+     * images go by its base: its own text encoder may not read the upsampler's captions as the base's does.
+     */
+    static ModelSet set(String id) { return PromptUpsampler.set(id).orElse(null); }
 
     /**
      * The {@code "upsampler"} default of an image preset whose set has one: {@code onDisk} (every file of the group on
@@ -40,7 +42,7 @@ final class Upsamplers {
      * the group isn't on its disk.
      */
     static Map<String, Object> preset(ModelSet set, FornaxHub hub) {
-        String command = "fornax pull " + set.id() + " --with " + ModelCatalog.UPSAMPLER;
+        String command = PromptUpsampler.pullCommand(set);
         var group = set.optionalGroup(ModelCatalog.UPSAMPLER).orElseThrow();
         String title = group.title(), license = group.license() != null ? group.license() : set.license();
         if (hub == null) return Json.obj("onDisk", null, "sizeBytes", null, "pull", null, "command", command,

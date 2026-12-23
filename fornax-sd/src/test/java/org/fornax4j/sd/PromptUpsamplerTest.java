@@ -187,4 +187,13 @@ class PromptUpsamplerTest {
         assertEquals(5L + 6L, PromptUpsampler.bytes(Map.of("pup", Files.writeString(dir.resolve("pup.gguf"), "12345"),
                 "pup-mmproj", Files.writeString(dir.resolve("mmproj.gguf"), "123456")), loader), "its files' bytes, by default");
     }
+
+    /** The set an upsampler is found by, by name: flux3-klein's id or alias, and no other set; and how to pull it. */
+    @Test void theSetWithAnUpsamplerIsFoundByName() {
+        var klein = PromptUpsampler.set("image:flux3-klein").orElseThrow();
+        assertEquals("flux3-klein", klein.id());
+        assertEquals(klein, PromptUpsampler.set("FLUX3-KLEIN").orElseThrow());
+        assertTrue(PromptUpsampler.set("flux2-klein").isEmpty(), "a set without one");
+        assertEquals("fornax pull flux3-klein --with pup", PromptUpsampler.pullCommand(klein));
+    }
 }

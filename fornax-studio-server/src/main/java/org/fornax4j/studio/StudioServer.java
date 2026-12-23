@@ -2279,8 +2279,8 @@ public final class StudioServer {
         pulls.including(id, with);   // before the server's refusal, whose command would otherwise name what can't be got
         if (placement.onServer())
             throw new IllegalArgumentException("with is for a set pulled to this computer; a Fornax4j Server's download takes "
-                    + "no optional group: run fornax pull " + (id == null ? "<set>" : id.strip()) + " --with "
-                    + String.join(",", with) + " on the server");
+                    + "no optional group: run " + ModelCatalog.pullCommand(id == null ? "<set>" : id.strip(), with)
+                    + " on the server");
         return with;
     }
 

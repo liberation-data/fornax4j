@@ -23,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * FLUX 3 Image Klein's prompt upsampler (#773): Black Forest Labs' {@code flux-3-image-klein-pup}, a vision-language
@@ -151,14 +152,27 @@ public final class PromptUpsampler {
      *                                  downloaded"), for the caller to say what else to do
      */
     public static Map<String, Path> files(String name, FornaxHub hub) {
-        var set = ModelCatalog.byName(name).filter(m -> m.optionalGroup(ModelCatalog.UPSAMPLER).isPresent());
+        var set = set(name);
         if (set.isEmpty())
             throw new IllegalArgumentException(name + " has no prompt upsampler; " + sets() + " has one");
         ModelStatus s = hub.status(set.get().group(ModelCatalog.UPSAMPLER));
         if (!s.available()) throw new UnknownModelException(set.get().id() + "'s prompt upsampler is "
                 + (s.state() == ModelStatus.State.PARTIAL ? "only partly downloaded" : "not downloaded")
-                + ": pull it with fornax pull " + set.get().id() + " --with " + ModelCatalog.UPSAMPLER);
+                + ": pull it with " + pullCommand(set.get()));
         return s.paths();
+    }
+
+    /**
+     * The set {@code name} names ({@link ModelCatalog#byName}) if it has a prompt upsampler: the set whose upsampler
+     * {@link #files} finds by that name.
+     */
+    public static Optional<ModelSet> set(String name) {
+        return ModelCatalog.byName(name).filter(m -> m.optionalGroup(ModelCatalog.UPSAMPLER).isPresent());
+    }
+
+    /** The command that pulls {@code set}'s prompt upsampler: {@code fornax pull flux3-klein --with pup}. */
+    public static String pullCommand(ModelSet set) {
+        return ModelCatalog.pullCommand(set.id(), List.of(ModelCatalog.UPSAMPLER));
     }
 
     /**

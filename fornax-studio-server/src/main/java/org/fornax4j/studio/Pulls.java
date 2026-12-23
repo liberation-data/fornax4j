@@ -195,8 +195,9 @@ final class Pulls implements ModelDownloads {
     ModelSet including(String name, List<String> with) {
         ModelSet s = named(name == null ? "" : name);
         if (s == null || !offered(s))
-            throw new IllegalArgumentException("with is for a catalogue set's optional groups (fornax pull <set> --with "
-                    + ModelCatalog.UPSAMPLER + "), not " + (name == null ? "no id" : name.strip()));
+            throw new IllegalArgumentException("with is for a catalogue set's optional groups ("
+                    + ModelCatalog.pullCommand("<set>", List.of(ModelCatalog.UPSAMPLER)) + "), not "
+                    + (name == null ? "no id" : name.strip()));
         return s.including(with);
     }
 
@@ -355,8 +356,8 @@ final class Pulls implements ModelDownloads {
         List<String> missing = with.stream().filter(g -> s.optionalGroup(g).isPresent()).toList();
         if (attached && !missing.isEmpty()) {   // the groups a set takes in leave its optional ones
             sse.send("error", failure(id, new IllegalArgumentException(id + " is downloading without "
-                    + String.join(", ", missing) + ": pull it with " + String.join(", ", missing)
-                    + " once that download ends, or cancel it first")));
+                    + String.join(", ", missing) + ": once that download ends, pull it again with "
+                    + String.join(", ", missing) + ", or cancel it first")));
             return;
         }
         // start first, then the latest progress, then each as it comes (progress missed meanwhile is soon superseded)
