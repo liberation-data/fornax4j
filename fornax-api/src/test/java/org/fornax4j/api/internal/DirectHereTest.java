@@ -51,6 +51,7 @@ class DirectHereTest {
             assertEquals(1, asked.get());
             DirectHere.SELECTOR.connectFailed(ELSEWHERE, new InetSocketAddress(9), new IOException("refused"));
             assertEquals(List.of(Proxy.NO_PROXY), wrapping.select(ELSEWHERE));   // and asked first, the same
+            assertEquals(3, asked.get());   // the JVM's asked again: the guard was let go after each answer
         });
     }
 
