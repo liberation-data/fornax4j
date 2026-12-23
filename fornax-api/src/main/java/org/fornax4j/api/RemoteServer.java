@@ -98,6 +98,13 @@ import java.util.function.UnaryOperator;
  * sent once more, there, only when its failure proves no server acted on it ({@link #neverActedOn}). What a server
  * says of itself is kept with the endpoint it was asked of, and a model's traits with the join they were read on, so
  * that the server joined, which may be an upgrade or a downgrade, is asked afresh rather than taken for the last.
+ *
+ * <p>Work a request leaves on a server (a download, a video job) is {@link Held} by the endpoint that answered it,
+ * and its follow-ups are fenced to it ({@link #on}): sent there alone, never joining, and {@link Lost}, with nothing
+ * sent, once the endpoint has moved on or that server proves gone. So another server's 404 can never be taken for
+ * the work stopped, no follow-up starts a server, and what was lost to a restart is decided in that one place; what
+ * a lost download then does, adopted by the server joined or not ({@link #adopt}), is its own follower's choice, and
+ * a video job, which no other server has, is simply over.
  */
 final class RemoteServer {
 
@@ -155,11 +162,12 @@ final class RemoteServer {
     static final Duration DOWNLOAD_POLL = Duration.ofMillis(500);
 
     /**
-     * How many polls of a download in a row may fail as a passing fault before its follower says so ({@link #follow}):
-     * the server lost for a moment (an I/O error, a timeout) or a proxy's 502, 503 or 504. Each waits twice as long as
-     * the last, from {@link #DOWNLOAD_POLL}: some 15 seconds in all before the fourth retry's failure stands (#466).
+     * How many polls in a row, of a download or a video job, may fail as a passing fault before their follower says so
+     * ({@link #poll}): the server lost for a moment (an I/O error, a timeout) or a proxy's 502, 503 or 504. Each waits
+     * twice as long as the last, from the poll's own wait: for a download ({@link #DOWNLOAD_POLL}) some 15 seconds in
+     * all before the fourth retry's failure stands (#466), for a video job ({@link #VIDEO_POLL}) some 30.
      */
-    static final int DOWNLOAD_POLL_RETRIES = 4;
+    static final int POLL_RETRIES = 4;
 
     /** How often a video job is asked after ({@code GET /v1/videos/{id}}): a clip takes minutes. */
     static final Duration VIDEO_POLL = Duration.ofSeconds(1);
@@ -224,10 +232,11 @@ final class RemoteServer {
     /** How often a video job is asked after: {@link #VIDEO_POLL}, or a test's. */
     private volatile Duration videoPoll = VIDEO_POLL;
     /**
-     * The video jobs posted and not yet let go of ({@link #letGo}): followed, or being deleted. {@link #close} deletes
-     * those left, so that a client closed mid-clip doesn't leave the server making it.
+     * The video jobs posted and not yet let go of ({@link #letGo}), each with the server that holds it: followed, or
+     * being deleted. {@link #close} deletes those left on a server still current, so that a client closed mid-clip
+     * doesn't leave the server making it.
      */
-    private final Set<String> videoJobs = ConcurrentHashMap.newKeySet();
+    private final Set<Held> videoJobs = ConcurrentHashMap.newKeySet();
 
     /** With the default timeouts ({@link FornaxConfig.Timeouts#DEFAULT}) and stream cap ({@link #MAX_EVENT_BYTES}). */
     RemoteServer(URI server, Secret apiKey) { this(server, apiKey, FornaxConfig.Timeouts.DEFAULT, MAX_EVENT_BYTES); }
@@ -276,13 +285,50 @@ final class RemoteServer {
 
     /**
      * How {@link Fornax#shared} joins its shared server again ({@code join}: {@link SharedServer#connect}, with its
-     * options), and whom it tells of each server it joins so ({@code told}:
-     * {@link SharedServer.Options.Builder#onRejoin}).
+     * options); how it joins one only if one is running ({@code find}: the same, never starting one), for a follow-up's
+     * adoption ({@link #adopt}), which must never start a server the user stopped; and whom it tells of each server it
+     * joins so ({@code told}: {@link SharedServer.Options.Builder#onRejoin}).
      */
-    record Rejoin(Supplier<RunningServer> join, Consumer<RunningServer> told) {
+    record Rejoin(Supplier<RunningServer> join, Supplier<RunningServer> find, Consumer<RunningServer> told) {
         Rejoin {
             Objects.requireNonNull(join, "join");
+            Objects.requireNonNull(find, "find");
             Objects.requireNonNull(told, "told");
+        }
+
+        /** Joined, and found, the same way: for tests whose join never starts a server. */
+        Rejoin(Supplier<RunningServer> join, Consumer<RunningServer> told) { this(join, join, told); }
+    }
+
+    /**
+     * Work a request made on a server, which lives there alone (a download, a video job): the endpoint that answered
+     * the request that made it ({@code home}: the server joined, for a request sent once more after a 401), and its id
+     * there. Its follow-ups go to {@code home} alone ({@link #on}): another server has none of it, and its 404 for the
+     * work would read as the work stopped.
+     */
+    record Held(Endpoint home, String id) {}
+
+    /**
+     * What {@link #on} throws for work whose server is no longer the shared server (another request joined a server
+     * since), or proves gone (a 401, a connection never made): nothing of it is sent anywhere else. Its follower
+     * decides what that means: a download tries adopting it ({@link #adopt}), a video job is over ({@link #as}). It
+     * never reaches an app: {@link #as} makes it the {@link ServerUnreachableException} it stands for. {@code now} is
+     * the endpoint current when it was found, which its message names; {@code why}, a failure that proved it, if any.
+     */
+    private static final class Lost extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        private final transient Endpoint now;
+
+        Lost(Endpoint now, RuntimeException why) {
+            super(null, why, false, false);
+            this.now = now;
+        }
+
+        /** As the app sees it ({@link #restartedDuring}), with what proved it beside it. */
+        ServerUnreachableException as(String doing, String again) {
+            ServerUnreachableException e = restartedDuring(now, doing, again);
+            if (getCause() != null) e.addSuppressed(getCause());
+            return e;
         }
     }
 
@@ -303,14 +349,17 @@ final class RemoteServer {
 
     /**
      * For {@link Fornax#close}: its models refuse calls from now on, the video jobs it still follows are deleted on the
-     * server (best effort, waited for at most {@link #videoDeleteTimeout}), and calls under way are cut off.
+     * server that holds each (best effort, waited for at most {@link #videoDeleteTimeout}), and calls under way are cut
+     * off. A job whose server is no longer the shared server is gone with it: nothing is sent for it, and nothing
+     * joins, so a close never starts a server, nor sends another server a DELETE for a job it never had.
      */
     void close() {
         if (closed) return;
         closed = true;
-        Endpoint at = endpoint;
+        long now = endpoint.generation();
         CompletableFuture<?>[] deletes = videoJobs.stream()
-                .map(id -> http.sendAsync(build(videoDelete(id), at), HttpResponse.BodyHandlers.discarding()))
+                .filter(h -> h.home().generation() == now)
+                .map(h -> http.sendAsync(build(videoDelete(h.id()), h.home()), HttpResponse.BodyHandlers.discarding()))
                 .toArray(CompletableFuture<?>[]::new);
         try { CompletableFuture.allOf(deletes).get(videoDeleteTimeout().toMillis(), TimeUnit.MILLISECONDS); }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); }
@@ -459,7 +508,7 @@ final class RemoteServer {
         try { return new Health(at, health(at)); }
         catch (RuntimeException e) {
             if (rejoin == null || !neverActedOn(e)) throw e;
-            Endpoint fresh = rejoined(at, e);
+            Endpoint fresh = rejoined(at, e, true);
             return new Health(fresh, health(fresh));
         }
     }
@@ -513,10 +562,16 @@ final class RemoteServer {
      * the server answered), else followed by asking for the model ({@code GET /v1/models/{id}}) every
      * {@link #DOWNLOAD_POLL} on a virtual thread, {@code progress} told what its listing says, until it is no longer
      * downloading: then done, or failed as its {@code state.error} says ({@link DownloadFailures}). A poll that fails
-     * as a passing fault ({@link #passing}) is asked again, up to {@link #DOWNLOAD_POLL_RETRIES} times in a row, the
-     * server's download going on meanwhile; past that, the download's result is that failure. Cancelling it is a
-     * {@code DELETE /v1/models/{id}/download}, which stops the server's download and deletes its partial files. A
-     * {@code progress} that throws is told no more, as in-process: its failure isn't the download's.
+     * as a passing fault ({@link #passing}) is asked again ({@link #poll}), the server's download going on meanwhile.
+     * Cancelling it is a {@code DELETE /v1/models/{id}/download}, which stops the server's download and deletes its
+     * partial files. A {@code progress} that throws is told no more, as in-process: its failure isn't the download's.
+     *
+     * <p>The download is the server's that answered the POST ({@link Held}), and its polls and its cancel go to that
+     * server alone ({@link #on}), never joining: so a 404 there is the download stopped there (by another client), and
+     * none of them starts a shared server the user stopped. Once that server is gone, the download is lost with it,
+     * unless the shared server joined has it ({@link #adopt}). A cancel of a download whose server is gone sends
+     * nothing and throws nothing: the result is cancelled, and nothing is left to stop. Otherwise the DELETE's failure
+     * is thrown to the caller, as from a server the config names, as its partial files may be left there.
      */
     Download download(String id, Consumer<DownloadProgress> listener) {
         Consumer<DownloadProgress> progress = untilItThrows(listener);
@@ -525,18 +580,19 @@ final class RemoteServer {
         ModelInfo m = info(started);
         if (m == null) throw notA(r.at(), "a model");
         var result = new CompletableFuture<ModelInfo>();
+        var held = new AtomicReference<>(new Held(r.at(), m.id()));   // moved only by an adoption
         RuntimeException failed = failure(started, m.id());   // it failed before the server answered
         if (failed != null) result.completeExceptionally(failed);
         else if (m.state() != ModelInfo.State.DOWNLOADING) return Download.done(m);
         else {
             tell(progress, m.id(), started);
-            long on = r.at().generation();
-            Thread.ofVirtual().name("fornax-download-" + m.id()).start(() -> follow(m.id(), on, progress, result));
+            Thread.ofVirtual().name("fornax-download-" + m.id()).start(() -> follow(held, progress, result));
         }
         return new Download(m.id(), result, () -> {
             // cancelled before the DELETE, so a poll that sees the download stopped by it doesn't take it for done
             result.completeExceptionally(new CancellationException(m.id() + "'s download was cancelled"));
-            json(call(modelPath(m.id()) + "/download", HttpRequest.Builder::DELETE));
+            try { json(on(held.get(), call(modelPath(m.id()) + "/download", HttpRequest.Builder::DELETE))); }
+            catch (Lost gone) { /* gone with its server: nothing there to stop */ }
         });
     }
 
@@ -558,46 +614,32 @@ final class RemoteServer {
     }
 
     /**
-     * Asks after a download under way, started on the join {@code on} of the server ({@link Endpoint#generation}),
-     * until it is done, failed or cancelled, or this is closed. Asked of the current endpoint, as every request is, so
-     * a shared server that restarts is asked after it is joined again: a download the new server goes on with (one
-     * another client started there again) is followed on, and one it doesn't have is over, done if the model is on its
-     * disk whole, else (the model not whole on disk, or not known there at all) lost with the server it ran on
-     * ({@link #downloadLost}), rather than taken for done or for cancelled.
+     * Asks after a download under way on the server that holds it ({@code held}, {@link #on}), until it is done,
+     * failed or cancelled, or this is closed. A 404 there is the download stopped there by another client, with
+     * nothing of it on disk to list: cancelled. That server gone ({@link Lost}), the download is adopted by the shared
+     * server joined, if it has it ({@link #adopt}), and followed there; else it is lost with its server.
      */
-    private void follow(String id, long on, Consumer<DownloadProgress> progress, CompletableFuture<ModelInfo> result) {
+    private void follow(AtomicReference<Held> held, Consumer<DownloadProgress> progress,
+                        CompletableFuture<ModelInfo> result) {
+        String id = held.get().id();
         try {
-            int failures = 0;
             while (!result.isDone()) {
-                // a retry's longer wait in steps of one poll's, so a cancel or a close ends it as promptly as a poll's
-                for (long n = 1L << failures; n > 0 && !result.isDone() && !closed; n--) Thread.sleep(DOWNLOAD_POLL);
-                if (result.isDone()) return;   // cancelled while waiting
                 Replied r;
-                try { r = json(get(modelPath(id))); }
-                catch (UnknownModelException gone) {
-                    // on the server it started on: stopped by another client, and nothing of it on disk to list; on
-                    // one joined since, which doesn't know the model: lost with the server it ran on, not cancelled
-                    Endpoint now = endpoint;
-                    result.completeExceptionally(now.generation() != on ? downloadLost(now, id)
-                            : new CancellationException(id + "'s download was cancelled"));
+                try {
+                    r = poll(DOWNLOAD_POLL, result, () -> json(on(held.get(), get(modelPath(id)))));
+                    if (r == null) return;   // cancelled, or closed, while waiting
+                } catch (UnknownModelException gone) {
+                    result.completeExceptionally(new CancellationException(id + "'s download was cancelled"));
                     return;
-                } catch (RuntimeException e) {
-                    // the server's download goes on: a passing fault is asked again, a little later each time
-                    if (passing(e) && failures < DOWNLOAD_POLL_RETRIES) { failures++; continue; }
-                    throw e;
+                } catch (Lost lost) {
+                    r = adopt(held, lost);
                 }
-                failures = 0;
                 Map<String, Object> listed = Json.map(r.json());
                 ModelInfo m = info(listed);
                 if (m == null) throw notA(r.at(), "a model");
                 RuntimeException failed = failure(listed, id);
                 if (failed != null) { result.completeExceptionally(failed); return; }
-                if (m.state() != ModelInfo.State.DOWNLOADING) {
-                    if (r.at().generation() != on && m.diskBytes() < 0)
-                        result.completeExceptionally(downloadLost(r.at(), id));
-                    else result.complete(m);
-                    return;
-                }
+                if (m.state() != ModelInfo.State.DOWNLOADING) { result.complete(m); return; }
                 tell(progress, id, listed);
             }
         } catch (InterruptedException e) {
@@ -608,23 +650,68 @@ final class RemoteServer {
     }
 
     /**
-     * A download lost with the server it ran on: the shared server restarted, and the one joined since has no download
-     * of the model, nor the model whole on disk, or doesn't know it ({@link #restartedDuring}); downloading it again
-     * starts it there.
+     * A download whose server is gone ({@code lost}), asked after once of the shared server as any request is
+     * ({@code GET /v1/models/{id}}, {@link #open}: sent once more to the server joined), but with a join that never
+     * starts one ({@link Rejoin#find}): the listing of the server that answered, if it is downloading the model
+     * (another client started it there again), its download then followed there ({@code held} moved to it), or has the
+     * model whole on disk, when the download is done. Anything else (the model not whole there, unknown there, or no server
+     * to ask) is the download lost with the server it ran on ({@link #restartedDuring}), never taken for done or for
+     * cancelled, as a 404 from the server joined isn't the download stopped.
      */
-    private static ServerUnreachableException downloadLost(Endpoint at, String id) {
-        return restartedDuring(at, "downloaded " + id + ", and the download", "download it again");
+    private Replied adopt(AtomicReference<Held> held, Lost lost) {
+        String id = held.get().id();
+        String doing = "downloaded " + id + ", and the download", again = "download it again";
+        Answer a;
+        try { a = send(get(modelPath(id)), new Resend(false)); }
+        catch (RuntimeException e) {
+            if (closed) throw e;
+            ServerUnreachableException gone = lost.as(doing, again);
+            gone.addSuppressed(e);
+            throw gone;
+        }
+        if (a.statusCode() == 404 && MODEL_NOT_FOUND.equals(errorCode(a.body())))
+            throw restartedDuring(a.at(), doing, again);
+        Replied r = new Replied(a.at(), reply(a));
+        Map<String, Object> listed = Json.map(r.json());
+        ModelInfo m = info(listed);
+        if (m == null) throw notA(r.at(), "a model");
+        if (m.state() == ModelInfo.State.DOWNLOADING) {
+            held.set(new Held(r.at(), id));
+            return r;
+        }
+        if (m.diskBytes() >= 0 && downloadError(listed, id) == null) return r;
+        throw restartedDuring(r.at(), doing, again);
     }
 
     /**
-     * Work lost with the server it ran on, a shared server restarted: a {@link ServerUnreachableException}, as for a
-     * server lost during any call, naming the server joined since, rather than the server's word that it has no such
-     * work, which reads as cancelled, or unknown, and an app may take for its own cancel. {@code doing} is what it was
-     * doing and the work's name, {@code again} how to have it done on the server joined.
+     * Work lost with the server it ran on, a shared server stopped or restarted: a {@link ServerUnreachableException},
+     * as for a server lost during any call, naming {@code at} (the server requests go to now, or the one that said it
+     * has no such work), rather than the server's word that it has no such work, which reads as cancelled, or unknown,
+     * and an app may take for its own cancel. {@code doing} is what it was doing and the work's name, {@code again} how
+     * to have it done on the server joined.
      */
     private static ServerUnreachableException restartedDuring(Endpoint at, String doing, String again) {
-        return new ServerUnreachableException(at.shown(), new IOException("the shared server restarted while it "
-                + doing + " stopped with it; " + again));
+        return new ServerUnreachableException(at.shown(), new IOException("the shared server stopped or restarted "
+                + "while it " + doing + " stopped with it; " + again));
+    }
+
+    /**
+     * The next answer of a poll ({@code ask}) of work a server does, after waiting {@code every}, or, for each
+     * passing fault in a row before it ({@link #passing}), twice as long as the last wait, up to {@link #POLL_RETRIES}
+     * of them, past which the fault stands: so the server lost for a moment, or a proxy's 502, doesn't end work that
+     * goes on there. A wait is slept in steps of {@code every}, so a cancel or a close ends it as promptly as a poll's:
+     * null once {@code until} is done. Shared by a download's follower and a video job's. Anything else {@code ask}
+     * throws, {@link Lost} included, is thrown at once.
+     */
+    private <T> T poll(Duration every, CompletableFuture<?> until, Supplier<T> ask) throws InterruptedException {
+        for (int failures = 0; ; failures++) {
+            for (long n = 1L << failures; n > 0 && !until.isDone() && !closed; n--) Thread.sleep(every);
+            if (until.isDone()) return null;
+            try { return ask.get(); }
+            catch (RuntimeException e) {
+                if (!passing(e) || failures == POLL_RETRIES) throw e;
+            }
+        }
     }
 
     /**
@@ -842,8 +929,11 @@ final class RemoteServer {
     }
 
     /** The reply's JSON, or the exception its error status stands for. */
-    private Replied json(Call call) {
-        Answer res = send(call);
+    private Replied json(Call call) { return json(open(call)); }
+
+    /** {@code o}'s JSON, read whole, or the exception its error status stands for. */
+    private Replied json(Opened o) {
+        Answer res = answer(o);
         return new Replied(res.at(), reply(res));
     }
 
@@ -852,8 +942,7 @@ final class RemoteServer {
      * its status stands for, its body read up to {@link #MAX_ERROR_BYTES}: a reply that says, or turns out, larger is the
      * server's fault, refused before more of it is read.
      */
-    private Answer bounded(Call call, long max, String what) {
-        Opened o = open(call);
+    private Answer bounded(Opened o, long max, String what) {
         HttpResponse<InputStream> res = o.res();
         try (InputStream in = res.body()) {
             if (res.statusCode() / 100 != 2) {
@@ -880,9 +969,9 @@ final class RemoteServer {
      * A video job's reply, read bounded ({@link #MAX_VIDEO_JOB_BYTES}): a job, with the endpoint that answered, or the
      * server's fault.
      */
-    private Replied videoJob(Call call) {
+    private Replied videoJob(Opened o) {
         String what = "a video job";
-        Answer res = bounded(call, MAX_VIDEO_JOB_BYTES, what);
+        Answer res = bounded(o, MAX_VIDEO_JOB_BYTES, what);
         Map<String, Object> job = object(res.at(), reply(res.at(), 200, res.body(), null), what);
         if (!(job.get("id") instanceof String id) || id.isEmpty() || !(job.get("status") instanceof String))
             throw notA(res.at(), what);
@@ -894,18 +983,22 @@ final class RemoteServer {
                 + " bytes, more than this client takes");
     }
 
+    /** {@link #open(Call, Resend)}, for a call of one request, whose join may start the shared server. */
+    private Opened open(Call call) { return open(call, new Resend(true)); }
+
     /**
      * {@code call} checked against the current endpoint ({@link Call#check}) and sent there, and its reply begun: its
      * status and headers, its body ({@link #idleBound}) still to be read. On a shared server ({@link #rejoin}), a
      * request whose failure, or its check's, proves that no server acted on it ({@link #neverActedOn}) is checked
-     * against the server joined again ({@link #rejoined}) and sent once more, there: whatever that one answers, or
-     * however it or its check fails, is the request's. So a call sends at most once more, and joins at most once. Any
-     * other failure is the request's at once.
+     * against the server joined again ({@link #rejoined}) and sent once more, there, if its call hasn't sent once more
+     * already ({@code resend}): whatever that one answers, or however it or its check fails, is the request's. So a
+     * call sends at most once more, and joins at most once, however many requests it makes. Any other failure is the
+     * request's at once.
      */
-    private Opened open(Call call) {
+    private Opened open(Call call, Resend resend) {
         checkOpen();
         Endpoint at = endpoint;
-        for (boolean last = rejoin == null; ; last = true) {
+        for (boolean last = rejoin == null || resend.spent; ; last = true) {
             RuntimeException failure;
             try {
                 call.check(at);
@@ -925,8 +1018,55 @@ final class RemoteServer {
                 if (last || !neverActedOn(e)) throw e;
                 failure = e;
             }
-            at = rejoined(at, failure);
+            resend.spent = true;
+            at = rejoined(at, failure, resend.mayStart);
         }
+    }
+
+    /**
+     * What a call may still do to reach the shared server joined again ({@link #open(Call, Resend)}): send once more,
+     * once for the whole call, though it makes several requests ({@link RemoteModel#decide(List)}'s runs), so that it
+     * joins at most once; and whether that join may start the server ({@code mayStart}), which a follow-up's adoption
+     * ({@link #adopt}) may not, as it must never start a server the user stopped. Used on the call's own thread only.
+     */
+    private static final class Resend {
+        private final boolean mayStart;
+        private boolean spent;
+
+        Resend(boolean mayStart) { this.mayStart = mayStart; }
+    }
+
+    /**
+     * {@code call} sent to the server that holds the work ({@code held}, {@link Held#home}) alone, and its reply
+     * begun: a follow-up of a call of several requests (a download's poll and cancel, a video job's poll, clip and
+     * DELETE). It never joins, so it never starts a server, and never reaches another server, whose 404 for the work
+     * would read as the work stopped. On a shared server, it is {@link Lost}, with nothing sent, once a server has been
+     * joined since {@code held}'s ({@link Endpoint#generation}), and lost too if it finds its server gone, by a
+     * failure that proves no server acted on it ({@link #neverActedOn}: a 401, a restarted server's on its port, or a
+     * connection never made). So this, alone, decides that work was lost to a restart; anything else it meets,
+     * 404s included, is the request's own error, as for a server the config names, which is never lost.
+     */
+    private Opened on(Held held, Call call) {
+        checkOpen();
+        Endpoint home = held.home();
+        boolean fenced = rejoin != null;
+        if (fenced && endpoint.generation() != home.generation()) throw new Lost(endpoint, null);
+        HttpRequest req = build(call, home);
+        HttpResponse<InputStream> res;
+        try { res = http.send(req, idleBound()); }
+        catch (IOException e) {
+            RuntimeException failure = unreachable(home, req, e);
+            if (fenced && neverActedOn(failure)) throw new Lost(endpoint, failure);
+            throw failure;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw interrupted(home);
+        }
+        if (fenced && neverActedOn(res, null)) {
+            quietlyClose(res.body());
+            throw new Lost(endpoint, refused(home, res));
+        }
+        return new Opened(home, req, res);
     }
 
     /**
@@ -959,11 +1099,12 @@ final class RemoteServer {
 
     /**
      * The endpoint to send a request once more to, after {@code failure} on {@code used} proved that no server acted on
-     * it ({@link #refresh}). A join that fails leaves the request's own failure as the one thrown, with the join's
-     * added as suppressed; once this is closed, the closed one's, as a request on a closed {@code Fornax} fails.
+     * it ({@link #refresh}), joined by a join that may start the server only if {@code mayStart}. A join that fails
+     * leaves the request's own failure as the one thrown, with the join's added as suppressed; once this is closed,
+     * the closed one's, as a request on a closed {@code Fornax} fails.
      */
-    private Endpoint rejoined(Endpoint used, RuntimeException failure) {
-        try { return refresh(used); }
+    private Endpoint rejoined(Endpoint used, RuntimeException failure, boolean mayStart) {
+        try { return refresh(used, mayStart); }
         catch (RuntimeException e) {
             if (closed) throw closedException(failure);
             failure.addSuppressed(e);
@@ -984,7 +1125,13 @@ final class RemoteServer {
      * @throws IllegalStateException once this is closed
      * @throws RuntimeException      as the join fails ({@link SharedServer#connect}'s)
      */
-    Endpoint refresh(Endpoint used) {
+    Endpoint refresh(Endpoint used) { return refresh(used, true); }
+
+    /**
+     * {@link #refresh(Endpoint)}, joining by {@link Rejoin#join}, which may start the shared server, if
+     * {@code mayStart}, else by {@link Rejoin#find}, which joins only a server running.
+     */
+    private Endpoint refresh(Endpoint used, boolean mayStart) {
         RunningServer joined;
         Endpoint fresh;
         rejoining.lock();
@@ -992,7 +1139,7 @@ final class RemoteServer {
             checkOpen();
             Endpoint now = endpoint;
             if (now.generation() != used.generation()) return now;
-            joined = rejoin.join().get();
+            joined = (mayStart ? rejoin.join() : rejoin.find()).get();
             checkOpen();   // closed while it joined: the server it found stays, but this has done with it
             fresh = Endpoint.of(joined.url(), joined.token(), now.generation() + 1);
             endpoint = fresh;
@@ -1005,8 +1152,13 @@ final class RemoteServer {
     }
 
     /** The reply, whatever its status, read whole. */
-    private Answer send(Call call) {
-        Opened o = open(call);
+    private Answer send(Call call) { return answer(open(call)); }
+
+    /** {@link #send(Call)}, sent once more only as {@code resend} still allows. */
+    private Answer send(Call call, Resend resend) { return answer(open(call, resend)); }
+
+    /** {@code o}'s reply, whatever its status, read whole. */
+    private Answer answer(Opened o) {
         return new Answer(o.at(), o.res().statusCode(), o.res().headers(), whole(o));
     }
 
@@ -1165,7 +1317,7 @@ final class RemoteServer {
                              AtomicReference<CompletableFuture<?>> sent, Consumer<Opened> onReply) {
         Thread.ofVirtual().name("fornax-rejoin").start(() -> {
             try {
-                Endpoint fresh = rejoined(used, why);
+                Endpoint fresh = rejoined(used, why, true);
                 if (!out.isDone()) openAsync(call, fresh, true, out, sent, onReply);
             } catch (RuntimeException | Error x) { out.completeExceptionally(x); }
         });
@@ -1783,12 +1935,15 @@ final class RemoteServer {
         /**
          * Each run of requests with one instruction, labels and system prompt ({@link Decisions#runs}) as one
          * {@code POST /v1/decide} with its {@code inputs}, checked first as in-process ({@link Requests#decide}), so
-         * that a request either side refuses never reaches the server.
+         * that a request either side refuses never reaches the server. The runs share one sending more
+         * ({@link Resend}), so the call joins a restarted shared server at most once, as a call of one request does:
+         * a run that finds the server gone again after that fails, with the request's own error.
          */
         @Override public List<Decision> decide(List<DecideRequest> requests) {
             List<DecideRequest> checked = Requests.decide(requests, this::need);
             List<Decision> out = new ArrayList<>(checked.size());
-            for (List<DecideRequest> run : Decisions.runs(checked)) out.addAll(decideRun(run));
+            var resend = new Resend(true);
+            for (List<DecideRequest> run : Decisions.runs(checked)) out.addAll(decideRun(run, resend));
             return out;
         }
 
@@ -1798,7 +1953,7 @@ final class RemoteServer {
          * ({@link Decisions#decision}). One missing, out of range or twice, or a label other than the one asked for in
          * its place, isn't the decisions asked for.
          */
-        private List<Decision> decideRun(List<DecideRequest> run) {
+        private List<Decision> decideRun(List<DecideRequest> run, Resend resend) {
             DecideRequest first = run.getFirst();
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("model", id);
@@ -1807,7 +1962,7 @@ final class RemoteServer {
             if (first.system() != null) body.put("system", first.system());
             body.put("inputs", run.stream().map(r -> r.images().isEmpty() ? (Object) r.input() : Json.obj("text", r.input(),
                     "images", r.images().stream().map(Decisions::dataUrl).toList())).toList());
-            Answer res = send(post("decide", body));
+            Answer res = send(post("decide", body), resend);
             Endpoint at = res.at();
             String shown = at.shown();
             if (res.statusCode() == 404 && !MODEL_NOT_FOUND.equals(errorCode(res.body())))
@@ -2094,21 +2249,27 @@ final class RemoteServer {
          * which stops the server's work. Once its mp4 is fetched the job is deleted too: this client has its clip, and
          * the server's job slot and storage are freed now rather than when the job expires, an hour later. A job the
          * server failed, or deleted, is left as it is.
+         *
+         * <p>The job is the server's that answered the POST ({@link Held}: the server joined, for a POST sent once more
+         * after a 401), and its polls, its clip and its DELETE go to that server alone ({@link #on}), never joining, so
+         * none of them starts a shared server the user stopped. A job lives in its server's memory alone, so one whose
+         * server is gone is gone with it: it fails as a {@link ServerUnreachableException} saying so, with nothing
+         * sent to the server joined and no DELETE, rather than as cancelled, which an app may take for its own cancel.
          */
         @Override public CompletableFuture<Video> videoAsync(VideoRequest request, Consumer<VideoProgress> progress) {
             need(Capability.VIDEO);
             Objects.requireNonNull(progress, "progress");
-            Replied job = videoJob(post("videos", videoBody(Requests.video(request))));
-            String jobId = (String) Json.map(job.json()).get("id");
-            videoJobs.add(jobId);
+            Replied job = videoJob(open(post("videos", videoBody(Requests.video(request)))));
+            Held held = new Held(job.at(), (String) Json.map(job.json()).get("id"));
+            videoJobs.add(held);
             var out = new CompletableFuture<Video>();
-            var ended = new AtomicBoolean();   // the server ended the job itself: completed (and fetched), failed, or deleted
+            var ended = new AtomicBoolean();   // it ended on its own: completed (and fetched), failed, deleted or lost
             out.whenComplete((v, e) -> {
                 if (e == null) return;   // its clip fetched: follow lets go of it
-                if (ended.get()) videoJobs.remove(jobId);
-                else Thread.ofVirtual().name("fornax-video-delete").start(() -> letGo(jobId));
+                if (ended.get()) videoJobs.remove(held);
+                else Thread.ofVirtual().name("fornax-video-delete").start(() -> letGo(held));
             });
-            Thread.ofVirtual().name("fornax-video-" + jobId).start(() -> follow(jobId, job, progress, out, ended));
+            Thread.ofVirtual().name("fornax-video-" + held.id()).start(() -> follow(held, job, progress, out, ended));
             return out;
         }
 
@@ -2134,27 +2295,23 @@ final class RemoteServer {
      * Asks after a video job until it is done, failed or gone, or the future is done otherwise (cancelled, or failed by
      * {@code progress}): {@code progress} told each change of what it says ({@link #videoProgress}), the clip fetched
      * once it is completed ({@link #clip}), and its failure thrown as the route's error would be ({@link #videoFailure}).
-     * A shared server that restarts takes its jobs with it: a job the server joined since doesn't have fails as a
-     * {@link ServerUnreachableException} naming that server, as a download lost does ({@link #restartedDuring}), rather
-     * than as cancelled, which an app may take for its own cancel: whether a poll finds it gone, or the fetch of a
-     * clip it completed.
+     * Each poll goes to the server that holds the job alone ({@link #on}), a passing fault asked again ({@link #poll}),
+     * so a 404 is the job deleted there, by another client, or expired. A job whose server is gone ({@link Lost}) is
+     * over, adopted by no other server, as none has it: lost, with no DELETE, as there is no server to send it to.
      */
-    private void follow(String id, Replied got, Consumer<VideoProgress> progress, CompletableFuture<Video> out,
+    private void follow(Held held, Replied got, Consumer<VideoProgress> progress, CompletableFuture<Video> out,
                         AtomicBoolean ended) {
-        long on = got.at().generation();
+        String id = held.id();
         try {
             VideoProgress told = null;
             while (!out.isDone()) {
                 Map<String, Object> job = Json.map(got.json());
                 switch (String.valueOf(job.get("status"))) {
                     case "completed" -> {
-                        // a fetch that fails deletes the job, as a poll that fails does
-                        Video clip;
-                        try { clip = clip(id, got.at(), job); }
-                        catch (CancellationException gone) { throw videoGone(gone, id, on, ended); }
+                        Video clip = clip(held, job);   // a fetch that fails deletes the job, as a poll that fails does
                         ended.set(true);
                         out.complete(clip);
-                        letGo(id);   // fetched: the server needn't keep it its hour
+                        letGo(held);   // fetched: the server needn't keep it its hour
                         return;
                     }
                     case "failed" -> {
@@ -2168,10 +2325,16 @@ final class RemoteServer {
                     }
                     default -> throw notA(got.at(), "a video job");
                 }
-                Thread.sleep(videoPoll);
-                try { got = videoJob(get("videos/" + pathSegment(id))); }
-                catch (CancellationException gone) { throw videoGone(gone, id, on, ended); }
+                try { got = poll(videoPoll, out, () -> videoJob(on(held, get("videos/" + pathSegment(id))))); }
+                catch (CancellationException gone) {   // deleted on the server, by another client, or expired
+                    ended.set(true);
+                    throw gone;
+                }
+                if (got == null) return;   // cancelled, or closed, while waiting
             }
+        } catch (Lost lost) {
+            ended.set(true);
+            out.completeExceptionally(lost.as("made video " + id + ", and the job", "ask for it again"));
         } catch (InterruptedException e) {
             out.completeExceptionally(new CancellationException("interrupted while following " + id));
         } catch (RuntimeException | Error e) {
@@ -2180,25 +2343,13 @@ final class RemoteServer {
     }
 
     /**
-     * What a video job the server says it doesn't have ({@code gone}) ended as, the server having ended it: on the
-     * server it was posted to, join {@code on}, deleted, by another client, or expired, so {@code gone}; on one joined
-     * since, which never had it, lost with the server it ran on ({@link #restartedDuring}), not cancelled.
+     * {@code DELETE /v1/videos/{id}} on the server that holds the job ({@link #on}), for a job no one waits for, then
+     * forgets it: whatever it answers, there is no one to tell. A job whose server is gone is sent nothing.
      */
-    private RuntimeException videoGone(CancellationException gone, String id, long on, AtomicBoolean ended) {
-        ended.set(true);
-        Endpoint now = endpoint;
-        return now.generation() == on ? gone : restartedDuring(now, "made video " + id + ", and the job", "ask for it "
-                + "again");
-    }
-
-    /**
-     * {@code DELETE /v1/videos/{id}}, for a job no one waits for, then forgets it: whatever it answers, there is no one
-     * to tell.
-     */
-    private void letGo(String id) {
-        try { send(videoDelete(id)); }
-        catch (RuntimeException e) { /* gone, closed, or unreachable: the server expires it in an hour */ }
-        finally { videoJobs.remove(id); }
+    private void letGo(Held held) {
+        try { answer(on(held, videoDelete(held.id()))); }
+        catch (RuntimeException e) { /* gone, closed, lost or unreachable: the server expires it in an hour */ }
+        finally { videoJobs.remove(held); }
     }
 
     /** A video job's {@code DELETE}, bounded by {@link #videoDeleteTimeout}. */
@@ -2248,14 +2399,16 @@ final class RemoteServer {
      * {@code fps}, {@code seconds}, {@code seed} and {@code audio}. A job without them, or an mp4 that isn't one, is the
      * server's fault.
      */
-    private Video clip(String id, Endpoint at, Map<String, Object> job) {
+    private Video clip(Held held, Map<String, Object> job) {
+        String id = held.id();
+        Endpoint at = held.home();
         String what = "a video job";
         var wh = job.get("size") instanceof String s ? s.split("x", -1) : new String[0];
         if (wh.length != 2 || !wh[0].matches("[0-9]{1,5}") || !wh[1].matches("[0-9]{1,5}")
                 || !(job.get("frames") instanceof Number frames) || !(job.get("fps") instanceof Number fps)
                 || !(job.get("seconds") instanceof Number seconds) || !(job.get("seed") instanceof Number seed)
                 || !(job.get("audio") instanceof Boolean audio)) throw notA(at, what);
-        Answer content = bounded(get("videos/" + pathSegment(id) + "/content"), MAX_VIDEO_BYTES, "a video");
+        Answer content = bounded(on(held, get("videos/" + pathSegment(id) + "/content")), MAX_VIDEO_BYTES, "a video");
         byte[] mp4 = content.bytes();
         if (mp4.length < 12 || !new String(mp4, 4, 4, StandardCharsets.ISO_8859_1).equals("ftyp"))
             throw notA(content.at(), "an mp4");

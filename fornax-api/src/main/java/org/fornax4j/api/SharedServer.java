@@ -558,6 +558,24 @@ public final class SharedServer {
             this.onRejoin = b.onRejoin;
         }
 
+        /** {@code o} as it is, but for {@link #start}. */
+        private Options(Options o, boolean start) {
+            this.versions = o.versions;
+            this.timeout = o.timeout;
+            this.dataDir = o.dataDir;
+            this.serverCommand = o.serverCommand;
+            this.start = start;
+            this.range = o.range;
+            this.grace = o.grace;
+            this.onRejoin = o.onRejoin;
+        }
+
+        /**
+         * These options, but never starting a server ({@link #start} false): how {@link Fornax#shared} joins again
+         * for a download's follower, which must never start a server the user stopped.
+         */
+        Options notStarting() { return start ? new Options(this, false) : this; }
+
         /** Every default: this client's versions, 30 s, the default data directory, no launcher of the app's, start. */
         public static Options defaults() { return builder().build(); }
 

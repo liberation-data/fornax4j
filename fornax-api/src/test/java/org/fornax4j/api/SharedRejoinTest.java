@@ -24,6 +24,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -59,6 +60,25 @@ class SharedRejoinTest {
         return current.running();
     };
 
+    /** The servers a join started, there being none running: the launcher's runs. */
+    private final AtomicInteger launches = new AtomicInteger();
+    /** Whether a launcher run fails, as one that can't start a server does. */
+    private volatile boolean launchFails;
+    /**
+     * A join that may start the server, as {@link SharedServer.Options.Builder#start} allows by default: with none
+     * running ({@link #current} null), it runs the launcher (counted), which starts a new run, unless it fails.
+     */
+    private final Supplier<RunningServer> launching = () -> {
+        joins.incrementAndGet();
+        if (current == null) {
+            launches.incrementAndGet();
+            if (launchFails) throw new SharedServerException("the launcher couldn't start a server");
+            try { current = stub("tok-launched"); }
+            catch (IOException e) { throw new IllegalStateException(e); }
+        }
+        return current.running();
+    };
+
     @AfterEach void stop() { stubs.forEach(Stub::close); }
 
     Stub stub(String token) throws IOException {
@@ -71,6 +91,23 @@ class SharedRejoinTest {
     Fornax shared(Stub first) {
         current = first;
         return Fornax.shared(join, told::add);
+    }
+
+    /** A join that never starts the server ({@code start(false)}): with none running, it fails, as connect does. */
+    private final Supplier<RunningServer> finding = () -> {
+        joins.incrementAndGet();
+        if (current == null) throw new SharedServerException.NotRunning("the stand-ins' data directory");
+        return current.running();
+    };
+
+    /**
+     * A Fornax on {@code first}, as {@link Fornax#shared} makes one with starting allowed: joined by
+     * {@link #launching}, a server found stopped started by a join, and by {@link #finding} where a join must never
+     * start one.
+     */
+    Fornax sharedMayStart(Stub first) {
+        current = first;
+        return Fornax.shared(launching, finding, told::add);
     }
 
     /**
@@ -576,9 +613,9 @@ class SharedRejoinTest {
         try (Fornax fornax = shared(a)) {
             a.downloadingPolls.set(1000);
             Download d = fornax.download("m");
-            die(a);
-            Stub b = current = stub("tok-b");
+            Stub b = current = stub("tok-b");   // up before a stops
             b.downloadingPolls.set(1);   // another client's download of it there, done after a poll
+            die(a);
             ModelInfo done = d.result().get(20, TimeUnit.SECONDS);
             assertEquals(ModelInfo.State.NOT_LOADED, done.state());
             assertEquals(2, joins.get());
@@ -593,9 +630,9 @@ class SharedRejoinTest {
         try (Fornax fornax = shared(a)) {
             a.downloadingPolls.set(1000);
             Download d = fornax.download("m");
-            die(a);
-            Stub b = current = stub("tok-b");
+            Stub b = current = stub("tok-b");   // up before a stops
             b.onDisk = false;
+            die(a);
             var e = assertThrows(ExecutionException.class, () -> d.result().get(20, TimeUnit.SECONDS));
             var lost = assertInstanceOf(ServerUnreachableException.class, e.getCause());
             assertTrue(lost.getMessage().contains("restarted while it downloaded m"), lost.getMessage());
@@ -609,9 +646,9 @@ class SharedRejoinTest {
         try (Fornax fornax = shared(a)) {
             a.downloadingPolls.set(1000);
             Download d = fornax.download("m");
-            die(a);
-            Stub b = current = stub("tok-b");
+            Stub b = current = stub("tok-b");   // up before a stops
             b.hasModel = false;
+            die(a);
             var e = assertThrows(ExecutionException.class, () -> d.result().get(20, TimeUnit.SECONDS));
             var lost = assertInstanceOf(ServerUnreachableException.class, e.getCause());
             assertTrue(lost.getMessage().contains("restarted while it downloaded m"), lost.getMessage());
@@ -619,7 +656,163 @@ class SharedRejoinTest {
         }
     }
 
-    /** A video job the restart took with it isn't said to be cancelled, which an app may take for its own cancel. */
+    /** One the server joined has no download of, but has whole on disk: done there. */
+    @Test void aDownloadWholeOnTheServerJoinedIsDone() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            a.downloadingPolls.set(1000);
+            Download d = fornax.download("m");
+            Stub b = current = stub("tok-b");   // up before a stops
+            die(a);
+            ModelInfo done = d.result().get(20, TimeUnit.SECONDS);
+            assertEquals(100, done.diskBytes());
+            assertEquals(2, joins.get());
+            assertEquals(0, b.count("POST /v1/models/m/download tok-b"));
+        }
+    }
+
+    // ---- follow-ups go to the server that holds the work ----
+
+    /** A download posted again after a 401 is the new server's: followed there, to its end. */
+    @Test void aDownloadPostedAgainAfterA401IsFollowedOnTheNewServer() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            fornax.models();
+            die(a);
+            Stub b = current = stub("tok-b");
+            b.downloadingPolls.set(2);
+            ModelInfo done = fornax.download("m").result().get(20, TimeUnit.SECONDS);
+            assertEquals(ModelInfo.State.NOT_LOADED, done.state());
+            assertEquals(2, joins.get(), "one join, for the POST");
+            assertEquals(1, b.count("POST /v1/models/m/download tok-b"));
+            assertTrue(b.count("GET /v1/models/m tok-b") >= 2, b.requests.toString());
+        }
+    }
+
+    /** A restart between polls, once the download is under way: adopted on the server joined, and done there. */
+    @Test void aDownloadUnderWayIsAdoptedByTheServerJoined() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            a.downloadingPolls.set(1000);
+            var progressed = new CountDownLatch(2);   // the POST's, then a poll's
+            Download d = fornax.download("m", p -> progressed.countDown());
+            assertTrue(progressed.await(10, TimeUnit.SECONDS));
+            Stub b = current = stub("tok-b");   // up before a stops
+            b.downloadingPolls.set(2);
+            die(a);
+            assertEquals(ModelInfo.State.NOT_LOADED, d.result().get(20, TimeUnit.SECONDS).state());
+            assertEquals(2, joins.get());
+            assertEquals(0, b.count("POST /v1/models/m/download tok-b"));
+        }
+    }
+
+    /** A poll in flight when the server dies: asked again, then adopted on the server joined. */
+    @Test void aPollInFlightWhenTheServerDiesIsAskedAgainThenAdopted() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            a.downloadingPolls.set(1000);
+            Stub b = stub("tok-b");
+            b.downloadingPolls.set(1);
+            Download d = fornax.download("m");
+            current = b;
+            a.dieOnModelPoll = true;
+            assertEquals(ModelInfo.State.NOT_LOADED, d.result().get(30, TimeUnit.SECONDS).state());
+            assertEquals(2, joins.get(), "one join");
+        }
+    }
+
+    /** Another request has joined the new server already: the follower adopts there, joining nothing more. */
+    @Test void aDownloadIsAdoptedWithNoJoinOfItsOwnWhenAnotherRequestJoined() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            a.downloadingPolls.set(1000);
+            Download d = fornax.download("m");
+            die(a);
+            Stub b = current = stub("tok-b");
+            b.downloadingPolls.set(1);
+            fornax.models();   // joins b
+            assertEquals(ModelInfo.State.NOT_LOADED, d.result().get(20, TimeUnit.SECONDS).state());
+            assertEquals(2, joins.get(), "the follower joined nothing");
+        }
+    }
+
+    /**
+     * A download cancelled once its server restarted: cancelled, and nothing more: no join, no DELETE to the new
+     * server (which never had it), and nothing thrown, the result being cancelled already.
+     */
+    @Test void aDownloadCancelledAfterARestartJoinsNothingAndThrowsNothing() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            a.downloadingPolls.set(1000);
+            Download d = fornax.download("m");
+            die(a);
+            Stub b = current = stub("tok-b");
+            assertDoesNotThrow(d::cancel);
+            assertThrows(CancellationException.class, () -> d.result().get(5, TimeUnit.SECONDS));
+            Thread.sleep(700);   // past a poll's wait: the follower asks no more
+            assertEquals(1, joins.get(), "no join");
+            assertEquals(List.of(), b.requests, "nothing sent to the new server");
+        }
+    }
+
+    /**
+     * A 404 from the server that holds the download, while another request joins another: the download was stopped
+     * there (by another client), so it is cancelled, not lost to a restart.
+     */
+    @Test void aHomeDownloads404WhileAnotherRequestRejoinsIsCancelled() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            a.downloadingPolls.set(1000);
+            Download d = fornax.download("m");
+            Stub b = stub("tok-b");
+            a.beforeModelReply = () -> {   // as the poll comes in: another request finds a gone, and joins b
+                a.hasModel = false;
+                a.refuseList = true;
+                current = b;
+                fornax.models();
+            };
+            assertThrows(CancellationException.class, () -> d.result().get(20, TimeUnit.SECONDS));
+            assertEquals(2, joins.get());
+        }
+    }
+
+    /** Two restarts in a row: adopted on each server joined in turn. */
+    @Test void aDownloadIsAdoptedAcrossTwoRestarts() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            a.downloadingPolls.set(1000);
+            Download d = fornax.download("m");
+            Stub b = current = stub("tok-b");   // up before a stops
+            b.downloadingPolls.set(1000);
+            die(a);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (b.count("GET /v1/models/m tok-b") < 2 && System.nanoTime() < deadline) Thread.sleep(20);
+            Stub c = current = stub("tok-c");   // up before b stops
+            c.downloadingPolls.set(1);
+            die(b);
+            assertEquals(ModelInfo.State.NOT_LOADED, d.result().get(20, TimeUnit.SECONDS).state());
+            assertEquals(3, joins.get());
+        }
+    }
+
+    /** A video posted again after a 401 is the new server's job: followed there, its clip fetched there. */
+    @Test void aVideoPostedAgainAfterA401IsFollowedOnTheNewServer() throws Exception {
+        Stub a = stub("tok-a");
+        a.capabilities = "\"video\"";
+        try (Fornax fornax = shared(a)) {
+            VideoMaker maker = fornax.videoMaker("m");
+            die(a);
+            Stub b = current = stub("tok-b");
+            b.capabilities = "\"video\"";
+            b.inProgressPolls.set(1);
+            Video v = maker.videoAsync(VideoRequest.of("a kiln"), p -> {}).get(20, TimeUnit.SECONDS);
+            assertEquals(64, v.width());
+            assertEquals(2, joins.get());
+            assertEquals(1, b.count("GET /v1/videos/video_1/content tok-b"));
+        }
+    }
+
+    /** A video job the restart took with it fails as lost, not cancelled, and joins nothing. */
     @Test void aVideoJobTheRestartStoppedFailsAsRestarted() throws Exception {
         Stub a = stub("tok-a");
         a.capabilities = "\"video\"";
@@ -631,8 +824,9 @@ class SharedRejoinTest {
             var e = assertThrows(ExecutionException.class, () -> clip.get(20, TimeUnit.SECONDS));
             var lost = assertInstanceOf(ServerUnreachableException.class, e.getCause());
             assertTrue(lost.getMessage().contains("restarted while it made video video_1"), lost.getMessage());
-            assertEquals(b.url() + "/v1", lost.server());
-            assertEquals(0, b.count("POST /v1/videos tok-b"), "the job isn't posted again");
+            assertEquals(a.url() + "/v1", lost.server(), "the server that had it");
+            assertEquals(1, joins.get(), "no join");
+            assertEquals(List.of(), b.requests);
         }
     }
 
@@ -646,7 +840,253 @@ class SharedRejoinTest {
             var e = assertThrows(ExecutionException.class, () -> clip.get(20, TimeUnit.SECONDS));
             var lost = assertInstanceOf(ServerUnreachableException.class, e.getCause());
             assertTrue(lost.getMessage().contains("restarted while it made video video_1"), lost.getMessage());
-            assertEquals(1, a.count("GET /v1/videos/video_1/content tok-b"), "the clip is asked of the server joined");
+            assertEquals(1, joins.get(), "no join");
+            assertEquals(0, a.count("GET /v1/videos/video_1/content tok-b"), "the new run isn't asked");
+        }
+    }
+
+    /** A restart once the clip is fetched, before its DELETE: the clip is the caller's, and nothing joins. */
+    @Test void aRestartBetweenTheClipAndItsDeleteLeavesTheClip() throws Exception {
+        Stub a = stub("tok-a");
+        a.capabilities = "\"video\"";
+        a.inProgressPolls.set(0);
+        a.restartOnContent = true;
+        try (Fornax fornax = shared(a)) {
+            Video v = fornax.videoMaker("m").videoAsync(VideoRequest.of("a kiln"), p -> {}).get(20, TimeUnit.SECONDS);
+            assertEquals(64, v.width());
+            Thread.sleep(300);   // the DELETE's time
+            assertEquals(1, joins.get(), "no join");
+            assertEquals(0, a.count("DELETE /v1/videos/video_1 tok-b"), a.requests.toString());
+        }
+    }
+
+    /** A video cancelled once its server restarted: no join, and no DELETE to the new server. */
+    @Test void aVideoCancelledAfterARestartJoinsNothing() throws Exception {
+        Stub a = stub("tok-a");
+        a.capabilities = "\"video\"";
+        try (Fornax fornax = shared(a)) {
+            CompletableFuture<Video> clip = fornax.videoMaker("m").videoAsync(VideoRequest.of("a kiln"), p -> {});
+            die(a);
+            Stub b = current = stub("tok-b");
+            assertTrue(clip.cancel(true));
+            Thread.sleep(500);
+            assertEquals(1, joins.get(), "no join");
+            assertEquals(List.of(), b.requests);
+        }
+    }
+
+    /** close() after a restart another request found: no DELETE to the new server, which never had the job. */
+    @Test void closeAfterARestartSendsNoDeleteToTheNewServer() throws Exception {
+        Stub a = stub("tok-a");
+        a.capabilities = "\"video\"";
+        Fornax fornax = shared(a);
+        fornax.videoMaker("m").videoAsync(VideoRequest.of("a kiln"), p -> {});
+        die(a);
+        Stub b = current = stub("tok-b");
+        fornax.models();   // joins b
+        fornax.close();
+        assertEquals(0, b.count("DELETE /v1/videos/video_1 tok-b"), b.requests.toString());
+    }
+
+    /** A connection cut mid-reply on a poll, the server going on: asked again, and the clip comes; not cancelled. */
+    @Test void aVideoPollCutOffMidReplyIsAskedAgain() throws Exception {
+        Stub a = stub("tok-a");
+        a.capabilities = "\"video\"";
+        a.inProgressPolls.set(1);
+        a.cutNextVideoPoll = true;
+        try (Fornax fornax = shared(a)) {
+            Video v = fornax.videoMaker("m").videoAsync(VideoRequest.of("a kiln"), p -> {}).get(30, TimeUnit.SECONDS);
+            assertEquals(64, v.width());
+            assertEquals(1, joins.get());
+        }
+    }
+
+    /** video(), waited for, across a restart: lost, joining nothing. */
+    @Test void aSyncVideoAcrossARestartFailsAsRestarted() throws Exception {
+        Stub a = stub("tok-a");
+        a.capabilities = "\"video\"";
+        try (Fornax fornax = shared(a)) {
+            VideoMaker maker = fornax.videoMaker("m");
+            var call = CompletableFuture.supplyAsync(() -> maker.video(VideoRequest.of("a kiln")),
+                    Executors.newVirtualThreadPerTaskExecutor());
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (a.count("POST /v1/videos tok-a") == 0 && System.nanoTime() < deadline) Thread.sleep(20);
+            die(a);
+            current = stub("tok-b");
+            var e = assertThrows(ExecutionException.class, () -> call.get(20, TimeUnit.SECONDS));
+            var lost = assertInstanceOf(ServerUnreachableException.class, e.getCause());
+            assertTrue(lost.getMessage().contains("restarted while it made video video_1"), lost.getMessage());
+            assertEquals(1, joins.get());
+        }
+    }
+
+    /**
+     * A restart on the port, and no server to join (the launcher fails): the job is lost as restarted, not refused
+     * for its key, and the launcher runs at most once in all.
+     */
+    @Test void aFailedJoinIsNotAKeyRefusedAndRunsTheLauncherAtMostOnce() throws Exception {
+        Stub a = stub("tok-a");
+        a.capabilities = "\"video\"";
+        try (Fornax fornax = sharedMayStart(a)) {
+            CompletableFuture<Video> clip = fornax.videoMaker("m").videoAsync(VideoRequest.of("a kiln"), p -> {});
+            a.token = "tok-b";   // restarted on its port, then stopped
+            current = null;
+            launchFails = true;
+            var e = assertThrows(ExecutionException.class, () -> clip.get(20, TimeUnit.SECONDS));
+            assertFalse(e.getCause() instanceof ServerRefusedException, e.getCause().toString());
+            Thread.sleep(500);   // a DELETE's time
+            assertTrue(launches.get() <= 1, launches.get() + " launcher runs");
+        }
+    }
+
+    // ---- follow-ups never start a server ----
+
+    /** A video's polls, its server stopped and starting one allowed: the launcher never runs. */
+    @Test void aVideoPollNeverStartsAStoppedServer() throws Exception {
+        Stub a = stub("tok-a");
+        a.capabilities = "\"video\"";
+        try (Fornax fornax = sharedMayStart(a)) {
+            CompletableFuture<Video> clip = fornax.videoMaker("m").videoAsync(VideoRequest.of("a kiln"), p -> {});
+            die(a);
+            current = null;   // stopped, not restarted
+            assertThrows(ExecutionException.class, () -> clip.get(20, TimeUnit.SECONDS));
+            Thread.sleep(500);
+            assertEquals(0, launches.get());
+        }
+    }
+
+    /** A completed clip's fetch, its server stopped: the launcher never runs. */
+    @Test void aClipsFetchNeverStartsAStoppedServer() throws Exception {
+        Stub a = stub("tok-a");
+        a.capabilities = "\"video\"";
+        a.restartOnCompleted = true;   // its token changes: the server that had it is gone
+        try (Fornax fornax = sharedMayStart(a)) {
+            current = null;
+            CompletableFuture<Video> clip = fornax.videoMaker("m").videoAsync(VideoRequest.of("a kiln"), p -> {});
+            assertThrows(ExecutionException.class, () -> clip.get(20, TimeUnit.SECONDS));
+            Thread.sleep(500);
+            assertEquals(0, launches.get());
+        }
+    }
+
+    /** A clip's DELETE, its server gone once the clip is out: the launcher never runs. */
+    @Test void aClipsDeleteNeverStartsAStoppedServer() throws Exception {
+        Stub a = stub("tok-a");
+        a.capabilities = "\"video\"";
+        a.inProgressPolls.set(0);
+        a.restartOnContent = true;
+        try (Fornax fornax = sharedMayStart(a)) {
+            current = null;
+            fornax.videoMaker("m").videoAsync(VideoRequest.of("a kiln"), p -> {}).get(20, TimeUnit.SECONDS);
+            Thread.sleep(500);
+            assertEquals(0, launches.get());
+        }
+    }
+
+    /** A video cancelled, its server stopped: its DELETE never runs the launcher. */
+    @Test void aVideoCancelNeverStartsAStoppedServer() throws Exception {
+        Stub a = stub("tok-a");
+        a.capabilities = "\"video\"";
+        try (Fornax fornax = sharedMayStart(a)) {
+            CompletableFuture<Video> clip = fornax.videoMaker("m").videoAsync(VideoRequest.of("a kiln"), p -> {});
+            die(a);
+            current = null;
+            clip.cancel(true);
+            Thread.sleep(500);
+            assertEquals(0, launches.get());
+        }
+    }
+
+    /** A download's polls, its server stopped: the launcher never runs, and the download is lost. */
+    @Test void aDownloadPollNeverStartsAStoppedServer() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = sharedMayStart(a)) {
+            a.downloadingPolls.set(1000);
+            Download d = fornax.download("m");
+            die(a);
+            current = null;
+            var e = assertThrows(ExecutionException.class, () -> d.result().get(20, TimeUnit.SECONDS));
+            assertInstanceOf(ServerUnreachableException.class, e.getCause());
+            assertEquals(0, launches.get());
+        }
+    }
+
+    /** A download cancelled, its server stopped: the launcher never runs. */
+    @Test void aDownloadCancelNeverStartsAStoppedServer() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = sharedMayStart(a)) {
+            a.downloadingPolls.set(1000);
+            Download d = fornax.download("m");
+            die(a);
+            current = null;
+            try { d.cancel(); } catch (RuntimeException e) { /* the next test's: here, only the launcher counts */ }
+            assertEquals(0, launches.get());
+        }
+    }
+
+    // ---- other calls of several requests ----
+
+    /** A handle whose traits were read on a server that restarts before its call: the call joins once. */
+    @Test void aHandleRestartedBetweenItsTraitsAndItsCallJoinsOnce() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            Chat chat = fornax.chat("m");
+            die(a);
+            Stub b = current = stub("tok-b");
+            fornax.models();   // joins b
+            b.restartAfterModelGet = "tok-b2";   // the traits are b's; then b restarts on its port
+            int before = joins.get();
+            assertEquals("Hello", chat.chat(List.of(Message.user("hi"))).text());
+            assertEquals(before + 1, joins.get(), "one join for the call");
+            assertEquals(1, b.count("GET /v1/models/m tok-b"), "the traits read once");
+            assertEquals(List.of("POST /v1/chat/completions tok-b", "POST /v1/chat/completions tok-b2"),
+                    b.requests.stream().filter(r -> r.startsWith("POST")).toList());
+        }
+    }
+
+    /** decide(List) of two runs, a restart between them: one join, and each run's own decisions. */
+    @Test void decideOfTwoRunsAcrossARestartJoinsOnce() throws Exception {
+        Stub a = stub("tok-a");
+        a.capabilities = "\"decide\"";
+        try (Fornax fornax = shared(a)) {
+            Decider d = fornax.decider("m");
+            a.restartAfterDecide = "tok-b";
+            List<Decision> out = d.decide(List.of(DecideRequest.of("first", "x", List.of("yes", "no")),
+                    DecideRequest.of("second", "y", List.of("yes", "no"))));
+            assertEquals(List.of("yes", "no"), out.stream().map(x -> x.best().label()).toList());
+            assertEquals(2, joins.get(), "one join");
+        }
+    }
+
+    /** decide(List) whose runs each find a restart: one join in all, the second run's failure the call's. */
+    @Test void decideJoinsAtMostOnceAcrossItsRuns() throws Exception {
+        Stub a = stub("tok-a");
+        a.capabilities = "\"decide\"";
+        try (Fornax fornax = shared(a)) {
+            Decider d = fornax.decider("m");
+            a.token = "tok-b";
+            a.restartAfterDecide = "tok-c";
+            assertThrows(ServerRefusedException.class, () -> d.decide(List.of(
+                    DecideRequest.of("first", "x", List.of("yes", "no")),
+                    DecideRequest.of("second", "y", List.of("yes", "no")))));
+            assertEquals(2, joins.get(), "one join for the call");
+        }
+    }
+
+    /**
+     * A load with a size, then a chat after the restart: the server joined never had the load, and it isn't made
+     * again there; the chat goes to that server as it stands (onRejoin is how an app loads again).
+     */
+    @Test void aLoadIsNotMadeAgainOnTheServerJoined() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            fornax.load("m", 4096);
+            Chat chat = fornax.chat("m");
+            die(a);
+            Stub b = current = stub("tok-b");
+            assertEquals("Hello", chat.chat(List.of(Message.user("hi"))).text());
+            assertEquals(0, b.count("POST /v1/models/m/load tok-b"), b.requests.toString());
+            assertEquals(2, joins.get());
         }
     }
 
@@ -777,6 +1217,24 @@ class SharedRejoinTest {
         volatile boolean posted;
         /** Answers its job's poll as completed, restarted on its port with a new token and without the job. */
         volatile boolean restartOnCompleted;
+        /** How many more polls of its job answer in progress, before it is completed. */
+        final AtomicInteger inProgressPolls = new AtomicInteger(Integer.MAX_VALUE);
+        /** Restarted on its port with a new token, and without the job, once the clip is out. */
+        volatile boolean restartOnContent;
+        /** Cuts its next job poll off mid-reply, and goes on: a connection lost for a moment. */
+        volatile boolean cutNextVideoPoll;
+        /** Dies once a poll of the model is in: a server lost mid-poll. */
+        volatile boolean dieOnModelPoll;
+        /** Whether a download was posted to it: else it has none to stop, and its DELETE is a 404. */
+        volatile boolean downloadPosted;
+        /** Restarted on its port with this token once a request for the model is answered, if set. */
+        volatile String restartAfterModelGet;
+        /** Run as a poll of the model comes in, before it is answered. */
+        volatile Runnable beforeModelReply;
+        /** Refuses the model list (a 401) whatever the token: a request that finds it gone. */
+        volatile boolean refuseList;
+        /** Restarted on its port with this token once a decision is answered, if set. */
+        volatile String restartAfterDecide;
         final List<String> requests = new CopyOnWriteArrayList<>();
         /** Each request's {@link Priority#HEADER}, or {@code "-"} for none, in order. */
         final List<String> priorities = new CopyOnWriteArrayList<>();
@@ -823,6 +1281,11 @@ class SharedRejoinTest {
         private static final String VIDEO = "{\"id\": \"video_1\", \"object\": \"video\", \"model\": \"m\", "
                 + "\"status\": \"%s\"}";
 
+        /** {@code video_1} completed, with what its clip is. */
+        private static final String COMPLETED = "{\"id\": \"video_1\", \"object\": \"video\", \"model\": \"m\", "
+                + "\"status\": \"completed\", \"size\": \"64x64\", \"frames\": 9, \"fps\": 8, \"seconds\": 1.1, "
+                + "\"seed\": 1, \"audio\": false}";
+
         private String model(String status) {
             return MODEL.formatted(capabilities, status, onDisk ? ", \"disk_bytes\": 100, \"size_bytes\": 100" : "");
         }
@@ -864,6 +1327,10 @@ class SharedRejoinTest {
                             + ", \"idle_minutes\": " + idleMinutes + "}");
                 }
                 case "GET /v1/models" -> {
+                    if (refuseList) {
+                        send(ex, 401, "{\"error\": {\"message\": \"a valid API key is required\"}}");
+                        return;
+                    }
                     if (stallModels) {
                         ex.sendResponseHeaders(200, 0);
                         ex.getResponseBody().flush();
@@ -874,11 +1341,16 @@ class SharedRejoinTest {
                     send(ex, 200, "{\"object\": \"list\", \"data\": [" + model("not_loaded") + "]}");
                 }
                 case "GET /v1/models/m" -> {
+                    if (dieOnModelPoll) { http.stop(0); return; }
+                    Runnable before = beforeModelReply;
+                    if (before != null) { beforeModelReply = null; before.run(); }
                     if (!hasModel) {
                         send(ex, 404, "{\"error\": {\"message\": \"no model m\", \"code\": \"model_not_found\"}}");
                         return;
                     }
                     send(ex, 200, downloadingPolls.getAndDecrement() > 0 ? downloading(10) : model("not_loaded"));
+                    String next = restartAfterModelGet;
+                    if (next != null) { restartAfterModelGet = null; token = next; }
                 }
                 case "POST /v1/videos" -> {
                     posted = true;
@@ -893,12 +1365,40 @@ class SharedRejoinTest {
                     if (restartOnCompleted) {   // restarted before the reply is out, so the fetch finds the new run
                         token = "tok-b";
                         posted = false;
-                        send(ex, 200, "{\"id\": \"video_1\", \"object\": \"video\", \"model\": \"m\", "
-                                + "\"status\": \"completed\", \"size\": \"64x64\", \"frames\": 9, \"fps\": 8, "
-                                + "\"seconds\": 1.1, \"seed\": 1, \"audio\": false}");
+                        send(ex, 200, COMPLETED);
                         return;
                     }
-                    send(ex, 200, VIDEO.formatted("in_progress"));
+                    if (cutNextVideoPoll) {   // the headers and a little, then the connection closed
+                        cutNextVideoPoll = false;
+                        ex.sendResponseHeaders(200, 1000);
+                        ex.getResponseBody().write("{\"id\"".getBytes(StandardCharsets.UTF_8));
+                        ex.getResponseBody().flush();
+                        ex.close();
+                        return;
+                    }
+                    send(ex, 200, inProgressPolls.getAndDecrement() > 0 ? VIDEO.formatted("in_progress") : COMPLETED);
+                }
+                case "DELETE /v1/videos/video_1" -> {
+                    posted = false;
+                    send(ex, 200, VIDEO.formatted("cancelled"));
+                }
+                case "DELETE /v1/models/m/download" -> {
+                    if (!downloadPosted) {   // a run that never had the download
+                        send(ex, 404, "{\"error\": {\"message\": \"no download of m\", \"code\": "
+                                + "\"model_not_found\"}}");
+                        return;
+                    }
+                    downloadingPolls.set(0);
+                    send(ex, 200, model("not_loaded"));
+                }
+                case "POST /v1/decide" -> {
+                    String b = new String(body, StandardCharsets.UTF_8);
+                    String label = b.contains("\"second\"") ? "no" : "yes";
+                    send(ex, 200, "{\"data\": [{\"index\": 0, \"prompt_tokens\": 3, \"labels\": [{\"label\": "
+                            + "\"yes\", \"logprob\": " + (label.equals("yes") ? "-0.1" : "-3") + "}, {\"label\": "
+                            + "\"no\", \"logprob\": " + (label.equals("no") ? "-0.1" : "-3") + "}]}]}");
+                    String next = restartAfterDecide;
+                    if (next != null) { restartAfterDecide = null; token = next; }
                 }
                 case "GET /v1/videos/video_1/content" -> {
                     if (!posted) {
@@ -907,9 +1407,12 @@ class SharedRejoinTest {
                         return;
                     }
                     send(ex, 200, "....ftypisom");
+                    if (restartOnContent) { token = "tok-b"; posted = false; }
                 }
-                case "POST /v1/models/m/download" -> send(ex, 200, downloadingPolls.get() > 0 ? downloading(0)
-                        : model("not_loaded"));
+                case "POST /v1/models/m/download" -> {
+                    downloadPosted = true;
+                    send(ex, 200, downloadingPolls.get() > 0 ? downloading(0) : model("not_loaded"));
+                }
                 case "POST /v1/models/m/load" -> {
                     if (dieOnLoad) { http.stop(0); return; }
                     send(ex, 200, model("loaded"));

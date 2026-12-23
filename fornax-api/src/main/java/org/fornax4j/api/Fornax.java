@@ -105,13 +105,24 @@ public final class Fornax implements AutoCloseable {
      * old token refused) or a connection never made ({@link ServerUnreachableException#neverConnected}). One lost once
      * sent (a connection lost, a reply not begun in time, a stream cut off) may have done its work, so it is never sent
      * again, whatever it was: it fails as it did, and the next request finds the server gone and joins it again. One
-     * join serves every request that finds the server gone at once. A request whose second sending fails too fails
-     * so, with no third. A download whose server restarted fails, unless the server joined has the model whole on
-     * disk; a video's job is gone with its server, and fails so, as a {@link ServerUnreachableException}, not as
-     * cancelled. A model opened before asks the server joined for its traits at its first use there,
-     * {@link Model#capabilities}, {@link Model#is} and {@link Model#as} included, as that server may be another
-     * version: so those can fail as a request does, and a model it doesn't have is {@link UnknownModelException}. {@link SharedServer.Options.Builder#onRejoin} is told of each server joined so.
-     * Once this is closed it never joins again, so nothing starts the shared server for an app that has closed.
+     * join serves every request that finds the server gone at once, and a call joins at most once, however many
+     * requests it makes. A request whose second sending fails too fails so, with no third. A model opened before asks
+     * the server joined for its traits at its first use there, {@link Model#capabilities}, {@link Model#is} and
+     * {@link Model#as} included, as that server may be another version: so those can fail as a request does, and a
+     * model it doesn't have is {@link UnknownModelException}. {@link SharedServer.Options.Builder#onRejoin} is told of
+     * each server joined so. Once this is closed it never joins again, so nothing starts the shared server for an app
+     * that has closed.
+     *
+     * <p>A download and a video are work on the server that answered their first request, and their follow-ups (a
+     * poll, a clip, a cancel, a DELETE, and those {@link #close} sends) go to that server alone and never join, so
+     * they never start a server someone stopped, nor take another server's "not found" for the work stopped. Once
+     * that server is gone, a download is asked after once of the shared server as it is now, joining a running one
+     * but never starting one: followed there if it is downloading the model, done if it has the model whole on disk,
+     * else failed as a {@link ServerUnreachableException} saying so; a cancel then sends nothing and throws nothing. A
+     * video's job lives in its server's memory alone, so it is lost with it, failing as a
+     * {@link ServerUnreachableException}, never as cancelled, with nothing sent to the server joined. Nor is a load
+     * made again there: a model loaded, pinned or sized on the server before is the new server's to load as it does,
+     * so an app that needs it loaded so loads it again in {@link SharedServer.Options.Builder#onRejoin}.
      *
      * @throws SharedServerException         when there is no server to join, as
      *                                       {@link SharedServer#connect(SharedServer.Options)} says
@@ -127,14 +138,24 @@ public final class Fornax implements AutoCloseable {
      */
     public static Fornax shared(SharedServer.Options options) {
         Objects.requireNonNull(options, "options");
-        return shared(() -> SharedServer.connect(options), options.onRejoin());
+        SharedServer.Options found = options.notStarting();
+        return shared(() -> SharedServer.connect(options), () -> SharedServer.connect(found), options.onRejoin());
     }
 
     /** {@link #shared(SharedServer.Options)}, joined, at first and again, by {@code join}: for tests. */
     static Fornax shared(Supplier<ServerDiscovery.RunningServer> join, Consumer<ServerDiscovery.RunningServer> told) {
+        return shared(join, join, told);
+    }
+
+    /**
+     * {@link #shared(SharedServer.Options)}, joined, at first and again, by {@code join}, and, where a join must never
+     * start a server (a download's adoption), by {@code find}: for tests.
+     */
+    static Fornax shared(Supplier<ServerDiscovery.RunningServer> join, Supplier<ServerDiscovery.RunningServer> find,
+                         Consumer<ServerDiscovery.RunningServer> told) {
         ServerDiscovery.RunningServer s = join.get();
         return new Fornax(FornaxConfig.builder().serverWithToken(s.url(), s.token()).build(),
-                Thread.currentThread().getContextClassLoader(), new RemoteServer.Rejoin(join, told));
+                Thread.currentThread().getContextClassLoader(), new RemoteServer.Rejoin(join, find, told));
     }
 
     /**

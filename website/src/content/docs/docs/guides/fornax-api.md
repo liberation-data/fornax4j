@@ -543,7 +543,7 @@ Studio's Stop server, or `kill PID`, ends it. Closing the `Fornax` cuts off its 
 
 **When the shared server restarts.** Any app may stop or restart the shared server, and a restarted server has a new
 token, and may have a new port. A `Fornax` from `Fornax.shared()` joins it again, with the same options, when a
-request finds it gone, and goes on there: the models opened from it before, and a download it follows, go on too.
+request finds it gone, and goes on there: the models opened from it before go on too.
 Whether a request is sent again depends on whether a server could have acted on it:
 
 - **Sent again, once:** a request the old token was refused for (a 401), or one whose connection was never made (the
@@ -560,9 +560,26 @@ its idle timeout, and the traits of a model opened before (a trait it lacks is r
 model opened before asks for its traits at its first use there, `capabilities()`, `is()` and `as()` included, so a
 model the server joined doesn't have fails then with `UnknownModelException`.
 
-Requests that find the server gone at once make one join between them. A download the restart stopped fails, unless
-the server joined has the model whole on disk; download it again. A video's job is gone with its server: it fails
-with a `ServerUnreachableException` saying the server restarted, not as cancelled; ask for it again.
+Requests that find the server gone at once make one join between them, and a call joins at most once, even one
+of several requests (`decide` of a list, in several runs).
+
+**Work on the server.** A download and a video are jobs on the server that answered their first request. Their
+follow-ups (polls, a video's clip, a cancel or a DELETE, and those `close()` sends) go to that server only: never to
+another, whose "not found" would look like the work was stopped, and never through a join, so they never start a
+shared server that someone stopped. Once that server is gone:
+
+- **A download** is asked after once on the shared server as it is now (joining a running one, never starting one).
+  If that server is downloading the model too, the download is followed there. If it has the model whole on disk,
+  the download is done. Otherwise it fails with a `ServerUnreachableException` saying the server stopped or
+  restarted; download it again. Cancelling it then sends nothing and throws nothing: the result is cancelled.
+- **A video** job lives in its server's memory only, so it is gone: it fails with a `ServerUnreachableException`
+  saying the server stopped or restarted, never as cancelled, which an app may take for its own cancel. Nothing is
+  sent to the new server; ask for the video again.
+
+**What the server joined doesn't have.** A load, a pin, or a size it was loaded with were made on the server that
+stopped. They aren't made again on the new one: a model loaded with `load(id, contextLength)` comes back as that
+server loads it, or not at all. An app that needs a model loaded a certain way loads it again in `onRejoin`.
+
 `onRejoin(listener)` is told of each server joined again (never the first), for a log line, on the thread of the
 request that found the old one gone (an async request's own thread); what it throws is dropped. Once the `Fornax` is
 closed it never joins again, so nothing starts the shared server for an app that has closed: a call then fails as on
