@@ -103,6 +103,8 @@ class AccessTest {
     private final List<Event> recordedAfterStop = new CopyOnWriteArrayList<>();
     /** Held by the recorder until it counts down; null for none. */
     private volatile CountDownLatch recording;
+    /** The runtime's pin cap, in bytes, for a test that sets one; -1 for the default. */
+    private long pinCap = -1;
     /** What the rules' plugin does as it starts; nothing by default. */
     private volatile java.util.function.Consumer<PluginContext> onStart = ctx -> {};
 
@@ -165,7 +167,12 @@ class AccessTest {
     /** {@link #start(List, UnaryOperator)} over {@code hub}, downloading from it if {@code downloads}. */
     private FornaxServer start(FornaxHub hub, boolean downloads, List<String> models, UnaryOperator<FornaxServer.Builder> b)
             throws Exception {
-        engines = new ProviderEngines(ProviderEnginesTest.settings(hub, models, 0, 1, PullListener.NONE, s -> {}, downloads),
+        var settings = ProviderEnginesTest.settings(hub, models, 0, 1, PullListener.NONE, s -> {}, downloads);
+        if (pinCap >= 0) settings = new org.fornax4j.LocalRuntime.Settings(settings.hub(), settings.budgetBytes(), pinCap,
+                settings.idleTimeout(), settings.contextSize(), settings.parallel(), settings.fullWindowCache(),
+                settings.models(), settings.allowDownloads(), settings.loading(), settings.embeddings(),
+                settings.embeddingSha256(), settings.wording(), settings.pulls(), settings.log());
+        engines = new ProviderEngines(settings,
                 FornaxServer.LanguageEngine.LLAMA_CPP, List.of((config, shared) -> fake = new Fake(shared)),
                 MemoryReader.linux(dir.resolve("machine")));
         engines.ffmpeg(() -> "ffmpeg");
@@ -2126,5 +2133,222 @@ class AccessTest {
         assertNotNull(r, "recorded");
         assertEquals(List.of(CHAT), r.actions().stream().map(Action::model).toList());
         assertEquals(List.of(true), r.asked());
+    }
+
+    // ---- observe (#1222) ----
+
+    /** /health's fields, in the order the server has always written them. */
+    static final List<String> HEALTH = List.of("status", "load", "downloads", "context_sizes", "idle_minutes", "devices",
+            "video", "detection", "budget", "plugins", "gpu");
+    /** An estimate's fields for each size, in that order, without the reasons a size that doesn't fit adds. */
+    static final List<String> ESTIMATE = List.of("context_length", "memory_bytes", "fits", "budget_bytes",
+            "available_bytes", "pin_fits", "pin_cap_bytes", "pinned_bytes");
+
+    private static Map<String, Object> object(HttpResponse<String> r) {
+        return org.fornax4j.api.internal.Json.map(org.fornax4j.api.internal.Json.parse(r.body()));
+    }
+
+    /**
+     * Asserts that {@code r} is the whole of /health, as the server wrote it before {@code observe}: each field, in its
+     * order, written as the server writes it, the GPU gates' as they are now, and each plugin with its URL.
+     */
+    private static void assertWholeHealth(HttpResponse<String> r) {
+        assertEquals(200, r.statusCode(), r.body());
+        Map<String, Object> h = object(r);
+        assertEquals(HEALTH, List.copyOf(h.keySet()), r.body());
+        Map<String, Object> expected = new java.util.LinkedHashMap<>();
+        for (String k : HEALTH) expected.put(k, h.get(k));
+        expected.put("gpu", FornaxServer.gpuGates());
+        assertEquals(org.fornax4j.api.internal.Json.write(expected), r.body(), "byte for byte");
+        for (Object d : org.fornax4j.api.internal.Json.list(h.get("devices")))
+            assertTrue(((Map<?, ?>) d).containsKey("memory_free"), r.body());
+        for (Object p : org.fornax4j.api.internal.Json.list(h.get("plugins")))
+            assertTrue(((Map<?, ?>) p).containsKey("url"), r.body());
+    }
+
+    /** The next record that decided {@code kind}, the others skipped; null for none within 10 seconds. */
+    private Event recordOf(String kind) throws InterruptedException {
+        for (Event e; (e = records.poll(10, TimeUnit.SECONDS)) != null; )
+            if (e.actions().stream().anyMatch(a -> a.kind().equals(kind))) return e;
+        return null;
+    }
+
+    /** With no plugin, /health is as it always was, and nothing is asked. */
+    @Test void withNoPluginHealthIsWhole() throws Exception {
+        start(b -> b);
+        assertWholeHealth(send("GET", "/health", null, null));
+        server.close();
+        start(b -> b.allowedModels(allowed(CHAT + "\n")));   // the file is about models: it has no say here
+        assertWholeHealth(send("GET", "/health", null, null));
+    }
+
+    /**
+     * A recorder alone asks no one, so /health is whole and isn't recorded: a liveness probe polling it doesn't fill the
+     * records.
+     */
+    @Test void withARecorderAloneHealthIsWholeAndNotRecorded() throws Exception {
+        start(b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").recordFrom("rules"));
+        assertWholeHealth(sendAs("GET", "/health", null, "alice"));
+        assertNull(records.poll(300, TimeUnit.MILLISECONDS), "no record of a /health");
+    }
+
+    /** A policy that allows {@code observe} gets the whole of /health; it is asked once, of {@code (server)}. */
+    @Test void anObserveAllowedGetsTheWholeHealth() throws Exception {
+        withRules();
+        asked.clear();
+        assertWholeHealth(sendAs("GET", "/health", null, "alice"));
+        assertEquals(List.of(new Action("observe", null, "(server)", null, asked.getFirst().request())), asked);
+        assertEquals("alice", askedFor.getFirst().name());
+    }
+
+    /**
+     * A refused {@code observe} is a 200 still, with what says the server is up and how it is set (its status, its
+     * plugins' names and versions, its budget, its devices) and none of what it is doing now: no {@code gpu}, no
+     * device's free memory, no plugin's URL.
+     */
+    @Test void anObserveRefusedGetsALessenedHealth() throws Exception {
+        withRules();
+        decide = (c, a) -> a.kind().equals("observe") ? Decision.refuse("not an operator") : Decision.allow();
+        var r = sendAs("GET", "/health", null, "alice");
+        assertEquals(200, r.statusCode(), "a view, not an error: " + r.body());
+        Map<String, Object> h = object(r);
+        assertEquals(HEALTH.stream().filter(k -> !k.equals("gpu")).toList(), List.copyOf(h.keySet()), r.body());
+        assertEquals("ok", h.get("status"));
+        assertEquals("on-request", h.get("load"));
+        List<Object> plugins = org.fornax4j.api.internal.Json.list(h.get("plugins"));
+        assertEquals(1, plugins.size(), r.body());
+        assertEquals(List.of("name", "version"), List.copyOf(((Map<?, ?>) plugins.getFirst()).keySet()));
+        assertEquals("rules", ((Map<?, ?>) plugins.getFirst()).get("name"));
+        assertEquals(Set.of("bytes", "source", "reason"), ((Map<?, ?>) h.get("budget")).keySet(), "set at start: kept");
+        for (Object d : org.fornax4j.api.internal.Json.list(h.get("devices"))) {
+            assertFalse(((Map<?, ?>) d).containsKey("memory_free"), r.body());
+            assertTrue(((Map<?, ?>) d).containsKey("memory_total"), r.body());
+        }
+        assertFalse(r.body().contains("last_job"), r.body());
+        decide = (c, a) -> Decision.allow();
+        assertWholeHealth(sendAs("GET", "/health", null, "alice"));   // asked again by the next request
+    }
+
+    /**
+     * The {@code observe} of a /health is in its record, asked of the policy; a refused one leaves the request completed,
+     * as it was answered.
+     */
+    @Test void anObserveIsInTheRecord() throws Exception {
+        withRules();
+        decide = (c, a) -> a.kind().equals("observe") ? Decision.refuse("not an operator") : Decision.allow();
+        assertEquals(200, sendAs("GET", "/health", null, "alice").statusCode());
+        Event e = recordOf("observe");
+        assertNotNull(e, "recorded");
+        assertEquals("alice", e.caller().name());
+        assertEquals(List.of(new Action("observe", null, "(server)", null, e.request())), e.actions());
+        assertEquals(List.of(true), e.asked());
+        assertEquals(Event.Outcome.COMPLETED, e.outcome());
+        assertEquals(200, e.status());
+    }
+
+    /**
+     * A policy that fails on {@code observe} doesn't fail /health: a liveness check keeps working while it is down. The
+     * body is the lessened one, as for a refusal, the failure logged, and the record says it failed, with the 200.
+     */
+    @Test void anObserveThePolicyFailsOnGetsALessenedHealthRecordedFailed() throws Exception {
+        withRules();
+        decide = (c, a) -> { throw new IllegalStateException("the rules' store is down"); };
+        var r = sendAs("GET", "/health", null, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals("ok", object(r).get("status"));
+        assertFalse(object(r).containsKey("gpu"), r.body());
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("plugin rules failed deciding")), logged.toString());
+        Event e = recordOf("observe");
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.FAILED, e.outcome());
+        assertEquals(200, e.status());
+        assertEquals(List.of(true), e.asked());
+    }
+
+    private HttpResponse<String> estimateAs(String model, String caller) throws Exception {
+        return sendAs("GET", "/v1/models/" + model + "/estimate?context_length=512&context_length=1024", null, caller);
+    }
+
+    /** With no plugin, or {@code observe} allowed, an estimate says every field, as it always did. */
+    @Test void anEstimateIsWholeWithNoPluginOrObserveAllowed() throws Exception {
+        start(b -> b);
+        assertWholeEstimate(estimateAs(CHAT, null));
+        server.close();
+        withRules();
+        asked.clear();
+        assertWholeEstimate(estimateAs(CHAT, "alice"));
+        assertEquals(List.of("estimate", "observe"), asked.stream().map(Action::kind).toList(),
+                "the model's own estimate decided first, as before");
+    }
+
+    private static void assertWholeEstimate(HttpResponse<String> r) {
+        assertEquals(200, r.statusCode(), r.body());
+        List<Object> sizes = org.fornax4j.api.internal.Json.list(org.fornax4j.api.internal.Json.parse(r.body()));
+        assertEquals(2, sizes.size(), r.body());
+        for (Object o : sizes)
+            assertEquals(ESTIMATE, List.copyOf(((Map<?, ?>) o).keySet()).subList(0, ESTIMATE.size()), r.body());
+    }
+
+    /**
+     * A refused {@code observe} leaves out the server-wide totals of an estimate, which beside /health would tell what
+     * others' models hold; what each size takes, and whether it fits now, as a load and as a pin, stay. The model's own
+     * estimate is decided as ever: refused, it is a 403, and {@code observe} isn't asked.
+     */
+    @Test void anObserveRefusedLeavesTheTotalsOutOfAnEstimate() throws Exception {
+        withRules();
+        decide = (c, a) -> a.kind().equals("observe") ? Decision.refuse("not an operator") : Decision.allow();
+        var r = estimateAs(CHAT, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        List<Object> sizes = org.fornax4j.api.internal.Json.list(org.fornax4j.api.internal.Json.parse(r.body()));
+        assertEquals(2, sizes.size(), r.body());
+        for (Object o : sizes) {
+            Map<?, ?> m = (Map<?, ?>) o;
+            assertEquals(List.of("context_length", "memory_bytes", "fits", "pin_fits"),
+                    List.copyOf(m.keySet()).subList(0, 4), r.body());
+            assertInstanceOf(Boolean.class, m.get("fits"), "it still says whether it fits");
+            for (String total : List.of("budget_bytes", "available_bytes", "pin_cap_bytes", "pinned_bytes"))
+                assertFalse(m.containsKey(total), total + ": " + r.body());
+        }
+        Event e = recordOf("observe");
+        assertNotNull(e, "recorded");
+        assertEquals(List.of("estimate", "observe"), e.actions().stream().map(Action::kind).toList());
+
+        decide = (c, a) -> a.kind().equals("estimate") ? Decision.refuse("no estimates") : Decision.allow();
+        asked.clear();
+        assertEquals(403, estimateAs(CHAT, "alice").statusCode());
+        assertEquals(List.of("estimate"), asked.stream().map(Action::kind).toList(), "observe not asked");
+    }
+
+    /**
+     * A refused {@code observe} leaves the server-wide totals out of a 409 too, and its message says none of them: it
+     * has what the model needs, the holders listed and what they would free, and its {@code limit}. Allowed, the 409 is
+     * whole.
+     */
+    @Test void anObserveRefusedLeavesTheTotalsOutOfA409() throws Exception {
+        pinCap = 0;   // every pin past it
+        withRules();
+        decide = (c, a) -> a.kind().equals("observe") ? Decision.refuse("not an operator") : Decision.allow();
+        var r = sendAs("POST", "/v1/models/" + CHAT + "/pin", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        Map<String, Object> body = object(r);
+        assertEquals("insufficient_memory", ((Map<?, ?>) body.get("error")).get("code"));
+        for (String total : ApiError.TOTALS) assertFalse(body.containsKey(total), total + ": " + r.body());
+        assertTrue(body.get("needed_bytes") instanceof Number n && n.longValue() > 0, r.body());
+        assertEquals(0L, body.get("visible_holders_bytes"), "nothing pinned to unpin: " + r.body());
+        assertEquals("pin_cap", body.get("limit"));
+        String message = (String) ((Map<?, ?>) body.get("error")).get("message");
+        assertFalse(message.contains("pin cap is free"), message);
+        Event e = recordOf("observe");
+        assertNotNull(e, "recorded");
+        assertEquals(List.of("pin", "observe"), e.actions().stream().map(Action::kind).toList());
+
+        decide = (c, a) -> Decision.allow();
+        r = sendAs("POST", "/v1/models/" + CHAT + "/pin", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(0L, object(r).get("pin_cap_bytes"), "whole: " + r.body());
+        assertTrue(object(r).containsKey("budget_bytes"), r.body());
+        assertFalse(object(r).containsKey("visible_holders_bytes"), r.body());
+        assertEquals("pin_cap", object(r).get("limit"));
     }
 }

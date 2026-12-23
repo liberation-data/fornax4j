@@ -192,6 +192,9 @@ class ModelRoutesTest {
         assertEquals(TRANSCRIPTION, get(json(r), "id"));
         assertEquals(false, get(json(r), "pinned"));
         assertEquals("false", r.headers().firstValue("x-should-retry").orElseThrow());
+        assertEquals(List.of("error", "id", "pinned", "needed_bytes", "available_bytes", "budget_bytes", "holders",
+                "limit"), List.copyOf(((Map<?, ?>) json(r)).keySet()), "its fields as before, and limit last (#1222)");
+        assertEquals("budget", get(json(r), "limit"));
         assertEquals(Set.of("CHAT:" + CHAT, "IMAGE:" + IMAGE, "SPEECH:" + SPEECH), loaded(), "nothing unloaded for it");
     }
 
@@ -206,6 +209,7 @@ class ModelRoutesTest {
         assertEquals("insufficient_memory", get(json(r), "error", "code"));
         String message = (String) get(json(r), "error", "message");
         assertTrue(message.contains("under the 4 GB kept for the rest of it"), message);
+        assertEquals("budget", get(json(r), "limit"), "the budget's refusal, the floor kept");
         assertEquals(false, get(json(r), "pinned"));
         assertEquals(409, post("/v1/models/" + CHAT + "/pin").statusCode(), "a pin is held to it too");
         assertEquals(List.of(), fake.loaded);
@@ -308,6 +312,7 @@ class ModelRoutesTest {
         assertEquals(IMAGE, get(json(r), "id"));
         assertEquals(false, get(json(r), "pinned"));
         assertEquals(1L << 29, ((Number) get(json(r), "pin_cap_bytes")).longValue(), "the cap's refusal says the cap");
+        assertEquals("pin_cap", get(json(r), "limit"), "and says so by its limit (#1222)");
         assertEquals(List.of("CHAT:" + CHAT), fake.loaded, "not loaded for a pin refused");
     }
 

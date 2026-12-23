@@ -204,7 +204,10 @@ its own listener serves, `null` for none; `version` `null` where it doesn't say)
 read, and only when it can be told which physical device ggml took); memory is in bytes, the free memory read on each
 request (ggml counts all of the CPU's as free, but on Windows). The list is in ggml's order, and empty only when they
 can't be listed (the engine library can't be loaded, or the helper process failed): ggml always lists the CPU. Like
-every route, `/health` needs the server's key when it has [keys](#api-keys). Listing them starts the GPU's runtime in the server, or with
+every route, `/health` needs the server's key when it has [keys](#api-keys). With an
+[access policy](/docs/guides/server-plugins/#rules-and-records), a caller it doesn't let `observe` the server gets a
+`200` without `gpu`, each device's `memory_free` and each plugin's `url`, which tell of the server's other callers;
+the rest stays, so a liveness check works for every caller. Listing them starts the GPU's runtime in the server, or with
 `fornax.isolation=process` in the [helper process](/docs/guides/isolation/#how-it-works), but loads no model. A
 server from before each field leaves it out. Errors are OpenAI's: the HTTP status and
 `{"error": {"message": ..., "type": ..., "param": ..., "code": ...}}`, so a client's own exceptions work
@@ -1140,17 +1143,25 @@ them beside OpenAI's `error`. An `insufficient_memory` 409, from these routes or
 there, so a client needn't read them from the message: `needed_bytes`, `budget_bytes` (the whole budget),
 `available_bytes` (of the budget, or of the pin
 cap for a pin refused by that) and the `holders`, largest first, each with its `id`, `resident_bytes`, `pinned` and
-`in_use`. A pin refused for the pin cap has `pin_cap_bytes` too, the cap, which no other refusal has: its code is
-still `insufficient_memory`, and that field is how a client tells it apart (unpinning a model makes room for it,
-unloading one doesn't):
+`in_use`. A pin refused for the pin cap has `pin_cap_bytes` too, the cap. Last comes `limit`, always there: what
+refused it, `budget` or `pin_cap`. The code is `insufficient_memory` either way, and clients recognise a pin-cap
+refusal by `limit` (unpinning a model makes room for it, unloading one doesn't), not by whether `pin_cap_bytes` is
+there; a server from before `limit` gives `pin_cap_bytes` for the pin cap's refusals alone, which fornax-api reads
+it by. Read a `limit` you don't know as `budget`.
 
 ```json
 {"error": {"message": "flux2-klein can't be pinned: it needs 7.6 GB, and 3.5 GB of the 12 GB pin cap is free: qwen3-4b (pinned, 8.5 GB) holds it. Unpin a model first, or raise the pin cap",
   "type": "invalid_request_error", "param": "model", "code": "insufficient_memory"},
  "id": "flux2-klein", "pinned": false, "needed_bytes": 8160437862, "available_bytes": 3758096384,
  "budget_bytes": 25769803776, "pin_cap_bytes": 12884901888,
- "holders": [{"id": "qwen3-4b", "resident_bytes": 9126805504, "pinned": true, "in_use": false}]}
+ "holders": [{"id": "qwen3-4b", "resident_bytes": 9126805504, "pinned": true, "in_use": false}], "limit": "pin_cap"}
 ```
+
+With an [access policy](/docs/guides/server-plugins/#rules-and-records), a caller it doesn't let `observe` the
+server gets the 409 without `budget_bytes`, `available_bytes` and `pin_cap_bytes`, and with a message that quotes
+none of them. It keeps `needed_bytes`, the `holders` and `limit`, and adds `visible_holders_bytes`, what the holders
+listed would free (all of them for `budget`, by unloading or unpinning; the pinned ones alone for `pin_cap`), so a
+client can still offer "unpinning these frees 8.5 GB".
 
 fornax-api's `Fornax.load`, `unload`, `pin` and `unpin` call these routes when `fornax.server` names the server, and do
 the same in-process otherwise ([fornax-api](/docs/guides/fornax-api/#loading-unloading-and-pinning)). Fornax4j Studio
@@ -1285,6 +1296,10 @@ beside an 8.5 GB pinned model. `pin_reason` says why a pin wouldn't be let in, a
 `context_too_large`, `pin_cap_exceeded` (its refusal is the `insufficient_memory` 409 with `pin_cap_bytes`), then
 `insufficient_memory`. A model not on disk is a `404`, and one that takes no size a `400`, as for a load. Nothing is
 loaded or unloaded.
+With an [access policy](/docs/guides/server-plugins/#rules-and-records), a caller it doesn't let `observe` the
+server gets each size without the server-wide totals, `budget_bytes`, `available_bytes`, `pin_cap_bytes` and
+`pinned_bytes`, which tell how much the server's other callers hold: `context_length`, `memory_bytes`, `fits` and
+`pin_fits`, with their reasons, stay.
 
 ### Downloading a model
 

@@ -305,7 +305,7 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   caller sent.
   With one, a video job is seen only by the caller named for the request that made it.
 - **Whether.** An `AccessPolicy` decides each `Action`: what is asked (`run`, `load`, `pin`, `unpin`, `unload`,
-  `download`, `cancel`, `estimate` or `info`), what the model is used as (`chat`, `embedding`, `rerank`, `image`,
+  `download`, `cancel`, `estimate`, `info` or `observe`), what the model is used as (`chat`, `embedding`, `rerank`, `image`,
   `video`, `speech`, `transcription`, `song`, `detection` or `stems`), the model's id as `GET /v1/models` lists it, the
   SHA-256 of its main file (the Hub's for a file it keeps in LFS, before its download too; none for a file it keeps in
   git until that is downloaded, when it is decided on again), and the request's id. Every kind reaches the policy, for
@@ -315,10 +315,31 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   on each model. Files the runtime runs beside a model (a live transcription's VAD, an image set's prompt
   upsampler) are decided on as models of their own, with no use, each a `run`. A refusal is a 403 with its reason. A listing leaves out a model whose `info` is refused, and asked for
   by id it is a 404, as a model not here is.
+- **Who sees the server's activity.** One kind is asked of the server, not of a model: `observe`, with model
+  `(server)` and no use or SHA-256, once per `GET /health`, once per `GET /v1/models/{id}/estimate` (after the
+  estimate's own `estimate` of its model) and for a request refused for want of memory. It decides whether the caller may see what the server is doing now, which
+  tells of its other callers' work. Refused, the request isn't: it is answered as it would be, with less in it.
+  - `/health` keeps `status`, `load`, `downloads`, `context_sizes`, `idle_minutes`, `video`, `detection`, `budget`
+    (its size, set at start) and each device and plugin, so a liveness check works for every caller. It leaves out
+    `gpu` (what runs and waits, and `last_job`, which names a model), each device's `memory_free`, and each plugin's
+    `url`: a plugin is `{"name", "version"}`, as in `GET /v1/info`.
+  - An estimate keeps, for each size, `context_length`, `memory_bytes`, `fits` and `pin_fits`, with `reason` and
+    `pin_reason` where one doesn't fit, and leaves out the server-wide totals: `budget_bytes`, `available_bytes`,
+    `pin_cap_bytes` and `pinned_bytes`.
+  - An `insufficient_memory` 409, from any route, leaves out `budget_bytes`, `available_bytes` and `pin_cap_bytes`,
+    and its message quotes none of them. It keeps `needed_bytes`, the `holders` and `limit` (`budget` or `pin_cap`),
+    and adds `visible_holders_bytes`, what the holders listed would free, so the caller can still act on it. Here
+    `observe` is asked only once the request is refused for memory.
+
+  A policy that fails on `observe` (throws, answers null or is late) gets the same reduced answer (a `200` for `/health`), not a 503, so a
+  liveness check keeps working while the policy is down; the request's `Event` is `FAILED` with that `200`, and the
+  failure is logged. Without a policy, every caller gets the whole of each, as before, and a recorder alone isn't
+  given a record of each `/health`. A policy that refuses a kind it doesn't know, as it should, gives its callers the
+  reduced view until it allows `observe`.
 - **What.** A `UsageRecorder` is given an `Event` for each request that decided on a model or was refused: its caller
   (none for a request refused before it was known), its actions, how it ended (`COMPLETED` for a request answered in
-  full, a listing that left out a refused model among them; `REFUSED`; `FAILED`, a supplier's 503 and a stream that
-  ended in an error event among them;
+  full, a listing that left out a refused model among them; `REFUSED`; `FAILED`, a supplier's 503, a stream that
+  ended in an error event and a reduced `/health` or estimate whose `observe` the policy failed on among them;
   `CANCELLED` for a client that went), its status and times, and its id. Each action is marked by whether it was handed
   to the policy (`asked(i)`): true for one it allowed or refused, and for one whose call to it threw, answered null or
   was late, as the policy may have kept its decision on it; false for one the allowed-models file refused, one the

@@ -281,6 +281,11 @@ final class Access implements AutoCloseable {
         volatile boolean refused;
         /** Whether its reply failed once its status had gone out (a stream's error event): not answered in full. */
         volatile boolean failedMidReply;
+        /**
+         * Whether the policy failed on its {@code observe} ({@link Access#observes}), which its reply was answered
+         * without rather than failing for: so its record says it failed, though its status is a 200.
+         */
+        volatile boolean undecided;
 
         Call(Caller caller, String id, Instant started) {
             this.caller = caller;
@@ -581,6 +586,42 @@ final class Access implements AutoCloseable {
             }
             return d.allowed() ? ALLOWED : new ApiError(403, "permission_error", d.reason(), null, "forbidden");
         } finally { decided.handOver.giveUp(); }   // never handed over (no policy): final, not asked
+    }
+
+    /**
+     * {@code e} as {@code c}'s caller is told it: an {@code insufficient_memory} 409 without the server-wide totals
+     * ({@link ApiError#withoutTotals}) for a caller that may not {@code observe} the server, asked only then; any
+     * other error as it is.
+     */
+    ApiError toldTo(Call c, ApiError e) {
+        return "insufficient_memory".equals(e.code) && !observes(c) ? ApiError.withoutTotals(e) : e;
+    }
+
+    /**
+     * Whether the request bound on this thread may see what the server is doing now: asked of the policy as an
+     * {@code observe} of {@code (server)}, once per call, decided and recorded as its other actions are
+     * ({@link #ask}). {@code /health}, the estimate route and an {@code insufficient_memory}
+     * 409 ({@link #toldTo}) answer with less for false, leaving out what tells of the server's other callers.
+     *
+     * <p>True without a policy: there is no one to ask, and a recorder alone doesn't turn each liveness probe of
+     * {@code /health} into a record. The allowed-models file has no say, as it is about models. False for a refusal, and
+     * also where the policy failed (a 503): the route answers its reduced view with a 200 rather than fail, so a liveness
+     * check keeps working while the policy is down, and the call is marked {@link Call#undecided}, so its record says
+     * {@code FAILED}. With no call bound, false, as fails closed.
+     */
+    boolean observes() { return observes(current()); }
+
+    /** {@link #observes()} for call {@code c}, bound on this thread or not; null for none. */
+    boolean observes(Call c) {
+        if (policy == null) return true;
+        if (c == null) return false;
+        // kept by its action, as the others are: one per call, whichever route asks
+        RuntimeException outcome = c.decided.computeIfAbsent(new Action("observe", null, SERVER.name(), null, c.id),
+                a -> ask(c, a));
+        if (outcome == ALLOWED) return true;
+        if (outcome instanceof ApiError e && e.status == 403) c.refused = true;
+        else c.undecided = true;
+        return false;
     }
 
     /**

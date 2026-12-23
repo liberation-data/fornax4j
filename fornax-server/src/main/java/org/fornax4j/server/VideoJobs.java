@@ -464,7 +464,14 @@ final class VideoJobs implements AutoCloseable {
             Runnable run = () -> made[0] = job.priority == null ? engines.video(plan, p -> progress(job, p), job.stop)
                     : Priority.where(job.priority, () -> engines.video(plan, p -> progress(job, p), job.stop));
             if (job.call == null) run.run();
-            else access.runAs(job.call.caller, job.call.id, run);   // its own record: its request has ended
+            else access.runAs(job.call.caller, job.call.id, () -> {   // its own record: its request has ended
+                try { run.run(); }
+                catch (RuntimeException e) {   // told as its caller may see it, decided in its clip's call
+                    ApiError a = e instanceof ApiError x ? x : ApiError.server(e);
+                    if ("insufficient_memory".equals(a.code)) throw access.toldTo(Access.current(), a);
+                    throw e;
+                }
+            });
             clip = made[0];
             synchronized (folder) {
                 file = dir().resolve(job.id + ".mp4");

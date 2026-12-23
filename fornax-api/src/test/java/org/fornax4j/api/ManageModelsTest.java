@@ -213,6 +213,11 @@ class ManageModelsTest {
                 + "\"pin_cap_bytes\":\"512\"}");
         reply("POST /v1/models/negcap/pin", 409, "{\"error\":{\"message\":\"no room\",\"code\":\"insufficient_memory\"},"
                 + "\"pin_cap_bytes\":-5}");
+        reply("POST /v1/models/unseen/pin", 409, "{\"error\":{\"message\":\"the model can't be pinned\","
+                + "\"code\":\"insufficient_memory\"},\"needed_bytes\":600,\"holders\":[],\"limit\":\"pin_cap\","
+                + "\"visible_holders_bytes\":0}");
+        reply("POST /v1/models/later/load", 409, "{\"error\":{\"message\":\"no room\",\"code\":\"insufficient_memory\"},"
+                + "\"pin_cap_bytes\":512,\"limit\":\"something_newer\"}");
         reply("POST /v1/models/odd/load", 404, "{\"error\":{\"message\":\"no such endpoint\",\"code\":\"not_found\"}}");
         reply("POST /v1/chat/completions", 409, "{\"error\":{\"message\":\"qwen3-4b is not loaded; load it first (it needs 2.5 GB)\","
                 + "\"type\":\"invalid_request_error\",\"param\":\"model\",\"code\":\"model_not_loaded\"},\"id\":\"qwen3-4b\","
@@ -243,6 +248,16 @@ class ManageModelsTest {
             var capped = assertThrows(NoRoomException.class, () -> fornax.pin("capped"));
             assertEquals(512, capped.pinCapBytes(), "the pin cap's refusal");
             assertEquals(512, capped.available(), "what is left of the cap");
+            // limit: read where the server says it; from a server from before it, worked out from pin_cap_bytes
+            assertEquals(NoRoomException.BUDGET, noRoom.limit(), "an old server's budget refusal");
+            assertEquals(NoRoomException.PIN_CAP, capped.limit(), "an old server's pin-cap refusal, by its pin_cap_bytes");
+            assertEquals(NoRoomException.BUDGET, bare.limit());
+            var unseen = assertThrows(NoRoomException.class, () -> fornax.pin("unseen"));
+            assertEquals(NoRoomException.PIN_CAP, unseen.limit(), "said, with the totals left out");
+            assertEquals(-1, unseen.pinCapBytes());
+            assertEquals(600, unseen.needed());
+            assertEquals("something_newer", assertThrows(NoRoomException.class, () -> fornax.load("later")).limit(),
+                    "a later server's value, kept");
             assertEquals(-1, assertThrows(NoRoomException.class, () -> fornax.pin("oddcap")).pinCapBytes(),
                     "a pin cap that isn't a number isn't one");
             assertEquals(-1, assertThrows(NoRoomException.class, () -> fornax.pin("negcap")).pinCapBytes(),

@@ -145,7 +145,9 @@ final class ApiError extends RuntimeException {
      * {@code max_context_length} it was trained for ({@code NoRoomException.maxContextLength}), for a client to offer a
      * smaller size. A pin refused for the pin cap has the {@code pin_cap_bytes} too ({@code NoRoomException.pinCapBytes}),
      * its {@code available_bytes} then what is left of the cap: the code stays {@code insufficient_memory}, which
-     * clients match on, and the field is how one tells that refusal from one for the budget.
+     * clients match on. {@code limit}, always last, says what refused it ({@link NoRoomException#limit}: {@code budget}
+     * or {@code pin_cap}), which is how a client tells the two apart, as the totals may be left out
+     * ({@link #withoutTotals}).
      */
     static ApiError insufficientMemory(NoRoomException refused) {
         var e = refused.told();
@@ -163,8 +165,46 @@ final class ApiError extends RuntimeException {
                 "budget_bytes", e.budget(), "holders", holders);
         if (e.maxContextLength() > 0) extra.put("max_context_length", e.maxContextLength());
         if (e.pinCapBytes() >= 0) extra.put("pin_cap_bytes", e.pinCapBytes());
+        extra.put("limit", e.limit());
         return new ApiError(409, "invalid_request_error", message, "model", "insufficient_memory", null, null, null, extra,
                 null);
+    }
+
+    /** The figures of an {@code insufficient_memory} 409 that are the server's as a whole, not the model's. */
+    static final List<String> TOTALS = List.of("budget_bytes", "available_bytes", "pin_cap_bytes", "pinned_bytes");
+
+    /**
+     * {@code e} as told to a caller the access policy doesn't let {@code observe} the server
+     * ({@link Access#observes}), for an {@code insufficient_memory} 409 ({@link #insufficientMemory}); any other error
+     * as it is. It leaves out the server-wide totals ({@link #TOTALS}), which with the model's own figures would tell
+     * how much memory the server's other callers hold, and its message, which quotes them, is said again without them.
+     * So the caller can still act, it keeps {@code needed_bytes}, the {@code holders} listed, {@code limit}, and adds
+     * {@code visible_holders_bytes}: what the holders listed hold that would make room, unloaded or unpinned (for the
+     * pin cap, the pinned ones alone). It is a sum of the list, so it holds only what the list shows.
+     */
+    static ApiError withoutTotals(ApiError e) {
+        if (!"insufficient_memory".equals(e.code) || e.extra == null) return e;
+        Map<String, Object> extra = new java.util.LinkedHashMap<>(e.extra);
+        TOTALS.forEach(extra::remove);
+        boolean pinCap = NoRoomException.PIN_CAP.equals(extra.get("limit"));
+        long visible = 0;
+        if (extra.get("holders") instanceof List<?> holders)
+            for (Object o : holders)
+                if (o instanceof Map<?, ?> h && (!pinCap || Boolean.TRUE.equals(h.get("pinned")))
+                        && h.get("resident_bytes") instanceof Number n) visible += n.longValue();
+        extra.put("visible_holders_bytes", visible);
+        String needs = NoRoomException.gb(extra.get("needed_bytes") instanceof Number n ? n.longValue() : 0);
+        String message = pinCap
+                ? "the model can't be pinned: it needs " + needs + ", more than the pin cap leaves free now"
+                        + (visible > 0 ? "; the pinned models listed hold " + NoRoomException.gb(visible)
+                        + ". Unpin a model first" : "")
+                : "the model needs " + needs + ", more than is free for it now"
+                        + (visible > 0 ? "; the models listed hold " + NoRoomException.gb(visible)
+                        + ". Unload or unpin one first" : "");
+        ApiError told = new ApiError(e.status, e.type, message, e.param, e.code, e.model, e.pinned, e.sizeBytes, extra,
+                e.retryAfter);
+        told.setStackTrace(e.getStackTrace());
+        return told;
     }
 
     /**

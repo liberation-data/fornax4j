@@ -1172,9 +1172,11 @@ final class RemoteServer {
      * A 409 {@code insufficient_memory} as {@link NoRoomException}: the model ({@code id}), what it needs and what is
      * free ({@code needed_bytes}, {@code available_bytes}), the budget ({@code budget_bytes}), the model's trained
      * window for a language model's load ({@code max_context_length}), the pin cap for a pin refused by it
-     * ({@code pin_cap_bytes}), and the models holding the memory ({@code holders}, each
-     * with its {@code id}, {@code resident_bytes}, {@code pinned} and {@code in_use}) from the body beside the error,
-     * where the server gives them; never read from the message.
+     * ({@code pin_cap_bytes}), what it was refused by ({@code limit}), and the models holding the memory
+     * ({@code holders}, each with its {@code id}, {@code resident_bytes}, {@code pinned} and {@code in_use}) from the
+     * body beside the error, where the server gives them; never read from the message. A server from before
+     * {@code limit} gave {@code pin_cap_bytes} for the pin cap's refusals alone, so without it the limit is worked out
+     * from that ({@link NoRoomException#limit}).
      */
     private static NoRoomException noRoom(String message, Map<String, Object> reply) {
         List<NoRoomException.Holder> holders = new ArrayList<>();
@@ -1187,7 +1189,8 @@ final class RemoteServer {
         }
         return new NoRoomException(message, reply.get("id") instanceof String id ? id : null, bytes(reply.get("needed_bytes")),
                 bytes(reply.get("available_bytes")), reply.get("budget_bytes") instanceof Number b ? b.longValue() : -1,
-                tokens(reply.get("max_context_length")), size(reply.get("pin_cap_bytes")), holders, null);
+                tokens(reply.get("max_context_length")), size(reply.get("pin_cap_bytes")),
+                reply.get("limit") instanceof String limit ? limit : null, holders, null);
     }
 
     // ---- the capabilities ----

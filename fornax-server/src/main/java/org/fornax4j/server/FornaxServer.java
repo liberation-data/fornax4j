@@ -755,12 +755,8 @@ public final class FornaxServer implements AutoCloseable {
         // plugins: each one's name, version and the URL of its own listener (null for none)
         // gpu: each device's GPU gate (GpuGate): what runs now, how often and how long batch and background work parked
         // for live work, and the last such call's yields
-        if (path.equals("/health"))
-            return get ? ex -> json(ex, 200, Json.obj("status", "ok", "load", loadWord(loading),
-                    "downloads", downloadRoute, "context_sizes", true, "idle_minutes", idleMinutes(idleTimeout),
-                    "devices", deviceList(engines), "video", engines.makesVideo(), "detection", engines.detects(),
-                    "budget", budget.json(),
-                    "plugins", plugins.list(), "gpu", gpuGates())) : null;
+        // a caller the access policy doesn't let observe the server gets less of them (health)
+        if (path.equals("/health")) return get ? this::health : null;
         if (path.equals("/v1/info"))
             return get ? ex -> json(ex, 200, info(version(), plugins.list(), installed)) : null;
         if (path.equals("/v1/models")) return get ? this::models : null;
@@ -884,12 +880,12 @@ public final class FornaxServer implements AutoCloseable {
             // a 500's body has its paths cut (ApiError.body): the log keeps them for whoever runs the server. Logged
             // before the reply goes out, so that a client that has its error finds the detail in the log already.
             if (e.status == 500) log.accept("error in " + method + " " + path + ": " + e.getMessage());
-            status[0] = error(ex, e);
+            status[0] = error(ex, access.toldTo(call, e));
         } catch (CancellationException e) {
             status[0] = 499;   // the client went away mid-stream: there is no one to tell
         } catch (RuntimeException | IOException | Error e) {
             if (!(e instanceof IOException)) log.accept("error in " + method + " " + path + ": " + e);   // before the reply, as above
-            status[0] = error(ex, ApiError.server(e));
+            status[0] = error(ex, access.toldTo(call, ApiError.server(e)));
         } finally {
             release(ex);
             // ended first, recorded or not: work it left running (a client that went) decides no more on it
@@ -898,7 +894,8 @@ public final class FornaxServer implements AutoCloseable {
             // one answered in full is completed, though it left out a model refused (a listing)
             if (call != null && (call.refused || !call.actions.isEmpty()))
                 access.record(call, status[0] == 499 ? Event.Outcome.CANCELLED
-                        : status[0] > 0 && status[0] < 400 && !call.failedMidReply ? Event.Outcome.COMPLETED
+                        : status[0] > 0 && status[0] < 400 && !call.failedMidReply && !call.undecided
+                        ? Event.Outcome.COMPLETED
                         : call.refused ? Event.Outcome.REFUSED : Event.Outcome.FAILED, status[0]);
             else if (refusedCall != null) access.record(refusedCall, status[0] == 401 || status[0] == 403
                     ? Event.Outcome.REFUSED : Event.Outcome.FAILED, status[0]);
@@ -1143,7 +1140,7 @@ public final class FornaxServer implements AutoCloseable {
         if (e instanceof CancellationException) throw e;
         Access.Call call = Access.current();
         if (call != null) call.failedMidReply = true;   // its 200 is gone already: recorded as failed, not completed
-        ApiError a = e instanceof ApiError x ? x : ApiError.server(e);
+        ApiError a = access.toldTo(call, e instanceof ApiError x ? x : ApiError.server(e));
         try { sse.data(a.body()); } catch (CancellationException gone) { /* nobody to tell */ }
         log.accept("error mid-stream: " + e);
     }
@@ -1217,10 +1214,47 @@ public final class FornaxServer implements AutoCloseable {
      * token, and no path, which would name the user's home folder.
      */
     static Map<String, Object> info(String version, List<Map<String, Object>> plugins, String installed) {
-        List<Map<String, Object>> named = plugins.stream()
-                .map(p -> Json.obj("name", p.get("name"), "version", p.get("version"))).toList();
-        return Json.obj("version", version, "line", CompatibilityLine.of(version).orElse(null), "plugins", named,
-                "installed", installed);
+        return Json.obj("version", version, "line", CompatibilityLine.of(version).orElse(null), "plugins",
+                named(plugins), "installed", installed);
+    }
+
+    /** The plugins as {@code /health} lists them, each with its {@code name} and {@code version} alone: no URL. */
+    static List<Map<String, Object>> named(List<Map<String, Object>> plugins) {
+        return plugins.stream().map(p -> Json.obj("name", p.get("name"), "version", p.get("version"))).toList();
+    }
+
+    /**
+     * {@code GET /health}: whether the server is up and how it is set, and what it is doing now. A caller the access
+     * policy lets {@code observe} the server ({@link Access#observes}; every caller, with no policy) gets all of it, as
+     * the fields' notes in {@link #route} say. Any other gets the same 200 without what tells of the server's other
+     * callers: {@code gpu} (what runs and waits, and the last job, which names its model), the devices' free memory
+     * ({@link #unobserved}) and the plugins' URLs ({@link #named}). It is a view, not an error, so a liveness check
+     * works for every caller the keys let in, and while the policy is down.
+     */
+    private void health(HttpExchange ex) throws IOException {
+        boolean observes = access.observes();
+        List<Map<String, Object>> devices = deviceList(engines), listed = plugins.list();
+        Map<String, Object> body = Json.obj("status", "ok", "load", loadWord(loading),
+                "downloads", downloadRoute, "context_sizes", true, "idle_minutes", idleMinutes(idleTimeout),
+                "devices", observes ? devices : unobserved(devices), "video", engines.makesVideo(),
+                "detection", engines.detects(), "budget", budget.json(),
+                "plugins", observes ? listed : named(listed));
+        if (observes) body.put("gpu", gpuGates());
+        json(ex, 200, body);
+    }
+
+    /**
+     * {@code /health}'s devices for a caller that may not {@code observe} the server: each without
+     * {@code memory_free}, which, read on each request, says how much the models loaded for other callers hold. What a
+     * device is, and its {@code memory_total}, are the machine's, and stay. The {@code budget} stays too: it is the
+     * pool's size, set at start, not what is used of it.
+     */
+    static List<Map<String, Object>> unobserved(List<Map<String, Object>> devices) {
+        return devices.stream().map(d -> {
+            Map<String, Object> m = new java.util.LinkedHashMap<>(d);
+            m.remove("memory_free");
+            return m;
+        }).toList();
     }
 
     // ---- /v1/models ----
@@ -1335,15 +1369,26 @@ public final class FornaxServer implements AutoCloseable {
      * {@link Requests#MAX_CONTEXT_ESTIMATES} times, each a whole number of 1 or more; other parameters are left alone. A
      * model not on disk is a 404; one that takes no context size a 400 on {@code context_length}, as a load with a size
      * is.
+     *
+     * <p>The model's own estimate is decided on first, as the runtime's gate decides it. Then, for a caller the policy
+     * doesn't let {@code observe} the server ({@link Access#observes}), each size is said without the server-wide totals
+     * ({@code budget_bytes}, {@code available_bytes}, {@code pin_cap_bytes}, {@code pinned_bytes}): beside
+     * {@code /health}'s budget, they would tell how much other callers' models hold. What the size takes and whether it
+     * fits, as a load and as a pin, with why not, stay: they are the caller's answer.
      */
     private void estimate(HttpExchange ex, String id) throws IOException {
         List<Integer> sizes = ProviderEngines.checkedField("context_length",
                 () -> Requests.contextLengths(queryNumbers(ex.getRequestURI().getRawQuery(), "context_length")));
         List<Object> out = new ArrayList<>();
-        for (var e : engines.estimate(id, sizes)) {
-            Map<String, Object> o = Json.obj("context_length", e.contextLength(), "memory_bytes", e.memoryBytes(),
-                    "fits", e.fits(), "budget_bytes", e.budgetBytes(), "available_bytes", e.availableBytes(),
-                    "pin_fits", e.pinFits(), "pin_cap_bytes", e.pinCapBytes(), "pinned_bytes", e.pinnedBytes());
+        var estimates = engines.estimate(id, sizes);
+        boolean observes = access.observes();
+        for (var e : estimates) {
+            Map<String, Object> o = observes
+                    ? Json.obj("context_length", e.contextLength(), "memory_bytes", e.memoryBytes(),
+                            "fits", e.fits(), "budget_bytes", e.budgetBytes(), "available_bytes", e.availableBytes(),
+                            "pin_fits", e.pinFits(), "pin_cap_bytes", e.pinCapBytes(), "pinned_bytes", e.pinnedBytes())
+                    : Json.obj("context_length", e.contextLength(), "memory_bytes", e.memoryBytes(),
+                            "fits", e.fits(), "pin_fits", e.pinFits());
             if (e.reason() != null) o.put("reason", e.reason().code());
             if (e.pinReason() != null) o.put("pin_reason", e.pinReason().code());
             out.add(o);

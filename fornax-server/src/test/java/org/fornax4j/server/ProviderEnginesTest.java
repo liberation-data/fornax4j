@@ -913,6 +913,66 @@ class ProviderEnginesTest {
     }
 
     /**
+     * A 409's {@code limit} says what refused it, always and last: {@code budget} for a load the budget hasn't room
+     * for, {@code pin_cap} for a pin past the pin cap. A client tells the two apart by it, as the totals may be left out
+     * (#1222).
+     */
+    @Test void aRefusalSaysItsLimit() {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            pool.pin("CHAT:a", 40, () -> (AutoCloseable) () -> {});
+            var budget = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
+                    () -> pool.acquire("CHAT:b", 70, 1, org.fornax4j.ModelPool.Admission.STRICT,
+                            () -> (AutoCloseable) () -> {})));
+            assertEquals(List.of("error", "needed_bytes", "available_bytes", "budget_bytes", "holders", "limit"),
+                    List.copyOf(budget.body().keySet()), "as before, and limit last");
+            assertEquals("budget", budget.body().get("limit"));
+            var pinCap = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
+                    () -> pool.pin("CHAT:c", 20, () -> (AutoCloseable) () -> {})));
+            assertEquals("pin_cap", pinCap.body().get("limit"));
+            assertEquals(50L, pinCap.body().get("pin_cap_bytes"));
+            var keys = List.copyOf(pinCap.body().keySet());
+            assertEquals("limit", keys.getLast());
+        }
+    }
+
+    /**
+     * Told to a caller that may not observe the server, a 409 has no server-wide totals, in its body or its message;
+     * it keeps what the model needs, the holders listed and the limit, and says what the holders listed would free:
+     * all of them for the budget, the pinned ones for the pin cap (#1222). Any other error is as it is.
+     */
+    @Test void aRefusalWithoutTotalsSaysWhatTheHoldersListedWouldFree() {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            pool.pin("CHAT:a", 40, () -> (AutoCloseable) () -> {});
+            pool.acquire("CHAT:b", 30, () -> (AutoCloseable) () -> {}).close();
+            var budget = ApiError.withoutTotals(ApiError.insufficientMemory(assertThrows(
+                    org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:c", 70, 1,
+                            org.fornax4j.ModelPool.Admission.STRICT, () -> (AutoCloseable) () -> {}))));
+            assertEquals(409, budget.status);
+            assertEquals("insufficient_memory", budget.code);
+            Map<String, Object> body = budget.body();
+            for (String total : ApiError.TOTALS) assertFalse(body.containsKey(total), total + ": " + body);
+            assertEquals(70L, body.get("needed_bytes"));
+            assertEquals(2, ((List<?>) body.get("holders")).size(), body.toString());
+            assertEquals("budget", body.get("limit"));
+            assertEquals(70L, body.get("visible_holders_bytes"), "both holders listed");
+            String message = budget.getMessage();
+            assertFalse(message.contains("budget is free") || message.contains("of the"), message);
+            assertTrue(message.startsWith("the model needs "), message);
+
+            var pinCap = ApiError.withoutTotals(ApiError.insufficientMemory(assertThrows(
+                    org.fornax4j.NoRoomException.class, () -> pool.pin("CHAT:d", 20, () -> (AutoCloseable) () -> {}))));
+            body = pinCap.body();
+            for (String total : ApiError.TOTALS) assertFalse(body.containsKey(total), total + ": " + body);
+            assertEquals("pin_cap", body.get("limit"));
+            assertEquals(40L, body.get("visible_holders_bytes"), "the pinned one alone: " + body);
+            assertFalse(pinCap.getMessage().contains("pin cap is free"), pinCap.getMessage());
+            assertTrue(pinCap.getMessage().contains("Unpin a model first"), pinCap.getMessage());
+        }
+        var other = ApiError.badRequest("no", "model");
+        assertSame(other, ApiError.withoutTotals(other));
+    }
+
+    /**
      * An edit runs on the image provider's {@link ImageEdits}, leased under IMAGE; it is refused before anything is
      * downloaded or loaded for a set that edits nothing (on model), more images than the set takes (on image), and a
      * mask (on mask), which no catalogue set takes. The first edit model started with is the default for an edit, and
