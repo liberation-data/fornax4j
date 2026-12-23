@@ -650,6 +650,8 @@ public abstract class InProcessProvider implements LocalProvider {
                 GpuWork bound = model instanceof GpuWork w ? w : null;
                 GpuGate.Turn outerTurn = WORKING.get();   // a call made inside another's work: its turn again after
                 GpuGate.Turn[] entered = {null};
+                // its work's start and end on the GPU, and the turn's parked time at its start (nanoTime; -1 for none)
+                long[] heldSpan = {-1, -1, 0};
                 // a model on the CPU takes no turn (null: none to close): it doesn't contend for the GPU
                 try (GpuGate.Turn turn = bound != null && !bound.onGpu() ? null : GpuGate.of(DEVICE).enter(GpuClasses.of(priority),
                         LocalModels.key(use, id), () -> closed || runtime.closed() || cancelled.getAsBoolean())) {
@@ -663,8 +665,13 @@ public abstract class InProcessProvider implements LocalProvider {
                     if (starting != null)
                         starting.started(Duration.ofNanos(Math.max(0, leasedAt - leasing - took[0])
                                 + (turn == null ? 0 : turn.waited().toNanos())), Duration.ofNanos(took[0]));
+                    if (turn != null && outerTurn == null) {
+                        heldSpan[2] = turn.job().parked().toNanos();
+                        heldSpan[0] = System.nanoTime();
+                    }
                     try { r = work.apply(model); }
                     finally {
+                        if (heldSpan[0] >= 0) heldSpan[1] = System.nanoTime();
                         if (outerTurn != null) WORKING.set(outerTurn);
                         else WORKING.remove();
                         if (bound != null && turn != null) bound.bindTurn(null);
@@ -674,7 +681,13 @@ public abstract class InProcessProvider implements LocalProvider {
                     // for the request that made it, once its turn is closed, failed or not (CallTally): a call made
                     // inside another's work shares that one's turn, whose close adds them once
                     CallTally tally = CallTally.current();
-                    if (tally != null) tally.add(priority, entered[0] == null || outerTurn != null ? null : entered[0].job());
+                    if (tally != null) {
+                        GpuGate.Job job = entered[0] == null || outerTurn != null ? null : entered[0].job();
+                        tally.add(priority, job);
+                        // the time it held the turn: its work's span, less what it was parked in it
+                        if (job != null && heldSpan[1] >= 0)
+                            tally.held(Duration.ofNanos(heldSpan[1] - heldSpan[0] - (job.parked().toNanos() - heldSpan[2])));
+                    }
                 }
                 checkOpen();   // stopped by close(): what it gave back is cut short
                 long done = System.nanoTime();

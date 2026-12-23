@@ -31,7 +31,7 @@ public final class CallTally {
 
     private Priority priority;   // the rest guarded by this
     private long calls, parks, parkedNanos, starvedSteps;
-    private long queuedNanos, loadedNanos;
+    private long queuedNanos, loadedNanos, heldNanos;
     private long startedAt = -1, firstOutputAt = -1;   // System.nanoTime, -1 for not yet
 
     /** The tally bound on this thread; null for none. */
@@ -88,6 +88,15 @@ public final class CallTally {
         loadedNanos += loaded.toNanos();
     }
 
+    /**
+     * Adds {@code held}, the time one engine call held its turn of the GPU: from its work's start, once its turn was
+     * given, to its end, less the time it was parked between. Added once per turn, by the call that took it: a call on
+     * the CPU, or one made inside another's work (which shares that one's turn), adds none of its own.
+     */
+    public synchronized void held(Duration held) {
+        heldNanos += Math.max(0, held.toNanos());
+    }
+
     /** Tells it an engine call gave its first output now: the first is kept. */
     public synchronized void firstOutput() {
         if (firstOutputAt < 0) firstOutputAt = System.nanoTime();
@@ -101,6 +110,9 @@ public final class CallTally {
 
     /** Its calls' waits for their models and their turns of the GPU, in all. */
     public synchronized Duration queued() { return Duration.ofNanos(queuedNanos); }
+
+    /** The time its calls held the GPU, in all ({@link #held(Duration)}); zero for none on the GPU. */
+    public synchronized Duration held() { return Duration.ofNanos(heldNanos); }
 
     /** Its calls' model loads, in all. */
     public synchronized Duration loaded() { return Duration.ofNanos(loadedNanos); }

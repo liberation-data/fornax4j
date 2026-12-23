@@ -1806,6 +1806,59 @@ class InProcessProviderTest {
     }
 
     /**
+     * Each call adds the time it held its turn of the GPU to its request's tally: its work's span, less its parks; a call
+     * made inside its work shares its turn and adds none again; a call on the CPU adds none (#1143).
+     */
+    @Test
+    void aCallAddsTheTimeItHeldTheGpuLessItsParks() throws Exception {
+        String path = chatGguf("model.gguf").toString(), inner = chatGguf("inner.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            var busy = new org.fornax4j.internal.CallTally();
+            long[] span = new long[2];
+            org.fornax4j.internal.CallTally.call(busy, () -> p.call(path, Capability.CHAT, (Engine m) -> {
+                span[0] = System.nanoTime();
+                try { Thread.sleep(150); } catch (InterruptedException e) { throw new AssertionError(e); }
+                p.call(inner, Capability.CHAT, (Engine n) -> {   // shares its turn
+                    try { Thread.sleep(50); } catch (InterruptedException e) { throw new AssertionError(e); }
+                    return n;
+                });
+                span[1] = System.nanoTime();
+                return m;
+            }));
+            assertTrue(busy.held().toMillis() >= 200, "its work's span, the inner call's in it: " + busy.held());
+            assertTrue(busy.held().toNanos() < span[1] - span[0] + Duration.ofMillis(100).toNanos(),
+                    "counted once, not again for the inner call: " + busy.held());
+
+            var parked = new org.fornax4j.internal.CallTally();
+            long[] work = new long[2];
+            org.fornax4j.internal.CallTally.call(parked, () -> Priority.where(Priority.BACKGROUND,
+                    () -> p.call(path, Capability.CHAT, (Engine m) -> {
+                        work[0] = System.nanoTime();
+                        try { heldFor(WorkClass.INTERACTIVE, 100); }
+                        catch (Exception e) { throw new AssertionError(e); }
+                        m.turn.yieldPoint(() -> false);   // parks at its step
+                        work[1] = System.nanoTime();
+                        return m;
+                    })));
+            assertTrue(parked.parks() >= 1, parked.toString());   // at its step; at its start too, in a linger left
+            // its park at the step, 100 ms or more inside its work's span, isn't time it held the GPU
+            assertTrue(parked.held().toNanos() <= work[1] - work[0] - Duration.ofMillis(100).toNanos()
+                    + Duration.ofMillis(50).toNanos(), "less its park: held " + parked.held() + ", " + parked);
+
+            Engine e = p.call(path, Capability.CHAT, (Engine m) -> m);
+            e.onGpu = false;
+            var cpu = new org.fornax4j.internal.CallTally();
+            org.fornax4j.internal.CallTally.call(cpu, () -> p.call(path, Capability.CHAT, (Engine m) -> {
+                try { Thread.sleep(50); } catch (InterruptedException x) { throw new AssertionError(x); }
+                return m;
+            }));
+            assertEquals(1, cpu.calls());
+            assertEquals(Duration.ZERO, cpu.held(), "no turn on the CPU, so none held");
+            e.onGpu = true;
+        }
+    }
+
+    /**
      * A call tells its request's tally when its work starts, after its waits, and when it gives its first output, the
      * first of each kept: what a server's chat line and timings are made of. On the CPU too, where it has no turn (#1086).
      */
