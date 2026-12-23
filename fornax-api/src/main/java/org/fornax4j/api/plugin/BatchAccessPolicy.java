@@ -1,6 +1,7 @@
 package org.fornax4j.api.plugin;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * An {@link AccessPolicy} that decides many actions of one request in one call: where the server has many to decide
@@ -15,22 +16,25 @@ import java.util.List;
 public interface BatchAccessPolicy extends AccessPolicy {
 
     /**
-     * Whether {@code caller} may do each of {@code actions} now. An implementation promises:
+     * Whether {@code caller} may do each of {@code actions} now, each decision keyed by the action it is for, so that
+     * the answer may be built in any order (from a set, by grouping, sorted). An implementation promises:
      * <ul>
-     *   <li>exactly one decision for each action, in the order given;</li>
-     *   <li>no null list, and no null in it;</li>
+     *   <li>exactly one entry for each action given, keyed by that action, and none for any other;</li>
+     *   <li>no null map, and no null key or value in it;</li>
      *   <li>each decision means what a lone {@link #decide} of its action would answer;</li>
      *   <li>the whole answer within the one time limit the server gives the call ({@link #TIME_LIMIT}, 5 seconds), the
      *   same as a lone {@link #decide} gets, not one per action.</li>
      * </ul>
-     * Where the server sees a promise broken (an answer of another length, null, holding a null or anything but a
-     * {@link Decision}, or late), or the call throws, it fails every action in the call closed: a 503 with a generic
-     * message, each action recorded as asked, since all were handed to it. What each decision means it can't check:
-     * that promise is the policy's to keep. A listing's model may still be asked of {@link #decide} alone, as the
-     * fallback: one the server found only after this call, one that changed since, or one the server's allowed-models
-     * file lets through only once another has been (a catalogue set's optional group, after its set).
+     * The server copies the map within that limit, on the call's own thread. Where it sees a promise broken (an action
+     * given with no entry, an entry for one not given, null, a null key or value, or a value that isn't a
+     * {@link Decision}, or late), or the call throws, it fails every action in the call closed, never taking part of
+     * the answer: a 503 with a generic message, each action recorded as asked, since all were handed to it. What each
+     * decision means it can't check: that promise is the policy's to keep. A listing's model may still be asked of
+     * {@link #decide} alone, as the fallback: one the server found only after this call, one that changed since, or one
+     * the server's allowed-models file lets through only once another has been (a catalogue set's optional group, after
+     * its set).
      *
-     * @param actions what is asked, for one request: never empty, and read-only
+     * @param actions what is asked, for one request: never empty, no action twice, and read-only
      */
-    List<Decision> decideAll(Caller caller, List<Action> actions) throws Exception;
+    Map<Action, Decision> decideAll(Caller caller, List<Action> actions) throws Exception;
 }

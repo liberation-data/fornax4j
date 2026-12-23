@@ -626,9 +626,10 @@ final class Access implements AutoCloseable {
      * places and one time limit, not one per model. The allowed-models file is checked first, as {@link #check} checks
      * it: what it refuses now is left to {@link #check}, which refuses it, or lets it through where it passes by then (a
      * set's optional group whose set is let through later in the listing, which the policy is then asked about alone).
-     * Each action handed over is added to the call's, in order, and marked asked as the one call is made. A call that
-     * fails (it throws, answers null or a list of another length or holding a null or anything but a {@link Decision},
-     * or is late) fails each it was asked about, a 503 as for a lone call. Actions decided already for the call, and
+     * Each action handed over is added to the call's, in order, and marked asked as the one call is made; each answer
+     * is taken by its action, never by its place. A call that fails (it throws, is late, or answers null, or a map
+     * whose keys aren't exactly the actions given, or holding a null or anything but a {@link Decision}) fails each it
+     * was asked about, a 503 as for a lone call: none of its answer is taken. Actions decided already for the call, and
      * those named twice, are asked once. Without a {@link BatchAccessPolicy} ({@link #decidesTogether}), or with no call
      * bound, nothing: each is decided as {@link #check} is asked about it.
      */
@@ -659,10 +660,11 @@ final class Access implements AutoCloseable {
             }
             if (!actions.isEmpty()) {
                 whole = HandOver.of(handOvers);
-                List<Decision> ds = askAll(c, whole, actions);
-                for (int i = 0; i < actions.size(); i++)
-                    outcomes.put(actions.get(i), ds == null ? undecided()
-                            : ds.get(i).allowed() ? ALLOWED : refused(ds.get(i)));
+                Map<Action, Decision> ds = askAll(c, whole, actions);
+                for (Action action : actions) {
+                    Decision d = ds == null ? null : ds.get(action);
+                    outcomes.put(action, d == null ? undecided() : d.allowed() ? ALLOWED : refused(d));
+                }
             }
         } finally {
             // final however it ended (a call refused a place, too, never begun): the one call's, which settles each it
@@ -675,19 +677,17 @@ final class Access implements AutoCloseable {
 
     /**
      * The policy's decisions on {@code actions}, one call for them all, through {@code whole}, the one hand-over for
-     * theirs ({@link HandOver#of}); null where it failed, logged, as {@link #ask} fails.
+     * theirs ({@link HandOver#of}), each keyed by its action: exactly those given, or null where it failed, logged, as
+     * {@link #ask} fails. Never part of an answer: one broken promise fails it whole.
      */
-    private List<Decision> askAll(Call c, HandOver whole, List<Action> actions) {
-        List<Decision> ds;
+    private Map<Action, Decision> askAll(Call c, HandOver whole, List<Action> actions) {
+        List<Action> given = List.copyOf(actions);
+        Map<Action, Decision> ds;
         try {
-            List<Action> given = List.copyOf(actions);
-            // read on its thread, within its time limit: the list is the plugin's code too, and what is checked below
-            // is then what is used
             BatchAccessPolicy batch = (BatchAccessPolicy) policy.supplier();   // as decidesTogether
-            ds = call(policy, whole, () -> {
-                List<Decision> answered = batch.decideAll(c.caller, given);
-                return answered == null ? null : new ArrayList<>(answered);
-            }, TIMEOUT);
+            // copied on its thread, within its time limit: the map is the plugin's code too, and what is checked below
+            // is then what is used
+            ds = call(policy, whole, () -> copied(batch.decideAll(c.caller, given), given.size()), TIMEOUT);
         } catch (Exception e) {
             failed(policy, "deciding", e);
             return null;
@@ -696,18 +696,36 @@ final class Access implements AutoCloseable {
             failed(policy, "deciding", null);
             return null;
         }
-        if (ds.size() != actions.size()) {
-            failed(policy, "deciding", new IllegalStateException("it answered " + ds.size() + " decisions for "
-                    + actions.size() + " actions"));
+        if (!ds.keySet().equals(Set.copyOf(given))) {
+            Set<Action> keys = ds.keySet();
+            long missing = given.stream().filter(a -> !keys.contains(a)).count();
+            failed(policy, "deciding", new IllegalStateException("its decisions weren't keyed by the " + given.size()
+                    + " actions given: " + missing + " missing, " + (keys.size() - (given.size() - missing))
+                    + " for actions not given"));
             return null;
         }
-        for (Object d : ds)   // as Object: a list made through a raw type may hold anything, which would throw here
-            if (!(d instanceof Decision)) {
-                failed(policy, "deciding", new IllegalStateException(d == null ? "it answered null for an action of "
-                        + actions.size() : "it answered a " + d.getClass().getName() + " for a decision"));
-                return null;
-            }
         return ds;
+    }
+
+    /**
+     * A copy of {@code answered}, the map a policy answered for {@code n} actions; null for null. Read as raw
+     * entries, as a map made through a raw type may hold anything: a null key or value, or one of another type,
+     * throws, so the call fails closed.
+     */
+    private static Map<Action, Decision> copied(Map<?, ?> answered, int n) {
+        if (answered == null) return null;
+        Map<Action, Decision> out = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> e : answered.entrySet()) {
+            Object k = e.getKey(), d = e.getValue();
+            if (!(k instanceof Action a)) throw new IllegalStateException(k == null
+                    ? "it answered a decision for a null action" : "it answered for a " + k.getClass().getName()
+                    + ", not an action");
+            if (!(d instanceof Decision decision)) throw new IllegalStateException(d == null
+                    ? "it answered null for an action of " + n : "it answered a " + d.getClass().getName()
+                    + " for a decision");
+            if (out.put(a, decision) != null) throw new IllegalStateException("it answered twice for an action");
+        }
+        return Map.copyOf(out);
     }
 
     /**

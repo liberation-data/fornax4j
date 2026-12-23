@@ -22,7 +22,8 @@ import java.time.Duration;
  * service it asks, a lock) should bound that wait below the limit, so that it answers, allow or refuse, in time.
  *
  * <p>A policy that does better deciding many actions at once (a model listing's {@code info} on each model) can
- * implement {@link BatchAccessPolicy} instead: the server then asks it about them in one call.
+ * implement {@link BatchAccessPolicy} instead: the server then asks it about them in one call, answered with one
+ * decision for each, keyed by its action.
  */
 @FunctionalInterface
 public interface AccessPolicy {
