@@ -636,6 +636,20 @@ class SharedRejoinTest {
         }
     }
 
+    /** Nor one completed whose clip the server lost to a restart before it was fetched. */
+    @Test void aVideoJobWhoseClipTheRestartTookFailsAsRestarted() throws Exception {
+        Stub a = stub("tok-a");
+        a.capabilities = "\"video\"";
+        a.restartOnCompleted = true;
+        try (Fornax fornax = shared(a)) {
+            CompletableFuture<Video> clip = fornax.videoMaker("m").videoAsync(VideoRequest.of("a kiln"), p -> {});
+            var e = assertThrows(ExecutionException.class, () -> clip.get(20, TimeUnit.SECONDS));
+            var lost = assertInstanceOf(ServerUnreachableException.class, e.getCause());
+            assertTrue(lost.getMessage().contains("restarted while it made video video_1"), lost.getMessage());
+            assertEquals(1, a.count("GET /v1/videos/video_1/content tok-b"), "the clip is asked of the server joined");
+        }
+    }
+
     // ---- the token ----
 
     @Test void theTokenIsInNoMessage() throws Exception {
@@ -761,6 +775,8 @@ class SharedRejoinTest {
         volatile boolean hasModel = true;
         /** Whether a video job was posted to it: else it has none, and asking for one is a 404. */
         volatile boolean posted;
+        /** Answers its job's poll as completed, restarted on its port with a new token and without the job. */
+        volatile boolean restartOnCompleted;
         final List<String> requests = new CopyOnWriteArrayList<>();
         /** Each request's {@link Priority#HEADER}, or {@code "-"} for none, in order. */
         final List<String> priorities = new CopyOnWriteArrayList<>();
@@ -874,7 +890,23 @@ class SharedRejoinTest {
                                 + "\"video_not_found\"}}");
                         return;
                     }
+                    if (restartOnCompleted) {   // restarted before the reply is out, so the fetch finds the new run
+                        token = "tok-b";
+                        posted = false;
+                        send(ex, 200, "{\"id\": \"video_1\", \"object\": \"video\", \"model\": \"m\", "
+                                + "\"status\": \"completed\", \"size\": \"64x64\", \"frames\": 9, \"fps\": 8, "
+                                + "\"seconds\": 1.1, \"seed\": 1, \"audio\": false}");
+                        return;
+                    }
                     send(ex, 200, VIDEO.formatted("in_progress"));
+                }
+                case "GET /v1/videos/video_1/content" -> {
+                    if (!posted) {
+                        send(ex, 404, "{\"error\": {\"message\": \"no video video_1 here\", \"code\": "
+                                + "\"video_not_found\"}}");
+                        return;
+                    }
+                    send(ex, 200, "....ftypisom");
                 }
                 case "POST /v1/models/m/download" -> send(ex, 200, downloadingPolls.get() > 0 ? downloading(0)
                         : model("not_loaded"));

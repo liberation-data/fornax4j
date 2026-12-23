@@ -563,7 +563,7 @@ final class RemoteServer {
      * a shared server that restarts is asked after it is joined again: a download the new server goes on with (one
      * another client started there again) is followed on, and one it doesn't have is over, done if the model is on its
      * disk whole, else (the model not whole on disk, or not known there at all) lost with the server it ran on
-     * ({@link #restartedDuring}), rather than taken for done or for cancelled.
+     * ({@link #downloadLost}), rather than taken for done or for cancelled.
      */
     private void follow(String id, long on, Consumer<DownloadProgress> progress, CompletableFuture<ModelInfo> result) {
         try {
@@ -578,7 +578,7 @@ final class RemoteServer {
                     // on the server it started on: stopped by another client, and nothing of it on disk to list; on
                     // one joined since, which doesn't know the model: lost with the server it ran on, not cancelled
                     Endpoint now = endpoint;
-                    result.completeExceptionally(now.generation() != on ? restartedDuring(now, id)
+                    result.completeExceptionally(now.generation() != on ? downloadLost(now, id)
                             : new CancellationException(id + "'s download was cancelled"));
                     return;
                 } catch (RuntimeException e) {
@@ -594,7 +594,7 @@ final class RemoteServer {
                 if (failed != null) { result.completeExceptionally(failed); return; }
                 if (m.state() != ModelInfo.State.DOWNLOADING) {
                     if (r.at().generation() != on && m.diskBytes() < 0)
-                        result.completeExceptionally(restartedDuring(r.at(), id));
+                        result.completeExceptionally(downloadLost(r.at(), id));
                     else result.complete(m);
                     return;
                 }
@@ -609,12 +609,22 @@ final class RemoteServer {
 
     /**
      * A download lost with the server it ran on: the shared server restarted, and the one joined since has no download
-     * of the model, nor the model whole on disk, or doesn't know it. A {@link ServerUnreachableException}, as for a
-     * server lost during any call, naming the server joined; downloading it again starts it there.
+     * of the model, nor the model whole on disk, or doesn't know it ({@link #restartedDuring}); downloading it again
+     * starts it there.
      */
-    private static ServerUnreachableException restartedDuring(Endpoint at, String id) {
+    private static ServerUnreachableException downloadLost(Endpoint at, String id) {
+        return restartedDuring(at, "downloaded " + id + ", and the download", "download it again");
+    }
+
+    /**
+     * Work lost with the server it ran on, a shared server restarted: a {@link ServerUnreachableException}, as for a
+     * server lost during any call, naming the server joined since, rather than the server's word that it has no such
+     * work, which reads as cancelled, or unknown, and an app may take for its own cancel. {@code doing} is what it was
+     * doing and the work's name, {@code again} how to have it done on the server joined.
+     */
+    private static ServerUnreachableException restartedDuring(Endpoint at, String doing, String again) {
         return new ServerUnreachableException(at.shown(), new IOException("the shared server restarted while it "
-                + "downloaded " + id + ", and the download stopped with it; download it again"));
+                + doing + " stopped with it; " + again));
     }
 
     /**
@@ -2125,8 +2135,9 @@ final class RemoteServer {
      * {@code progress}): {@code progress} told each change of what it says ({@link #videoProgress}), the clip fetched
      * once it is completed ({@link #clip}), and its failure thrown as the route's error would be ({@link #videoFailure}).
      * A shared server that restarts takes its jobs with it: a job the server joined since doesn't have fails as a
-     * {@link ServerUnreachableException} naming that server, as a download lost so does ({@link #restartedDuring}),
-     * rather than as cancelled, which an app may take for its own cancel.
+     * {@link ServerUnreachableException} naming that server, as a download lost does ({@link #restartedDuring}), rather
+     * than as cancelled, which an app may take for its own cancel: whether a poll finds it gone, or the fetch of a
+     * clip it completed.
      */
     private void follow(String id, Replied got, Consumer<VideoProgress> progress, CompletableFuture<Video> out,
                         AtomicBoolean ended) {
@@ -2138,7 +2149,9 @@ final class RemoteServer {
                 switch (String.valueOf(job.get("status"))) {
                     case "completed" -> {
                         // a fetch that fails deletes the job, as a poll that fails does
-                        Video clip = clip(id, got.at(), job);
+                        Video clip;
+                        try { clip = clip(id, got.at(), job); }
+                        catch (CancellationException gone) { throw videoGone(gone, id, on, ended); }
                         ended.set(true);
                         out.complete(clip);
                         letGo(id);   // fetched: the server needn't keep it its hour
@@ -2157,22 +2170,25 @@ final class RemoteServer {
                 }
                 Thread.sleep(videoPoll);
                 try { got = videoJob(get("videos/" + pathSegment(id))); }
-                catch (CancellationException gone) {
-                    // on the server it was posted to: deleted, by another client, or expired; on one joined since,
-                    // which never had it: lost with the server it ran on, not cancelled
-                    ended.set(true);
-                    Endpoint now = endpoint;
-                    if (now.generation() != on) throw new ServerUnreachableException(now.shown(), new IOException(
-                            "the shared server restarted while it made video " + id + ", and the job stopped with "
-                            + "it; ask for it again"));
-                    throw gone;
-                }
+                catch (CancellationException gone) { throw videoGone(gone, id, on, ended); }
             }
         } catch (InterruptedException e) {
             out.completeExceptionally(new CancellationException("interrupted while following " + id));
         } catch (RuntimeException | Error e) {
             out.completeExceptionally(e);
         }
+    }
+
+    /**
+     * What a video job the server says it doesn't have ({@code gone}) ended as, the server having ended it: on the
+     * server it was posted to, join {@code on}, deleted, by another client, or expired, so {@code gone}; on one joined
+     * since, which never had it, lost with the server it ran on ({@link #restartedDuring}), not cancelled.
+     */
+    private RuntimeException videoGone(CancellationException gone, String id, long on, AtomicBoolean ended) {
+        ended.set(true);
+        Endpoint now = endpoint;
+        return now.generation() == on ? gone : restartedDuring(now, "made video " + id + ", and the job", "ask for it "
+                + "again");
     }
 
     /**
