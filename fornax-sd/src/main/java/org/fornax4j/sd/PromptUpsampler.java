@@ -163,11 +163,12 @@ public final class PromptUpsampler {
     }
 
     /**
-     * The set {@code name} names ({@link ModelCatalog#byName}) if it has a prompt upsampler: the set whose upsampler
-     * {@link #files} finds by that name.
+     * The catalogue set {@code name} names (its id or alias, {@link ModelSet#isNamed}) if it has a prompt upsampler:
+     * the set whose upsampler {@link #files} finds by that name. A kept fine-tune has none, so its manifests aren't
+     * read: a listing asks this of each image model it shows.
      */
     public static Optional<ModelSet> set(String name) {
-        return ModelCatalog.byName(name).filter(m -> m.optionalGroup(ModelCatalog.UPSAMPLER).isPresent());
+        return ModelCatalog.withGroup(ModelCatalog.UPSAMPLER).stream().filter(m -> m.isNamed(name)).findFirst();
     }
 
     /** The command that pulls {@code set}'s prompt upsampler: {@code fornax pull flux3-klein --with pup}. */

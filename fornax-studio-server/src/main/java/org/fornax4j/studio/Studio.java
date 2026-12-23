@@ -327,9 +327,10 @@ final class Studio implements AutoCloseable, ModelListing {
      * The studio's turn to run a prompt upsampler of about {@code bytes} ({@link #upsamplers}), its memory held from
      * the pool's budget for the turn ({@link #hold}); closing it gives both back. One request upsamples at a time, the
      * others waiting in the order they asked, so that two requests never load two copies of a model larger than the
-     * image model's own files. A waiting request asks {@code wanted} each second and gives up once it says no (the
-     * page has gone). The hold is not waited for: with no room for it once the turn comes, as when another request's
-     * image model is drawing and can't be unloaded, it is refused, as the pool refuses a hold.
+     * image model's own files. A waiting request asks {@code wanted} each second, and once more when its turn comes,
+     * and gives up once it says no (the page has gone). The hold is not waited for: with no room for it once the turn
+     * comes, as when another request's image model is drawing and can't be unloaded, it is refused, as the pool
+     * refuses a hold.
      *
      * @throws CancellationException once {@code wanted} says no, or the wait is interrupted (the interrupt kept)
      * @throws org.fornax4j.NoRoomException with no room for the hold
@@ -343,8 +344,11 @@ final class Studio implements AutoCloseable, ModelListing {
             throw new CancellationException("interrupted while waiting to upsample");
         }
         ModelPool.Hold held;
-        try { held = pool.hold(what, bytes); }
-        catch (RuntimeException | Error e) {
+        try {
+            // gone since it last asked: a turn that came within the second isn't run
+            if (!wanted.getAsBoolean()) throw new CancellationException("the page has gone");
+            held = pool.hold(what, bytes);
+        } catch (RuntimeException | Error e) {
             upsampling.release();
             throw e;
         }

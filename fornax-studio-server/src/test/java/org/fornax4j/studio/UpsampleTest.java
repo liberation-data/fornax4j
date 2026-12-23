@@ -32,9 +32,14 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -470,6 +475,61 @@ class UpsampleTest {
         } finally {
             Sse.keepAliveMillis = was;
         }
+    }
+
+    /** A request waiting for its turn ({@link Studio#upsampling}) on another thread, and what became of it. */
+    private record Waiter(Thread thread, CompletableFuture<Object> outcome) {}
+
+    @SuppressWarnings("try")   // the turn is held for the block, not used in it
+    private Waiter waiting(BooleanSupplier wanted) throws InterruptedException {
+        var outcome = new CompletableFuture<Object>();
+        var t = new Thread(() -> {
+            try (var held = studio.upsampling("second", 1000, wanted)) {
+                outcome.complete("ran");
+            } catch (RuntimeException e) {
+                outcome.complete(List.of(e, Thread.currentThread().isInterrupted()));
+            }
+        });
+        t.start();
+        long until = System.nanoTime() + 2_000_000_000L;
+        while (t.getState() != Thread.State.TIMED_WAITING && System.nanoTime() < until) Thread.sleep(5);
+        return new Waiter(t, outcome);
+    }
+
+    /** That the turn is free, one turn alone, and nothing of the budget held: the next runs, the one after waits. */
+    @SuppressWarnings("try")   // the turn is held for the block, not used in it
+    private void turnFree() {
+        long until = System.nanoTime() + 2_000_000_000L;
+        try (var next = studio.upsampling("next", 1000, () -> System.nanoTime() < until)) {
+            long t0 = System.nanoTime();
+            assertThrows(CancellationException.class, () -> studio.upsampling("after", 1000, () -> false));
+            assertTrue(System.nanoTime() - t0 > 900_000_000L, "the one after waited: no second turn given back");
+        }
+        assertEquals(0, studio.workingBytes());
+    }
+
+    /**
+     * A turn that comes after its page left, before the request asked again, isn't run; a wait that is interrupted
+     * gives up its place with the interrupt kept; and a turn closed twice gives back once. None keeps the turn.
+     */
+    @Test void aTurnIsGivenUpByAPageGoneJustBeforeItComesOrByAnInterrupt() throws Exception {
+        var first = studio.upsampling("first", 1000, () -> true);
+        var wanted = new AtomicBoolean(true);
+        var gone = waiting(wanted::get);
+        wanted.set(false);
+        first.close();
+        first.close();   // twice: given back once
+        assertInstanceOf(CancellationException.class, ((List<?>) gone.outcome().get(5, TimeUnit.SECONDS)).get(0));
+        turnFree();
+
+        first = studio.upsampling("first", 1000, () -> true);
+        var interrupted = waiting(() -> true);
+        interrupted.thread().interrupt();
+        var out = (List<?>) interrupted.outcome().get(5, TimeUnit.SECONDS);
+        assertInstanceOf(CancellationException.class, out.get(0));
+        assertEquals(true, out.get(1), "the interrupt kept");
+        first.close();
+        turnFree();
     }
 
     /** Image models stubbed, the upsampler is a stub too: it loads nothing and marks its caption as a stub's. */
