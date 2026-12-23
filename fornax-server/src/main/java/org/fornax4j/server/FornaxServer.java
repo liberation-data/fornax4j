@@ -703,15 +703,31 @@ public final class FornaxServer implements AutoCloseable {
      * ({@code {"name", "info"}}, or null where the backend can't say), memory in bytes ({@code memory_total},
      * {@code memory_free}, read again on each request) and a one-line {@code label}. Empty when they can't be listed
      * (the engine library can't be loaded, or under {@code fornax.isolation=process} the helper failed): ggml always
-     * lists the CPU otherwise.
+     * lists the CPU otherwise. Not {@code observes} ({@link #health}), each without {@code memory_free}, which, read on
+     * each request, says how much the models loaded for other callers hold, and without its total, from which the
+     * budget is worked out: no {@code memory_total}, and a {@code label} without the memory. What a device is stays.
      */
-    static List<Map<String, Object>> deviceList(Engines engines) {
+    static List<Map<String, Object>> deviceList(Engines engines, boolean observes) {
         List<Devices.Device> devices;
         try { devices = engines.devices(); } catch (RuntimeException e) { return List.of(); }
-        return devices.stream().map(d -> Json.obj("name", d.name(), "description", d.description(), "backend", d.backend(),
-                "type", d.type().name().toLowerCase(Locale.ROOT),
-                "driver", d.driver().map(v -> (Object) Json.obj("name", v.name(), "info", v.info())).orElse(null),
-                "memory_total", d.totalBytes(), "memory_free", d.freeBytes(), "label", d.label())).toList();
+        return deviceList(devices, observes);
+    }
+
+    /** {@link #deviceList(Engines, boolean)} of {@code devices}. */
+    static List<Map<String, Object>> deviceList(List<Devices.Device> devices, boolean observes) {
+        return devices.stream().map(d -> {
+            if (observes) return Json.obj("name", d.name(), "description", d.description(), "backend", d.backend(),
+                    "type", d.type().name().toLowerCase(Locale.ROOT), "driver", driver(d),
+                    "memory_total", d.totalBytes(), "memory_free", d.freeBytes(), "label", d.label());
+            // a device that reports no memory has none in its label
+            var unsized = new Devices.Device(d.name(), d.description(), d.backend(), d.type(), d.driver(), 0, 0);
+            return Json.obj("name", d.name(), "description", d.description(), "backend", d.backend(),
+                    "type", d.type().name().toLowerCase(Locale.ROOT), "driver", driver(d), "label", unsized.label());
+        }).toList();
+    }
+
+    private static Object driver(Devices.Device d) {
+        return d.driver().map(v -> (Object) Json.obj("name", v.name(), "info", v.info())).orElse(null);
     }
 
     /** What the log says of a model a bounded close left: its id and use, and whether it was loading or in use. */
@@ -1228,36 +1244,22 @@ public final class FornaxServer implements AutoCloseable {
      * policy lets {@code observe} the server ({@link Access#observes}; every caller, with no policy) gets all of it, as
      * the fields' notes in {@link #route} say. Any other gets the same 200 without what tells of the server's other
      * callers: {@code gpu} (what runs and waits, and the last job, which names its model), the devices' free and total
-     * memory ({@link #unobserved}), the {@code budget} and the plugins' URLs ({@link #named}). The budget and the
+     * memory ({@link #deviceList(Engines, boolean)}), the {@code budget} and the plugins' URLs ({@link #named}). The budget and the
      * totals are fixed, but beside what an estimate's {@code fits} says is free for a size, and the caller's own models
      * as {@code GET /v1/models} lists them, they would tell what the models hidden from it hold. It is a view, not an
      * error, so a liveness check works for every caller the keys let in, and while the policy is down.
      */
     private void health(HttpExchange ex) throws IOException {
         boolean observes = access.observes();
-        List<Map<String, Object>> devices = deviceList(engines), listed = plugins.list();
+        List<Map<String, Object>> listed = plugins.list();
         Map<String, Object> body = Json.obj("status", "ok", "load", loadWord(loading),
                 "downloads", downloadRoute, "context_sizes", true, "idle_minutes", idleMinutes(idleTimeout),
-                "devices", observes ? devices : unobserved(devices), "video", engines.makesVideo(),
+                "devices", deviceList(engines, observes), "video", engines.makesVideo(),
                 "detection", engines.detects());
         if (observes) body.put("budget", budget.json());
         body.put("plugins", observes ? listed : named(listed));
         if (observes) body.put("gpu", gpuGates());
         json(ex, 200, body);
-    }
-
-    /**
-     * {@code /health}'s devices for a caller that may not {@code observe} the server: each without
-     * {@code memory_free}, which, read on each request, says how much the models loaded for other callers hold, and
-     * without {@code memory_total}, from which the budget is worked out ({@link #health}). What a device is stays.
-     */
-    static List<Map<String, Object>> unobserved(List<Map<String, Object>> devices) {
-        return devices.stream().map(d -> {
-            Map<String, Object> m = new java.util.LinkedHashMap<>(d);
-            m.remove("memory_free");
-            m.remove("memory_total");
-            return m;
-        }).toList();
     }
 
     // ---- /v1/models ----

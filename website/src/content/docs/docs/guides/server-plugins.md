@@ -321,7 +321,7 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   tells of its other callers' work. Refused, the request isn't: it is answered as it would be, with less in it.
   - `/health` keeps `status`, `load`, `downloads`, `context_sizes`, `idle_minutes`, `video`, `detection` and each
     device and plugin, so a liveness check works for every caller. It leaves out `gpu` (what runs and waits, and
-    `last_job`, which names a model), `budget` and each device's `memory_free` and `memory_total` (fixed or not,
+    `last_job`, which names a model), `budget` and each device's `memory_free` and `memory_total`, its `label` then without the memory (fixed or not,
     beside what an estimate's `fits` says is free they would tell what the models hidden from the caller hold), and
     each plugin's `url`: a plugin is `{"name", "version"}`, as in `GET /v1/info`.
   - An estimate keeps, for each size, `context_length`, `memory_bytes`, `fits` and `pin_fits`, with `reason` and
@@ -340,7 +340,7 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   failure is logged. Without a policy, every caller gets the whole of each, as before, and a recorder alone isn't
   given a record of each `/health`. A policy that refuses a kind it doesn't know, as it should, gives its callers the
   reduced view until it allows `observe`.
-- **What.** A `UsageRecorder` is given an `Event` for each request that decided on a model or was refused: its caller
+- **What.** A `UsageRecorder` is given an `Event` for each request that decided on a model or on `observe`, or was refused: its caller
   (none for a request refused before it was known), its actions, how it ended (`COMPLETED` for a request answered in
   full, a listing that left out a refused model among them; `REFUSED`; `FAILED`, a supplier's 503, a stream that
   ended in an error event and a reduced `/health` or estimate whose `observe` the policy failed on among them;

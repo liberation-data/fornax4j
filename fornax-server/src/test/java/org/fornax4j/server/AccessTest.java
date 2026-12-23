@@ -2233,6 +2233,25 @@ class AccessTest {
     }
 
     /**
+     * A device's label names its memory, as {@code (Vulkan, 96 GB)}: not observed, it is said without it, as its
+     * {@code memory_total} is left out; observed, the device is as it always was.
+     */
+    @Test void aDeviceNotObservedHasNoMemoryInItsLabel() {
+        var gpu = new org.fornax4j.llama.Devices.Device("Vulkan0", "AMD Radeon 8060S Graphics", "Vulkan",
+                org.fornax4j.llama.Devices.Type.INTEGRATED_GPU,
+                java.util.Optional.of(new org.fornax4j.llama.Devices.Driver("radv", "Mesa 26.2.8")), 96_000_000_000L,
+                40_000_000_000L);
+        Map<String, Object> seen = FornaxServer.deviceList(List.of(gpu), true).getFirst();
+        assertEquals(List.of("name", "description", "backend", "type", "driver", "memory_total", "memory_free", "label"),
+                List.copyOf(seen.keySet()));
+        assertEquals(gpu.label(), seen.get("label"));
+        assertTrue(gpu.label().contains("96 GB"), gpu.label());
+        Map<String, Object> unseen = FornaxServer.deviceList(List.of(gpu), false).getFirst();
+        assertEquals(List.of("name", "description", "backend", "type", "driver", "label"), List.copyOf(unseen.keySet()));
+        assertEquals("AMD Radeon 8060S Graphics (Vulkan, radv Mesa 26.2.8)", unseen.get("label"));
+    }
+
+    /**
      * The {@code observe} of a /health is in its record, asked of the policy; a refused one leaves the request completed,
      * as it was answered.
      */

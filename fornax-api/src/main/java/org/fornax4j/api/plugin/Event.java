@@ -7,7 +7,8 @@ import java.util.Objects;
 
 /**
  * A record of one request to the server, or of the server's own work, given to a {@link UsageRecorder} once it ends:
- * only one that decided on a model, or that was refused or failed before its caller was known.
+ * only one that decided on a model or on an {@code observe} ({@link Action}), or that was refused or failed before its
+ * caller was known.
  *
  * @param caller  who it was for; null for a request refused before it was known
  * @param actions what it asked of models, each as decided, in order: those the policy wasn't asked about too

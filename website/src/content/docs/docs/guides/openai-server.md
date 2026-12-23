@@ -206,7 +206,7 @@ request (ggml counts all of the CPU's as free, but on Windows). The list is in g
 can't be listed (the engine library can't be loaded, or the helper process failed): ggml always lists the CPU. Like
 every route, `/health` needs the server's key when it has [keys](#api-keys). With an
 [access policy](/docs/guides/server-plugins/#rules-and-records), a caller it doesn't let `observe` the server gets a
-`200` without `gpu`, `budget`, each device's `memory_free` and `memory_total`, and each plugin's `url`, which tell of
+`200` without `gpu`, `budget`, each device's `memory_free` and `memory_total` (its `label` without the memory), and each plugin's `url`, which tell of
 the server's other callers; the rest stays, so a liveness check works for every caller. Listing them starts the GPU's runtime in the server, or with
 `fornax.isolation=process` in the [helper process](/docs/guides/isolation/#how-it-works), but loads no model. A
 server from before each field leaves it out. Errors are OpenAI's: the HTTP status and
