@@ -1584,29 +1584,40 @@ class AccessTest {
     /**
      * A hand-over is decided once: raced against its time limit, many times over, it has begun once the call returns or
      * throws if and only if the supplier is then called, so a record never names as unasked what a policy decided.
+     *
+     * <p>The race is lopsided: with limits of up to 49 us it begins before its caller gives up in all but some 2 to 260
+     * rounds of 5,000 on Linux, and a fast machine can see none given up (#1157). So after the 5,000 it goes on until
+     * both sides have been seen, for up to a minute, at the limit that gives the side still missing: 0, which gives up
+     * far more often, or a second, which begins. The invariant is checked in every round however the race falls.
      */
     @Test void aHandOverHasBegunIfAndOnlyIfItsSupplierIsCalled() throws Exception {
         withRules();
         Access access = server.access();
         var inFlight = new java.util.concurrent.Semaphore(Access.MAX_IN_FLIGHT);
         var s = new Access.Supplied<>("race", new Object(), getClass().getClassLoader(), inFlight);
-        int n = 5_000, gaveUp = 0, began = 0;
-        boolean[] atReturn = new boolean[n];
-        var entered = new java.util.concurrent.atomic.AtomicIntegerArray(n);
-        for (int i = 0; i < n; i++) {
+        int n = 5_000, most = 1_000_000, gaveUp = 0, began = 0;
+        boolean[] atReturn = new boolean[most];
+        var entered = new java.util.concurrent.atomic.AtomicIntegerArray(most);
+        long until = System.nanoTime() + Duration.ofSeconds(60).toNanos();
+        int i = 0;
+        for (; i < n || (began == 0 || gaveUp == 0) && i < most && System.nanoTime() - until < 0; i++) {
             int k = i;
             var h = new Access.HandOver();
-            try { access.call(s, h, () -> { entered.set(k, 1); return null; }, Duration.ofNanos(i % 50 * 1_000)); }
+            Duration limit = i < n ? Duration.ofNanos(i % 50 * 1_000) : began == 0 ? Duration.ofSeconds(1) : Duration.ZERO;
+            try { access.call(s, h, () -> { entered.set(k, 1); return null; }, limit); }
             catch (java.util.concurrent.TimeoutException e) { /* past it: the race */ }
             atReturn[i] = h.began();
             if (atReturn[i]) began++; else gaveUp++;
         }
+        int rounds = i;
         long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
         while (inFlight.availablePermits() < Access.MAX_IN_FLIGHT && System.nanoTime() < deadline) Thread.sleep(5);
         assertEquals(Access.MAX_IN_FLIGHT, inFlight.availablePermits(), "every call begun has ended");
         Thread.sleep(50);   // a call given up on that was to run would have by now
-        for (int i = 0; i < n; i++) assertEquals(atReturn[i], entered.get(i) == 1, "call " + i);
-        assertTrue(began > 0 && gaveUp > 0, "both sides of the race were run: " + began + " began, " + gaveUp + " given up");
+        for (int j = 0; j < rounds; j++) assertEquals(atReturn[j], entered.get(j) == 1, "call " + j);
+        System.out.printf("[race] %d rounds: %d began, %d given up%n", rounds, began, gaveUp);
+        assertTrue(began > 0 && gaveUp > 0, "both sides of the race were run, in " + rounds + " rounds: " + began
+                + " began, " + gaveUp + " given up");
     }
 
     /** A call made as the server closes is given up on, never begun, and gives its place back. */
