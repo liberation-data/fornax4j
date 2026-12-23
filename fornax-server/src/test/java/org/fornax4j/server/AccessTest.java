@@ -1927,7 +1927,7 @@ class AccessTest {
         return engines.runtime().models().resolve(model, org.fornax4j.api.Capability.CHAT, false);
     }
 
-    // ---- a listing decided at once (AccessPolicy.decideAll) ----
+    // ---- a listing decided at once (BatchAccessPolicy.decideAll) ----
 
     /** Every action of {@code e}, without its request's id, which differs from one listing to the next. */
     private static List<List<Object>> withoutIds(Event e) {
@@ -2174,8 +2174,8 @@ class AccessTest {
     }
 
     /**
-     * A policy that doesn't override {@code decideAll} decides a listing as before, model by model through its
-     * {@code decide}; and one that does is recorded with the very same actions, in the same order, each asked.
+     * A policy that isn't a {@link BatchAccessPolicy} decides a listing as before, model by model through its
+     * {@code decide}; and one that is is recorded with the very same actions, in the same order, each asked.
      */
     @Test void aListingDecidedTogetherIsRecordedAsOneDecidedAlone() throws Exception {
         withRules();
