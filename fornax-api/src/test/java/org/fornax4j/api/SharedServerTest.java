@@ -818,6 +818,14 @@ class SharedServerTest {
         assertFalse(selectorAsked(FornaxConfig.builder().server(URI.create("http://localhost:" + port)).build(), port));
     }
 
+    /** IPv6's loopback, which a URI's host keeps in its brackets, and a name in capitals are this machine as well. */
+    @Test void anIpv6OrCapitalisedLoopbackServerNeverAsksTheProxySelector() {
+        for (String url : List.of("http://[::1]:" + port, "http://LOCALHOST:" + port)) {
+            var config = FornaxConfig.builder().server(URI.create(url)).connectTimeout(Duration.ofMillis(500)).build();
+            assertFalse(selectorAsked(config, port), url);
+        }
+    }
+
     /** A server elsewhere goes through the JVM's proxy selector, as it may need a proxy. */
     @Test void aServerElsewhereAsksTheProxySelector() {
         var config = FornaxConfig.builder().server(URI.create("http://192.0.2.1:9"))

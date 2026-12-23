@@ -346,7 +346,9 @@ public final class FornaxConfig {
 
         /**
          * Every model on this server, unless {@link #model} says otherwise, giving it {@code apiKey} (what its
-         * {@code --api-key} asks for; null or blank for none) and no other server.
+         * {@code --api-key} asks for; null or blank for none) and no other server. A server on this machine
+         * ({@code localhost}, {@code 127.x.y.z} or {@code [::1]}) is talked to directly, never through the JVM's proxy
+         * selector; one elsewhere goes through it, as it may need a proxy.
          *
          * @throws IllegalArgumentException for a key that would go in the clear (plain http to another machine)
          */
