@@ -324,7 +324,12 @@ public final class AvService implements WorkerService {
 
         void start() {
             live.add(this);
-            thread = Thread.ofPlatform().name("fornax-av-stream").daemon(true).start(this::decode);
+            try {
+                thread = Thread.ofPlatform().name("fornax-av-stream").daemon(true).start(this::decode);
+            } catch (RuntimeException | Error e) {
+                live.remove(this);   // no thread: nothing of it runs
+                throw e;
+            }
         }
 
         /**
@@ -344,6 +349,14 @@ public final class AvService implements WorkerService {
         private boolean mayPassBudget() { return finishing && pcm == 0; }
 
         private void decode() {
+            try {
+                decodeToEnd();
+            } finally {
+                live.remove(this);   // nothing it holds changes from here, even past an Error from the shim
+            }
+        }
+
+        private void decodeToEnd() {
             Decoding.Failure f = null;
             try (Decoding d = new Decoding(shim, limits, input)) {
                 synchronized (this) {
@@ -368,7 +381,6 @@ public final class AvService implements WorkerService {
                 ended = true;
                 notifyAll();
             }
-            live.remove(this);   // nothing it holds changes from here
         }
 
         /**
