@@ -66,6 +66,33 @@ class AccessTest {
     /** What the plugin was asked to decide, and what it answers: allowed unless {@link #decide} says. */
     private final List<Action> asked = new CopyOnWriteArrayList<>();
     private final List<Caller> askedFor = new CopyOnWriteArrayList<>();
+    private final PolicyCalls handed = new PolicyCalls();
+
+    /**
+     * How many times the rules' policy was handed each action, by every way in: one action at a time
+     * ({@link AccessPolicy#decide}), or many at once, which a way of deciding several in one go would count through
+     * {@link #handed(java.util.Collection)}, so a check that each reaches the policy at most once per call counts it
+     * too. An action carries its request's id, so counting by action counts within a call.
+     */
+    static final class PolicyCalls {
+        private final Map<Action, java.util.concurrent.atomic.AtomicInteger> times =
+                new java.util.concurrent.ConcurrentHashMap<>();
+
+        void handed(Action action) {
+            times.computeIfAbsent(action, a -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
+        }
+
+        void handed(java.util.Collection<Action> actions) { actions.forEach(this::handed); }
+
+        /** The actions handed more than once, with how many times. */
+        Map<Action, Integer> moreThanOnce() {
+            var more = new java.util.LinkedHashMap<Action, Integer>();
+            times.forEach((a, n) -> { if (n.get() > 1) more.put(a, n.get()); });
+            return more;
+        }
+
+        boolean none() { return times.isEmpty(); }
+    }
     private volatile BiFunction<Caller, Action, Decision> decide = (c, a) -> Decision.allow();
     /** Who a request is for, by its {@code X-Caller} header; null for no one. */
     private volatile Identifier identifier = head -> head.header("x-caller") == null ? null : Caller.of(head.header("x-caller"));
@@ -91,6 +118,7 @@ class AccessTest {
 
         @Override public Optional<AccessPolicy> accessPolicy() {
             return Optional.of((caller, action) -> {
+                handed.handed(action);
                 asked.add(action);
                 askedFor.add(caller);
                 return decide.apply(caller, action);
@@ -171,8 +199,11 @@ class AccessTest {
         return send("POST", "/v1/videos", "{\"model\": \"" + VIDEO + "\", \"prompt\": \"a kiln\", \"frames\": 9}", key);
     }
 
-    private FornaxServer withRules() throws Exception {
-        return start(b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+    private FornaxServer withRules() throws Exception { return withRules(List.of()); }
+
+    /** {@link #withRules()}, the server started with {@code models} ({@code -m}). */
+    private FornaxServer withRules(List<String> models) throws Exception {
+        return start(models, b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
                 .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
     }
 
@@ -948,6 +979,217 @@ class AccessTest {
         assertEquals(List.of(), fake.loaded);
     }
 
+    /** The path of {@code id}'s main file in the model folder, as {@code -m} names it. */
+    private String fileOf(String id) throws Exception {
+        return dir.resolve("models").resolve(ModelCatalog.require(id).parts().getFirst().primary().file()).toRealPath()
+                .toString();
+    }
+
+    /** Whether the policy was asked {@code kind} on {@code id}. */
+    private boolean askedOn(String kind, String id) {
+        return asked.stream().anyMatch(a -> a.kind().equals(kind) && a.model().equals(id));
+    }
+
+    /**
+     * A listing asks the policy about each id, also two ids for the same files (a catalogue id and the path of its
+     * file): decisions are kept by id, so one id's decision never stands for the other's, and only the id allowed is
+     * listed.
+     */
+    @Test void aListingDecidesOnEachIdOfTheSameFiles() throws Exception {
+        String path = fileOf(CHAT);
+        withRules(List.of(path));
+        decide = (c, a) -> a.model().equals(CHAT) ? Decision.refuse("not yours") : Decision.allow();
+        var r = sendAs("GET", "/v1/models", null, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(askedOn("info", CHAT), "asked about " + CHAT + ": " + asked);
+        assertTrue(askedOn("info", path), "asked about " + path + ": " + asked);
+        assertTrue(r.body().contains("\"" + path + "\""), r.body());
+        assertFalse(r.body().contains("\"" + CHAT + "\""), r.body());
+    }
+
+    /** The other way round: the id allowed is listed though the path of its file, which comes first, is refused. */
+    @Test void aListingListsTheIdAllowedThoughItsFilesPathIsRefused() throws Exception {
+        String path = fileOf(CHAT);
+        withRules(List.of(path));
+        decide = (c, a) -> a.model().equals(path) ? Decision.refuse("not yours") : Decision.allow();
+        var r = sendAs("GET", "/v1/models", null, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.body().contains("\"" + CHAT + "\""), r.body());
+        assertFalse(r.body().contains("\"" + path + "\""), r.body());
+    }
+
+    /** A model asked for by an id the policy refuses is a 404, though the path of its file is allowed. */
+    @Test void aModelAskedForByARefusedIdIsNotHereThoughItsFilesPathIsAllowed() throws Exception {
+        withRules(List.of(fileOf(CHAT)));
+        decide = (c, a) -> a.model().equals(CHAT) ? Decision.refuse("not yours") : Decision.allow();
+        var r = sendAs("GET", "/v1/models/" + CHAT, null, "alice");
+        assertEquals(404, r.statusCode(), r.body());
+        assertTrue(askedOn("info", CHAT), "asked about " + CHAT + ": " + asked);
+    }
+
+    /**
+     * A download's start and its cancel answer with what the model is only once the policy is asked about the id's own
+     * INFO, and a refusal of it is no answer of the model, though the path of its file is allowed.
+     */
+    @Test void aDownloadsAnswersAreDecidedOnByTheIdsOwnInfo() throws Exception {
+        withRules(List.of(fileOf(CHAT)));
+        decide = (c, a) -> a.model().equals(CHAT) && a.kind().equals("info") ? Decision.refuse("not yours")
+                : Decision.allow();
+        for (String method : List.of("POST", "DELETE")) {
+            asked.clear();
+            var r = sendAs(method, "/v1/models/" + CHAT + "/download", null, "alice");
+            assertTrue(askedOn("info", CHAT), method + ": asked about " + CHAT + ": " + asked);
+            assertFalse(r.statusCode() == 200 && r.body().contains("\"" + CHAT + "\""), method + ": " + r.body());
+        }
+    }
+
+    /** A chat on an id the policy refuses is refused, though the path of its file is allowed. */
+    @Test void aChatOnARefusedIdIsRefusedThoughItsFilesPathIsAllowed() throws Exception {
+        withRules(List.of(fileOf(CHAT)));
+        decide = (c, a) -> a.model().equals(CHAT) ? Decision.refuse("not yours") : Decision.allow();
+        var r = chatAs(CHAT, "alice");
+        assertEquals(403, r.statusCode(), r.body());
+        assertTrue(askedOn("run", CHAT), "asked about " + CHAT + ": " + asked);
+    }
+
+    /**
+     * The allowed-models file lists a model by the name it was asked by as well as by its id, so a call's decision on
+     * one spelling of a model never stands for another the file doesn't list, which is refused in either order.
+     */
+    @Test void aSpellingTheFileListsNeverStandsForOneItDoesnt() throws Exception {
+        String listed = CHAT.toUpperCase(java.util.Locale.ROOT);
+        start(b -> b.allowedModels(allowed(listed + "\n")));
+        Access access = server.access();
+        org.fornax4j.Resolved asListed = resolved(listed), byId = resolved(CHAT);
+        assertEquals(asListed, byId, "the same files");
+        assertEquals(asListed.id(), byId.id(), "the same id");
+        Access.Call first = access.call(Caller.of("alice"));
+        assertNull(decideOn(access, first, asListed), "listed");
+        assertNotNull(decideOn(access, first, byId), "not listed, after one listed");
+        Access.Call second = access.call(Caller.of("alice"));
+        assertNotNull(decideOn(access, second, byId), "not listed");
+        assertNull(decideOn(access, second, asListed), "listed, after one not listed");
+    }
+
+    /**
+     * Without an allowed-models file, the name a model was asked by decides nothing, so a request by another spelling
+     * of its id asks the policy once, as one by the id does, though the runtime finds it again by its id.
+     */
+    @Test void aRequestByAnotherSpellingIsDecidedOnOnce() throws Exception {
+        withRules();
+        var r = chatAs(CHAT.toUpperCase(java.util.Locale.ROOT), "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(1, asked.stream().filter(a -> a.kind().equals("run")).count(), asked.toString());
+    }
+
+    /**
+     * With an allowed-models file too, a request by another spelling of an id it lists asks the policy once: the name
+     * is the file's to decide by, not part of what the policy is asked.
+     */
+    @Test void aRequestByAnotherSpellingWithAFileIsDecidedOnOnce() throws Exception {
+        start(b -> b.allowedModels(allowed(CHAT + "\n")).plugin(new Rules(),
+                new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+        var r = chatAs(CHAT.toUpperCase(java.util.Locale.ROOT), "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(1, asked.stream().filter(a -> a.kind().equals("run")).count(), asked.toString());
+    }
+
+    /**
+     * A set's optional group asked for before its set in a call is refused, and let through in the same call once
+     * the set is: the list is asked every time, as what it lets through grows within a call.
+     */
+    @Test void aSetsGroupRefusedBeforeItsSetIsLetThroughOnceItsSetIs() throws Exception {
+        String image = "flux3-klein";
+        var set = ModelCatalog.require(image);
+        for (var p : set.parts()) {
+            Path f = dir.resolve("models").resolve(p.primary().file());
+            Files.createDirectories(f.getParent());
+            Files.write(f, ProviderEnginesTest.header(1024));
+        }
+        for (var p : set.group(ModelCatalog.UPSAMPLER).parts()) {   // in a folder named for each file's repo
+            Path f = dir.resolve("models").resolve(p.primary().repo()).resolve(p.primary().file());
+            Files.createDirectories(f.getParent());
+            Files.write(f, p.role().equals(ModelCatalog.UPSAMPLER_PROMPTS) ? "{}".getBytes()
+                    : ProviderEnginesTest.header(1024));
+        }
+        start(b -> b.allowedModels(allowed(image + "\n")));
+        var runtime = engines.runtime();
+        Access.Call c = server.access().call(Caller.of("alice"));
+        org.fornax4j.internal.CallScope.call(c.bound(), () -> {
+            var e = assertThrows(org.fornax4j.GateRefusedException.class,
+                    () -> runtime.groupForCall(image, ModelCatalog.UPSAMPLER, Map.of()));
+            assertEquals(403, ApiError.server(e).status);
+            runtime.forCall(image, org.fornax4j.api.Capability.IMAGE);
+            assertFalse(runtime.groupForCall(image, ModelCatalog.UPSAMPLER, Map.of()).files().isEmpty());
+            return null;
+        });
+    }
+
+    /**
+     * With an allowed-models file too, a model whose main file the Hub keeps in git is asked of the policy again once
+     * it is downloaded in the same request, with its SHA-256.
+     */
+    @Test void aModelDownloadedMidCallIsAskedAgainWithAFile() throws Exception {
+        try (var hubServer = new org.fornax4j.hub.FakeHub()) {
+            hubServer.add("test-org/Tiny-GGUF", "tiny-Q4_K_M.gguf", ProviderEnginesTest.header(1024), false);
+            FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).endpoint(hubServer.endpoint())
+                    .token(hubServer.token).modelFolders(ModelFolders.none()).offline(false).reserveBytes(0)
+                    .retryDelay(Duration.ofMillis(10)).build();
+            start(hub, true, List.of(), b -> b.allowedModels(allowed("test-org/Tiny-GGUF:Q4_K_M\n")).plugin(new Rules(),
+                    new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                    .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+            var r = chatAs("test-org/Tiny-GGUF:Q4_K_M", "alice");
+            assertEquals(200, r.statusCode(), r.body());
+            List<Action> runs = asked.stream().filter(a -> a.kind().equals("run")).toList();
+            assertEquals(2, runs.size(), runs.toString());
+            assertNull(runs.getFirst().sha256(), "not on disk yet: git's hash alone");
+            assertNotNull(runs.get(1).sha256(), "on disk: its SHA-256");
+        }
+    }
+
+    /** A listing asks the policy about each model once for each kind of action. */
+    @Test void aListingAsksAboutEachModelOncePerKind() throws Exception {
+        withRules();
+        var r = sendAs("GET", "/v1/models", null, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertFalse(asked.isEmpty(), "asked");
+        var times = asked.stream().collect(java.util.stream.Collectors.groupingBy(a -> a.kind() + " " + a.model(),
+                java.util.stream.Collectors.counting()));
+        times.forEach((what, n) -> assertEquals(1, n, what + ": " + asked));
+        for (String id : List.of(CHAT, OTHER)) assertTrue(times.containsKey("info " + id), id + ": " + asked);
+    }
+
+    /**
+     * Each action reaches the policy at most once per call, on every route that decides on several models in one
+     * (a listing, a model by id, a download's start and cancel, an unpin or unload of a saved pin not here), with the
+     * model asked for by several spellings and by the path of its file ({@link PolicyCalls}).
+     */
+    @Test void eachActionReachesThePolicyAtMostOncePerCall() throws Exception {
+        String path = fileOf(CHAT), upper = CHAT.toUpperCase(java.util.Locale.ROOT);
+        for (String gone : List.of(OTHER, VIDEO))   // saved as pinned, not on disk now
+            for (var p : ModelCatalog.require(gone).parts())
+                Files.delete(dir.resolve("models").resolve(p.primary().file()));
+        Path data = Files.createDirectories(dir.resolve("data"));
+        SavedPins.write(data.resolve(SavedPins.FILE), java.util.Set.of(OTHER, VIDEO), Map.of());
+        start(List.of(path), b -> b.dataDir(data).allowedModels(allowed(String.join("\n", CHAT, OTHER, VIDEO, path)))
+                .plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+        List<String[]> routes = List.of(new String[]{"GET", "/v1/models"}, new String[]{"GET", "/v1/models/" + CHAT},
+                new String[]{"GET", "/v1/models/" + upper}, new String[]{"POST", "/v1/models/" + upper + "/download"},
+                new String[]{"DELETE", "/v1/models/" + CHAT + "/download"},
+                new String[]{"DELETE", "/v1/models/" + OTHER + "/pin"},
+                new String[]{"POST", "/v1/models/" + VIDEO + "/unload"});
+        for (String[] route : routes) {
+            var r = sendAs(route[0], route[1], null, "alice");
+            if (route[1].contains(OTHER) || route[1].contains(VIDEO))
+                assertEquals(200, r.statusCode(), "the saved pin let go: " + r.body());
+        }
+        assertEquals(200, chatAs(upper, "alice").statusCode());
+        assertFalse(handed.none(), "asked");
+        assertEquals(Map.of(), handed.moreThanOnce(), asked.toString());
+    }
+
     /** A supplier named that no plugin of the server has stops the start: a missing jar never means no rules. */
     @Test void aSupplierNamedThatNoPluginHasStopsTheStart() {
         var e = assertThrows(IllegalArgumentException.class, () -> start(b -> b.decisionFrom("nobody")));
@@ -1649,6 +1891,29 @@ class AccessTest {
         Event r = records.poll(10, TimeUnit.SECONDS);
         assertNotNull(r, "recorded");
         assertEquals(List.of(), r.actions());
+    }
+
+    /**
+     * A model the allowed-models file refuses is refused each time it is asked for in a call, entered in what the call
+     * decided on once, unasked; once the call's record is made, it is a 503, "the request has ended", every time.
+     */
+    @Test void aModelNotListedIsEnteredOnceAndAfterItsCallsRecordIsA503() throws Exception {
+        start(b -> b.allowedModels(allowed(OTHER + "\n"))
+                .plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+        Access access = server.access();
+        Access.Call c = access.call(Caller.of("alice"));
+        for (int i = 0; i < 2; i++) assertEquals(403, decideOn(access, c, resolved(CHAT)).status, "not listed: " + i);
+        assertEquals(1, c.actions.size(), "entered once");
+        assertTrue(asked.isEmpty(), "the policy wasn't asked: " + asked);
+        Access.Call ended = access.call(Caller.of("alice"));
+        access.record(ended, Event.Outcome.CANCELLED, 499);
+        for (int i = 0; i < 2; i++) {
+            ApiError e = decideOn(access, ended, resolved(CHAT));
+            assertEquals(503, e.status, "after its record: " + i);
+            assertEquals("the request has ended", e.getMessage());
+        }
+        assertTrue(ended.actions.isEmpty(), "nothing added after its record: " + ended.actions.size());
     }
 
     /**
