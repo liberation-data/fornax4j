@@ -2655,14 +2655,12 @@ class AccessTest {
         org.fornax4j.Resolved chat = resolved(CHAT), other = resolved(OTHER);
         var hashing = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        var real = access.sha256;
-        access.sha256 = m -> {
+        access.hashing = m -> {
             if (m.id().equals(OTHER)) {   // the batch's second model: its hashing held
                 hashing.countDown();
                 try { release.await(10, TimeUnit.SECONDS); }
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             }
-            return real.apply(m);
         };
         Access.Call c = access.call(Caller.of("alice"));
         var loneAnswer = new AtomicReference<ApiError>();

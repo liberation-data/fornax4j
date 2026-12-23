@@ -133,11 +133,11 @@ final class Access implements AutoCloseable {
     /** Whether the recorder's plugin has started: else a record waiting as this closes isn't given. */
     private volatile boolean recorderStarted;
     /**
-     * The SHA-256 an action is given ({@link #mainSha256}), which may hash the model's main file, seconds for a large
-     * one. Package-private for a test alone, which holds a listing's hashing to see that nothing waits on it
-     * ({@link #decideAll}); the files themselves can't be made slow from here.
+     * Told of each model as an action is built for it, before its main file's SHA-256 ({@link #mainSha256}), which may
+     * hash the file, seconds for a large one: for tests, which hold a listing's hashing to see that nothing waits on it
+     * ({@link #decideAll}).
      */
-    volatile Function<Resolved, String> sha256 = Access::mainSha256;
+    volatile Consumer<Resolved> hashing = m -> {};
 
     private Access(Supplied<Identifier> identifier, Supplied<AccessPolicy> policy, Supplied<UsageRecorder> recorder,
                    Set<String> allowed, InstantSource clock, Consumer<String> log) {
@@ -618,7 +618,11 @@ final class Access implements AutoCloseable {
 
     /** The action {@code c} asks: {@code kind} of {@code model}. */
     private Action action(Call c, Resolved model, Gate.Kind kind) {
-        String sha = policy != null || recorder != null ? sha256.apply(model) : null;   // what they are given
+        String sha = null;
+        if (policy != null || recorder != null) {   // what they are given
+            hashing.accept(model);
+            sha = mainSha256(model);
+        }
         // the SHA-256 in it: a main file the Hub keeps in git has none until it is downloaded, so the policy is asked
         // again once it is on disk, as the runtime asks (Gate#check)
         return new Action(kind.name().toLowerCase(Locale.ROOT),
