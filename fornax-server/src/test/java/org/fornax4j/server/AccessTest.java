@@ -2204,8 +2204,9 @@ class AccessTest {
 
     /**
      * A refused {@code observe} is a 200 still, with what says the server is up and how it is set (its status, its
-     * plugins' names and versions, its budget, its devices) and none of what it is doing now: no {@code gpu}, no
-     * device's free memory, no plugin's URL.
+     * plugins' names and versions, its devices) and none of what it is doing now: no {@code gpu}, no plugin's URL, and
+     * none of the memory figures (no device's free or total memory, no budget), which beside an estimate's
+     * {@code fits} would tell what hidden models hold.
      */
     @Test void anObserveRefusedGetsALessenedHealth() throws Exception {
         withRules();
@@ -2213,17 +2214,18 @@ class AccessTest {
         var r = sendAs("GET", "/health", null, "alice");
         assertEquals(200, r.statusCode(), "a view, not an error: " + r.body());
         Map<String, Object> h = object(r);
-        assertEquals(HEALTH.stream().filter(k -> !k.equals("gpu")).toList(), List.copyOf(h.keySet()), r.body());
+        assertEquals(HEALTH.stream().filter(k -> !k.equals("gpu") && !k.equals("budget")).toList(),
+                List.copyOf(h.keySet()), r.body());
         assertEquals("ok", h.get("status"));
         assertEquals("on-request", h.get("load"));
         List<Object> plugins = org.fornax4j.api.internal.Json.list(h.get("plugins"));
         assertEquals(1, plugins.size(), r.body());
         assertEquals(List.of("name", "version"), List.copyOf(((Map<?, ?>) plugins.getFirst()).keySet()));
         assertEquals("rules", ((Map<?, ?>) plugins.getFirst()).get("name"));
-        assertEquals(Set.of("bytes", "source", "reason"), ((Map<?, ?>) h.get("budget")).keySet(), "set at start: kept");
         for (Object d : org.fornax4j.api.internal.Json.list(h.get("devices"))) {
             assertFalse(((Map<?, ?>) d).containsKey("memory_free"), r.body());
-            assertTrue(((Map<?, ?>) d).containsKey("memory_total"), r.body());
+            assertFalse(((Map<?, ?>) d).containsKey("memory_total"), r.body());
+            assertTrue(((Map<?, ?>) d).containsKey("label"), "what a device is stays: " + r.body());
         }
         assertFalse(r.body().contains("last_job"), r.body());
         decide = (c, a) -> Decision.allow();
@@ -2342,6 +2344,8 @@ class AccessTest {
         Event e = recordOf("observe");
         assertNotNull(e, "recorded");
         assertEquals(List.of("pin", "observe"), e.actions().stream().map(Action::kind).toList());
+        assertEquals(Event.Outcome.FAILED, e.outcome(), "failed for memory, as before: the observe refused no request");
+        assertEquals(409, e.status());
 
         decide = (c, a) -> Decision.allow();
         r = sendAs("POST", "/v1/models/" + CHAT + "/pin", null, "alice");

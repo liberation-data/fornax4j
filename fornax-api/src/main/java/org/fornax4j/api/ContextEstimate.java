@@ -28,6 +28,10 @@ package org.fornax4j.api;
  * @param pinCapBytes   the most the pinned models may take together; a pin refused by it has it as
  *                      {@link NoRoomException#pinCapBytes}
  * @param pinnedBytes   what the other pinned models hold of the pin cap now, the model asked about not counted
+ *
+ * <p>A server leaves out {@code budgetBytes}, {@code availableBytes}, {@code pinCapBytes} and {@code pinnedBytes} for a
+ * caller its access policy doesn't let see the server's memory ({@code observe}); they read as 0 then. The other
+ * figures are always given.
  */
 public record ContextEstimate(int contextLength, long memoryBytes, boolean fits, long budgetBytes, long availableBytes,
         Reason reason, boolean pinFits, Reason pinReason, long pinCapBytes, long pinnedBytes) {

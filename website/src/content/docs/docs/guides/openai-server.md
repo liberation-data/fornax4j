@@ -206,8 +206,8 @@ request (ggml counts all of the CPU's as free, but on Windows). The list is in g
 can't be listed (the engine library can't be loaded, or the helper process failed): ggml always lists the CPU. Like
 every route, `/health` needs the server's key when it has [keys](#api-keys). With an
 [access policy](/docs/guides/server-plugins/#rules-and-records), a caller it doesn't let `observe` the server gets a
-`200` without `gpu`, each device's `memory_free` and each plugin's `url`, which tell of the server's other callers;
-the rest stays, so a liveness check works for every caller. Listing them starts the GPU's runtime in the server, or with
+`200` without `gpu`, `budget`, each device's `memory_free` and `memory_total`, and each plugin's `url`, which tell of
+the server's other callers; the rest stays, so a liveness check works for every caller. Listing them starts the GPU's runtime in the server, or with
 `fornax.isolation=process` in the [helper process](/docs/guides/isolation/#how-it-works), but loads no model. A
 server from before each field leaves it out. Errors are OpenAI's: the HTTP status and
 `{"error": {"message": ..., "type": ..., "param": ..., "code": ...}}`, so a client's own exceptions work
@@ -1161,7 +1161,9 @@ With an [access policy](/docs/guides/server-plugins/#rules-and-records), a calle
 server gets the 409 without `budget_bytes`, `available_bytes` and `pin_cap_bytes`, and with a message that quotes
 none of them. It keeps `needed_bytes`, the `holders` and `limit`, and adds `visible_holders_bytes`, what the holders
 listed would free (all of them for `budget`, by unloading or unpinning; the pinned ones alone for `pin_cap`), so a
-client can still offer "unpinning these frees 8.5 GB".
+client can still offer "unpinning these frees 8.5 GB". A refused `observe` hides the server's memory totals, not
+whether a load would fit: the estimate's `fits` and `pin_fits`, and the 409 itself, always say that, so free memory
+can still be seen over time.
 
 fornax-api's `Fornax.load`, `unload`, `pin` and `unpin` call these routes when `fornax.server` names the server, and do
 the same in-process otherwise ([fornax-api](/docs/guides/fornax-api/#loading-unloading-and-pinning)). Fornax4j Studio

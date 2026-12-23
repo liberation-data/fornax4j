@@ -319,10 +319,11 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   `(server)` and no use or SHA-256, once per `GET /health`, once per `GET /v1/models/{id}/estimate` (after the
   estimate's own `estimate` of its model) and for a request refused for want of memory. It decides whether the caller may see what the server is doing now, which
   tells of its other callers' work. Refused, the request isn't: it is answered as it would be, with less in it.
-  - `/health` keeps `status`, `load`, `downloads`, `context_sizes`, `idle_minutes`, `video`, `detection`, `budget`
-    (its size, set at start) and each device and plugin, so a liveness check works for every caller. It leaves out
-    `gpu` (what runs and waits, and `last_job`, which names a model), each device's `memory_free`, and each plugin's
-    `url`: a plugin is `{"name", "version"}`, as in `GET /v1/info`.
+  - `/health` keeps `status`, `load`, `downloads`, `context_sizes`, `idle_minutes`, `video`, `detection` and each
+    device and plugin, so a liveness check works for every caller. It leaves out `gpu` (what runs and waits, and
+    `last_job`, which names a model), `budget` and each device's `memory_free` and `memory_total` (fixed or not,
+    beside what an estimate's `fits` says is free they would tell what the models hidden from the caller hold), and
+    each plugin's `url`: a plugin is `{"name", "version"}`, as in `GET /v1/info`.
   - An estimate keeps, for each size, `context_length`, `memory_bytes`, `fits` and `pin_fits`, with `reason` and
     `pin_reason` where one doesn't fit, and leaves out the server-wide totals: `budget_bytes`, `available_bytes`,
     `pin_cap_bytes` and `pinned_bytes`.
@@ -330,6 +331,9 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
     and its message quotes none of them. It keeps `needed_bytes`, the `holders` and `limit` (`budget` or `pin_cap`),
     and adds `visible_holders_bytes`, what the holders listed would free, so the caller can still act on it. Here
     `observe` is asked only once the request is refused for memory.
+
+  A refused `observe` hides the server's memory totals, but not whether a load would fit: `fits`, `pin_fits` and the
+  409 always answer that, so free memory can still be seen over time.
 
   A policy that fails on `observe` (throws, answers null or is late) gets the same reduced answer (a `200` for `/health`), not a 503, so a
   liveness check keeps working while the policy is down; the request's `Event` is `FAILED` with that `200`, and the

@@ -17,9 +17,11 @@ import java.util.Objects;
  * decides whether the caller may see what the server is doing now, which tells of its other callers' work: what runs
  * and waits on the GPU, how much memory is in use. Refused, or where the policy fails, the answer is the one it would
  * be, with less in it, so a liveness check and an estimate's "would it fit" keep working: {@code /health} without
- * its {@code gpu}, its devices' {@code memory_free} and its plugins' URLs; an estimate, and an
- * {@code insufficient_memory} 409, without the server-wide totals ({@code budget_bytes}, {@code available_bytes},
- * {@code pin_cap_bytes}, {@code pinned_bytes}), the 409's message quoting none of them.
+ * its {@code gpu}, its {@code budget}, its devices' {@code memory_free} and {@code memory_total} and its plugins' URLs;
+ * an estimate, and an {@code insufficient_memory} 409, without the server-wide totals ({@code budget_bytes},
+ * {@code available_bytes}, {@code pin_cap_bytes}, {@code pinned_bytes}), the 409's message quoting none of them. It
+ * hides the server's memory totals, not whether a load would fit: an estimate's {@code fits} and {@code pin_fits},
+ * and a 409, always say that, so free memory can still be seen over time.
  *
  * <p>Each value of {@code kind} and {@code use} below is one this server gives; a later release can add one, so a
  * policy should refuse a value it doesn't know rather than allow it. A policy written before {@code observe} that does

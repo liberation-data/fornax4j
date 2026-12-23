@@ -1227,9 +1227,11 @@ public final class FornaxServer implements AutoCloseable {
      * {@code GET /health}: whether the server is up and how it is set, and what it is doing now. A caller the access
      * policy lets {@code observe} the server ({@link Access#observes}; every caller, with no policy) gets all of it, as
      * the fields' notes in {@link #route} say. Any other gets the same 200 without what tells of the server's other
-     * callers: {@code gpu} (what runs and waits, and the last job, which names its model), the devices' free memory
-     * ({@link #unobserved}) and the plugins' URLs ({@link #named}). It is a view, not an error, so a liveness check
-     * works for every caller the keys let in, and while the policy is down.
+     * callers: {@code gpu} (what runs and waits, and the last job, which names its model), the devices' free and total
+     * memory ({@link #unobserved}), the {@code budget} and the plugins' URLs ({@link #named}). The budget and the
+     * totals are fixed, but beside what an estimate's {@code fits} says is free for a size, and the caller's own models
+     * as {@code GET /v1/models} lists them, they would tell what the models hidden from it hold. It is a view, not an
+     * error, so a liveness check works for every caller the keys let in, and while the policy is down.
      */
     private void health(HttpExchange ex) throws IOException {
         boolean observes = access.observes();
@@ -1237,22 +1239,23 @@ public final class FornaxServer implements AutoCloseable {
         Map<String, Object> body = Json.obj("status", "ok", "load", loadWord(loading),
                 "downloads", downloadRoute, "context_sizes", true, "idle_minutes", idleMinutes(idleTimeout),
                 "devices", observes ? devices : unobserved(devices), "video", engines.makesVideo(),
-                "detection", engines.detects(), "budget", budget.json(),
-                "plugins", observes ? listed : named(listed));
+                "detection", engines.detects());
+        if (observes) body.put("budget", budget.json());
+        body.put("plugins", observes ? listed : named(listed));
         if (observes) body.put("gpu", gpuGates());
         json(ex, 200, body);
     }
 
     /**
      * {@code /health}'s devices for a caller that may not {@code observe} the server: each without
-     * {@code memory_free}, which, read on each request, says how much the models loaded for other callers hold. What a
-     * device is, and its {@code memory_total}, are the machine's, and stay. The {@code budget} stays too: it is the
-     * pool's size, set at start, not what is used of it.
+     * {@code memory_free}, which, read on each request, says how much the models loaded for other callers hold, and
+     * without {@code memory_total}, from which the budget is worked out ({@link #health}). What a device is stays.
      */
     static List<Map<String, Object>> unobserved(List<Map<String, Object>> devices) {
         return devices.stream().map(d -> {
             Map<String, Object> m = new java.util.LinkedHashMap<>(d);
             m.remove("memory_free");
+            m.remove("memory_total");
             return m;
         }).toList();
     }

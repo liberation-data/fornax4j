@@ -619,8 +619,8 @@ final class Access implements AutoCloseable {
         RuntimeException outcome = c.decided.computeIfAbsent(new Action("observe", null, SERVER.name(), null, c.id),
                 a -> ask(c, a));
         if (outcome == ALLOWED) return true;
-        if (outcome instanceof ApiError e && e.status == 403) c.refused = true;
-        else c.undecided = true;
+        // a refusal is a view with less in it, not a refused call: its record says how the request ended
+        if (!(outcome instanceof ApiError e && e.status == 403)) c.undecided = true;
         return false;
     }
 
