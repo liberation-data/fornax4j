@@ -912,6 +912,9 @@ class ProviderEnginesTest {
         }
     }
 
+    /** The figures of an {@code insufficient_memory} 409 that are the server's as a whole, not the model's. */
+    static final List<String> TOTALS = List.of("budget_bytes", "available_bytes", "pin_cap_bytes", "pinned_bytes");
+
     /**
      * A 409's {@code limit} says what refused it, always and last: {@code budget} for a load the budget hasn't room
      * for, {@code pin_cap} for a pin past the pin cap. A client tells the two apart by it, as the totals may be left out
@@ -950,7 +953,7 @@ class ProviderEnginesTest {
             assertEquals(409, budget.status);
             assertEquals("insufficient_memory", budget.code);
             Map<String, Object> body = budget.body();
-            for (String total : ApiError.TOTALS) assertFalse(body.containsKey(total), total + ": " + body);
+            for (String total : TOTALS) assertFalse(body.containsKey(total), total + ": " + body);
             assertEquals(70L, body.get("needed_bytes"));
             assertEquals(2, ((List<?>) body.get("holders")).size(), body.toString());
             assertEquals("budget", body.get("limit"));
@@ -962,7 +965,7 @@ class ProviderEnginesTest {
             var pinCap = ApiError.withoutTotals(ApiError.insufficientMemory(assertThrows(
                     org.fornax4j.NoRoomException.class, () -> pool.pin("CHAT:d", 20, () -> (AutoCloseable) () -> {}))));
             body = pinCap.body();
-            for (String total : ApiError.TOTALS) assertFalse(body.containsKey(total), total + ": " + body);
+            for (String total : TOTALS) assertFalse(body.containsKey(total), total + ": " + body);
             assertEquals("pin_cap", body.get("limit"));
             assertEquals(40L, body.get("visible_holders_bytes"), "the pinned one alone: " + body);
             assertFalse(pinCap.getMessage().contains("pin cap is free"), pinCap.getMessage());

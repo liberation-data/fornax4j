@@ -170,22 +170,38 @@ final class ApiError extends RuntimeException {
                 null);
     }
 
-    /** The figures of an {@code insufficient_memory} 409 that are the server's as a whole, not the model's. */
-    static final List<String> TOTALS = List.of("budget_bytes", "available_bytes", "pin_cap_bytes", "pinned_bytes");
+    /**
+     * The fields of an {@code insufficient_memory} 409 ({@link #insufficientMemory}) beside the error that it keeps for a
+     * caller that may not {@code observe} the server ({@link #withoutTotals}), in their order: the model's own figures,
+     * what holds the memory, and what refused it. Any other, such as the server-wide totals ({@code budget_bytes},
+     * {@code available_bytes}, {@code pin_cap_bytes}, {@code pinned_bytes}) or one a later change adds, is left out.
+     */
+    static final List<String> KEPT_WITHOUT_TOTALS = List.of("needed_bytes", "holders", "max_context_length", "limit");
+
+    /** What each holder listed keeps there ({@link #KEPT_WITHOUT_TOTALS}): what a caller acts on, and no more. */
+    static final List<String> HOLDER_KEPT_WITHOUT_TOTALS = List.of("id", "resident_bytes", "pinned", "in_use");
 
     /**
      * {@code e} as told to a caller the access policy doesn't let {@code observe} the server
      * ({@link Access#observes}), for an {@code insufficient_memory} 409 ({@link #insufficientMemory}); any other error
-     * as it is. It leaves out the server-wide totals ({@link #TOTALS}), which with the model's own figures would tell
-     * how much memory the server's other callers hold, and its message, which quotes them, is said again without them.
-     * So the caller can still act, it keeps {@code needed_bytes}, the {@code holders} listed, {@code limit}, and adds
+     * as it is. It keeps only the fields it lists ({@link #KEPT_WITHOUT_TOTALS}), each holder's too, so the server-wide
+     * totals, which with the model's own figures would tell how much memory the server's other callers hold, are left
+     * out, as is any field added later until it is listed; its message, which quotes the totals, is said again without
+     * them. The model's {@code id} and {@code pinned} stay too. So the caller can still act, it adds
      * {@code visible_holders_bytes}: what the holders listed hold that would make room, unloaded or unpinned (for the
      * pin cap, the pinned ones alone). It is a sum of the list, so it holds only what the list shows.
      */
     static ApiError withoutTotals(ApiError e) {
         if (!"insufficient_memory".equals(e.code) || e.extra == null) return e;
-        Map<String, Object> extra = new java.util.LinkedHashMap<>(e.extra);
-        TOTALS.forEach(extra::remove);
+        Map<String, Object> extra = new java.util.LinkedHashMap<>();
+        for (String k : KEPT_WITHOUT_TOTALS) {
+            Object v = e.extra.get(k);
+            if (v == null) continue;
+            if (k.equals("holders") && v instanceof List<?> listed)
+                v = listed.stream().map(o -> o instanceof Map<?, ?> h ? kept(h, HOLDER_KEPT_WITHOUT_TOTALS) : o)
+                        .toList();
+            extra.put(k, v);
+        }
         boolean pinCap = NoRoomException.PIN_CAP.equals(extra.get("limit"));
         long visible = 0;
         if (extra.get("holders") instanceof List<?> holders)
@@ -201,10 +217,17 @@ final class ApiError extends RuntimeException {
                 : "the model needs " + needs + ", more than is free for it now"
                         + (visible > 0 ? "; the models listed hold " + NoRoomException.gb(visible)
                         + ". Unload or unpin one first" : "");
-        ApiError told = new ApiError(e.status, e.type, message, e.param, e.code, e.model, e.pinned, e.sizeBytes, extra,
+        ApiError told = new ApiError(e.status, e.type, message, e.param, e.code, e.model, e.pinned, null, extra,
                 e.retryAfter);
         told.setStackTrace(e.getStackTrace());
         return told;
+    }
+
+    /** {@code m} with only the keys in {@code keep}, in that order. */
+    private static Map<String, Object> kept(Map<?, ?> m, List<String> keep) {
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        for (String k : keep) if (m.containsKey(k)) out.put(k, m.get(k));
+        return out;
     }
 
     /**

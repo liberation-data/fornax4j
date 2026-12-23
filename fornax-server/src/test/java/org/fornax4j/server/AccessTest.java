@@ -2419,7 +2419,7 @@ class AccessTest {
         assertEquals(409, r.statusCode(), r.body());
         Map<String, Object> body = object(r);
         assertEquals("insufficient_memory", ((Map<?, ?>) body.get("error")).get("code"));
-        for (String total : ApiError.TOTALS) assertFalse(body.containsKey(total), total + ": " + r.body());
+        for (String total : ProviderEnginesTest.TOTALS) assertFalse(body.containsKey(total), total + ": " + r.body());
         assertTrue(body.get("needed_bytes") instanceof Number n && n.longValue() > 0, r.body());
         assertEquals(0L, body.get("visible_holders_bytes"), "nothing pinned to unpin: " + r.body());
         assertEquals("pin_cap", body.get("limit"));
