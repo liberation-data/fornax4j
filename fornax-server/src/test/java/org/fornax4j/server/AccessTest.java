@@ -2219,7 +2219,7 @@ class AccessTest {
      * message, which is otherwise the pool's, its reason (the budget) and figures as they are; the body's figures stay
      * too. The model is hidden by the same decision a listing makes, recorded as any other, and the request recorded
      * as failed, not refused: the rules refused it nothing it asked for. A caller who may know of it is told it as
-     * before.
+     * before. No action reaches the policy twice in a call, the holders' among them ({@link PolicyCalls}).
      */
     @Test void aMemoryErrorNamesNoModelItsCallerMayNotKnowOf() throws Exception {
         filesOfTheirOwn();
@@ -2242,6 +2242,7 @@ class AccessTest {
 
         var told = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "admin");
         assertEquals(MAIN_409, told.body(), "named to a caller who may know of it");
+        assertEquals(Map.of(), handed.moreThanOnce(), "the holders' decisions hand no action twice: " + asked);
     }
 
     /**
@@ -2730,7 +2731,9 @@ class AccessTest {
      * A refusal is marked where {@link Access#check} gives a decision to its caller, not where it is made: a decision
      * kept for the rest of the call counts as its first use did not. Decided first for the 409's holders, and refused
      * there unmarked, the same decision asked by the request itself is a refusal of the call, from what was kept. And a
-     * request's refusal first stays one when the 409 then asks the same, which still hides the model.
+     * request's refusal first stays one when the 409 then asks the same, which still hides the model. The 409 asks the
+     * action the request does ({@link org.fornax4j.LocalRuntime#mayInform}, on the model kept for its pool key), so
+     * each reaches the policy once, whichever asks first ({@link PolicyCalls}).
      */
     @Test void aKeptDecisionIsARefusalWhereverItIsAskedFrom() throws Exception {
         filesOfTheirOwn();
@@ -2761,6 +2764,7 @@ class AccessTest {
             throw new IllegalStateException("failed after");
         }));
         assertEquals(2, asked.get(), "each decided once in the call, then kept");
+        assertEquals(Map.of(), handed.moreThanOnce(), "each action handed to the policy once: " + this.asked);
         Event e;
         do { e = records.poll(10, TimeUnit.SECONDS); } while (e != null && !e.request().equals(id));
         assertNotNull(e, "recorded");
