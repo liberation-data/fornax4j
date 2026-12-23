@@ -33,6 +33,27 @@ class DirectHereTest {
         });
     }
 
+    /** A JVM selector that wraps this one and asks it back gets one answer, direct, rather than a loop. */
+    @Test void aJvmSelectorThatWrapsItAndAsksItBackGetsAnAnswer() {
+        var asked = new java.util.concurrent.atomic.AtomicInteger();
+        ProxySelector wrapping = new ProxySelector() {
+            @Override public List<Proxy> select(URI uri) {
+                asked.incrementAndGet();
+                return DirectHere.SELECTOR.select(uri);
+            }
+
+            @Override public void connectFailed(URI uri, java.net.SocketAddress sa, IOException ioe) {
+                DirectHere.SELECTOR.connectFailed(uri, sa, ioe);
+            }
+        };
+        withDefault(wrapping, () -> {
+            assertEquals(List.of(Proxy.NO_PROXY), DirectHere.SELECTOR.select(ELSEWHERE));
+            assertEquals(1, asked.get());
+            DirectHere.SELECTOR.connectFailed(ELSEWHERE, new InetSocketAddress(9), new IOException("refused"));
+            assertEquals(List.of(Proxy.NO_PROXY), wrapping.select(ELSEWHERE));   // and asked first, the same
+        });
+    }
+
     /** With no JVM selector at all, a server elsewhere is talked to directly: a list, never null. */
     @Test void withNoJvmSelectorItGoesDirect() {
         withDefault(null, () -> assertEquals(List.of(Proxy.NO_PROXY), DirectHere.SELECTOR.select(ELSEWHERE)));

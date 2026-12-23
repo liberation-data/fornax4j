@@ -27,6 +27,9 @@ public final class DirectHere extends ProxySelector {
     /** Any address in 127.0.0.0/8, all of it loopback, each part a byte as written: not 127.999.0.1, nor 127.0.0.01. */
     private static final Pattern V4 = Pattern.compile("127(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}");
 
+    /** Set while the JVM's selector is asked on this thread: a selector that wraps this one asks it back, once. */
+    private static final ThreadLocal<Boolean> ASKING = ThreadLocal.withInitial(() -> false);
+
     private DirectHere() {}
 
     /**
@@ -43,20 +46,29 @@ public final class DirectHere extends ProxySelector {
 
     @Override public List<Proxy> select(URI uri) {
         if (uri == null) throw new IllegalArgumentException("no URI");   // as ProxySelector's contract says
-        if (loopback(uri.getHost())) return DIRECT;
+        if (loopback(uri.getHost()) || ASKING.get()) return DIRECT;
         ProxySelector jvm = jvm();
-        return jvm == null ? DIRECT : jvm.select(uri);
+        if (jvm == null) return DIRECT;
+        ASKING.set(true);
+        try { return jvm.select(uri); }
+        finally { ASKING.set(false); }
     }
 
     @Override public void connectFailed(URI uri, SocketAddress sa, IOException ioe) {
         if (uri == null || sa == null || ioe == null)
             throw new IllegalArgumentException("no URI, address or error");   // as ProxySelector's contract says
-        if (loopback(uri.getHost())) return;
+        if (loopback(uri.getHost()) || ASKING.get()) return;
         ProxySelector jvm = jvm();
-        if (jvm != null) jvm.connectFailed(uri, sa, ioe);
+        if (jvm == null) return;
+        ASKING.set(true);
+        try { jvm.connectFailed(uri, sa, ioe); }
+        finally { ASKING.set(false); }
     }
 
-    /** The JVM's selector, or null for none: none too when it is this one, which would otherwise ask itself forever. */
+    /**
+     * The JVM's selector, or null for none: none too when it is this one, which would otherwise ask itself forever. One
+     * that wraps this one and asks it back is answered direct by {@link #ASKING}, for the same reason.
+     */
     private static ProxySelector jvm() {
         ProxySelector jvm = ProxySelector.getDefault();
         return jvm == SELECTOR ? null : jvm;

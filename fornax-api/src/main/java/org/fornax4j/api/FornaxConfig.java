@@ -218,7 +218,7 @@ public final class FornaxConfig {
     }
 
     /** Whether {@code host}, as a URL spells it, is this machine ({@link DirectHere#loopback}: asked directly). */
-    static boolean loopback(String host) { return DirectHere.loopback(host); }
+    private static boolean loopback(String host) { return DirectHere.loopback(host); }
 
     private static boolean sameServer(URI a, URI b) {
         return a != null && b != null && a.toString().replaceAll("/+$", "").equalsIgnoreCase(b.toString().replaceAll("/+$", ""));
