@@ -527,7 +527,9 @@ final class Access implements AutoCloseable {
         // a file with no SHA-256 until it is downloaded (one the Hub keeps in git) is decided on again once it is on
         // disk, as the runtime asks (Gate#check): equal before and after, so told apart here, without reading a file
         boolean noSha256 = model.files().stream().anyMatch(f -> f.by() == Resolved.By.GIT_SHA1 && f.onDisk().isEmpty());
-        RuntimeException outcome = c.decided.computeIfAbsent(List.of(kind, model, noSha256), k -> decide(c, model, kind));
+        // kept by id as well as by files: a policy decides by id, so one id's decision never stands for another's
+        RuntimeException outcome = c.decided.computeIfAbsent(List.of(kind, model, model.id(), noSha256),
+                k -> decide(c, model, kind));
         if (outcome != ALLOWED) {
             if (outcome instanceof ApiError e && e.status == 403) c.refused = true;   // a failure (503) is no refusal
             throw outcome;

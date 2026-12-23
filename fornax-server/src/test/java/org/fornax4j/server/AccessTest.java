@@ -171,8 +171,11 @@ class AccessTest {
         return send("POST", "/v1/videos", "{\"model\": \"" + VIDEO + "\", \"prompt\": \"a kiln\", \"frames\": 9}", key);
     }
 
-    private FornaxServer withRules() throws Exception {
-        return start(b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+    private FornaxServer withRules() throws Exception { return withRules(List.of()); }
+
+    /** {@link #withRules()}, the server started with {@code models} ({@code -m}). */
+    private FornaxServer withRules(List<String> models) throws Exception {
+        return start(models, b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
                 .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
     }
 
@@ -946,6 +949,79 @@ class AccessTest {
         var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
         assertEquals(403, r.statusCode(), r.body());
         assertEquals(List.of(), fake.loaded);
+    }
+
+    /** The path of {@code id}'s main file in the model folder, as {@code -m} names it. */
+    private String fileOf(String id) throws Exception {
+        return dir.resolve("models").resolve(ModelCatalog.require(id).parts().getFirst().primary().file()).toRealPath()
+                .toString();
+    }
+
+    /** Whether the policy was asked {@code kind} on {@code id}. */
+    private boolean askedOn(String kind, String id) {
+        return asked.stream().anyMatch(a -> a.kind().equals(kind) && a.model().equals(id));
+    }
+
+    /**
+     * A listing asks the policy about each id, also two ids for the same files (a catalogue id and the path of its
+     * file): decisions are kept by id, so one id's decision never stands for the other's, and only the id allowed is
+     * listed.
+     */
+    @Test void aListingDecidesOnEachIdOfTheSameFiles() throws Exception {
+        String path = fileOf(CHAT);
+        withRules(List.of(path));
+        decide = (c, a) -> a.model().equals(CHAT) ? Decision.refuse("not yours") : Decision.allow();
+        var r = sendAs("GET", "/v1/models", null, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(askedOn("info", CHAT), "asked about " + CHAT + ": " + asked);
+        assertTrue(askedOn("info", path), "asked about " + path + ": " + asked);
+        assertTrue(r.body().contains("\"" + path + "\""), r.body());
+        assertFalse(r.body().contains("\"" + CHAT + "\""), r.body());
+    }
+
+    /** The other way round: the id allowed is listed though the path of its file, which comes first, is refused. */
+    @Test void aListingListsTheIdAllowedThoughItsFilesPathIsRefused() throws Exception {
+        String path = fileOf(CHAT);
+        withRules(List.of(path));
+        decide = (c, a) -> a.model().equals(path) ? Decision.refuse("not yours") : Decision.allow();
+        var r = sendAs("GET", "/v1/models", null, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.body().contains("\"" + CHAT + "\""), r.body());
+        assertFalse(r.body().contains("\"" + path + "\""), r.body());
+    }
+
+    /** A model asked for by an id the policy refuses is a 404, though the path of its file is allowed. */
+    @Test void aModelAskedForByARefusedIdIsNotHereThoughItsFilesPathIsAllowed() throws Exception {
+        withRules(List.of(fileOf(CHAT)));
+        decide = (c, a) -> a.model().equals(CHAT) ? Decision.refuse("not yours") : Decision.allow();
+        var r = sendAs("GET", "/v1/models/" + CHAT, null, "alice");
+        assertEquals(404, r.statusCode(), r.body());
+        assertTrue(askedOn("info", CHAT), "asked about " + CHAT + ": " + asked);
+    }
+
+    /**
+     * A download's start and its cancel answer with what the model is only once the policy is asked about the id's own
+     * INFO, and a refusal of it is no answer of the model, though the path of its file is allowed.
+     */
+    @Test void aDownloadsAnswersAreDecidedOnByTheIdsOwnInfo() throws Exception {
+        withRules(List.of(fileOf(CHAT)));
+        decide = (c, a) -> a.model().equals(CHAT) && a.kind().equals("info") ? Decision.refuse("not yours")
+                : Decision.allow();
+        for (String method : List.of("POST", "DELETE")) {
+            asked.clear();
+            var r = sendAs(method, "/v1/models/" + CHAT + "/download", null, "alice");
+            assertTrue(askedOn("info", CHAT), method + ": asked about " + CHAT + ": " + asked);
+            assertFalse(r.statusCode() == 200 && r.body().contains("\"" + CHAT + "\""), method + ": " + r.body());
+        }
+    }
+
+    /** A chat on an id the policy refuses is refused, though the path of its file is allowed. */
+    @Test void aChatOnARefusedIdIsRefusedThoughItsFilesPathIsAllowed() throws Exception {
+        withRules(List.of(fileOf(CHAT)));
+        decide = (c, a) -> a.model().equals(CHAT) ? Decision.refuse("not yours") : Decision.allow();
+        var r = chatAs(CHAT, "alice");
+        assertEquals(403, r.statusCode(), r.body());
+        assertTrue(askedOn("run", CHAT), "asked about " + CHAT + ": " + asked);
     }
 
     /** A supplier named that no plugin of the server has stops the start: a missing jar never means no rules. */
