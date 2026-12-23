@@ -603,6 +603,22 @@ class SharedRejoinTest {
         }
     }
 
+    /** One the server joined doesn't know at all (a 404) stopped with the server too: it's not said to be cancelled. */
+    @Test void aDownloadOfAModelTheServerJoinedLacksFailsAsRestarted() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            a.downloadingPolls.set(1000);
+            Download d = fornax.download("m");
+            die(a);
+            Stub b = current = stub("tok-b");
+            b.hasModel = false;
+            var e = assertThrows(ExecutionException.class, () -> d.result().get(20, TimeUnit.SECONDS));
+            var lost = assertInstanceOf(ServerUnreachableException.class, e.getCause());
+            assertTrue(lost.getMessage().contains("restarted while it downloaded m"), lost.getMessage());
+            assertEquals(b.url() + "/v1", lost.server());
+        }
+    }
+
     // ---- the token ----
 
     @Test void theTokenIsInNoMessage() throws Exception {

@@ -562,7 +562,8 @@ final class RemoteServer {
      * until it is done, failed or cancelled, or this is closed. Asked of the current endpoint, as every request is, so
      * a shared server that restarts is asked after it is joined again: a download the new server goes on with (one
      * another client started there again) is followed on, and one it doesn't have is over, done if the model is on its
-     * disk whole, else lost with the server it ran on ({@link #restartedDuring}), rather than taken for done.
+     * disk whole, else (the model not whole on disk, or not known there at all) lost with the server it ran on
+     * ({@link #restartedDuring}), rather than taken for done or for cancelled.
      */
     private void follow(String id, long on, Consumer<DownloadProgress> progress, CompletableFuture<ModelInfo> result) {
         try {
@@ -573,8 +574,12 @@ final class RemoteServer {
                 if (result.isDone()) return;   // cancelled while waiting
                 Replied r;
                 try { r = json(get(modelPath(id))); }
-                catch (UnknownModelException gone) {   // stopped by another client, and nothing of it on disk to list
-                    result.completeExceptionally(new CancellationException(id + "'s download was cancelled"));
+                catch (UnknownModelException gone) {
+                    // on the server it started on: stopped by another client, and nothing of it on disk to list; on
+                    // one joined since, which doesn't know the model: lost with the server it ran on, not cancelled
+                    Endpoint now = endpoint;
+                    result.completeExceptionally(now.generation() != on ? restartedDuring(now, id)
+                            : new CancellationException(id + "'s download was cancelled"));
                     return;
                 } catch (RuntimeException e) {
                     // the server's download goes on: a passing fault is asked again, a little later each time
@@ -604,8 +609,8 @@ final class RemoteServer {
 
     /**
      * A download lost with the server it ran on: the shared server restarted, and the one joined since has no download
-     * of the model, nor the model whole on disk. A {@link ServerUnreachableException}, as for a server lost during any
-     * call, naming the server joined; downloading it again starts it there.
+     * of the model, nor the model whole on disk, or doesn't know it. A {@link ServerUnreachableException}, as for a
+     * server lost during any call, naming the server joined; downloading it again starts it there.
      */
     private static ServerUnreachableException restartedDuring(Endpoint at, String id) {
         return new ServerUnreachableException(at.shown(), new IOException("the shared server restarted while it "
