@@ -15,7 +15,7 @@ import java.time.Duration;
  * throws after that is ignored: the request fails with a 503, even where its late answer is an allow. A plugin that
  * keeps its own record of what it allowed should take each request's outcome from the {@link Event} its
  * {@link UsageRecorder} is given, not from its {@code decide} having returned: {@link Event#asked} marks the actions
- * it was asked, and it isn't asked of a request once that request has ended, its event made (a 503 then). It matches
+ * it was asked, and it isn't asked of a call once that call has ended, its event made (a 503 then). It matches
  * each decision to its event by {@link Action#call}, which is {@link Event#call}: one request can have several calls
  * under it deciding the same action. A policy
  * should respond to the

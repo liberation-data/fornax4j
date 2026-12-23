@@ -14,8 +14,8 @@ import java.util.Objects;
  * {@code (plugin NAME)}) alike: a listing asks {@code info} for each model it lists, a start with models asks
  * {@code load}, and so on, so a policy answers each kind, not only {@code run}. A request's load of a model the server
  * keeps pinned, and that isn't pinned, loaded and well now, asks {@code pin} as {@code (server)}, with the request's
- * id and a call id of its own: the pin is the server's setting, and one refused leaves the request's load of the model without it. Each value of {@code kind} and
- * {@code use} below is one this server gives; a later release can add one, so a policy should refuse a value it
+ * id and a call id of its own: the pin is the server's setting, and one refused leaves the request's load of the model
+ * without it. Each value of {@code kind} and {@code use} below is one this server gives; a later release can add one, so a policy should refuse a value it
  * doesn't know rather than allow it:
  *
  * <pre>{@code
