@@ -350,8 +350,7 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
 - **What.** A `UsageRecorder` is given an `Event` for each request that decided on a model or on `observe`, or was refused: its caller
   (none for a request refused before it was known), its actions, how it ended (`COMPLETED` for a request answered in
   full, a listing that left out a refused model among them; `REFUSED`; `FAILED`, a supplier's 503, a stream that
-  ended in an error event, and a request answered without an action the policy failed on, such as a reduced `/health`
-  or estimate whose `observe` it failed on, among them;
+  ended in an error event and a reduced `/health` or estimate whose `observe` the policy failed on among them;
   `CANCELLED` for a client that went), its status and times, and its id. Each action is marked by whether it was handed
   to the policy (`asked(i)`): true for one it allowed or refused, and for one whose call to it threw, answered null or
   was late, as the policy may have kept its decision on it; false for one the allowed-models file refused, one the

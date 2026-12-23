@@ -2359,6 +2359,42 @@ class AccessTest {
         }
     }
 
+    /**
+     * Only an {@code observe} the policy failed on marks a call failed though it was answered: a model's failure that
+     * the call went on without leaves it completed, as before {@code observe}. A listing has no such case (it fails
+     * closed, {@link #aListingWhosePolicyFailsFailsClosed}), so the server's own work stands in for one here.
+     */
+    @Test void aModelThePolicyFailedOnAndWasGoneOnWithoutLeavesTheCallCompleted() throws Exception {
+        withRules();
+        decide = (c, a) -> {
+            if (!a.kind().equals("observe") && a.model().equals(OTHER)) throw new IllegalStateException("down");
+            return Decision.allow();
+        };
+        Access access = server.access();
+        Access.Call direct = access.call(Caller.of("alice"));
+        assertEquals(503, decideOn(access, direct, resolved(OTHER)).status);
+        assertFalse(direct.undecided(), "a model's 503: not undecided");
+        decide = (c, a) -> { throw new IllegalStateException("down"); };
+        assertFalse(access.observes(direct));
+        assertTrue(direct.undecided(), "an observe's 503: undecided");
+
+        decide = (c, a) -> {
+            if (a.model().equals(OTHER)) throw new IllegalStateException("down");
+            return Decision.allow();
+        };
+        String id = "work-without-" + OTHER;
+        access.runAs(Caller.of("alice"), id, () -> {
+            access.check(resolved(CHAT), org.fornax4j.Gate.Kind.RUN);
+            var e = assertThrows(ApiError.class, () -> access.check(resolved(OTHER), org.fornax4j.Gate.Kind.RUN));
+            assertEquals(503, e.status);   // gone on without, as a listing of what may be listed would
+        });
+        Event r;
+        do { r = records.poll(10, TimeUnit.SECONDS); } while (r != null && !r.request().equals(id));
+        assertNotNull(r, "recorded");
+        assertEquals(List.of(CHAT, OTHER), r.actions().stream().map(Action::model).toList());
+        assertEquals(Event.Outcome.COMPLETED, r.outcome(), "as on main: only an observe's failure marks it failed");
+    }
+
     private HttpResponse<String> estimateAs(String model, String caller) throws Exception {
         return sendAs("GET", "/v1/models/" + model + "/estimate?context_length=512&context_length=1024", null, caller);
     }

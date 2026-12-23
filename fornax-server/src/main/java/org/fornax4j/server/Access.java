@@ -283,13 +283,15 @@ final class Access implements AutoCloseable {
         volatile boolean failedMidReply;
 
         /**
-         * Whether the policy failed (a 503) on any of its actions, as its record is made: a reply that went on without
-         * the answer, as {@code /health} and the estimate do for an {@code observe} ({@link Access#observes}), is
-         * recorded failed for it, though its status is a 200. Worked out from its answers, not set as they are given,
-         * so each way a record is made reads it alike.
+         * Whether the policy failed (a 503) on its {@code observe} ({@link Access#observes}), which its reply was
+         * answered without rather than failing for, as {@code /health} and the estimate are: so its record says it
+         * failed, though its status is a 200. Read from its answers as its record is made, not set as they are given,
+         * so each way a record is made reads it alike. Only the {@code observe}: a listing that leaves out a model the
+         * policy failed on is recorded as it always was.
          */
         boolean undecided() {
-            return decided.values().stream().anyMatch(o -> o instanceof ApiError e && e.status == 503);
+            return decided.entrySet().stream().anyMatch(d -> d.getKey().kind().equals("observe")
+                    && d.getValue() instanceof ApiError e && e.status == 503);
         }
 
         Call(Caller caller, String id, Instant started) {
