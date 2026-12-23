@@ -159,7 +159,8 @@ class StreamBudgetTest {
             assertEquals(pid, d.worker().pid());
 
             // pulled in turn: decoding goes on, the rest of the input going in as there is room, until every stream has
-            // been fed whole and most of its PCM has come out by pulls
+            // been fed whole, most of its PCM has come out by pulls, and nothing is left unread or unpulled, no decoder
+            // waiting for room (each waits for more input, or the finish)
             long until = System.nanoTime() + Duration.ofMinutes(3).toNanos();
             while (true) {
                 AudioDecoder.Held now = d.heldInWorker();
@@ -175,7 +176,7 @@ class StreamBudgetTest {
                     }
                     drained &= at[i] == input.length && out[i].at > whole.left().length * 9L / 10;
                 }
-                if (drained) break;
+                if (drained && d.heldInWorker().equals(new AudioDecoder.Held(streams, 0, 0, 0, budget))) break;
             }
             for (int i = 0; i < streams; i++) {
                 assertEquals(input.length, at[i], "stream " + i + " was fed its whole input");
@@ -279,7 +280,8 @@ class StreamBudgetTest {
                 Thread.sleep(50);
             }
             // a decoder reading input it was fed decodes it or pauses for room: input left unread means one is paused
-            AudioDecoder.Held h = until(d, x -> x.unread() == 0 || x.paused() > 0, "a decoder with input unread pauses for a pull");
+            AudioDecoder.Held h = until(d, x -> x.pcm() > 0 && (x.unread() == 0 || x.paused() > 0),
+                    "PCM held, and a decoder with input unread paused for a pull");
             assertTrue(h.total() <= budget && h.unread() <= budget / 2, "within the budget: " + h);
             // whether one is paused depends on how fast the decoders kept up with the feeds: decoded as fast as fed,
             // every stream's input is read and its PCM fits, and none waits for room (#1240)
@@ -291,7 +293,9 @@ class StreamBudgetTest {
             // chunk it read, and its room is a feed's until the PCM comes (#1240)
             ByteBuffer held;
             AvException e = null;
+            long refusing = System.nanoTime() + Duration.ofSeconds(30).toNanos();
             do {
+                assertTrue(System.nanoTime() < refusing, "the worker refuses a feed once the budget is spent: " + d.heldInWorker());
                 held = ByteBuffer.wrap(pcm(chunk));
                 try {
                     refused.feed(held);
@@ -402,18 +406,15 @@ class StreamBudgetTest {
             while (fed(s, ByteBuffer.wrap(mib))) {
                 // until the budget is spent
             }
+            // the budget full: 1 MiB in is some 96 MiB of PCM, so the decoder pauses with it held
+            until(d, x -> x.paused() == 1, "the decoder pauses, the budget full");
             // straight to the worker, past the caller's own check
             AudioDecoder.Result r = AudioDecoder.Result.read(d.call("stream.feed",
                     new org.fornax4j.Wire.Out().longValue(s.id).bytes(new byte[(int) budget]).toBytes(), up.timeLimit(), x -> {}));
             assertEquals(AvException.Reason.BACKLOGGED.ordinal() + 1, r.status(), r.message());
             assertEquals(starts, d.worker().starts(), "the worker stood");
-            // PCM is given back only by a pull, however slow the decoder: pulled until some comes (a block counts as
-            // held a moment before a pull can take it)
-            long until = System.nanoTime() + Duration.ofSeconds(30).toNanos();
-            while (s.pull().left().length == 0) {
-                assertTrue(System.nanoTime() < until, "the stream goes on: " + d.heldInWorker());
-                Thread.sleep(50);
-            }
+            // paused, the decoder has queued every block before the one it waits to put
+            assertTrue(s.pull().left().length > 0, "and the stream goes on");
         }
     }
 }
