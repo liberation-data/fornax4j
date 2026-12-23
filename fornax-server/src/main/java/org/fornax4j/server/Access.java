@@ -281,11 +281,16 @@ final class Access implements AutoCloseable {
         volatile boolean refused;
         /** Whether its reply failed once its status had gone out (a stream's error event): not answered in full. */
         volatile boolean failedMidReply;
+
         /**
-         * Whether the policy failed on its {@code observe} ({@link Access#observes}), which its reply was answered
-         * without rather than failing for: so its record says it failed, though its status is a 200.
+         * Whether the policy failed (a 503) on any of its actions, as its record is made: a reply that went on without
+         * the answer, as {@code /health} and the estimate do for an {@code observe} ({@link Access#observes}), is
+         * recorded failed for it, though its status is a 200. Worked out from its answers, not set as they are given,
+         * so each way a record is made reads it alike.
          */
-        volatile boolean undecided;
+        boolean undecided() {
+            return decided.values().stream().anyMatch(o -> o instanceof ApiError e && e.status == 503);
+        }
 
         Call(Caller caller, String id, Instant started) {
             this.caller = caller;
@@ -429,6 +434,8 @@ final class Access implements AutoCloseable {
             outcome = Event.Outcome.COMPLETED;
         } finally {
             c.end();   // work it left running decides no more on it: one after its record would be in none
+            // done, though the policy failed on something it went on without: failed (Call#undecided)
+            if (outcome == Event.Outcome.COMPLETED && c.undecided()) outcome = Event.Outcome.FAILED;
             if (!c.actions.isEmpty())
                 record(c, outcome == Event.Outcome.FAILED && c.refused ? Event.Outcome.REFUSED : outcome, 0);
         }
@@ -606,8 +613,8 @@ final class Access implements AutoCloseable {
      * <p>True without a policy: there is no one to ask, and a recorder alone doesn't turn each liveness probe of
      * {@code /health} into a record. The allowed-models file has no say, as it is about models. False for a refusal, and
      * also where the policy failed (a 503): the route answers its reduced view with a 200 rather than fail, so a liveness
-     * check keeps working while the policy is down, and the call is marked {@link Call#undecided}, so its record says
-     * {@code FAILED}. With no call bound, false, as fails closed.
+     * check keeps working while the policy is down, and its record says {@code FAILED}, as the failure is among the call's
+     * answers ({@link Call#undecided}). With no call bound, false, as fails closed.
      */
     boolean observes() { return observes(current()); }
 
@@ -619,8 +626,8 @@ final class Access implements AutoCloseable {
         RuntimeException outcome = c.decided.computeIfAbsent(new Action("observe", null, SERVER.name(), null, c.id),
                 a -> ask(c, a));
         if (outcome == ALLOWED) return true;
-        // a refusal is a view with less in it, not a refused call: its record says how the request ended
-        if (!(outcome instanceof ApiError e && e.status == 403)) c.undecided = true;
+        // a refusal is a view with less in it, not a refused call; a failure is kept, and its record reads it
+        // (Call#undecided)
         return false;
     }
 

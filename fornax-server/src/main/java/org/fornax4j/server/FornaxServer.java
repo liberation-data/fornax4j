@@ -910,7 +910,7 @@ public final class FornaxServer implements AutoCloseable {
             // one answered in full is completed, though it left out a model refused (a listing)
             if (call != null && (call.refused || !call.actions.isEmpty()))
                 access.record(call, status[0] == 499 ? Event.Outcome.CANCELLED
-                        : status[0] > 0 && status[0] < 400 && !call.failedMidReply && !call.undecided
+                        : status[0] > 0 && status[0] < 400 && !call.failedMidReply && !call.undecided()
                         ? Event.Outcome.COMPLETED
                         : call.refused ? Event.Outcome.REFUSED : Event.Outcome.FAILED, status[0]);
             else if (refusedCall != null) access.record(refusedCall, status[0] == 401 || status[0] == 403

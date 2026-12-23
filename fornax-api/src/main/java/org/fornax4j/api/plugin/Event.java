@@ -34,7 +34,8 @@ public record Event(Caller caller, List<Action> actions, Outcome outcome, int st
          * It failed: an error, a supplier that failed or was late (a 503), or a stream that ended in an error event once
          * its status (a 200) had gone out. A {@code /health} or an estimate whose {@code observe} the policy failed to
          * decide on is answered with a 200 and less in it, as if refused, so a liveness check doesn't fail for a policy
-         * that is down; its record is this, with that 200, so the failure isn't lost.
+         * that is down; its record is this, with that 200, so the failure isn't lost. So is any other answered without
+         * an action the policy failed to decide on, such as a listing that left the model out.
          */
         FAILED,
         /** Its client went before it was answered. */

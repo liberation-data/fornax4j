@@ -2305,6 +2305,53 @@ class AccessTest {
         assertEquals(List.of(true), e.asked());
     }
 
+    /**
+     * An estimate whose {@code observe} the policy fails on is answered as for a refusal, its model's own estimate
+     * allowed, and recorded failed with its 200: the record reads the failure from the call's answers as it is made.
+     */
+    @Test void anEstimateWhoseObserveThePolicyFailsOnIsRecordedFailed() throws Exception {
+        withRules();
+        decide = (c, a) -> {
+            if (a.kind().equals("observe")) throw new IllegalStateException("the rules' store is down");
+            return Decision.allow();
+        };
+        var r = estimateAs(CHAT, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertFalse(r.body().contains("budget_bytes"), r.body());
+        Event e = recordOf("observe");
+        assertNotNull(e, "recorded");
+        assertEquals(List.of("estimate", "observe"), e.actions().stream().map(Action::kind).toList());
+        assertEquals(Event.Outcome.FAILED, e.outcome());
+        assertEquals(200, e.status());
+    }
+
+    /**
+     * Work run as a call of its own ({@link Access#runAs}) that went on without an {@code observe} the policy failed
+     * on is recorded failed though it returned; one refused it, or allowed it, is completed.
+     */
+    @Test void workRunAsItsOwnCallIsRecordedFailedForAnObserveThePolicyFailedOn() throws Exception {
+        withRules();
+        Access access = server.access();
+        Map<String, Event.Outcome> expected = new java.util.LinkedHashMap<>();
+        expected.put("fail", Event.Outcome.FAILED);
+        expected.put("refuse", Event.Outcome.COMPLETED);
+        expected.put("allow", Event.Outcome.COMPLETED);
+        for (var each : expected.entrySet()) {
+            decide = (c, a) -> switch (each.getKey()) {
+                case "fail" -> throw new IllegalStateException("the rules' store is down");
+                case "refuse" -> Decision.refuse("not an operator");
+                default -> Decision.allow();
+            };
+            String id = "work-" + each.getKey();
+            access.runAs(Caller.of("alice"), id, () -> assertEquals(each.getKey().equals("allow"), access.observes()));
+            Event r;
+            do { r = records.poll(10, TimeUnit.SECONDS); } while (r != null && !r.request().equals(id));
+            assertNotNull(r, each.getKey() + ": recorded");
+            assertEquals(List.of("observe"), r.actions().stream().map(Action::kind).toList());
+            assertEquals(each.getValue(), r.outcome(), each.getKey());
+        }
+    }
+
     private HttpResponse<String> estimateAs(String model, String caller) throws Exception {
         return sendAs("GET", "/v1/models/" + model + "/estimate?context_length=512&context_length=1024", null, caller);
     }
