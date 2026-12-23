@@ -1252,6 +1252,21 @@ class AccessTest {
             Thread.sleep(20);
         Action run = asked.stream().filter(a -> a.kind().equals("run") && a.model().equals(VIDEO)).findFirst().orElseThrow();
         assertEquals("alice", askedFor.get(asked.indexOf(run)).name());
+        // the clip is a call of its own under the request (#1134): its request's id, a call id of its own
+        List<Event> seen = new java.util.ArrayList<>();
+        Event clip = null;
+        while (clip == null) {
+            Event e = records.poll(10, TimeUnit.SECONDS);
+            assertNotNull(e, "the clip recorded: " + seen);
+            seen.add(e);
+            if (!e.call().equals(e.request())) clip = e;
+        }
+        Event c = clip;
+        assertEquals("alice", c.caller().name());
+        assertTrue(c.actions().stream().anyMatch(a -> a.kind().equals("run") && a.model().equals(VIDEO)), c.toString());
+        assertTrue(c.actions().stream().allMatch(a -> a.call().equals(c.call()) && a.request().equals(c.request())));
+        assertTrue(seen.stream().anyMatch(e -> e.request().equals(c.request()) && e.call().equals(e.request())),
+                "its request's own record has the request's id: " + seen);
     }
 
     /** A video the policy refuses is refused when it is asked for, with its reason: no job is made, and it is recorded. */
