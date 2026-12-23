@@ -49,6 +49,8 @@ class SharedServerTest {
      * ({@link SharedServer#INFO_TIMEOUT}).
      */
     volatile long healthDelayMillis, infoDelayMillis;
+    /** How many {@code /v1/models} the stand-in refuses (401) before it answers, as for a token it no longer takes. */
+    final java.util.concurrent.atomic.AtomicInteger refuseModels = new java.util.concurrent.atomic.AtomicInteger();
     /** Each request the stand-in had, as "path Authorization". */
     final List<String> requests = new CopyOnWriteArrayList<>();
 
@@ -73,6 +75,8 @@ class SharedServerTest {
             if (path.equals("/v1/info")) {
                 if (infoVersion == null) status = 404;
                 else body = "{\"version\": \"" + infoVersion + "\", \"line\": null, \"plugins\": [], \"installed\": \"unknown\"}";
+            } else if (path.equals("/v1/models") && refuseModels.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                status = 401;
             } else if (path.equals("/v1/models")) {
                 body = "{\"object\": \"list\", \"data\": []}";
             } else if (!path.equals("/health")) {
@@ -820,6 +824,30 @@ class SharedServerTest {
             assertFalse(fornax.toString().contains(TOKEN), fornax.toString());
         }
         assertTrue(requests.contains("/v1/models Bearer " + TOKEN), requests.toString());
+    }
+
+    /**
+     * Fornax.shared() joined again through SharedServer itself, with its options (#1214): a request refused for its
+     * token joins by {@link SharedServer#connect}, is sent once more, and {@code onRejoin} is told; a follow-up's
+     * discovery file is the options' data directory's, and an adoption's join never starts a server.
+     */
+    @Test void fornaxSharedJoinsAgainThroughSharedServerWithItsOptions() throws Exception {
+        running();
+        var told = new CopyOnWriteArrayList<ServerDiscovery.RunningServer>();
+        Options o = options().onRejoin(told::add).build();
+        try (Fornax fornax = Fornax.shared(o)) {
+            refuseModels.set(1);
+            assertEquals(List.of(), fornax.models());
+            assertEquals(1, told.size(), "told of the join");
+            assertEquals(port, told.get(0).port());
+        }
+        assertEquals(2, requests.stream().filter(r -> r.equals("/v1/models Bearer " + TOKEN)).count(),
+                "sent once more");
+        assertEquals(port, SharedServer.listed(o).orElseThrow().port());
+        assertTrue(o.start());
+        assertFalse(o.notStarting().start());
+        Files.delete(ServerDiscovery.file(data()));
+        assertTrue(SharedServer.listed(o).isEmpty());
     }
 
     @Test void theOptionsDefaultsAndBounds() {
