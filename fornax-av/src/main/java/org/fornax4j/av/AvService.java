@@ -283,17 +283,18 @@ public final class AvService implements WorkerService {
         }
     }
 
-    /** One stream: its input, the thread that decodes it, and the PCM waiting for a pull. */
     /**
-     * What fails a stream whose decoding thread an {@link Error} ended, outside the shim's calls (which turn theirs into a
-     * {@link RuntimeException}): made ahead, as an {@link OutOfMemoryError} may leave no room to make one then. Out of
-     * memory is more than the decoder is allowed (TOO_LARGE); anything else fails it as a {@link RuntimeException} does.
+     * What fails a stream whose decoding thread an {@link Error} ended, outside the shim's calls (which turn theirs into
+     * a {@link RuntimeException}): made ahead, as an {@link OutOfMemoryError} may leave no room to make one then. Out of
+     * memory is more than the decoder is allowed (TOO_LARGE); anything else fails it as a {@link RuntimeException}
+     * does. Shared by every stream, which is safe: a Failure keeps no stack trace or suppressed exceptions.
      */
     private static final Decoding.Failure OUT_OF_MEMORY = new Decoding.Failure(AvException.Reason.TOO_LARGE,
             "fornax-av's worker ran out of memory decoding the stream");
     private static final Decoding.Failure WORKER_ERROR = new Decoding.Failure(AvException.Reason.CORRUPT,
             "fornax-av's worker failed decoding the stream: an error in the worker ended its decoding");
 
+    /** One stream: its input, the thread that decodes it, and the PCM waiting for a pull. */
     private final class Session {
         final Decoding.Limits limits;
         final Chunks input = new Chunks();
