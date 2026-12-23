@@ -28,11 +28,12 @@ public interface BatchAccessPolicy extends AccessPolicy {
      * The server copies the map within that limit, on the call's own thread. Where it sees a promise broken (an action
      * given with no entry, an entry for one not given, null, a null key or value, or a value that isn't a
      * {@link Decision}, or late), or the call throws, it fails every action in the call closed, never taking part of
-     * the answer: a 503 with a generic message, each action recorded as asked, since all were handed to it. What each
-     * decision means it can't check: that promise is the policy's to keep. A listing's model may still be asked of
-     * {@link #decide} alone, as the fallback: one the server found only after this call, one that changed since, or one
-     * the server's allowed-models file lets through only once another has been (a catalogue set's optional group, after
-     * its set).
+     * the answer: a 503 with a generic message, each action recorded as asked where the call was made, since all were
+     * then handed to it, and not asked where it never was (given up on before its thread began it, or refused a place
+     * as 64 calls are still running). What each decision means it can't check: that promise is the policy's to keep.
+     * A listing's model may still be asked of {@link #decide} alone, as the fallback: one the server found only after
+     * this call, one that changed since, or one the server's allowed-models file lets through only once another has
+     * been (a catalogue set's optional group, after its set).
      *
      * @param actions what is asked, for one request: never empty, no action twice, and read-only
      */

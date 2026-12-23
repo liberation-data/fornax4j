@@ -324,10 +324,12 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   them all at once) may implement it. The call holds each action the request hasn't decided yet, once; a model the
   allowed-models file refuses isn't in it, and an image set's prompt upsampler whose set the file hasn't let through
   yet is asked of `decide` alone once it has. On success, a listing's record holds the actions its lone decides would,
-  each asked or not as then, those in the call first. A map whose keys aren't exactly the actions given (one missing,
-  or one for an action not given), null, or holding a null key or value or anything but a `Decision` fails the listing
-  with a 503, none of it taken, as a policy that throws or is late does, and every action in the call is recorded as
-  asked, since all were handed to the policy.
+  each asked or not as then, those in the call first, save for a model that changed or went between the call and the
+  listing, whose action as the call found it stays in the record too. A map whose keys aren't exactly the actions
+  given (one missing, or one for an action not given), null, or holding a null key or value or anything but a
+  `Decision` fails the listing with a 503, none of it taken, as a policy that throws or is late does, and every action
+  in the call is recorded as asked where the call was made, since all were then handed to the policy; a call given up
+  on before its thread began it, or refused a place, records them not asked.
 - **What.** A `UsageRecorder` is given an `Event` for each request that decided on a model or was refused: its caller
   (none for a request refused before it was known), its actions, how it ended (`COMPLETED` for a request answered in
   full, a listing that left out a refused model among them; `REFUSED`; `FAILED`, a supplier's 503 and a stream that
