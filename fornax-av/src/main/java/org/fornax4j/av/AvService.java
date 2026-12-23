@@ -69,6 +69,7 @@ public final class AvService implements WorkerService {
             case "stream.close" -> { Session s = sessions.remove(in.longValue()); if (s != null) s.close(); yield ok(0); }
             case "confinement" -> new Wire.Out().string(Sandbox.applied()).toBytes();
             case "streams" -> budget.held(sessions.size());   // for tests
+            case "streams.working" -> new Wire.Out().integer((int) sessions.values().stream().filter(Session::working).count()).toBytes();   // for tests
             default -> throw new IllegalArgumentException("fornax-av's worker has no method " + method);
         };
     }
@@ -307,6 +308,15 @@ public final class AvService implements WorkerService {
 
         void start() {
             thread = Thread.ofPlatform().name("fornax-av-stream").daemon(true).start(this::decode);
+        }
+
+        /**
+         * For tests: its decoding is working, not waiting for input or for room, nor ended. A stream not working holds
+         * what it holds until a call changes it, so a test that waits until none is working sees what it asserts.
+         */
+        synchronized boolean working() {
+            Thread t = thread;
+            return t != null && t.isAlive() && (decoding == null || !decoding.waitingNow());
         }
 
         private void decode() {

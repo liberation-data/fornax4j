@@ -49,17 +49,23 @@ class StreamBudgetTest {
         return all;
     }
 
-    /** What the worker's streams hold once it stops changing: their decoders have done what they will until a pull. */
+    /**
+     * What the worker's streams hold once their decoders have done what they will until a call: none of them working
+     * (each waiting for input or for room, or ended), and what they hold the same across a look a little later. Not
+     * just unchanged for a while, which a decoder starved of the CPU on a busy machine also is (#1240).
+     */
     static AudioDecoder.Held settled(AudioDecoder d) throws InterruptedException {
         long until = System.nanoTime() + Duration.ofSeconds(30).toNanos();
-        AudioDecoder.Held last = d.heldInWorker();
+        AudioDecoder.Held last = null;
+        int working = -1;
         while (System.nanoTime() < until) {
-            Thread.sleep(300);
+            working = d.workingInWorker();
             AudioDecoder.Held now = d.heldInWorker();
-            if (now.equals(last)) return now;
-            last = now;
+            if (working == 0 && now.equals(last) && d.workingInWorker() == 0) return now;
+            last = working == 0 ? now : null;
+            Thread.sleep(50);
         }
-        throw new AssertionError("what the worker's streams hold didn't settle: " + last);
+        throw new AssertionError("the worker's streams didn't settle: " + working + " still decoding, holding " + d.heldInWorker());
     }
 
     /** Feeds {@code chunk} once, or answers false when it is refused as BACKLOGGED (the chunk then not taken). */
@@ -141,7 +147,10 @@ class StreamBudgetTest {
                 }
                 AudioDecoder.Held h = d.heldInWorker();
                 assertTrue(h.total() <= budget, "within the budget: " + h);
-                if (any) continue;
+                if (any) {
+                    refusedSettled = false;   // taken: only a settled worker's refusals end it
+                    continue;
+                }
                 if (refusedSettled) break;
                 settled(d);
                 refusedSettled = true;
@@ -278,7 +287,10 @@ class StreamBudgetTest {
                         fed[i] += chunk;
                         any = true;
                     }
-                if (any) continue;
+                if (any) {
+                    refusedSettled = false;   // taken: only a settled worker's refusals end it
+                    continue;
+                }
                 if (refusedSettled) break;
                 settled(d);
                 refusedSettled = true;
@@ -286,7 +298,11 @@ class StreamBudgetTest {
             AudioDecoder.Held h = settled(d);
             assertTrue(h.total() <= budget && h.unread() <= budget / 2, "within the budget: " + h);
             assertTrue(h.total() > budget - chunk || h.unread() > budget / 2 - chunk, "spent up to the budget: " + h);
-            assertTrue(h.paused() > 0 && h.pcm() > 0, "decoders pause for a pull: " + h);
+            // Whether a decoder is paused here depends on how fast the decoders kept up with the feeds: decoded as fast
+            // as fed, every stream's input is read and its PCM fits, and none waits for room (#1240). What holds either
+            // way, settled: the budget holds PCM, and a stream with input unread is paused for room, not decoding it
+            assertTrue(h.pcm() > 0, "decoded, unpulled: " + h);
+            assertTrue(h.unread() == 0 || h.paused() > 0, "a decoder with input unread pauses for a pull: " + h);
             assertTrue(fed[0] > 0 && fed[1] > 0 && fed[2] > 0, "every stream holds some of it");
 
             // refused by the worker: the caller checks only a chunk larger than the input's half of the budget

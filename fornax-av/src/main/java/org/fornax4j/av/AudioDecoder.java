@@ -391,6 +391,9 @@ public final class AudioDecoder implements AutoCloseable {
         return new Held(in.integer(), in.longValue(), in.longValue(), in.integer(), in.longValue());
     }
 
+    /** For tests: how many of the worker's streams are decoding now, not waiting for input or for room, nor ended. */
+    int workingInWorker() { return new Wire.In(call("streams.working", new byte[0], null, e -> {})).integer(); }
+
     /**
      * Runs a call in the worker, one at a time (as the worker would anyway), so that a call's deadline is timed from when
      * it starts, not from when it was queued behind another's. With a time limit, the worker is killed when the call runs

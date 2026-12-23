@@ -110,6 +110,9 @@ final class Decoding implements AutoCloseable {
 
     boolean done() { return done; }
 
+    /** Waiting now, for input or for room for its output: for tests, which wait until no stream's decoding is working. */
+    boolean waitingNow() { return waitingSince != 0; }
+
     /** Marks a wait, which isn't decoding time: around a blocking read or a full output buffer. */
     void waiting(boolean on) {
         if (on) waitingSince = System.nanoTime();
