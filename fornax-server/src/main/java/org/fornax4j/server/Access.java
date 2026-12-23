@@ -30,6 +30,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
@@ -258,6 +259,9 @@ final class Access implements AutoCloseable {
     /** Whether models are decided on, or recorded: whether the server sets its runtime's gate to {@link #check}. */
     boolean gates() { return policy != null || recorder != null || allowed != null; }
 
+    /** Whether a plugin takes the records: only then is a request's body hashed for its record ({@link BodyHash}). */
+    boolean records() { return recorder != null; }
+
     // ---- calls ----
 
     /**
@@ -277,6 +281,10 @@ final class Access implements AutoCloseable {
         volatile boolean refused;
         /** Whether its reply failed once its status had gone out (a stream's error event): not answered in full. */
         volatile boolean failedMidReply;
+        /** What its engine calls did at the GPU's gate, for its record's {@link Event#gpuTime}; null for none bound. */
+        volatile org.fornax4j.internal.CallTally tally;
+        /** Its request's body's SHA-256, read to its end ({@link BodyHash}), for its record; null for none. */
+        volatile String bodySha256;
 
         Call(Caller caller, String id, String request, Instant started) {
             this.caller = caller;
@@ -420,9 +428,14 @@ final class Access implements AutoCloseable {
         }
         String id = UUID.randomUUID().toString();
         Call c = new Call(caller, id, request != null ? request : id, clock.instant());
+        // a tally of its own: its engine calls' GPU time is its record's, not its request's (a clip, a saved pin)
+        c.tally = new org.fornax4j.internal.CallTally();
         Event.Outcome outcome = Event.Outcome.FAILED;
         try {
-            CallScope.run(c.bound(), work);
+            CallScope.run(c.bound(), () -> org.fornax4j.internal.CallTally.call(c.tally, () -> {
+                work.run();
+                return null;
+            }));
             outcome = Event.Outcome.COMPLETED;
         } finally {
             c.end();   // work it left running decides no more on it: one after its record would be in none
@@ -638,9 +651,38 @@ final class Access implements AutoCloseable {
     void record(Call c, Event.Outcome outcome, int status) {
         c.end();
         if (recorder == null) return;
+        Instant ended = clock.instant();
+        // engine work its client left (a drawing still stopping) is counted in full: waited for, up to the bound
+        var idle = c.tally == null ? CompletableFuture.<Void>completedFuture(null) : c.tally.whenIdle();
+        if (idle.isDone()) deliver(c, outcome, status, ended, true);
+        else {
+            waitingForEngines.add(idle);   // its own: the tally makes one for each wait
+            idle.orTimeout(engineWait.toNanos(), TimeUnit.NANOSECONDS).whenComplete((v, late) -> {
+                waitingForEngines.remove(idle);
+                deliver(c, outcome, status, ended, late == null);
+            });
+            if (closing) stopWaiting(idle);   // made as the server stops, or after: nothing is left to wait in
+        }
+    }
+
+    /** The records waiting for engine work ({@link #record}): given, incomplete, as the server stops. */
+    private final Set<CompletableFuture<Void>> waitingForEngines = ConcurrentHashMap.newKeySet();
+    private volatile boolean closing;   // set before close() gives those waiting, so none is added unseen
+
+    private static void stopWaiting(CompletableFuture<Void> waiting) {
+        waiting.completeExceptionally(new java.util.concurrent.CancellationException("the server is stopping"));
+    }
+
+    /** How long a record waits for engine work its client left ({@link #record}); a test's may be shorter. */
+    static final Duration ENGINE_WAIT = Duration.ofSeconds(60);
+    volatile Duration engineWait = ENGINE_WAIT;
+
+    /** {@link #record}'s event, made as its engine work ended ({@code complete}) or the wait for it ran out. */
+    private void deliver(Call c, Event.Outcome outcome, int status, Instant ended, boolean complete) {
         List<Decided> decided = List.copyOf(c.actions);
         Event event = new Event(c.caller, decided.stream().map(d -> d.action).toList(), outcome, status, c.started,
-                clock.instant(), c.request, decided.stream().map(d -> d.handOver.began()).toList(), c.id);
+                ended, c.request, decided.stream().map(d -> d.handOver.began()).toList(), c.id,
+                c.tally == null ? Duration.ZERO : c.tally.held(), c.bodySha256, complete);
         try {
             records.execute(() -> {
                 try { recorderReady.await(); }
@@ -730,6 +772,9 @@ final class Access implements AutoCloseable {
     /** Stops calling the suppliers; the records still queued written first, within the time limit. */
     @Override public void close() {
         if (records != null) {
+            // those waiting for engine work given now, as they stand, before the queue closes: not lost with it
+            closing = true;
+            for (CompletableFuture<Void> w : List.copyOf(waitingForEngines)) stopWaiting(w);
             recorderReady.countDown();   // a recorder's plugin that never started: what waits is logged, not given
             records.shutdown();
             try { records.awaitTermination(TIMEOUT.toNanos(), TimeUnit.NANOSECONDS); }

@@ -612,6 +612,9 @@ class AccessTest {
         assertEquals(run.request(), e.request(), "the action carries its request's id");
         assertEquals(e.request(), e.call(), "a request's own call has its request's id");
         assertEquals(e.call(), run.call(), "the action carries its record's call");
+        assertEquals(sha256("{\"model\": \"" + CHAT + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"),
+                e.bodySha256(), "its body's SHA-256, as it was read");
+        assertTrue(e.gpuTime().toNanos() > 0, "its engine call's time on the GPU: " + e.gpuTime());
         assertTrue(e.actions().contains(run));
         assertTrue(e.asked(e.actions().indexOf(run)), "asked of the policy");
     }
@@ -796,6 +799,9 @@ class AccessTest {
         assertNotNull(server, by.toString());
         assertEquals(run.request(), server.request());
         assertNotEquals(server.request(), server.call(), "the pin is a call of its own under the request");
+        assertNull(server.bodySha256(), "the pin has no body of its own");
+        assertNotNull(alice.bodySha256(), "the request's own record has its body's");
+        assertEquals(java.time.Duration.ZERO, server.gpuTime(), "the pin's decision ran nothing on the GPU");
         assertEquals(server.call(), asked.get(pin).call(), "the pin carries its own record's call");
         assertEquals(alice.call(), run.call(), "the run carries the request's record's call");
         assertEquals(List.of(asked.get(pin)), server.actions());
@@ -929,6 +935,10 @@ class AccessTest {
         assertEquals(200, r.statusCode(), r.body());
         assertTrue(r.body().contains(CHAT), r.body());
         assertFalse(r.body().contains("\"" + OTHER + "\""), r.body());
+        Event listed = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(listed, "the listing's record");
+        assertNull(listed.bodySha256(), "a GET reads no body: none to hash");
+        assertEquals(java.time.Duration.ZERO, listed.gpuTime(), "a listing runs nothing on the GPU");
         assertEquals(404, sendAs("GET", "/v1/models/" + OTHER, null, "alice").statusCode());
     }
 
@@ -1269,6 +1279,11 @@ class AccessTest {
         assertTrue(c.actions().stream().allMatch(a -> a.call().equals(c.call()) && a.request().equals(c.request())));
         assertTrue(seen.stream().anyMatch(e -> e.request().equals(c.request()) && e.call().equals(e.request())),
                 "its request's own record has the request's id: " + seen);
+        // its own tally (#1143): a GPU time of its own, never null; and no body of its own
+        assertTrue(c.gpuTime().toNanos() > 0, "the clip's own time on the GPU: " + c.gpuTime());
+        assertNull(c.bodySha256(), "a clip has no body of its own");
+        assertTrue(seen.stream().anyMatch(e -> e.call().equals(c.request()) && e.bodySha256() != null),
+                "its request's own record has its body's: " + seen);
     }
 
     /** A video the policy refuses is refused when it is asked for, with its reason: no job is made, and it is recorded. */
@@ -1282,6 +1297,8 @@ class AccessTest {
         Event e = records.poll(10, TimeUnit.SECONDS);
         assertNotNull(e, "recorded");
         assertEquals(Event.Outcome.REFUSED, e.outcome());
+        assertEquals(sha256("{\"model\": \"" + VIDEO + "\", \"prompt\": \"a kiln\", \"frames\": 9}"), e.bodySha256(),
+                "read to its end before the route threw: hashed all the same");
     }
 
     /**
@@ -1296,6 +1313,8 @@ class AccessTest {
         assertNull(e.caller(), "no caller: it was refused before it was known");
         assertEquals(Event.Outcome.REFUSED, e.outcome());
         assertEquals(401, e.status());
+        assertNull(e.bodySha256(), "refused before its body was read: no hash, not a part of one");
+        assertEquals(java.time.Duration.ZERO, e.gpuTime());
         identifier = head -> { throw new IllegalStateException("down"); };
         assertEquals(503, chatAs(CHAT, "alice").statusCode());
         e = records.poll(10, TimeUnit.SECONDS);
@@ -1928,5 +1947,124 @@ class AccessTest {
         Action pin = asked.get(before);
         assertEquals(request, pin.request());
         assertNotEquals(request, pin.call(), "a call id of its own");
+    }
+
+    /**
+     * A call run as its own binds a tally of its own while it runs, so its engine calls' GPU time is its record's, not
+     * the tally of the request it runs inside; that one is bound again after (#1143).
+     */
+    @Test void aCallRunAsItsOwnHasATallyOfItsOwn() throws Exception {
+        withRules();
+        Access access = server.access();
+        var outer = new org.fornax4j.internal.CallTally();
+        org.fornax4j.internal.CallTally[] inside = {null};
+        org.fornax4j.internal.CallTally.call(outer, () -> {
+            access.runAs(Caller.of("alice"), null, () -> inside[0] = org.fornax4j.internal.CallTally.current());
+            assertSame(outer, org.fornax4j.internal.CallTally.current(), "the request's bound again after");
+            return null;
+        });
+        assertNotNull(inside[0]);
+        assertNotSame(outer, inside[0], "a tally of its own");
+    }
+
+    /**
+     * A call whose client hung up while its engine work ran on (a drawing still stopping) is recorded once that work
+     * ends, with all of its GPU time, and marked complete (#1143).
+     */
+    @Test void aHangUpMidDrawIsRecordedWithItsFullGpuTime() throws Exception {
+        withRules();
+        Access access = server.access();
+        Access.Call c = access.call(Caller.of("alice"));
+        c.tally = new org.fornax4j.internal.CallTally();
+        c.tally.handedOff();   // its draw, under way on the engine's thread
+        access.record(c, Event.Outcome.CANCELLED, 499);   // its client went
+        assertNull(records.poll(300, TimeUnit.MILLISECONDS), "not recorded while its draw runs on");
+        c.tally.held(java.time.Duration.ofMillis(800));   // its draw's steps, the last after the hang-up
+        c.tally.ended();
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded once its draw ended");
+        assertEquals(Event.Outcome.CANCELLED, e.outcome());
+        assertEquals(java.time.Duration.ofMillis(800), e.gpuTime(), "all of it: hanging up doesn't make it free");
+        assertTrue(e.gpuTimeComplete());
+    }
+
+    /**
+     * Engine work that outlasts the bound on waiting for it is recorded at the bound with the time it held so far, and
+     * marked incomplete: never silently short (#1143).
+     */
+    @Test void engineWorkPastTheBoundIsRecordedAndMarkedIncomplete() throws Exception {
+        withRules();
+        Access access = server.access();
+        access.engineWait = java.time.Duration.ofMillis(200);
+        Access.Call c = access.call(Caller.of("alice"));
+        c.tally = new org.fornax4j.internal.CallTally();
+        c.tally.handedOff();
+        c.tally.held(java.time.Duration.ofMillis(500));   // so far
+        java.time.Instant before = java.time.Instant.now();
+        access.record(c, Event.Outcome.CANCELLED, 499);
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded at the bound");
+        assertFalse(e.gpuTimeComplete(), "its engine work was still running");
+        assertEquals(java.time.Duration.ofMillis(500), e.gpuTime(), "what it held so far");
+        assertTrue(java.time.Duration.between(before, java.time.Instant.now()).toMillis() >= 200, "waited the bound");
+        assertFalse(e.ended().isAfter(before.plusMillis(100)), "ended as its request did, not as the wait ran out");
+        c.tally.ended();   // ends later: no second record
+        assertNull(records.poll(300, TimeUnit.MILLISECONDS));
+    }
+
+    /**
+     * A record still waiting for engine work as the server stops is given to its plugin then, marked incomplete, not
+     * lost with the records' queue (#1143).
+     */
+    @Test void aRecordWaitingForEngineWorkIsGivenAsTheServerStops() throws Exception {
+        withRules();
+        Access access = server.access();
+        Access.Call c = access.call(Caller.of("alice"));
+        c.tally = new org.fornax4j.internal.CallTally();
+        c.tally.handedOff();   // a draw its client left, still stopping
+        c.tally.held(java.time.Duration.ofMillis(300));
+        access.record(c, Event.Outcome.CANCELLED, 499);
+        assertNull(records.poll(200, TimeUnit.MILLISECONDS), "waiting for its draw");
+        server.close();
+        Event e = records.poll(1, TimeUnit.SECONDS);
+        assertNotNull(e, "given as the server stopped: " + logged);
+        assertFalse(e.gpuTimeComplete(), "its draw was still running");
+        assertEquals(java.time.Duration.ofMillis(300), e.gpuTime());
+        assertTrue(recordedAfterStop.isEmpty(), "before its plugin stopped");
+    }
+
+    /**
+     * A record made once the server has stopped, its engine work still running, is logged as not given at once: nothing
+     * is left waiting for work the process may not outlive (#1143).
+     */
+    @Test void aRecordMadeAfterTheStopWithEngineWorkRunningIsLoggedAtOnce() throws Exception {
+        withRules();
+        Access access = server.access();
+        Access.Call c = access.call(Caller.of("alice"));
+        c.tally = new org.fornax4j.internal.CallTally();
+        c.tally.handedOff();
+        server.close();
+        access.record(c, Event.Outcome.CANCELLED, 499);
+        assertTrue(logged.stream().anyMatch(l -> l.contains("wasn't given the record of request " + c.request)),
+                logged.toString());
+    }
+
+    /** A call with no engine work under way is recorded at once, complete (#1143). */
+    @Test void aCallWithNoEngineWorkUnderWayIsRecordedAtOnceComplete() throws Exception {
+        withRules();
+        Access access = server.access();
+        Access.Call c = access.call(Caller.of("alice"));
+        c.tally = new org.fornax4j.internal.CallTally();
+        access.record(c, Event.Outcome.COMPLETED, 200);
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e);
+        assertTrue(e.gpuTimeComplete());
+        assertEquals(java.time.Duration.ZERO, e.gpuTime());
+    }
+
+    /** {@code text}'s SHA-256 as UTF-8, in lower-case hex, as a record gives a body's. */
+    private static String sha256(String text) throws Exception {
+        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }
 }

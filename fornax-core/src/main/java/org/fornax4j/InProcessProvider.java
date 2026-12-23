@@ -650,6 +650,8 @@ public abstract class InProcessProvider implements LocalProvider {
                 GpuWork bound = model instanceof GpuWork w ? w : null;
                 GpuGate.Turn outerTurn = WORKING.get();   // a call made inside another's work: its turn again after
                 GpuGate.Turn[] entered = {null};
+                // its work's start and end on the GPU, and the turn's parked time at its start (nanoTime; -1 for none)
+                long[] heldSpan = {-1, -1, 0};
                 // a model on the CPU takes no turn (null: none to close): it doesn't contend for the GPU
                 try (GpuGate.Turn turn = bound != null && !bound.onGpu() ? null : GpuGate.of(DEVICE).enter(GpuClasses.of(priority),
                         LocalModels.key(use, id), () -> closed || runtime.closed() || cancelled.getAsBoolean())) {
@@ -663,8 +665,13 @@ public abstract class InProcessProvider implements LocalProvider {
                     if (starting != null)
                         starting.started(Duration.ofNanos(Math.max(0, leasedAt - leasing - took[0])
                                 + (turn == null ? 0 : turn.waited().toNanos())), Duration.ofNanos(took[0]));
+                    if (turn != null && outerTurn == null) {
+                        heldSpan[2] = turn.job().parked().toNanos();
+                        heldSpan[0] = System.nanoTime();
+                    }
                     try { r = work.apply(model); }
                     finally {
+                        if (heldSpan[0] >= 0) heldSpan[1] = System.nanoTime();
                         if (outerTurn != null) WORKING.set(outerTurn);
                         else WORKING.remove();
                         if (bound != null && turn != null) bound.bindTurn(null);
@@ -674,7 +681,13 @@ public abstract class InProcessProvider implements LocalProvider {
                     // for the request that made it, once its turn is closed, failed or not (CallTally): a call made
                     // inside another's work shares that one's turn, whose close adds them once
                     CallTally tally = CallTally.current();
-                    if (tally != null) tally.add(priority, entered[0] == null || outerTurn != null ? null : entered[0].job());
+                    if (tally != null) {
+                        GpuGate.Job job = entered[0] == null || outerTurn != null ? null : entered[0].job();
+                        tally.add(priority, job);
+                        // the time it held the turn: its work's span, less what it was parked in it
+                        if (job != null && heldSpan[1] >= 0)
+                            tally.held(Duration.ofNanos(heldSpan[1] - heldSpan[0] - (job.parked().toNanos() - heldSpan[2])));
+                    }
                 }
                 checkOpen();   // stopped by close(): what it gave back is cut short
                 long done = System.nanoTime();
@@ -777,20 +790,28 @@ public abstract class InProcessProvider implements LocalProvider {
         checkOpen();
         CompletableFuture<R> out = new CompletableFuture<>();
         Priority priority = Priority.forCall(GpuClasses.priority(use));   // here: the pool's thread has no class asked for
+        // the request's: under way until it ends, its figures added, though its request ends first (its client gone)
+        CallTally tally = CallTally.current();
+        if (tally != null) tally.handedOff();
         try {
             // with who it is for bound, as on the calling thread: a gate decides on it for its caller (CallScope)
             // and the request's tally, which its parks are added to (CallTally)
             runtime.executor().execute(CallTally.wrap(org.fornax4j.internal.CallScope.wrap(() -> {
-                if (out.isDone()) return;   // cancelled before it started
-                CallTiming[] timing = {null};
-                LoadListener timed = LoadListener.also(loads, t -> timing[0] = t);
                 try {
-                    R r = this.<M, R>call(id, use, as, timed, m -> work.apply(m, out), priority, out::isDone);
-                    out.complete(stamp.apply(r, timing[0]));
-                }
-                catch (Throwable t) { out.completeExceptionally(t); }
+                    if (out.isDone()) return;   // cancelled before it started
+                    CallTiming[] timing = {null};
+                    LoadListener timed = LoadListener.also(loads, t -> timing[0] = t);
+                    try {
+                        R r = this.<M, R>call(id, use, as, timed, m -> work.apply(m, out), priority, out::isDone);
+                        out.complete(stamp.apply(r, timing[0]));
+                    }
+                    catch (Throwable t) { out.completeExceptionally(t); }
+                } finally { if (tally != null) tally.ended(); }
             })));
-        } catch (RejectedExecutionException e) { throw closed(e); }   // the Fornax closed since checkOpen
+        } catch (RejectedExecutionException e) {   // the Fornax closed since checkOpen
+            if (tally != null) tally.ended();
+            throw closed(e);
+        }
         return out;
     }
 

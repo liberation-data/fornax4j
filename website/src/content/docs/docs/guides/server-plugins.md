@@ -324,7 +324,18 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   action it lists carries that `call`, so a policy can match each decision to its own record: one request can have
   several calls under it (a video's clips, a saved pin decided as `(server)`) deciding the same action at once, each
   with a call id of its own. For a request's own call, `call` is the request's id. Ids are random UUIDs, not counters,
-  so ids kept across a restart don't repeat. Each action is marked by whether it was handed
+  so ids kept across a restart don't repeat. It also carries `gpuTime`, how long its call's engine calls held their
+  turns of the GPU: their work once their turn was given, prefill and generation alike, less the time they were parked
+  for other work, and zero for a call that ran no GPU work the server could tie to it. It is the time a call held its
+  seat, not a share of the device: calls the gate runs at once (live and interactive ones, a chat model's slots) each
+  count their whole span. A call whose client hung up while its engine work ran on (a drawing still stopping) is counted
+  in full: its record waits for that work to end, up to 60 seconds, and `gpuTimeComplete` is false for one made when
+  that wait ran out or the server stopped, its `gpuTime` then what was held so far. And `bodySha256`, the SHA-256 of its request's body as the
+  client sent it (a chunked transfer's framing taken off, no gzip undone), worked out as the server read it and never
+  buffered: null for a call with no body of its own (a video's clip, a saved pin, the server's own work, whose request's
+  own record has it), and for a request whose body wasn't read to its end (one its identifier refused, a `GET`), never
+  a part of one. Each action is
+  marked by whether it was handed
   to the policy (`asked(i)`): true for one it allowed or refused, and for one whose call to it threw, answered null or
   was late, as the policy may have kept its decision on it; false for one the allowed-models file refused, one the
   policy wasn't called for (64 calls to it still running, a call timed out before it began, the server closing), and every action with no policy. A call's
