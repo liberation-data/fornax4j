@@ -1894,6 +1894,29 @@ class AccessTest {
     }
 
     /**
+     * A model the allowed-models file refuses is refused each time it is asked for in a call, entered in what the call
+     * decided on once, unasked; once the call's record is made, it is a 503, "the request has ended", every time.
+     */
+    @Test void aModelNotListedIsEnteredOnceAndAfterItsCallsRecordIsA503() throws Exception {
+        start(b -> b.allowedModels(allowed(OTHER + "\n"))
+                .plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+        Access access = server.access();
+        Access.Call c = access.call(Caller.of("alice"));
+        for (int i = 0; i < 2; i++) assertEquals(403, decideOn(access, c, resolved(CHAT)).status, "not listed: " + i);
+        assertEquals(1, c.actions.size(), "entered once");
+        assertTrue(asked.isEmpty(), "the policy wasn't asked: " + asked);
+        Access.Call ended = access.call(Caller.of("alice"));
+        access.record(ended, Event.Outcome.CANCELLED, 499);
+        for (int i = 0; i < 2; i++) {
+            ApiError e = decideOn(access, ended, resolved(CHAT));
+            assertEquals(503, e.status, "after its record: " + i);
+            assertEquals("the request has ended", e.getMessage());
+        }
+        assertTrue(ended.actions.isEmpty(), "nothing added after its record: " + ended.actions.size());
+    }
+
+    /**
      * A decision raced against its call's record, many times over on fresh calls: each is either in the record, marked
      * asked if and only if the policy was asked of it, or refused with a 503 and the policy not asked. Never asked and
      * missing from the record.
