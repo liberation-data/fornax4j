@@ -445,16 +445,18 @@ final class Access implements AutoCloseable {
 
     /**
      * For the call bound on this thread, whether its caller may know of a model, by its pool key; null where nothing is
-     * hidden from it: no call bound, no gate, or the server's own work ({@link #SERVER}), which is told to its log, and so
-     * to whoever runs the server. For an error that names models besides the one asked for (a 409's holders,
+     * hidden from it: no call bound, no gate, or the server's own work ({@link #SERVER}), which is told to its log, and
+     * so to whoever runs the server. For an error that names models besides the one asked for (a 409's holders,
      * {@link ApiError#insufficientMemory}): a model a listing leaves out for the caller is one it may not be told of
-     * anywhere else either. Each answer is the gate's decision, made once per call and recorded as any other; a refusal,
-     * or a failure to decide (a 503), is a no, so a policy that is down hides rather than tells. A refusal hides only
-     * its model, and the rest are decided on, to be listed; after a failure the predicate decides on no more, and every
-     * model asked of it after is a no, so that a policy that is down holds a 409 up once, not once for each holder. A
-     * refusal found so is no refusal of the request, which asked for nothing it was refused: {@link #check} doesn't
-     * mark the call {@link Call#refused} for it ({@link #KNOWING}), so a 409 is recorded as failed, as it is without
-     * rules, while a refusal on another thread of the same call meanwhile (a stream's model thread) still marks it.
+     * anywhere else either. Each answer is the gate's decision ({@link #check}), recorded as any other: the allowed-models file
+     * checked every time, the policy's answer on the action kept for the call ({@code decided}), so a holder already
+     * decided on in the call is answered from what was kept. A refusal, or a failure to decide (a 503), is a no, so a
+     * policy that is down hides rather than tells. A refusal hides only its model, and the rest are decided on, to be
+     * listed; after a failure the predicate decides on no more, and every model asked of it after is a no, so that a
+     * policy that is down holds a 409 up once, not once for each holder. A refusal found so is no refusal of the
+     * request, which asked for nothing it was refused: {@link #check} doesn't mark the call {@link Call#refused} for
+     * it, the file's or the policy's ({@link #KNOWING}), so a 409 is recorded as failed, as it is without rules, while
+     * a refusal on another thread of the same call meanwhile (a stream's model thread) still marks it.
      */
     static Predicate<String> knowing() {
         Call c = current();
@@ -477,7 +479,9 @@ final class Access implements AutoCloseable {
     /**
      * Whether this thread is deciding whether a call's caller may know of a model ({@link #knowing}): a refusal then
      * hides the model, and is no refusal of the call. On the thread, not the call, so that another thread's refusal
-     * on the same call is kept; the gate decides on this thread ({@link #check}).
+     * on the same call is kept; the gate decides on this thread ({@link #check}), which marks a refusal where it gives
+     * it, whether the file's, found every time, or the policy's, newly asked or kept: so a refusal kept from the 409's
+     * own decision is one of the call when the request asks the same.
      */
     private static final ThreadLocal<Boolean> KNOWING = ThreadLocal.withInitial(() -> false);
 
@@ -599,7 +603,8 @@ final class Access implements AutoCloseable {
                 }
                 d.handOver.giveUp();
             }
-            c.refused = true;
+            // a refusal of the call, but for one found asking whether the caller may know of a model (knowing)
+            if (!KNOWING.get()) c.refused = true;
             throw notListed();
         }
         RuntimeException outcome = c.decided.computeIfAbsent(action, a -> ask(c, a));
