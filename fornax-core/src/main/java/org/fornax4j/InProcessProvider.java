@@ -790,20 +790,28 @@ public abstract class InProcessProvider implements LocalProvider {
         checkOpen();
         CompletableFuture<R> out = new CompletableFuture<>();
         Priority priority = Priority.forCall(GpuClasses.priority(use));   // here: the pool's thread has no class asked for
+        // the request's: under way until it ends, its figures added, though its request ends first (its client gone)
+        CallTally tally = CallTally.current();
+        if (tally != null) tally.handedOff();
         try {
             // with who it is for bound, as on the calling thread: a gate decides on it for its caller (CallScope)
             // and the request's tally, which its parks are added to (CallTally)
             runtime.executor().execute(CallTally.wrap(org.fornax4j.internal.CallScope.wrap(() -> {
-                if (out.isDone()) return;   // cancelled before it started
-                CallTiming[] timing = {null};
-                LoadListener timed = LoadListener.also(loads, t -> timing[0] = t);
                 try {
-                    R r = this.<M, R>call(id, use, as, timed, m -> work.apply(m, out), priority, out::isDone);
-                    out.complete(stamp.apply(r, timing[0]));
-                }
-                catch (Throwable t) { out.completeExceptionally(t); }
+                    if (out.isDone()) return;   // cancelled before it started
+                    CallTiming[] timing = {null};
+                    LoadListener timed = LoadListener.also(loads, t -> timing[0] = t);
+                    try {
+                        R r = this.<M, R>call(id, use, as, timed, m -> work.apply(m, out), priority, out::isDone);
+                        out.complete(stamp.apply(r, timing[0]));
+                    }
+                    catch (Throwable t) { out.completeExceptionally(t); }
+                } finally { if (tally != null) tally.ended(); }
             })));
-        } catch (RejectedExecutionException e) { throw closed(e); }   // the Fornax closed since checkOpen
+        } catch (RejectedExecutionException e) {   // the Fornax closed since checkOpen
+            if (tally != null) tally.ended();
+            throw closed(e);
+        }
         return out;
     }
 

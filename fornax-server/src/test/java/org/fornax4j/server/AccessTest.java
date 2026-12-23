@@ -1967,6 +1967,64 @@ class AccessTest {
         assertNotSame(outer, inside[0], "a tally of its own");
     }
 
+    /**
+     * A call whose client hung up while its engine work ran on (a drawing still stopping) is recorded once that work
+     * ends, with all of its GPU time, and marked complete (#1143).
+     */
+    @Test void aHangUpMidDrawIsRecordedWithItsFullGpuTime() throws Exception {
+        withRules();
+        Access access = server.access();
+        Access.Call c = access.call(Caller.of("alice"));
+        c.tally = new org.fornax4j.internal.CallTally();
+        c.tally.handedOff();   // its draw, under way on the engine's thread
+        access.record(c, Event.Outcome.CANCELLED, 499);   // its client went
+        assertNull(records.poll(300, TimeUnit.MILLISECONDS), "not recorded while its draw runs on");
+        c.tally.held(java.time.Duration.ofMillis(800));   // its draw's steps, the last after the hang-up
+        c.tally.ended();
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded once its draw ended");
+        assertEquals(Event.Outcome.CANCELLED, e.outcome());
+        assertEquals(java.time.Duration.ofMillis(800), e.gpuTime(), "all of it: hanging up doesn't make it free");
+        assertTrue(e.gpuTimeComplete());
+    }
+
+    /**
+     * Engine work that outlasts the bound on waiting for it is recorded at the bound with the time it held so far, and
+     * marked incomplete: never silently short (#1143).
+     */
+    @Test void engineWorkPastTheBoundIsRecordedAndMarkedIncomplete() throws Exception {
+        withRules();
+        Access access = server.access();
+        access.engineWait = java.time.Duration.ofMillis(200);
+        Access.Call c = access.call(Caller.of("alice"));
+        c.tally = new org.fornax4j.internal.CallTally();
+        c.tally.handedOff();
+        c.tally.held(java.time.Duration.ofMillis(500));   // so far
+        java.time.Instant before = java.time.Instant.now();
+        access.record(c, Event.Outcome.CANCELLED, 499);
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded at the bound");
+        assertFalse(e.gpuTimeComplete(), "its engine work was still running");
+        assertEquals(java.time.Duration.ofMillis(500), e.gpuTime(), "what it held so far");
+        assertTrue(java.time.Duration.between(before, java.time.Instant.now()).toMillis() >= 200, "waited the bound");
+        assertFalse(e.ended().isAfter(before.plusMillis(100)), "ended as its request did, not as the wait ran out");
+        c.tally.ended();   // ends later: no second record
+        assertNull(records.poll(300, TimeUnit.MILLISECONDS));
+    }
+
+    /** A call with no engine work under way is recorded at once, complete (#1143). */
+    @Test void aCallWithNoEngineWorkUnderWayIsRecordedAtOnceComplete() throws Exception {
+        withRules();
+        Access access = server.access();
+        Access.Call c = access.call(Caller.of("alice"));
+        c.tally = new org.fornax4j.internal.CallTally();
+        access.record(c, Event.Outcome.COMPLETED, 200);
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e);
+        assertTrue(e.gpuTimeComplete());
+        assertEquals(java.time.Duration.ZERO, e.gpuTime());
+    }
+
     /** {@code text}'s SHA-256 as UTF-8, in lower-case hex, as a record gives a body's. */
     private static String sha256(String text) throws Exception {
         return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")

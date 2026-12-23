@@ -30,6 +30,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
@@ -650,10 +651,24 @@ final class Access implements AutoCloseable {
     void record(Call c, Event.Outcome outcome, int status) {
         c.end();
         if (recorder == null) return;
+        Instant ended = clock.instant();
+        // engine work its client left (a drawing still stopping) is counted in full: waited for, up to the bound
+        var idle = c.tally == null ? CompletableFuture.<Void>completedFuture(null) : c.tally.whenIdle();
+        if (idle.isDone()) deliver(c, outcome, status, ended, true);
+        else idle.orTimeout(engineWait.toNanos(), TimeUnit.NANOSECONDS)
+                .whenComplete((v, late) -> deliver(c, outcome, status, ended, late == null));
+    }
+
+    /** How long a record waits for engine work its client left ({@link #record}); a test's may be shorter. */
+    static final Duration ENGINE_WAIT = Duration.ofSeconds(60);
+    volatile Duration engineWait = ENGINE_WAIT;
+
+    /** {@link #record}'s event, made as its engine work ended ({@code complete}) or the wait for it ran out. */
+    private void deliver(Call c, Event.Outcome outcome, int status, Instant ended, boolean complete) {
         List<Decided> decided = List.copyOf(c.actions);
         Event event = new Event(c.caller, decided.stream().map(d -> d.action).toList(), outcome, status, c.started,
-                clock.instant(), c.request, decided.stream().map(d -> d.handOver.began()).toList(), c.id,
-                c.tally == null ? java.time.Duration.ZERO : c.tally.held(), c.bodySha256);
+                ended, c.request, decided.stream().map(d -> d.handOver.began()).toList(), c.id,
+                c.tally == null ? Duration.ZERO : c.tally.held(), c.bodySha256, complete);
         try {
             records.execute(() -> {
                 try { recorderReady.await(); }

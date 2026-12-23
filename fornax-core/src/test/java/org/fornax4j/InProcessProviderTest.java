@@ -1886,6 +1886,34 @@ class InProcessProviderTest {
     }
 
     /**
+     * An async call its caller gave up on (a client that hung up mid-draw) is under way in its request's tally until its
+     * work ends: the tally isn't idle before, and by then its held time is added, all of it (#1143).
+     */
+    @Test
+    void aCancelledAsyncCallKeepsItsTallyBusyUntilItsWorkEnds() throws Exception {
+        String path = chatGguf("model.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            var tally = new org.fornax4j.internal.CallTally();
+            var working = new CountDownLatch(1);
+            var finish = new CountDownLatch(1);
+            CompletableFuture<Engine> f = org.fornax4j.internal.CallTally.call(tally, () -> p.callAsync(path,
+                    Capability.CHAT, (Engine m, CompletableFuture<Engine> out) -> {
+                        working.countDown();
+                        try { finish.await(); Thread.sleep(150); } catch (InterruptedException x) { throw new AssertionError(x); }
+                        return m;   // its last step, after its caller gave up
+                    }));
+            assertTrue(working.await(20, TimeUnit.SECONDS));
+            f.cancel(true);   // its caller gives up; its work runs on to its next step
+            CompletableFuture<Void> idle = tally.whenIdle();
+            assertFalse(idle.isDone(), "its work is still under way");
+            finish.countDown();
+            idle.get(20, TimeUnit.SECONDS);
+            assertTrue(tally.held().toMillis() >= 150, "idle once its held time is added, all of it: " + tally.held());
+            assertTrue(tally.whenIdle().isDone(), "idle at once when none is under way");
+        }
+    }
+
+    /**
      * A call tells its request's tally when its work starts, after its waits, and when it gives its first output, the
      * first of each kept: what a server's chat line and timings are made of. On the CPU too, where it has no turn (#1086).
      */

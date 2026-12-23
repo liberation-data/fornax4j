@@ -4,7 +4,10 @@ import org.fornax4j.api.Priority;
 import org.fornax4j.gpu.GpuGate;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * What one request's engine calls did at the GPU's gate, added up: the class they ran at, how many times they parked
@@ -34,6 +37,8 @@ public final class CallTally {
     private long calls, parks, parkedNanos, starvedSteps;
     private long queuedNanos, loadedNanos, heldNanos;
     private long startedAt = -1, firstOutputAt = -1;   // System.nanoTime, -1 for not yet
+    private int running;   // its engine calls handed to another thread and not yet ended (#1143)
+    private final List<CompletableFuture<Void>> idle = new ArrayList<>(1);   // waiting for running to reach 0
 
     /** The tally bound on this thread; null for none. */
     public static CallTally current() { return CURRENT.get(); }
@@ -96,6 +101,34 @@ public final class CallTally {
      */
     public synchronized void held(Duration held) {
         heldNanos += Math.max(0, held.toNanos());
+    }
+
+    /**
+     * Tells it an engine call is handed to another thread to run ({@code callAsync}), and is under way until its
+     * {@link #ended}: its request may end first (its client gone), and its record waits for it ({@link #whenIdle}).
+     */
+    public synchronized void handedOff() { running++; }
+
+    /** An engine call {@link #handedOff} has ended, its figures added: the last of them completes {@link #whenIdle}. */
+    public void ended() {
+        List<CompletableFuture<Void>> done;
+        synchronized (this) {
+            if (running == 0 || --running > 0) return;
+            done = List.copyOf(idle);
+            idle.clear();
+        }
+        done.forEach(f -> f.complete(null));
+    }
+
+    /**
+     * Completes once none of its engine calls handed to another thread is under way ({@link #handedOff}), their figures
+     * added; at once if none is. What a record waits on, so that a call its client left is counted in full.
+     */
+    public synchronized CompletableFuture<Void> whenIdle() {
+        if (running == 0) return CompletableFuture.completedFuture(null);
+        var f = new CompletableFuture<Void>();
+        idle.add(f);
+        return f;
     }
 
     /** Tells it an engine call gave its first output now: the first is kept. */

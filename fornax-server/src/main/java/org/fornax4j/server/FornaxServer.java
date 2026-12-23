@@ -859,7 +859,7 @@ public final class FornaxServer implements AutoCloseable {
             BodyHash body = null;   // its body, hashed as its route reads it, for its record
             if (call != null) {
                 call.tally = tally;
-                if (access.records()) ex.setStreams(body = new BodyHash(ex.getRequestBody()), null);
+                if (access.records()) ex.setStreams(body = new BodyHash(ex.getRequestBody(), declaredLength(h)), null);
             }
             IOException[] failed = {null};
             // who its work is for (CallScope): with API keys, its key's caller (Guard.Verdict.caller), with the access
@@ -917,6 +917,14 @@ public final class FornaxServer implements AutoCloseable {
                     + gpuWords(tally, asked) + (key != null ? " key=" + key : ""));
         }
         if (cut != null) throw cut;   // out of the handler: the JDK's server closes the connection
+    }
+
+    /** The request's {@code Content-Length}, or -1 for none or one that isn't a number. */
+    static long declaredLength(com.sun.net.httpserver.Headers h) {
+        String length = h.getFirst("Content-Length");
+        if (length == null) return -1;
+        try { return Long.parseLong(length.strip()); }
+        catch (NumberFormatException e) { return -1; }
     }
 
     /** The request's head, for an identifier: its method, path, headers and client address, and nothing of its body. */

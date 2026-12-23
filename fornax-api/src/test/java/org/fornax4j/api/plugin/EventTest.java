@@ -73,6 +73,10 @@ class EventTest {
                 new Event(Caller.of("alice"), TWO, Event.Outcome.COMPLETED, 200, AT, AT, "r1", null, "c2"))) {
             assertNull(e.gpuTime());
             assertNull(e.bodySha256());
+            assertFalse(e.gpuTimeComplete(), "no GPU time given: not a complete one");
         }
+        Event given = new Event(Caller.of("alice"), TWO, Event.Outcome.COMPLETED, 200, AT, AT, "r1", null, "r1",
+                java.time.Duration.ofSeconds(2), null);
+        assertTrue(given.gpuTimeComplete(), "a GPU time given without the flag is a complete one");
     }
 }
