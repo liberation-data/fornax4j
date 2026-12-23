@@ -188,8 +188,10 @@ final class ApiError extends RuntimeException {
      * totals, which with the model's own figures would tell how much memory the server's other callers hold, are left
      * out, as is any field added later until it is listed; its message, which quotes the totals, is said again without
      * them. The model's {@code id} and {@code pinned} stay too. So the caller can still act, it adds
-     * {@code visible_holders_bytes}: what the holders listed hold that would make room, unloaded or unpinned (for the
-     * pin cap, the pinned ones alone). It is a sum of the list, so it holds only what the list shows.
+     * {@code visible_holders_bytes}: the sum of the {@code resident_bytes} of the holders the 409 lists (for the pin
+     * cap, of the pinned ones alone), which the message quotes too. It is a sum of the list, nothing more: the list is
+     * every holder the refusal names, so for the pin cap the sum is the whole pinned total, and for the budget it counts
+     * holders in use too, so it isn't strictly what unloading them would free.
      */
     static ApiError withoutTotals(ApiError e) {
         if (!"insufficient_memory".equals(e.code) || e.extra == null) return e;

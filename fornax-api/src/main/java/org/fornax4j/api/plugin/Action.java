@@ -26,7 +26,9 @@ import java.util.Objects;
  *   <li>an {@code insufficient_memory} 409's totals, those of the four it has ({@code budget_bytes},
  *       {@code available_bytes}, {@code pin_cap_bytes}), its message quoting none of them: it keeps only the model's
  *       {@code id} and {@code pinned}, {@code needed_bytes}, {@code max_context_length}, {@code limit} and the
- *       {@code holders} listed, and adds {@code visible_holders_bytes}, what those holders would free.</li>
+ *       {@code holders} listed, and adds {@code visible_holders_bytes}, the sum of the {@code resident_bytes} of the
+ *       holders it lists (the pinned ones alone for {@code pin_cap}, which makes it the whole pinned total; those in
+ *       use too for {@code budget}, so not strictly what unloading them would free), which the message quotes.</li>
  * </ul>
  * What stays visible to a caller refused it:
  * <ul>

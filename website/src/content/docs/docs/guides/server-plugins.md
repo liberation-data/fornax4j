@@ -329,9 +329,11 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
     `pin_cap_bytes` and `pinned_bytes`.
   - An `insufficient_memory` 409, from any route, keeps only the model's `id` and `pinned`, `needed_bytes`,
     `max_context_length`, `limit` (`budget` or `pin_cap`) and the `holders` (each with its `id`, `resident_bytes`,
-    `pinned` and `in_use`), and adds `visible_holders_bytes`, what the holders listed would free, so the caller can
-    still act on it. Anything else, `budget_bytes`, `available_bytes` and `pin_cap_bytes` among it, is left out, and
-    its message quotes none of the totals. Here `observe` is asked only once the request is refused for memory.
+    `pinned` and `in_use`), and adds `visible_holders_bytes`, the sum of the `resident_bytes` of the holders it lists
+    (the pinned ones alone for `pin_cap`, which makes it the whole pinned total; for `budget`, those in use too, so not
+    strictly what unloading them would free), so the caller can still act on it; the message quotes that sum. Anything
+    else, `budget_bytes`, `available_bytes` and `pin_cap_bytes` among it, is left out, and its message quotes none of
+    those. Here `observe` is asked only once the request is refused for memory.
 
   A refused `observe` hides the server's memory totals, but some of what the server is doing stays visible:
   - whether a load fits: `fits`, `pin_fits` and the 409 always answer that, so free memory can still be seen over time;
