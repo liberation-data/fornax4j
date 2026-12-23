@@ -466,7 +466,9 @@ final class VideoJobs implements AutoCloseable {
             if (job.call == null) run.run();
             else access.runAs(job.call.caller, job.call.id, () -> {   // its own record: its request has ended
                 try { run.run(); }
-                catch (RuntimeException e) {   // told as its caller may see it, decided in its clip's call
+                // told as its caller may see it, decided in its clip's call: each call is its own, so the clip's
+                // runAs asks observe again, under the same request id as the request that made the job
+                catch (RuntimeException e) {
                     ApiError a = e instanceof ApiError x ? x : ApiError.server(e);
                     if ("insufficient_memory".equals(a.code)) throw access.toldTo(Access.current(), a);
                     throw e;

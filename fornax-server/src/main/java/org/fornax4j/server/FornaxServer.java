@@ -1154,6 +1154,8 @@ public final class FornaxServer implements AutoCloseable {
         if (e instanceof CancellationException) throw e;
         Access.Call call = Access.current();
         if (call != null) call.failedMidReply = true;   // its 200 is gone already: recorded as failed, not completed
+        // a SpeechSink's error event may run with no call bound (call null): toldTo then fails closed
+        // (Access#observes), so an insufficient_memory there is the reduced one, even for a caller allowed observe
         ApiError a = access.toldTo(call, e instanceof ApiError x ? x : ApiError.server(e));
         try { sse.data(a.body()); } catch (CancellationException gone) { /* nobody to tell */ }
         log.accept("error mid-stream: " + e);

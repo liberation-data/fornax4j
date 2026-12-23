@@ -422,7 +422,9 @@ final class Access implements AutoCloseable {
     /**
      * Runs {@code work} as {@code caller}'s own call, which is recorded once it ends if it decided anything: the
      * server's own work, a plugin's start, or a video job's clip, made after its request ended. Without the gate, as
-     * before: nothing bound.
+     * before: nothing bound. Each run is a call of its own, deciding afresh, so an {@code observe} its work needs
+     * ({@link #observes}) is asked again, under {@code request}'s id where that is the id of a call that asked it
+     * already (a clip's).
      */
     void runAs(Caller caller, String request, Runnable work) {
         if (!gates()) {
