@@ -304,6 +304,74 @@ class SharedRejoinTest {
         assertEquals(List.of(), told);
     }
 
+    /**
+     * An async request cancelled while its join runs is sent nowhere once the join ends, and stays cancelled: the
+     * server joined is still taken, for the next request.
+     */
+    @Test void anAsyncRequestCancelledDuringItsJoinIsNotSentAgain() throws Exception {
+        Stub a = stub("tok-a");
+        var joining = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        current = a;
+        try (Fornax fornax = Fornax.shared(() -> {
+            if (joins.incrementAndGet() > 1) {
+                joining.countDown();
+                try { release.await(); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+            }
+            return current.running();
+        }, told::add)) {
+            Chat chat = fornax.chat("m");
+            die(a);
+            Stub b = current = stub("tok-b");
+            var reply = chat.chatAsync(List.of(Message.user("hi")));
+            assertTrue(joining.await(10, TimeUnit.SECONDS));
+            assertTrue(reply.cancel(true));
+            release.countDown();
+            Thread.sleep(300);
+            assertTrue(reply.isCancelled());
+            assertEquals(List.of(), b.requests, "nothing sent once it was cancelled");
+            assertEquals("Hello", chat.chat(List.of(Message.user("hi"))).text(), "the join is taken");
+            assertEquals(2, joins.get());
+        }
+    }
+
+    /** What the caller's thread asked for goes with the request sent once more, from the join's thread. */
+    @Test void anAsyncResendCarriesThePriorityAskedForOnTheCallersThread() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            Chat chat = fornax.chat("m");
+            a.token = "tok-b";
+            var reply = Priority.where(Priority.BACKGROUND, () -> chat.chatAsync(List.of(Message.user("hi"))));
+            assertEquals("Hello", reply.get(10, TimeUnit.SECONDS).text());
+            assertEquals(List.of("background", "background"), a.priorities.subList(1, a.priorities.size()));
+        }
+    }
+
+    /**
+     * A sized load checked against one server is sent to that one: a join by another request between the check and
+     * the sending (a server from before sizes, here) has the load checked again there, rather than sent to it unchecked.
+     */
+    @Test void aSizedLoadIsSentToTheServerItWasCheckedAgainst() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            var arrived = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            a.healthRelease = release;
+            a.healthArrived = arrived;
+            var load = CompletableFuture.supplyAsync(() -> fornax.load("m", 4096),
+                    Executors.newVirtualThreadPerTaskExecutor());
+            assertTrue(arrived.await(10, TimeUnit.SECONDS));
+            a.token = "tok-x";   // restarted on its port: what it says of sizes is still on its way
+            Stub b = current = stub("tok-b");
+            b.contextSizes = false;
+            fornax.models();     // another request finds it gone, and joins b
+            release.countDown();
+            var e = assertThrows(ExecutionException.class, () -> load.get(10, TimeUnit.SECONDS));
+            assertInstanceOf(UnsupportedByServerException.class, e.getCause());
+            assertEquals(0, b.count("POST /v1/models/m/load tok-b"), b.requests.toString());
+        }
+    }
+
     // ---- what goes on across a restart ----
 
     @Test void onRejoinIsToldOncePerRejoin() throws Exception {
@@ -505,6 +573,12 @@ class SharedRejoinTest {
         /** Whether the model is whole on disk, once it isn't downloading. */
         volatile boolean onDisk = true;
         final List<String> requests = new CopyOnWriteArrayList<>();
+        /** Each request's {@link Priority#HEADER}, or {@code "-"} for none, in order. */
+        final List<String> priorities = new CopyOnWriteArrayList<>();
+        /** Set, its {@code /health} counts this down once a request for it with its token is in, then waits. */
+        volatile CountDownLatch healthArrived;
+        /** What a held {@code /health} waits for. */
+        volatile CountDownLatch healthRelease;
 
         Stub(String token) throws IOException {
             this.token = token;
@@ -562,14 +636,24 @@ class SharedRejoinTest {
             }
             String sent = auth != null && auth.startsWith("Bearer ") ? auth.substring(7) : null;
             requests.add(method + " " + path + " " + sent);
+            String priority = ex.getRequestHeaders().getFirst(Priority.HEADER);
+            priorities.add(priority == null ? "-" : priority);
             if (!token.equals(sent)) {
                 send(ex, 401, "{\"error\": {\"message\": \"a valid API key is required\"}}");
                 return;
             }
             byte[] body = ex.getRequestBody().readAllBytes();
             switch (method + " " + path) {
-                case "GET /health" -> send(ex, 200, "{\"status\": \"ok\", \"context_sizes\": " + contextSizes
-                        + ", \"idle_minutes\": " + idleMinutes + "}");
+                case "GET /health" -> {
+                    CountDownLatch arrived = healthArrived, release = healthRelease;
+                    if (arrived != null) {
+                        healthArrived = null;
+                        arrived.countDown();
+                        try { release.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                    }
+                    send(ex, 200, "{\"status\": \"ok\", \"context_sizes\": " + contextSizes
+                            + ", \"idle_minutes\": " + idleMinutes + "}");
+                }
                 case "GET /v1/models" -> {
                     if (stallModels) {
                         ex.sendResponseHeaders(200, 0);

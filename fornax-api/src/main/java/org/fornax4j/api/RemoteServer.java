@@ -349,7 +349,6 @@ final class RemoteServer {
      * again before it is sent once more there included; without one, no body, as a server from before sizes takes it.
      */
     ModelInfo manage(String id, LocalProvider.Action action, int contextLength) {
-        if (contextLength > 0) needContextSizes();
         String path = modelPath(id) + switch (action) {
             case LOAD -> "/load";
             case UNLOAD -> "/unload";
@@ -372,7 +371,6 @@ final class RemoteServer {
      * pin fit, is the server's fault.
      */
     List<ContextEstimate> estimate(String id, List<Integer> contextLengths) {
-        needContextSizes();
         StringBuilder query = new StringBuilder();
         for (int n : contextLengths) query.append(query.isEmpty() ? "?" : "&").append("context_length=").append(n);
         Replied r = json(get(modelPath(id) + "/estimate" + query).checked(this::needContextSizes));
@@ -460,15 +458,17 @@ final class RemoteServer {
 
     /**
      * Refuses a call with a context size, before anything is sent, on a server that doesn't say it takes one
-     * ({@link #takesContextSizes}): it would drop the size and load the model at its own, and say nothing.
+     * ({@link #takesContextSizes}): it would drop the size and load the model at its own, and say nothing. Else the
+     * endpoint that said it does, for the call to go to.
      */
-    private void needContextSizes() {
+    private Endpoint needContextSizes() {
         Health h = health();
         String shown = h.at().shown();
         if (!Boolean.TRUE.equals(h.said().get(CONTEXT_SIZES)))
             throw new UnsupportedByServerException(shown + " takes no context size with a load, pin or estimate: its "
                     + "/health doesn't say \"" + CONTEXT_SIZES + "\": true, as a Fornax4j Server from before sizes "
                     + "doesn't. Load or pin without a size, or upgrade the server", shown, CONTEXT_SIZES);
+        return h.at();
     }
 
     /**
@@ -712,17 +712,18 @@ final class RemoteServer {
      * the rest ({@code how}: its method, its body and headers, and any bound of its own), with the {@link Priority}
      * asked for on the thread that made it. So a request sent once more, to a shared server joined again
      * ({@link #open}), is the same request, built again for the new endpoint, whichever thread sends it. Each body is
-     * made from what was made once, as {@link #post} makes it. {@code check} is what the request needs of a server,
-     * asked again of a server joined before the request is sent once more there ({@link #needContextSizes}), as the
-     * first sending's was asked before it; null for none.
+     * made from what was made once, as {@link #post} makes it. {@code check} is what the request needs of a server
+     * ({@link #needContextSizes}), asked before each sending, the one sent once more included: it gives the endpoint
+     * that said yes, which the request is sent to, so that a join by another request between the check and the
+     * sending can't send it to a server never asked; null for none.
      */
     private record Call(Function<Endpoint, URI> where, UnaryOperator<HttpRequest.Builder> how, Priority priority,
-                        Runnable check) {
-        /** This call, {@code check} asked of a server joined before it is sent once more there. */
-        Call checked(Runnable check) { return new Call(where, how, priority, check); }
+                        Supplier<Endpoint> check) {
+        /** This call, sent only to an endpoint that {@code check} gives, having asked it. */
+        Call checked(Supplier<Endpoint> check) { return new Call(where, how, priority, check); }
 
-        /** Asks {@link #check} of the server joined, before the request is sent once more. */
-        void recheck() { if (check != null) check.run(); }
+        /** The endpoint to send to: the one {@link #check} asked, or {@code otherwise} for a call with no check. */
+        Endpoint checkedAt(Endpoint otherwise) { return check == null ? otherwise : check.get(); }
     }
 
     /** A call to {@code path} under the endpoint's {@code /v1}, its method and the rest as {@code how} sets them. */
@@ -843,14 +844,15 @@ final class RemoteServer {
     }
 
     /**
-     * {@code call} sent to the current endpoint, and its reply begun: its status and headers, its body
-     * ({@link #idleBound}) still to be read. On a shared server ({@link #rejoin}), a request whose failure proves that
-     * no server acted on it ({@link #neverActedOn}) is sent once more, to the server joined again ({@link #rejoined}):
-     * whatever that one answers, or however it fails, is the request's. Any other failure is the request's at once.
+     * {@code call} sent to the current endpoint (or the one its check asked: {@link Call#checkedAt}), and its reply
+     * begun: its status and headers, its body ({@link #idleBound}) still to be read. On a shared server
+     * ({@link #rejoin}), a request whose failure proves that no server acted on it ({@link #neverActedOn}) is sent once
+     * more, to the server joined again ({@link #rejoined}): whatever that one answers, or however it fails, is the
+     * request's. Any other failure is the request's at once.
      */
     private Opened open(Call call) {
         checkOpen();
-        Endpoint at = endpoint;
+        Endpoint at = call.checkedAt(endpoint);
         for (boolean last = rejoin == null; ; last = true) {
             HttpRequest req = build(call, at);
             RuntimeException failure;
@@ -866,8 +868,7 @@ final class RemoteServer {
                 Thread.currentThread().interrupt();
                 throw interrupted(at);
             }
-            at = rejoined(at, failure);
-            call.recheck();
+            at = call.checkedAt(rejoined(at, failure));
         }
     }
 
@@ -1038,7 +1039,7 @@ final class RemoteServer {
             InputStream in = body.get();
             if (in != null) quietlyClose(in);
         });
-        openAsync(call, endpoint, rejoin == null, out, sent, o -> {
+        openAsync(call, call.checkedAt(endpoint), rejoin == null, out, sent, o -> {
             HttpResponse<InputStream> res = o.res();
             body.set(res.body());
             if (out.isDone()) { quietlyClose(res.body()); return; }   // cancelled while the headers came
@@ -1081,8 +1082,7 @@ final class RemoteServer {
             if (res != null) quietlyClose(res.body());
             Thread.ofVirtual().name("fornax-rejoin").start(() -> {
                 try {
-                    Endpoint fresh = rejoined(at, why);
-                    call.recheck();
+                    Endpoint fresh = call.checkedAt(rejoined(at, why));
                     if (!out.isDone()) openAsync(call, fresh, true, out, sent, onReply);
                 } catch (RuntimeException | Error x) { out.completeExceptionally(x); }
             });
