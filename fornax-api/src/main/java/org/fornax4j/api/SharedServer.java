@@ -682,10 +682,10 @@ public final class SharedServer {
              * Told of each server a {@link Fornax#shared(Options)} joins again, after the shared server it was on
              * stopped or restarted (a request found it gone, or refused its token), and never of the first join: so an
              * app can say so, in a log line, say. It is told once the {@code Fornax} sends to that server, on the
-             * thread of the request that found the old one gone, holding no lock, so it may call that {@code Fornax}
-             * itself; a server that comes back as the same one (a request that couldn't connect for a moment) is told
-             * too. What it throws is dropped: the request goes on. {@link #connect} itself joins once, and tells it
-             * nothing. Nothing unless set.
+             * thread of the request that found the old one gone (an async or streamed request's: a virtual thread of
+             * its own), holding no lock, so it may call that {@code Fornax} itself; a server that comes back as the
+             * same one (a request that couldn't connect for a moment) is told too. What it throws is dropped: the
+             * request goes on. {@link #connect} itself joins once, and tells it nothing. Nothing unless set.
              */
             public Builder onRejoin(Consumer<RunningServer> listener) {
                 this.onRejoin = Objects.requireNonNull(listener, "listener");

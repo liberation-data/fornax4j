@@ -362,9 +362,9 @@ class DetachTest {
     /**
      * A server running for the data directory, holding its lock, its server.json in place, that is too busy to prove
      * its token within discovery's 2 seconds (#1214): this command and its child take it for none, the child finds the
-     * lock held, waits for a server.json that answers, and exits 3, and so does this command, naming none. No second server
-     * serves, and the running one's server.json is left as it is. SharedServer then waits on exit 3 as on a race lost,
-     * joining the running server only once it answers in time (fornax-api's SharedServerTest).
+     * lock held, waits for a server.json that answers, and exits 3, and so does this command, naming none. No second
+     * server serves, and the running one's server.json is left as it is. SharedServer then waits on exit 3 as on a race
+     * lost, joining the running server only once it answers in time (fornax-api's SharedServerTest).
      */
     @Test
     void aServerTooBusyToProveItselfIsTakenForNoneAndTheChildExits3() throws Exception {

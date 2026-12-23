@@ -94,8 +94,8 @@ import java.util.function.UnaryOperator;
  * <p>Requests go to its {@link Endpoint}, the server's address and key, which each request reads once and uses
  * throughout, so that its messages name the server it asked. On the shared server ({@link Fornax#shared}), whose
  * address and token change when any app restarts it, the endpoint is replaced when a request finds the server gone
- * ({@link #refresh}), through the one {@link HttpClient}, so its models, opened from it before, go on: a request is sent
- * once more, there, only when its failure proves no server acted on it ({@link #neverActedOn}).
+ * ({@link #refresh}), through the one {@link HttpClient}, so its models, opened from it before, go on: a request is
+ * sent once more, there, only when its failure proves no server acted on it ({@link #neverActedOn}).
  */
 final class RemoteServer {
 
@@ -345,8 +345,8 @@ final class RemoteServer {
      * {@code action} on the model, through the server's model routes ({@code POST /v1/models/{id}/load}, {@code /unload}
      * and {@code /pin}, and {@code DELETE /v1/models/{id}/pin}), with this server's key: the model as the route's 200
      * gives it, which is as {@code GET /v1/models} lists it. A load or pin with a context size sends it as the body's
-     * {@code context_length}, to a server that says it takes one ({@link #needContextSizes}); without one, no body, as
-     * a server from before sizes takes it.
+     * {@code context_length}, to a server that says it takes one ({@link #needContextSizes}), a shared server joined
+     * again before it is sent once more there included; without one, no body, as a server from before sizes takes it.
      */
     ModelInfo manage(String id, LocalProvider.Action action, int contextLength) {
         if (contextLength > 0) needContextSizes();
@@ -356,7 +356,8 @@ final class RemoteServer {
             case PIN, UNPIN -> "/pin";
         };
         String method = action == LocalProvider.Action.UNPIN ? "DELETE" : "POST";
-        Call c = contextLength > 0 ? post(path, Json.obj("context_length", contextLength))
+        Call c = contextLength > 0
+                ? post(path, Json.obj("context_length", contextLength)).checked(this::needContextSizes)
                 : call(path, b -> b.method(method, HttpRequest.BodyPublishers.noBody()));
         Replied r = json(c);
         ModelInfo m = info(Json.map(r.json()));
@@ -374,7 +375,7 @@ final class RemoteServer {
         needContextSizes();
         StringBuilder query = new StringBuilder();
         for (int n : contextLengths) query.append(query.isEmpty() ? "?" : "&").append("context_length=").append(n);
-        Replied r = json(get(modelPath(id) + "/estimate" + query));
+        Replied r = json(get(modelPath(id) + "/estimate" + query).checked(this::needContextSizes));
         List<Object> answer = Json.list(r.json());
         if (answer == null || answer.size() != contextLengths.size())
             throw notA(r.at(), "an estimate for each size");
@@ -711,9 +712,18 @@ final class RemoteServer {
      * the rest ({@code how}: its method, its body and headers, and any bound of its own), with the {@link Priority}
      * asked for on the thread that made it. So a request sent once more, to a shared server joined again
      * ({@link #open}), is the same request, built again for the new endpoint, whichever thread sends it. Each body is
-     * made from what was made once, as {@link #post} makes it.
+     * made from what was made once, as {@link #post} makes it. {@code check} is what the request needs of a server,
+     * asked again of a server joined before the request is sent once more there ({@link #needContextSizes}), as the
+     * first sending's was asked before it; null for none.
      */
-    private record Call(Function<Endpoint, URI> where, UnaryOperator<HttpRequest.Builder> how, Priority priority) {}
+    private record Call(Function<Endpoint, URI> where, UnaryOperator<HttpRequest.Builder> how, Priority priority,
+                        Runnable check) {
+        /** This call, {@code check} asked of a server joined before it is sent once more there. */
+        Call checked(Runnable check) { return new Call(where, how, priority, check); }
+
+        /** Asks {@link #check} of the server joined, before the request is sent once more. */
+        void recheck() { if (check != null) check.run(); }
+    }
 
     /** A call to {@code path} under the endpoint's {@code /v1}, its method and the rest as {@code how} sets them. */
     private Call call(String path, UnaryOperator<HttpRequest.Builder> how) {
@@ -722,7 +732,7 @@ final class RemoteServer {
 
     /** A call to where {@code where} says on the endpoint, with the {@link Priority} asked for on this thread. */
     private static Call call(Function<Endpoint, URI> where, UnaryOperator<HttpRequest.Builder> how) {
-        return new Call(where, how, Priority.requested().orElse(null));
+        return new Call(where, how, Priority.requested().orElse(null), null);
     }
 
     /**
@@ -857,6 +867,7 @@ final class RemoteServer {
                 throw interrupted(at);
             }
             at = rejoined(at, failure);
+            call.recheck();
         }
     }
 
@@ -1071,6 +1082,7 @@ final class RemoteServer {
             Thread.ofVirtual().name("fornax-rejoin").start(() -> {
                 try {
                     Endpoint fresh = rejoined(at, why);
+                    call.recheck();
                     if (!out.isDone()) openAsync(call, fresh, true, out, sent, onReply);
                 } catch (RuntimeException | Error x) { out.completeExceptionally(x); }
             });

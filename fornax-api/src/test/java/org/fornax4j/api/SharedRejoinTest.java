@@ -124,7 +124,10 @@ class SharedRejoinTest {
         }
     }
 
-    /** A streamed request (sent off the calling thread) is sent again as a plain one is: the join on a thread of its own. */
+    /**
+     * A streamed request (sent off the calling thread) is sent again as a plain one is: the join on a thread of its
+     * own.
+     */
     @Test void anAsyncRequestIsResentAsAPlainOneIs() throws Exception {
         Stub a = stub("tok-a");
         try (Fornax fornax = shared(a)) {
@@ -355,6 +358,21 @@ class SharedRejoinTest {
         }
     }
 
+    /**
+     * A sized load sent once more goes only to a server joined that says it takes sizes: one that doesn't would drop
+     * the size and load the model at its own, so it is refused there, as it is on a first sending, with no load sent.
+     */
+    @Test void aSizedLoadSentAgainIsCheckedAgainstTheServerJoined() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            assertTrue(fornax.takesContextSizes("m"));
+            a.token = "tok-b";   // restarted on its port, as a server from before sizes
+            a.contextSizes = false;
+            assertThrows(UnsupportedByServerException.class, () -> fornax.load("m", 4096));
+            assertEquals(0, a.count("POST /v1/models/m/load tok-b"), a.requests.toString());
+        }
+    }
+
     /** A download the server joined goes on with is followed there to its end. */
     @Test void downloadPollingContinuesAcrossARestart() throws Exception {
         Stub a = stub("tok-a");
@@ -472,6 +490,8 @@ class SharedRejoinTest {
         /** The token a join is given for it, if not its own: a join that finds a server it doesn't hold the key of. */
         volatile String joinsGive;
         volatile int idleMinutes = 15;
+        /** Whether its /health says it takes a context size with a load. */
+        volatile boolean contextSizes = true;
         /** Dies once a load is in: a server lost mid-load. */
         volatile boolean dieOnLoad;
         /** Dies once a streamed chat's first chunk is out. */
@@ -548,8 +568,8 @@ class SharedRejoinTest {
             }
             byte[] body = ex.getRequestBody().readAllBytes();
             switch (method + " " + path) {
-                case "GET /health" -> send(ex, 200, "{\"status\": \"ok\", \"context_sizes\": true, \"idle_minutes\": "
-                        + idleMinutes + "}");
+                case "GET /health" -> send(ex, 200, "{\"status\": \"ok\", \"context_sizes\": " + contextSizes
+                        + ", \"idle_minutes\": " + idleMinutes + "}");
                 case "GET /v1/models" -> {
                     if (stallModels) {
                         ex.sendResponseHeaders(200, 0);

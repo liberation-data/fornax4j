@@ -558,8 +558,9 @@ Whether a request is sent again depends on whether a server could have acted on 
 Requests that find the server gone at once make one join between them. A download the restart stopped fails, unless
 the server joined has the model whole on disk; download it again. A video's job is gone with its server.
 `onRejoin(listener)` is told of each server joined again (never the first), for a log line, on the thread of the
-request that found the old one gone; what it throws is dropped. Once the `Fornax` is closed it never joins again, so
-nothing starts the shared server for an app that has closed: a call then fails as on any closed `Fornax`.
+request that found the old one gone (an async request's own thread); what it throws is dropped. Once the `Fornax` is
+closed it never joins again, so nothing starts the shared server for an app that has closed: a call then fails as on
+any closed `Fornax`.
 
 **Versions.** By default, a server on the app's own compatibility line at its version or later: `[0.4.8,0.5)` for an
 app on fornax-api 0.4.8. The app's version is fornax-api's own, from its jar's manifest (`Implementation-Version`);

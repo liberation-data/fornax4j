@@ -285,9 +285,9 @@ class SharedServerTest {
      * A server running for the data directory, its process alive and its port open, that is too busy to prove its
      * token within {@link ServerDiscovery#HEALTH_TIMEOUT}: discovery takes it for none, so connect runs the launcher.
      * The real {@code fornax server --detach} then starts no second server, as the running one holds the data
-     * directory's lock, and exits 3 (fornax-cli's DetachTest pins that); so does this stand-in. Exit 3 is waited on as a race lost: the
-     * running server is joined once it answers in time, and until then nothing else, so connect ends in StartTimedOut,
-     * saying a server is still starting, though it was there all along.
+     * directory's lock, and exits 3 (fornax-cli's DetachTest pins that); so does this stand-in. Exit 3 is waited on as
+     * a race lost: the running server is joined once it answers in time, and until then nothing else, so connect ends
+     * in StartTimedOut, saying a server is still starting, though it was there all along.
      */
     @Test void aServerTooBusyToProveItselfRunsTheLauncherAndIsWaitedForUntilTheTimeout() throws Exception {
         running();
