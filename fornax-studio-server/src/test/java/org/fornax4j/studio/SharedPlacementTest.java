@@ -243,6 +243,22 @@ class SharedPlacementTest {
         assertTrue(logged.getLast().contains("couldn't be joined before"), logged.toString());
     }
 
+    /**
+     * A request once the placement is closed (the backend stopping) doesn't join: a join may start the shared server,
+     * which goes on after Studio quits, for a Studio that has.
+     */
+    @Test void aRequestAfterCloseDoesntJoin() throws Exception {
+        var stub = closed(new StubFornaxServer());
+        var joins = new Joins();
+        joins.fail.add(new SharedServerException.NotInstalled("Fornax4j isn't installed (NOT-INSTALLED)", List.of()));
+        joins.servers.add(running(stub.url(), "t"));
+        Placement p = shared(joins);
+        p.close();
+        assertThrows(java.util.concurrent.CancellationException.class, p::served);
+        assertEquals(1, joins.calls.get(), "joined at start alone");
+        assertEquals(List.of(), stub.manages);
+    }
+
     // ---- an installed launcher too old: Studio's own in its place (decision b) ----
 
     /** The launcher passed over is logged, in one line naming it and why, and kept for the status (step 7's offer). */

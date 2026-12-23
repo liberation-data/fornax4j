@@ -295,15 +295,18 @@ final class Placement implements AutoCloseable {
      * when it was never joined), and returns the new one: or the one another request has joined since, rather than
      * join twice; or {@code failed} itself when the join finds the same server, with the same token, as there is
      * nothing to mend ({@link #again}). The old client is closed once the new one is in place, as what it was asking
-     * is lost with the server. An installed launcher passed over is logged, in one line,
-     * and kept for the status.
+     * is lost with the server. None once the placement is closed: a join could start the shared server, which goes on
+     * after Studio quits. An installed launcher passed over is logged, in one line, and kept for the status.
      *
      * @throws ServerFailure when it can't be joined ({@link #NOT_JOINED}, then SharedServer's words, which name the
      *                       launcher and the data directory, never the token), kept for the status too
+     * @throws CancellationException once the placement is closed, before a join or during one
      */
     private Link rejoin(Link failed, RuntimeException cause) {
         synchronized (shared.joining) {
             if (link != failed) return link;
+            // closed: a join could start the shared server, which goes on after Studio quits, for a Studio that has
+            if (shared.closed) throw new CancellationException("Studio's server is stopping");
             boolean logged = shared.tries++ > 0;
             RunningServer s;
             try {
@@ -327,6 +330,8 @@ final class Placement implements AutoCloseable {
             Link next = new Link(at, shown(at),
                     Fornax.open(FornaxConfig.builder().server(at, s.token().reveal()).build()), s.token().reveal());
             link = next;
+            // the old client closed here, whatever close() does: it may have read link after this set it
+            if (failed.fornax() != null) failed.fornax().close();
             if (shared.closed) {   // after link is set, so that close() or this closes it, whichever is last
                 next.fornax().close();
                 throw new CancellationException("Studio's server is stopping");
@@ -337,7 +342,6 @@ final class Placement implements AutoCloseable {
                         + "), as " + (cause instanceof ServerRefusedException ? "it refused the token (a restarted "
                         + "server has a new one)" : cause != null ? "it couldn't be reached" : "it couldn't be joined "
                         + "before"));
-            if (failed.fornax() != null) failed.fornax().close();
             return next;
         }
     }
@@ -1030,7 +1034,9 @@ final class Placement implements AutoCloseable {
     private Link again(Link before, RuntimeException e) {
         if (shared == null) return null;
         Link now = link;
-        if (now != before && e instanceof IllegalStateException) return now;
+        // fornax-api's closed client is a plain IllegalStateException; the server's own replies (a refusal, no room, a
+        // failed model) are subclasses of it, and are the old server's answer, never asked again.
+        if (now != before && e.getClass() == IllegalStateException.class) return now;
         if (!rejoins(e)) return null;
         Link next = rejoin(before, e);
         return next == before ? null : next;
