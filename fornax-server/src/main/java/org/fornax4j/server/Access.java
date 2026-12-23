@@ -661,11 +661,17 @@ final class Access implements AutoCloseable {
                 waitingForEngines.remove(idle);
                 deliver(c, outcome, status, ended, late == null);
             });
+            if (closing) stopWaiting(idle);   // made as the server stops, or after: nothing is left to wait in
         }
     }
 
     /** The records waiting for engine work ({@link #record}): given, incomplete, as the server stops. */
     private final Set<CompletableFuture<Void>> waitingForEngines = ConcurrentHashMap.newKeySet();
+    private volatile boolean closing;   // set before close() gives those waiting, so none is added unseen
+
+    private static void stopWaiting(CompletableFuture<Void> waiting) {
+        waiting.completeExceptionally(new java.util.concurrent.CancellationException("the server is stopping"));
+    }
 
     /** How long a record waits for engine work its client left ({@link #record}); a test's may be shorter. */
     static final Duration ENGINE_WAIT = Duration.ofSeconds(60);
@@ -767,8 +773,8 @@ final class Access implements AutoCloseable {
     @Override public void close() {
         if (records != null) {
             // those waiting for engine work given now, as they stand, before the queue closes: not lost with it
-            for (CompletableFuture<Void> w : List.copyOf(waitingForEngines))
-                w.completeExceptionally(new java.util.concurrent.CancellationException("the server is stopping"));
+            closing = true;
+            for (CompletableFuture<Void> w : List.copyOf(waitingForEngines)) stopWaiting(w);
             recorderReady.countDown();   // a recorder's plugin that never started: what waits is logged, not given
             records.shutdown();
             try { records.awaitTermination(TIMEOUT.toNanos(), TimeUnit.NANOSECONDS); }

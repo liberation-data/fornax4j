@@ -2033,6 +2033,22 @@ class AccessTest {
         assertTrue(recordedAfterStop.isEmpty(), "before its plugin stopped");
     }
 
+    /**
+     * A record made once the server has stopped, its engine work still running, is logged as not given at once: nothing
+     * is left waiting for work the process may not outlive (#1143).
+     */
+    @Test void aRecordMadeAfterTheStopWithEngineWorkRunningIsLoggedAtOnce() throws Exception {
+        withRules();
+        Access access = server.access();
+        Access.Call c = access.call(Caller.of("alice"));
+        c.tally = new org.fornax4j.internal.CallTally();
+        c.tally.handedOff();
+        server.close();
+        access.record(c, Event.Outcome.CANCELLED, 499);
+        assertTrue(logged.stream().anyMatch(l -> l.contains("wasn't given the record of request " + c.request)),
+                logged.toString());
+    }
+
     /** A call with no engine work under way is recorded at once, complete (#1143). */
     @Test void aCallWithNoEngineWorkUnderWayIsRecordedAtOnceComplete() throws Exception {
         withRules();
