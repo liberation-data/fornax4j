@@ -284,6 +284,16 @@ public final class AvService implements WorkerService {
     }
 
     /** One stream: its input, the thread that decodes it, and the PCM waiting for a pull. */
+    /**
+     * What fails a stream whose decoding thread an {@link Error} ended, outside the shim's calls (which turn theirs into a
+     * {@link RuntimeException}): made ahead, as an {@link OutOfMemoryError} may leave no room to make one then. Out of
+     * memory is more than the decoder is allowed (TOO_LARGE); anything else fails it as a {@link RuntimeException} does.
+     */
+    private static final Decoding.Failure OUT_OF_MEMORY = new Decoding.Failure(AvException.Reason.TOO_LARGE,
+            "fornax-av's worker ran out of memory decoding the stream");
+    private static final Decoding.Failure WORKER_ERROR = new Decoding.Failure(AvException.Reason.CORRUPT,
+            "fornax-av's worker failed decoding the stream: an error in the worker ended its decoding");
+
     private final class Session {
         final Decoding.Limits limits;
         final Chunks input = new Chunks();
@@ -309,7 +319,33 @@ public final class AvService implements WorkerService {
             thread = Thread.ofPlatform().name("fornax-av-stream").daemon(true).start(this::decode);
         }
 
+        /**
+         * Decodes the stream on its own thread, and ends it however that goes: with what failed it, or with none. The
+         * shim's calls and callbacks turn what they throw into a {@link RuntimeException} or a failed read, but an
+         * {@link Error} outside them (an {@link OutOfMemoryError} making the decoding, say) would skip the end, and a
+         * finish would wait for it until its time limit (#1241): it ends the stream too, failed, and is thrown on.
+         */
         private void decode() {
+            Decoding.Failure f = null;
+            Error error = null;
+            try {
+                f = decodeAll();
+            } catch (Error e) {
+                error = e;
+                f = e instanceof OutOfMemoryError ? OUT_OF_MEMORY : WORKER_ERROR;
+            } finally {
+                input.discard();   // nothing reads it now: its bytes go back to the budget
+                synchronized (this) {
+                    if (failure == null) failure = f;   // a limit feed found stopped it: that, not the stop it caused
+                    ended = true;
+                    notifyAll();
+                }
+            }
+            if (error != null) throw error;
+        }
+
+        /** Decodes every block of the stream: what failed it, or null once its input is decoded whole. */
+        private Decoding.Failure decodeAll() {
             Decoding.Failure f = null;
             try (Decoding d = new Decoding(shim, limits, input)) {
                 synchronized (this) {
@@ -328,12 +364,7 @@ public final class AvService implements WorkerService {
             } catch (RuntimeException e) {
                 f = new Decoding.Failure(AvException.Reason.CORRUPT, "fornax-av's worker failed decoding the stream: " + e.getMessage());
             }
-            input.discard();   // nothing reads it now: its bytes go back to the budget
-            synchronized (this) {
-                if (failure == null) failure = f;   // a limit feed found stopped it: that, not the stop it caused
-                ended = true;
-                notifyAll();
-            }
+            return f;
         }
 
         /**
