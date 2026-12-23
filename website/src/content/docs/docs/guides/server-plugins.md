@@ -312,7 +312,7 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   for (`call`, below). Every kind reaches the policy, for
   requests and for the server's own callers alike (a listing asks `info`, a start with models `load`), so a policy
   answers each; a later release can add a kind or a use, so a policy should refuse one it doesn't know. It is asked by the server's runtime once a
-  model's name is resolved to its files and before any is downloaded, loaded or read, once per request for each action
+  model's name is resolved to its files and before any is downloaded, loaded or read, once per call for each action
   on each model. Files the runtime runs beside a model (a live transcription's VAD, an image set's prompt
   upsampler) are decided on as models of their own, with no use, each a `run`. A refusal is a 403 with its reason. A listing leaves out a model whose `info` is refused, and asked for
   by id it is a 404, as a model not here is.
