@@ -1248,7 +1248,8 @@ public final class FornaxServer implements AutoCloseable {
      * memory ({@link #deviceList(Engines, boolean)}), the {@code budget} and the plugins' URLs ({@link #named}). The budget and the
      * totals are fixed, but beside what an estimate's {@code fits} says is free for a size, and the caller's own models
      * as {@code GET /v1/models} lists them, they would tell what the models hidden from it hold. It is a view, not an
-     * error, so a liveness check works for every caller the keys let in, and while the policy is down.
+     * error, so a liveness check works for every caller the keys let in, and keeps being answered where the policy
+     * fails: for one that hangs, after its time limit (5 s), longer than a 1 s probe timeout such as Kubernetes'.
      */
     private void health(HttpExchange ex) throws IOException {
         boolean observes = access.observes();

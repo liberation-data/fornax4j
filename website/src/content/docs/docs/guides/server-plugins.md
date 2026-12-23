@@ -344,9 +344,10 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   Not yet covered, and planned: the voice plugin's address on `GET /api/voice`, and the video 429s' totals of kept
   clips and their `Retry-After` timing.
 
-  A policy that fails on `observe` (throws, answers null or is late) gets the same reduced answer (a `200` for `/health`), not a 503, so a
-  liveness check keeps working while the policy is down; the request's `Event` is `FAILED` with that `200`, and the
-  failure is logged. Without a policy, every caller gets the whole of each, as before, and a recorder alone isn't
+  A policy that fails on `observe` (throws, answers null or is late) gets the same reduced answer (a `200` for
+  `/health`), not a 503, so a liveness check keeps being answered. For a policy that hangs, that is after the policy's
+  time limit (5 s), longer than a 1 s probe timeout such as Kubernetes' default. The request's `Event` is `FAILED`
+  with that `200`, and the failure is logged. Without a policy, every caller gets the whole of each, as before, and a recorder alone isn't
   given a record of each `/health`. With a policy, every `GET /health`, so every liveness probe, asks it about
   `observe` and makes an `Event`, where before it asked nothing: a recorder that counts events sees one for each
   probe. A policy that refuses a kind it doesn't know, as it should, gives its callers the

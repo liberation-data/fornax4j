@@ -16,7 +16,9 @@ import java.util.Objects;
  * per call that needs it: a {@code GET /health}, a {@code GET /v1/models/{id}/estimate}, and a request refused for
  * want of memory. It decides whether the caller may see what the server is doing now, which tells of its other
  * callers' work. Refused, or where the policy fails, the answer is the one it would be, with less in it, so a liveness
- * check and an estimate's "would it fit" keep working. What it covers is exactly:
+ * check and an estimate's "would it fit" keep answering: for a policy that hangs, once its time limit
+ * ({@link AccessPolicy#TIME_LIMIT}, 5 s) is up, which is longer than a 1 s probe timeout such as Kubernetes' default.
+ * What it covers is exactly:
  * <ul>
  *   <li>{@code GET /health}: it drops {@code gpu} (what runs and waits, and the last job), {@code budget}, each
  *       plugin's {@code url}, and each device's {@code memory_total} and {@code memory_free}, its {@code label}

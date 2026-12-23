@@ -33,8 +33,9 @@ public record Event(Caller caller, List<Action> actions, Outcome outcome, int st
         /**
          * It failed: an error, a supplier that failed or was late (a 503), or a stream that ended in an error event once
          * its status (a 200) had gone out. A {@code /health} or an estimate whose {@code observe} the policy failed to
-         * decide on is answered with a 200 and less in it, as if refused, so a liveness check doesn't fail for a policy
-         * that is down; its record is this, with that 200, so the failure isn't lost.
+         * decide on is answered with a 200 and less in it, as if refused, so a liveness check keeps being answered, for
+         * a policy that hangs once its time limit (5 s) is up, longer than a 1 s probe timeout such as Kubernetes'
+         * default; its record is this, with that 200, so the failure isn't lost.
          */
         FAILED,
         /** Its client went before it was answered. */

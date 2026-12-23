@@ -615,7 +615,8 @@ final class Access implements AutoCloseable {
      * <p>True without a policy: there is no one to ask, and a recorder alone doesn't turn each liveness probe of
      * {@code /health} into a record. The allowed-models file has no say, as it is about models. False for a refusal, and
      * also where the policy failed (a 503): the route answers its reduced view with a 200 rather than fail, so a liveness
-     * check keeps working while the policy is down, and its record says {@code FAILED}, as the failure is among the call's
+     * check keeps being answered, for a policy that hangs after its time limit ({@link #TIMEOUT}, 5 s, longer than a 1 s
+     * probe timeout such as Kubernetes' default), and its record says {@code FAILED}, as the failure is among the call's
      * answers ({@link Call#undecided}). With no call bound, false, as fails closed.
      */
     boolean observes() { return observes(current()); }
