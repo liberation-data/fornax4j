@@ -120,7 +120,14 @@ public final class AvService implements WorkerService {
         long id = ids.incrementAndGet();
         Session s = new Session(limits);
         sessions.put(id, s);
-        s.start();
+        try {
+            s.start();
+        } catch (Throwable t) {
+            // its thread didn't start (out of memory for one, say): the open fails, and the caller never gets the id
+            // that would close it, so it goes now rather than counting among the streams until the worker ends (#1243)
+            sessions.remove(id);
+            throw t;
+        }
         return new Wire.Out().integer(0).string("").longValue(0).longValue(id).toBytes();
     }
 
