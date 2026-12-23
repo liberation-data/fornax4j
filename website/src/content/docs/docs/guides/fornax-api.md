@@ -566,11 +566,19 @@ of several requests (`decide` of a list, in several runs).
 **Work on the server.** A download and a video are jobs on the server that answered their first request. Their
 follow-ups (polls, a video's clip, a cancel or a DELETE, and those `close()` sends) go to that server only: never to
 another, whose "not found" would look like the work was stopped, and never through a join, so they never start a
-shared server that someone stopped. That server is gone once another has been joined, or it refuses its token or
-the connection, or its reply doesn't prove it holds its token (each follow-up challenges it, as a shared server
-without API keys, restarted on its port, would take the old token). One that wasn't connected to in time may be
-alive but busy, and one joined again as the same server is the same, so their work goes on, and a poll that fails
-for a moment is asked again. Once that server is gone:
+shared server that someone stopped. Each follow-up asks that server to prove it holds the token it was joined with.
+The token is new at each start, and the server proves it on every reply, refusals and errors included. So:
+
+- **A reply that proves the token** is the work's own server, whatever it says. A "not found" there means the work
+  really was stopped there.
+- **A reply that doesn't** is some other server on its port: the work is lost. The exception is a passing fault, a
+  502, 503 or 504 with no error code (a proxy's, or the server's own while its keys file can't be read): it is
+  asked again.
+- **No reply at all** (a connection refused, timed out or cut off) is settled by the shared server's discovery file:
+  the server is gone if the file names another run of it, or if there is no file and the server's process has
+  exited. Otherwise it may be alive but busy, and a poll asks again.
+
+Once that server is gone:
 
 - **A download** is asked after once on the shared server as it is now (joining a running one, never starting one).
   If that server is downloading the model too, the download is followed there. If it has the model whole on disk,

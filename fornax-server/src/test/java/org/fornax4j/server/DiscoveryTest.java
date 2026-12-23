@@ -391,6 +391,26 @@ class DiscoveryTest {
     }
 
     /**
+     * While its keys file can't be read, a keyed server that wrote a discovery file refuses every request (503), and
+     * still proves it holds the file's token on the refusal: a client of the shared server, which checks the token on
+     * each follow-up of its work here (#1214), sees its own server refusing for a moment, not another server, and
+     * keeps the work. The proof lets no one in: the token is refused with the rest.
+     */
+    @Test void anUnreadableKeysFilesRefusalStillProvesTheToken() throws Exception {
+        Path f = data.resolve("keys");
+        ApiKeys.add(f, "laptop");
+        var now = new java.util.concurrent.atomic.AtomicLong(1_000_000_000_000L);
+        var server = start(builder().keysFile(f).nanos(now::get));
+        String token = ServerDiscovery.read(file()).orElseThrow().token().reveal();
+        Files.writeString(f, "laptop sha3:00 created=2026-12-06\n");   // a line it can't read
+        now.addAndGet(KeysFile.INTERVAL_NANOS);
+        assertEquals(503, chat(server, "Bearer " + token).statusCode(), "refused, the token too");
+        var found = ServerDiscovery.find(data);   // its /health challenged, refused 503, and answered
+        assertTrue(found.isPresent(), "the 503 proves the token");
+        assertEquals(token, found.get().token().reveal());
+    }
+
+    /**
      * A thread waiting on another's lock that is interrupted stops waiting (an IOException, its interrupt kept: as it
      * sleeps between looks, an InterruptedIOException naming the lock), and leaves the lock free to take.
      */

@@ -17,7 +17,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
-import java.net.ConnectException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -100,9 +99,12 @@ import java.util.function.UnaryOperator;
  * says of itself is kept with the endpoint it was asked of, and a model's traits with the join they were read on, so
  * that the server joined, which may be an upgrade or a downgrade, is asked afresh rather than taken for the last.
  *
- * <p>Work a request leaves on a server (a download, a video job) is {@link Held} by the endpoint that answered it,
- * and its follow-ups are fenced to it ({@link #on}): sent there alone, never joining, and {@link Lost}, with nothing
- * sent, once the shared server is another or that server proves gone. So another server's 404 can never be taken for
+ * <p>Work a request leaves on a server (a download, a video job) is {@link Held} by the server that answered it, and
+ * its follow-ups are fenced to it ({@link #on}): sent there alone, never joining, and {@link Lost} only once that
+ * server is gone. On a shared server, which server answers is told by one signal: the token in its discovery file,
+ * fresh at each start, which the server proves it holds on every reply ({@link ServerDiscovery.Challenge}). A reply
+ * that proves it is home, whatever its status; one that doesn't is another server, unless it is a passing fault; and
+ * no reply at all is settled by the discovery file and home's process. So another server's 404 can never be taken for
  * the work stopped, no follow-up starts a server, and what was lost to a restart is decided in that one place; what
  * a lost download then does, adopted by the server joined or not ({@link #adopt}), is its own follower's choice, and
  * a video job, which no other server has, is simply over.
@@ -251,7 +253,7 @@ final class RemoteServer {
     RemoteServer(URI server, Secret apiKey, FornaxConfig.Timeouts timeouts, long maxEvent, Rejoin rejoin) {
         if (maxEvent <= 0) throw new IllegalArgumentException("a stream's cap must be positive, not " + maxEvent);
         this.maxEvent = maxEvent;
-        this.endpoint = Endpoint.of(server, apiKey, 0);
+        this.endpoint = Endpoint.of(server, apiKey, rejoin == null ? Endpoint.NO_PID : rejoin.first().pid());
         this.rejoin = rejoin;
         this.timeouts = Objects.requireNonNull(timeouts, "timeouts");
         this.http = HttpClient.newBuilder().connectTimeout(timeouts.connect()).build();
@@ -259,20 +261,32 @@ final class RemoteServer {
 
     /**
      * The server requests go to: its API base (ending in {@code /v1}), that base as messages show it (never its user
-     * info, query or fragment: {@link FornaxConfig#shown}), the key sent, which join of a shared server it is
-     * ({@code generation}: 0 for the first, and one more for each join after), and its {@code /health} as it answered
-     * ({@code said}: null until it has; {@link #health(Endpoint)}). The answer is kept on the endpoint that gave it,
-     * not on the {@link RemoteServer}, so that what one server said can never stand for another's: a shared server
-     * joined again is a new endpoint, asked afresh. It is asked once for each, not before each sized call, as what a
-     * server takes, and its idle timeout, are fixed for as long as it runs. Only an answer is kept, never a failure to
-     * ask. Prints as messages show the server, never with the key.
+     * info, query or fragment: {@link FornaxConfig#shown}), the key sent, the process of the shared server it was
+     * joined as ({@code pid}, from its discovery file; {@link #NO_PID} for a server the config names, whose process
+     * this client doesn't know), and its {@code /health} as it answered ({@code said}: null until it has;
+     * {@link #health(Endpoint)}). On a shared server, the key is the discovery token, fresh at each start, so it is
+     * which run of the server this is: a join that finds the same run again makes a new endpoint with the same key.
+     * The health answer is kept on the endpoint that gave it, not on the {@link RemoteServer}, so that what one server
+     * said can never stand for another's: a shared server joined again is a new endpoint, asked afresh. It is asked
+     * once for each, not before each sized call, as what a server takes, and its idle timeout, are fixed for as long
+     * as it runs. Only an answer is kept, never a failure to ask. Prints as messages show the server, never with the
+     * key.
      */
-    record Endpoint(URI base, String shown, Secret key, long generation, AtomicReference<Map<String, Object>> said) {
+    record Endpoint(URI base, String shown, Secret key, long pid, AtomicReference<Map<String, Object>> said) {
+        /** The {@code pid} of an endpoint whose process isn't known: a server the config names. */
+        static final long NO_PID = 0;
+
+        /** {@code server}'s endpoint, its health not asked yet, its process not known ({@link #NO_PID}). */
+        static Endpoint of(URI server, Secret key) { return of(server, key, NO_PID); }
+
+        /** The endpoint of the shared server {@code s}, as its discovery file names it. */
+        static Endpoint of(RunningServer s) { return of(s.url(), s.token(), s.pid()); }
+
         /** {@code server}'s endpoint, its health not asked yet: its URL with {@code /v1} added unless it ends in it. */
-        static Endpoint of(URI server, Secret key, long generation) {
+        static Endpoint of(URI server, Secret key, long pid) {
             String s = server.toString().replaceAll("/+$", "");
             URI base = URI.create(s.endsWith("/v1") ? s : s + "/v1");
-            return new Endpoint(base, FornaxConfig.shown(base.toString()), key, generation, new AtomicReference<>());
+            return new Endpoint(base, FornaxConfig.shown(base.toString()), key, pid, new AtomicReference<>());
         }
 
         /** The server's {@code /health}: beside {@link #base}'s {@code /v1}, under the same path. */
@@ -281,48 +295,55 @@ final class RemoteServer {
             return URI.create(b.substring(0, b.length() - "/v1".length()) + "/health");
         }
 
-        /**
-         * Whether {@code other} is this same server: the same base and key. A shared server joined again as it was
-         * (a request that couldn't reach it for a moment) is a new generation but the same server, with the work it
-         * holds; one restarted has a new token.
-         */
-        boolean sameServer(Endpoint other) { return base.equals(other.base) && Objects.equals(key, other.key); }
-
-        @Override public String toString() { return shown + " (join " + generation + ")"; }
+        @Override public String toString() { return shown; }
     }
 
     /**
-     * How {@link Fornax#shared} joins its shared server again ({@code join}: {@link SharedServer#connect}, with its
-     * options); how it joins one only if one is running ({@code find}: the same, never starting one), for a follow-up's
-     * adoption ({@link #adopt}), which must never start a server the user stopped; and whom it tells of each server it
-     * joins so ({@code told}: {@link SharedServer.Options.Builder#onRejoin}).
+     * How {@link Fornax#shared} is on its shared server: the server it joined first ({@code first}, whose process the
+     * first endpoint keeps); how it joins one again ({@code join}: {@link SharedServer#connect}, with its options); how
+     * it joins one only if one is running ({@code find}: the same, never starting one), for a follow-up's adoption
+     * ({@link #adopt}), which must never start a server the user stopped; what the discovery file names now
+     * ({@code listed}: {@link SharedServer#listed}, unchecked, asking no server), for a follow-up that got no reply
+     * ({@link #gone}); and whom it tells of each server it joins again ({@code told}:
+     * {@link SharedServer.Options.Builder#onRejoin}).
      */
-    record Rejoin(Supplier<RunningServer> join, Supplier<RunningServer> find, Consumer<RunningServer> told) {
+    record Rejoin(RunningServer first, Supplier<RunningServer> join, Supplier<RunningServer> find,
+                  Supplier<Optional<RunningServer>> listed, Consumer<RunningServer> told) {
         Rejoin {
+            Objects.requireNonNull(first, "first");
             Objects.requireNonNull(join, "join");
             Objects.requireNonNull(find, "find");
+            Objects.requireNonNull(listed, "listed");
             Objects.requireNonNull(told, "told");
         }
 
-        /** Joined, and found, the same way: for tests whose join never starts a server. */
-        Rejoin(Supplier<RunningServer> join, Consumer<RunningServer> told) { this(join, join, told); }
+        /**
+         * Joined, and found, the same way, and no discovery file: for tests whose join never starts a server, and
+         * whose follow-ups aren't asked after.
+         */
+        Rejoin(RunningServer first, Supplier<RunningServer> join, Consumer<RunningServer> told) {
+            this(first, join, join, Optional::empty, told);
+        }
     }
 
     /**
      * Work a request made on a server, which lives there alone (a download, a video job): the endpoint that answered
      * the request that made it ({@code home}: the server joined, for a request sent once more after a 401), and its id
-     * there. Its follow-ups go to {@code home} alone ({@link #on}): another server has none of it, and its 404 for the
-     * work would read as the work stopped.
+     * there. {@code home} is also who that server is: on a shared server, its discovery token ({@link Endpoint#key})
+     * and its process ({@link Endpoint#pid}), by which {@link #on} tells it from another run of the shared server.
+     * Its follow-ups go to {@code home} alone: another server has none of the work, and its 404 for it would read as
+     * the work stopped.
      */
     record Held(Endpoint home, String id) {}
 
     /**
-     * What {@link #on} throws for work whose server is no longer the shared server (another request joined another
-     * server since), or proves gone (a 401, a connection refused, a reply not proved its): nothing of it is sent
-     * anywhere else. Its follower decides what that means: a download tries adopting it ({@link #adopt}), a video job
-     * is over ({@link #as}). It never reaches an app: {@link #as} makes it the {@link ServerUnreachableException} it
-     * stands for. {@code now} is the endpoint current when it was found, which its message names; {@code why}, a
-     * failure that proved it, if any.
+     * What {@link #on} throws for work whose server, on a shared server, is gone: a reply that doesn't prove it holds
+     * the work's token (another run of the server, or another program, on its port), and isn't a passing fault; or no
+     * reply, with the discovery file naming another run, or none and the work's server's process dead
+     * ({@link #gone}). Nothing of it is sent anywhere else. Its follower decides what that means: a download tries
+     * adopting it ({@link #adopt}), a video job is over ({@link #as}). It never reaches an app: {@link #as} makes it
+     * the {@link ServerUnreachableException} it stands for. {@code now} is the endpoint current when it was found,
+     * which its message names; {@code why}, the failure or reply that showed it.
      */
     private static final class Lost extends RuntimeException {
         private static final long serialVersionUID = 1L;
@@ -360,14 +381,16 @@ final class RemoteServer {
      * For {@link Fornax#close}: its models refuse calls from now on, the video jobs it still follows are deleted on the
      * server that holds each (best effort, waited for at most {@link #videoDeleteTimeout}), and calls under way are cut
      * off. A job whose server is no longer the shared server is gone with it: nothing is sent for it, and nothing
-     * joins, so a close never starts a server, nor sends another server a DELETE for a job it never had.
+     * joins, so a close never starts a server, nor sends another server a DELETE for a job it never had. Which jobs
+     * those are is told by the token alone, a cheap test that needs no reply: the endpoint now holds the job's token
+     * ({@link Endpoint#key}) only if no other run of the server has been joined since.
      */
     void close() {
         if (closed) return;
         closed = true;
         Endpoint now = endpoint;
         CompletableFuture<?>[] deletes = videoJobs.stream()
-                .filter(h -> h.home().sameServer(now))
+                .filter(h -> Objects.equals(h.home().key(), now.key()))
                 .map(h -> http.sendAsync(build(videoDelete(h.id()), h.home()), HttpResponse.BodyHandlers.discarding()))
                 .toArray(CompletableFuture<?>[]::new);
         try { CompletableFuture.allOf(deletes).get(videoDeleteTimeout().toMillis(), TimeUnit.MILLISECONDS); }
@@ -387,21 +410,22 @@ final class RemoteServer {
     Model open(String id) { return new RemoteModel(id, listed(id)); }
 
     /**
-     * The model's traits as the server lists them now ({@code GET /v1/models/{id}}), with the join of the server that
+     * The model's traits as the server lists them now ({@code GET /v1/models/{id}}), with the key of the server that
      * listed them: a name it doesn't have fails, as {@link UnknownModelException}.
      */
     private Traits listed(String id) {
         Replied r = json(get(modelPath(id)));
         Map<String, Object> m = Json.map(r.json());
         if (info(m) == null) throw notA(r.at(), "a model");
-        return new Traits(r.at().generation(), Set.copyOf(traits(m)));
+        return new Traits(r.at().key(), Set.copyOf(traits(m)));
     }
 
     /**
-     * A model's traits ({@code set}), as the join {@code generation} of the server listed them
-     * ({@link Endpoint#generation}): a shared server restarted may be another version, with other traits.
+     * A model's traits ({@code set}), as the server whose key is {@code key} listed them: a shared server restarted
+     * has a new token, and may be another version, with other traits; one joined again as it was has the same token,
+     * and the same traits, so it isn't asked again.
      */
-    private record Traits(long generation, Set<Capability> set) {}
+    private record Traits(Secret key, Set<Capability> set) {}
 
     /**
      * {@code models/{id}}, the id encoded whole, its slashes too ({@code org%2Fname%3ATAG}): the server decodes the
@@ -659,15 +683,19 @@ final class RemoteServer {
     }
 
     /**
-     * A download whose server is gone ({@code lost}), asked after once of the shared server as any request is
-     * ({@code GET /v1/models/{id}}, {@link #open}: sent once more to the server joined), but with a join that never
-     * starts one ({@link Rejoin#find}), and made first if no request has joined since the download's server (it is
-     * gone, and one restarted on its port without keys would take the old token, unproved): the listing of the
+     * A download whose server is gone ({@code lost}), asked after once of the shared server as it is now
+     * ({@code GET /v1/models/{id}}), joined by a join that never starts one ({@link Rejoin#find}): the listing of the
      * server that answered, if it is downloading the model (another client started it there again), its download then
      * followed there ({@code held} moved to it), or has the model whole on disk, when the download is done. Anything
      * else (the model not whole there, unknown there, or no server to ask) is the download lost with the server it
      * ran on ({@link #restartedDuring}), never taken for done or for cancelled, as a 404 from the server joined isn't
      * the download stopped.
+     *
+     * <p>Where the endpoint is still the gone server's run (it has the download's token: no request has joined
+     * another since), it is joined again first ({@link #refresh}, never starting one), as that server is gone, and one
+     * restarted on its port without keys would take the old token, unproved; the GET is then sent once. Where another
+     * request has joined another run already, the GET goes there, sent once more to the server found if it fails as
+     * no server acted on it ({@link #open(Call, Resend)}), so the follower joins nothing of its own.
      */
     private Replied adopt(AtomicReference<Held> held, Lost lost) {
         String id = held.get().id();
@@ -676,8 +704,8 @@ final class RemoteServer {
         try {
             Resend resend = new Resend(false);
             Endpoint now = endpoint;
-            if (now.sameServer(held.get().home())) {   // no one has joined since: join what runs there now, if any,
-                resend.spent = true;                    // as a server without keys would take the old token
+            if (Objects.equals(now.key(), held.get().home().key())) {   // the endpoint is still the gone run's
+                resend.spent = true;
                 refresh(now, false);
             }
             a = send(get(modelPath(id)), resend);
@@ -1058,24 +1086,29 @@ final class RemoteServer {
      * {@code call} sent to the server that holds the work ({@code held}, {@link Held#home}) alone, and its reply
      * begun: a follow-up of a call of several requests (a download's poll and cancel, a video job's poll, clip and
      * DELETE). It never joins, so it never starts a server, and never reaches another server, whose 404 for the work
-     * would read as the work stopped. On a shared server, it is {@link Lost}, with nothing sent, once another server
-     * has been joined since {@code held}'s ({@link Endpoint#sameServer}: a join that found the same one again, after a
-     * request couldn't reach it for a moment, leaves its work held), and lost too if it finds its server gone
-     * ({@link #provesGone}: a 401, a restarted server's on its port, or a connection refused), or a reply that doesn't
-     * prove it holds {@code held}'s token ({@link ServerDiscovery.Challenge}: a restarted server without keys, on its
-     * port, takes the old token, and answers for work it never had). So this, alone, decides that work was lost to a
-     * restart; anything else it meets, a connect that timed out and 404s included, is the request's own error, as for
-     * a server the config names, which is never lost.
+     * would read as the work stopped.
+     *
+     * <p>On a shared server, each one challenges its server to prove it holds home's token
+     * ({@link ServerDiscovery.Challenge}), which is fresh at each start of the shared server, and which the server
+     * attests on every reply, a refusal or an error included. That is the one test of whether home is still there, as
+     * a shared server without keys takes any token, its last run's included, and a 401 or a refused connection says
+     * nothing a reply can't say better. So, in this one place:
+     * <ul>
+     *   <li>a reply that proves it is home's, whatever its status: a 404 there is the work stopped there</li>
+     *   <li>a reply that doesn't is another server's, and the work {@link Lost}, unless it is a passing fault
+     *       ({@link #passing}: a proxy's, or the server's own, uncoded 502, 503 or 504), which is the request's error,
+     *       asked again by a poll</li>
+     *   <li>no reply at all (a connection refused, timed out or lost, a reply not begun in time) is settled by the
+     *       discovery file and home's process ({@link #gone}): lost if home is gone, else the request's error, a
+     *       passing fault, as home may be alive and busy</li>
+     * </ul>
+     * A server the config names is never lost: its follow-ups carry no challenge, and their errors are their own.
      */
     private Opened on(Held held, Call call) {
         checkOpen();
         Endpoint home = held.home();
-        boolean fenced = rejoin != null;
-        if (fenced && !endpoint.sameServer(home)) throw new Lost(endpoint, null);
         HttpRequest req = build(call, home);
-        // a shared server without keys takes any token, its last run's included, so on its port it says nothing of a
-        // restart: only its answer to a challenge for home's token proves it is home (ServerDiscovery.Challenge)
-        ServerDiscovery.Challenge challenge = fenced && home.key() != null
+        ServerDiscovery.Challenge challenge = rejoin != null && home.key() != null
                 ? ServerDiscovery.Challenge.of(home.key()) : null;
         if (challenge != null)
             req = HttpRequest.newBuilder(req, (name, value) -> true)
@@ -1084,22 +1117,36 @@ final class RemoteServer {
         try { res = http.send(req, idleBound()); }
         catch (IOException e) {
             RuntimeException failure = unreachable(home, req, e);
-            if (fenced && provesGone(failure)) throw new Lost(endpoint, failure);
+            if (challenge != null && !closed && gone(home, rejoin.listed().get())) throw new Lost(endpoint, failure);
             throw failure;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw interrupted(home);
         }
-        if (fenced && neverActedOn(res, null)) {
+        Opened o = new Opened(home, req, res);
+        if (challenge == null || challenge.answeredBy(res)) return o;
+        int status = res.statusCode();
+        if (status == 502 || status == 503 || status == 504) {
+            try { bounded(o, 0, "a reply"); }   // an error status: throws what it stands for, its body read bounded
+            catch (RuntimeException e) { if (passing(e)) throw e; }
+        } else {
             quietlyClose(res.body());
-            throw new Lost(endpoint, refused(home, res));
         }
-        if (challenge != null && !challenge.answeredBy(res)) {
-            quietlyClose(res.body());
-            throw new Lost(endpoint, new UnexpectedReplyException(home.shown(), "answered without proving it holds "
-                    + "the token it was joined with: another run of the shared server, on its port"));
-        }
-        return new Opened(home, req, res);
+        throw new Lost(endpoint, new UnexpectedReplyException(home.shown(), "answered HTTP " + status + " without "
+                + "proving it holds the token it was joined with: another run of the shared server, or another "
+                + "program, on its port"));
+    }
+
+    /**
+     * Whether {@code home}, which gave no reply to a follow-up, is gone, by what its shared server's discovery file
+     * names now ({@code listed}, read unchecked: {@link Rejoin#listed}): another run (another token), or none and
+     * home's process dead. A file that names home, or none while home's process lives (a server writing its file
+     * again, or seen from inside a pid namespace), may be home alive but busy: not gone. Neither the reply's absence
+     * nor how it failed says more: a refused connection may be a full backlog, and a timeout a stopped server.
+     */
+    static boolean gone(Endpoint home, Optional<RunningServer> listed) {
+        if (listed.isPresent()) return !listed.get().token().equals(home.key());
+        return !ServerDiscovery.alive(home.pid());
     }
 
     /**
@@ -1125,18 +1172,6 @@ final class RemoteServer {
                 || failure instanceof ServerUnreachableException u && u.neverConnected();
     }
 
-    /**
-     * Whether a follow-up's failure ({@link #on}) proves the server that holds the work gone: a 401 (another server on
-     * its port, or its token no longer taken) or a connection refused (nothing listening). Narrower than
-     * {@link #neverActedOn}: a connect that timed out, or a TLS handshake that failed, proves no request was acted on,
-     * so it may be sent again, but not that the server is gone; it may be alive and busy (stopped for a moment, its
-     * backlog full), its work going on, so it is a passing fault ({@link #passing}), asked again.
-     */
-    static boolean provesGone(RuntimeException failure) {
-        return failure instanceof ServerRefusedException r && r.status() == 401
-                || failure instanceof ServerUnreachableException u && u.getCause() instanceof ConnectException;
-    }
-
     /** A 401 or 403 from {@code at}: the status alone, as {@link #reply} says it. */
     private static ServerRefusedException refused(Endpoint at, HttpResponse<?> res) {
         return new ServerRefusedException(at.shown(), res.statusCode());
@@ -1158,14 +1193,14 @@ final class RemoteServer {
     }
 
     /**
-     * The endpoint after {@code used}, single-flight: the current one, with no join, if it is newer already (another
-     * request found the server gone, and joined it again, since {@code used} was read); else the shared server joined
-     * again ({@link Rejoin#join}), installed as the next generation, a new {@link Endpoint} with no {@code /health}
-     * asked of it yet. A request that finds the server gone while another joins waits for that join, and takes what it
-     * joined: requests that fail at once make one join. The listener ({@link Rejoin#told}) is told of the server
-     * joined once it is installed, holding no lock, on this thread; what it throws is dropped. Never once this is
-     * closed: no join starts, and none that ends after the close is installed, so nothing starts the shared server for
-     * an app that has closed its {@code Fornax}.
+     * The endpoint after {@code used}, single-flight: the current one, with no join, if it isn't {@code used} itself
+     * (another request found the server gone, and joined it again, since {@code used} was read); else the shared
+     * server joined again ({@link Rejoin#join}), installed as a new {@link Endpoint}, with no {@code /health} asked of
+     * it yet, even where the join found the same run of the server. A request that finds the server gone while
+     * another joins waits for that join, and takes what it joined: requests that fail at once make one join. The
+     * listener ({@link Rejoin#told}) is told of the server joined once it is installed, holding no lock, on this
+     * thread; what it throws is dropped. Never once this is closed: no join starts, and none that ends after the close
+     * is installed, so nothing starts the shared server for an app that has closed its {@code Fornax}.
      *
      * @throws IllegalStateException once this is closed
      * @throws RuntimeException      as the join fails ({@link SharedServer#connect}'s)
@@ -1183,10 +1218,10 @@ final class RemoteServer {
         try {
             checkOpen();
             Endpoint now = endpoint;
-            if (now.generation() != used.generation()) return now;
+            if (now != used) return now;   // another request joined since used was read: take what it joined
             joined = (mayStart ? rejoin.join() : rejoin.find()).get();
             checkOpen();   // closed while it joined: the server it found stays, but this has done with it
-            fresh = Endpoint.of(joined.url(), joined.token(), now.generation() + 1);
+            fresh = Endpoint.of(joined);
             endpoint = fresh;
         } finally {
             rejoining.unlock();
@@ -1739,13 +1774,13 @@ final class RemoteServer {
             StemSeparator, VideoMaker, Detector, Decider {
         private final String id;
         /**
-         * Its traits, as listed by the join of the server they were read on. Read again ({@link #traits()}) once a
-         * shared server has been joined again since: the server joined may be an upgrade or a downgrade, so the old
-         * server's traits would allow what the new one lacks, or refuse what it has. A server the config names is
-         * never joined again, so its model's are read once, at {@link #open}. A call that itself finds the server gone,
-         * and is sent once more to the one joined ({@link RemoteServer#open(Call)}), was checked against the old
-         * traits, not read again: the server joined refuses, in its own words, what its model can't do, so nothing
-         * runs twice.
+         * Its traits, as listed by the server they were read on, with its key. Read again ({@link #traits()}) once
+         * another run of a shared server has been joined since: the server joined may be an upgrade or a downgrade,
+         * so the old server's traits would allow what the new one lacks, or refuse what it has. A server the config
+         * names is never joined again, so its model's are read once, at {@link #open}. A call that itself finds the
+         * server gone, and is sent once more to the one joined ({@link RemoteServer#open(Call)}), was checked against
+         * the old traits, not read again: the server joined refuses, in its own words, what its model can't do, so
+         * nothing runs twice.
          */
         private volatile Traits traits;
 
@@ -1756,7 +1791,7 @@ final class RemoteServer {
 
         /** With {@code traits} as the server requests go to now lists them: for tests. */
         RemoteModel(String id, Set<Capability> traits) {
-            this(id, new Traits(endpoint.generation(), Set.copyOf(traits)));
+            this(id, new Traits(endpoint.key(), Set.copyOf(traits)));
         }
 
         @Override public String id() { return id; }
@@ -1765,14 +1800,15 @@ final class RemoteServer {
         @Override public Set<Capability> capabilities() { return traits().set(); }
 
         /**
-         * Its traits on the server requests go to now: as read, unless a shared server has been joined again since
-         * they were, when the model is asked for again ({@code GET /v1/models/{id}}) of the server joined, once for
-         * each join, and what that server lists kept. A model the server joined doesn't have is
-         * {@link UnknownModelException}, as opening it there would be.
+         * Its traits on the server requests go to now: as read, unless another run of a shared server (another
+         * token) has been joined since they were, when the model is asked for again ({@code GET /v1/models/{id}}) of
+         * the server joined, once for each run, and what that server lists kept. A join that finds the same run again
+         * keeps them. A model the server joined doesn't have is {@link UnknownModelException}, as opening it there
+         * would be.
          */
         private Traits traits() {
             Traits known = traits;
-            if (known.generation() == endpoint.generation()) return known;
+            if (Objects.equals(known.key(), endpoint.key())) return known;
             Traits fresh = listed(id);
             traits = fresh;
             return fresh;

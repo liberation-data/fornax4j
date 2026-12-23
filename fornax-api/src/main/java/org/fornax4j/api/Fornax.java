@@ -115,16 +115,19 @@ public final class Fornax implements AutoCloseable {
      *
      * <p>A download and a video are work on the server that answered their first request, and their follow-ups (a
      * poll, a clip, a cancel, a DELETE, and those {@link #close} sends) go to that server alone and never join, so
-     * they never start a server someone stopped, nor take another server's "not found" for the work stopped. That
-     * server is gone once another has been joined, or it refuses its token or the connection, or its reply doesn't
-     * prove it holds that token (a shared server without API keys, restarted on its port, takes the old one, so each
-     * follow-up challenges it, as {@link SharedServer#connect} does); one not connected to in time may be alive but
-     * busy, and one joined again as the same is the same, so their work goes on, a poll that fails for a moment asked
-     * again. Once that server is gone, a download is asked after once of the shared server
-     * as it is now, joining a running one but never starting one: followed there if it is downloading the model, done
-     * if it has the model whole on disk, else failed as a {@link ServerUnreachableException} saying so; a cancel then
-     * sends nothing and throws nothing. A video's job lives in its server's memory alone, so it is lost with it,
-     * failing as a {@link ServerUnreachableException}, never as cancelled, with nothing sent to the server joined.
+     * they never start a server someone stopped, nor take another server's "not found" for the work stopped. Each
+     * follow-up challenges that server to prove it holds the token it was joined with, as {@link SharedServer#connect}
+     * does: the token is fresh at each start, and the server proves it on every reply. So the work's server is still
+     * there when it proves it, whatever it answers (a 404 then is the work stopped there); it is gone when a reply
+     * doesn't prove it (another run of the server, or another program, on its port), unless that reply is a proxy's
+     * or the server's own uncoded 502, 503 or 504, which a poll asks again. With no reply at all, the discovery file
+     * decides: the server is gone if the file names another run, or none and the server's process is dead; otherwise
+     * it may be alive but busy, and a poll asks again. Once that server is gone, a download is asked after once of the
+     * shared server as it is now, joining a running one but never starting one: followed there if it is downloading
+     * the model, done if it has the model whole on disk, else failed as a {@link ServerUnreachableException} saying
+     * so; a cancel then sends nothing and throws nothing. A video's job lives in its server's memory alone, so it is
+     * lost with it, failing as a {@link ServerUnreachableException}, never as cancelled, with nothing sent to the
+     * server joined.
      * Nor is a load made again there: a model loaded, pinned or sized on the server before is the new server's to
      * load as it does, so an app that needs it loaded so loads it again in
      * {@link SharedServer.Options.Builder#onRejoin}.
@@ -144,23 +147,31 @@ public final class Fornax implements AutoCloseable {
     public static Fornax shared(SharedServer.Options options) {
         Objects.requireNonNull(options, "options");
         SharedServer.Options found = options.notStarting();
-        return shared(() -> SharedServer.connect(options), () -> SharedServer.connect(found), options.onRejoin());
+        return shared(() -> SharedServer.connect(options), () -> SharedServer.connect(found),
+                () -> SharedServer.listed(options), options.onRejoin());
     }
 
-    /** {@link #shared(SharedServer.Options)}, joined, at first and again, by {@code join}: for tests. */
-    static Fornax shared(Supplier<ServerDiscovery.RunningServer> join, Consumer<ServerDiscovery.RunningServer> told) {
-        return shared(join, join, told);
+    /**
+     * {@link #shared(SharedServer.Options)}, joined, at first and again, by {@code join}, its discovery file read by
+     * {@code listed}: for tests.
+     */
+    static Fornax shared(Supplier<ServerDiscovery.RunningServer> join,
+                         Supplier<Optional<ServerDiscovery.RunningServer>> listed,
+                         Consumer<ServerDiscovery.RunningServer> told) {
+        return shared(join, join, listed, told);
     }
 
     /**
      * {@link #shared(SharedServer.Options)}, joined, at first and again, by {@code join}, and, where a join must never
-     * start a server (a download's adoption), by {@code find}: for tests.
+     * start a server (a download's adoption), by {@code find}, its discovery file read by {@code listed} (where a
+     * follow-up that got no reply looks to tell its server gone from busy): for tests.
      */
     static Fornax shared(Supplier<ServerDiscovery.RunningServer> join, Supplier<ServerDiscovery.RunningServer> find,
+                         Supplier<Optional<ServerDiscovery.RunningServer>> listed,
                          Consumer<ServerDiscovery.RunningServer> told) {
         ServerDiscovery.RunningServer s = join.get();
         return new Fornax(FornaxConfig.builder().serverWithToken(s.url(), s.token()).build(),
-                Thread.currentThread().getContextClassLoader(), new RemoteServer.Rejoin(join, find, told));
+                Thread.currentThread().getContextClassLoader(), new RemoteServer.Rejoin(s, join, find, listed, told));
     }
 
     /**

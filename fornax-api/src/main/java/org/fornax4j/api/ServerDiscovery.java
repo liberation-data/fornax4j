@@ -448,9 +448,13 @@ public final class ServerDiscovery {
      * Whether the server's process is alive: a file whose pid no process has is stale, and nothing is asked. A live
      * pid may still be another process's, which {@link #answers} finds out.
      */
-    static boolean alive(RunningServer s) {
-        return ProcessHandle.of(s.pid()).filter(ProcessHandle::isAlive).isPresent();
-    }
+    static boolean alive(RunningServer s) { return alive(s.pid()); }
+
+    /**
+     * Whether a process {@code pid} is alive, as this process can see it: one in another pid namespace (a Flatpak or
+     * Snap client looking out) may be alive and unseen, so a pid not alive is proof only beside other signs.
+     */
+    static boolean alive(long pid) { return ProcessHandle.of(pid).filter(ProcessHandle::isAlive).isPresent(); }
 
     /**
      * The discovery file of the data directory {@code dataDir}, for this machine:

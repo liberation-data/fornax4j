@@ -25,6 +25,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -62,6 +63,13 @@ class SharedRejoinTest {
         return current.running();
     };
 
+    /**
+     * What the shared server's discovery file names now, as a follow-up that got no reply reads it: the run a join
+     * finds now ({@link #current}), as a server writes its file once it answers and deletes it as it stops; none when
+     * none is up.
+     */
+    private final Supplier<Optional<RunningServer>> listed = () -> Optional.ofNullable(current).map(Stub::running);
+
     /** The servers a join started, there being none running: the launcher's runs. */
     private final AtomicInteger launches = new AtomicInteger();
     /** Whether a launcher run fails, as one that can't start a server does. */
@@ -83,6 +91,18 @@ class SharedRejoinTest {
 
     @AfterEach void stop() { stubs.forEach(Stub::close); }
 
+    /** A pid no process has: a child that has exited, its pid not yet given again. */
+    static final long DEAD_PID = deadPid();
+
+    private static long deadPid() {
+        try {
+            var p = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-version")
+                    .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+            p.waitFor();
+            return p.pid();
+        } catch (IOException | InterruptedException e) { throw new IllegalStateException(e); }
+    }
+
     Stub stub(String token) throws IOException {
         Stub s = new Stub(token);
         stubs.add(s);
@@ -92,7 +112,7 @@ class SharedRejoinTest {
     /** A Fornax on the stand-in run {@code first}, as {@link Fornax#shared} makes one, joined by {@link #join}. */
     Fornax shared(Stub first) {
         current = first;
-        return Fornax.shared(join, told::add);
+        return Fornax.shared(join, listed, told::add);
     }
 
     /** A join that never starts the server ({@code start(false)}): with none running, it fails, as connect does. */
@@ -109,7 +129,7 @@ class SharedRejoinTest {
      */
     Fornax sharedMayStart(Stub first) {
         current = first;
-        return Fornax.shared(launching, finding, told::add);
+        return Fornax.shared(launching, finding, listed, told::add);
     }
 
     /**
@@ -208,7 +228,7 @@ class SharedRejoinTest {
         current = a;
         var timeouts = new FornaxConfig.Timeouts(Duration.ofSeconds(5), Duration.ofMillis(800), Duration.ofMillis(300));
         var remote = new RemoteServer(URI.create(a.url()), Secret.of("tok-a"), timeouts,
-                RemoteServer.MAX_EVENT_BYTES, new RemoteServer.Rejoin(join, told::add));
+                RemoteServer.MAX_EVENT_BYTES, new RemoteServer.Rejoin(a.running(), join, told::add));
         try {
             a.stallModels = true;   // the headers, then nothing
             var read = assertThrows(ServerUnreachableException.class, remote::models);
@@ -259,7 +279,7 @@ class SharedRejoinTest {
             catch (InterruptedException e) { throw new IllegalStateException(e); }
             finally { inJoin.decrementAndGet(); }
             return join.get();
-        }, told::add)) {
+        }, listed, told::add)) {
             fornax.models();
             die(a);
             Stub b = current = stub("tok-b");
@@ -283,11 +303,11 @@ class SharedRejoinTest {
     }
 
     /** A request that read the endpoint before a join takes the one joined, joining nothing itself. */
-    @Test void aRequestThatUsedAnOldGenerationTakesTheNewEndpointWithoutJoining() throws Exception {
+    @Test void aRequestThatUsedAnOldEndpointTakesTheNewOneWithoutJoining() throws Exception {
         Stub a = stub("tok-a");
         current = a;
         var remote = new RemoteServer(URI.create(a.url()), Secret.of("tok-a"), FornaxConfig.Timeouts.DEFAULT,
-                RemoteServer.MAX_EVENT_BYTES, new RemoteServer.Rejoin(join, told::add));
+                RemoteServer.MAX_EVENT_BYTES, new RemoteServer.Rejoin(a.running(), join, told::add));
         try {
             RemoteServer.Endpoint old = remote.endpoint();
             die(a);
@@ -295,7 +315,7 @@ class SharedRejoinTest {
             remote.models();   // joins b
             assertEquals(1, joins.get());
             RemoteServer.Endpoint now = remote.endpoint();
-            assertEquals(old.generation() + 1, now.generation());
+            assertNotSame(old, now);
             assertSame(now, remote.refresh(old), "the newer one, as it is");
             assertEquals(1, joins.get(), "no join for it");
             assertEquals(URI.create(b.url() + "/v1"), now.base());
@@ -330,7 +350,7 @@ class SharedRejoinTest {
                 try { release.await(); } catch (InterruptedException e) { throw new IllegalStateException(e); }
             }
             return current.running();
-        }, told::add);
+        }, listed, told::add);
         fornax.models();
         die(a);
         Stub b = current = stub("tok-b");
@@ -359,7 +379,7 @@ class SharedRejoinTest {
                 try { release.await(); } catch (InterruptedException e) { throw new IllegalStateException(e); }
             }
             return current.running();
-        }, told::add)) {
+        }, listed, told::add)) {
             Chat chat = fornax.chat("m");
             die(a);
             Stub b = current = stub("tok-b");
@@ -434,7 +454,7 @@ class SharedRejoinTest {
     @Test void aListenerThatThrowsLeavesTheRequestToGoOn() throws Exception {
         Stub a = stub("tok-a");
         current = a;
-        try (Fornax fornax = Fornax.shared(join, s -> { throw new IllegalStateException("the app's"); })) {
+        try (Fornax fornax = Fornax.shared(join, listed, s -> { throw new IllegalStateException("the app's"); })) {
             fornax.models();
             a.token = "tok-b";
             assertEquals(1, fornax.models().size());
@@ -958,18 +978,25 @@ class SharedRejoinTest {
     }
 
     /**
-     * Only a 401 or a refused connection proves a work's server gone: a connect that timed out may be a server alive
-     * but busy (stopped for a moment, its backlog full), so it is a passing fault, asked again, not work lost.
+     * A work's server that gives no reply is gone only by its discovery file and its process: the file names another
+     * run (another token), or none and its process is dead. A file that names it, or none while its process lives, is
+     * a server that may be alive but busy; how the request failed (refused, timed out) says nothing either way, and
+     * is a passing fault, asked again.
      */
-    @Test void onlyARefusalOrARefusedConnectionProvesAServerGone() {
-        assertTrue(RemoteServer.provesGone(new ServerRefusedException("s", 401)));
-        assertTrue(RemoteServer.provesGone(new ServerUnreachableException("s", new ConnectException("refused"))));
-        var timedOut = new ServerUnreachableException("s", new HttpConnectTimeoutException("not connected"));
-        assertTrue(timedOut.neverConnected());
-        assertFalse(RemoteServer.provesGone(timedOut));
-        assertTrue(RemoteServer.passing(timedOut));
-        assertFalse(RemoteServer.provesGone(new ServerUnreachableException("s", new IOException("reset"))));
-        assertFalse(RemoteServer.provesGone(new ServerRefusedException("s", 403)));
+    @Test void aServerThatGivesNoReplyIsGoneByItsFileAndItsProcess() throws Exception {
+        Stub a = stub("tok-a");
+        RemoteServer.Endpoint home = RemoteServer.Endpoint.of(a.running());
+        a.token = "tok-b";
+        assertTrue(RemoteServer.gone(home, Optional.of(a.running())), "another run named");
+        a.token = "tok-a";
+        a.pid = DEAD_PID;
+        assertFalse(RemoteServer.gone(RemoteServer.Endpoint.of(a.running()), Optional.of(a.running())),
+                "itself named, its process dead or not: the file decides");
+        assertTrue(RemoteServer.gone(RemoteServer.Endpoint.of(a.running()), Optional.empty()), "none, and dead");
+        a.pid = ProcessHandle.current().pid();
+        assertFalse(RemoteServer.gone(RemoteServer.Endpoint.of(a.running()), Optional.empty()), "none, and alive");
+        assertTrue(RemoteServer.passing(new ServerUnreachableException("s", new ConnectException("refused"))));
+        assertTrue(RemoteServer.passing(new ServerUnreachableException("s", new HttpConnectTimeoutException("no"))));
     }
 
     /** A connection cut mid-reply on a poll, the server going on: asked again, and the clip comes; not cancelled. */
@@ -981,6 +1008,144 @@ class SharedRejoinTest {
         try (Fornax fornax = shared(a)) {
             Video v = fornax.videoMaker("m").videoAsync(VideoRequest.of("a kiln"), p -> {}).get(30, TimeUnit.SECONDS);
             assertEquals(64, v.width());
+            assertEquals(1, joins.get());
+        }
+    }
+
+    // ---- no reply: the discovery file and the process decide ----
+
+    /** Waits until {@code s} has had {@code request}: work posted, before a test stops its server answering. */
+    static void awaitRequest(Stub s, String request) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (s.count(request) == 0 && System.nanoTime() < deadline) Thread.sleep(20);
+        assertTrue(s.count(request) > 0, s.requests.toString());
+    }
+
+    /**
+     * A download whose server takes its polls and hangs up (alive, but no reply), the discovery file naming another
+     * run: gone, with no connection refused, so adopted at once by the run the file names, not asked after for the
+     * polls' 15 seconds of retries.
+     */
+    @Test void aDownloadWhoseServerGivesNoReplyIsAdoptedWhereTheFileNamesAnotherRun() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            a.downloadingPolls.set(1000);
+            Download d = fornax.download("m");
+            Stub b = current = stub("tok-b");   // the file names b
+            b.downloadingPolls.set(1);
+            a.hangUps.set(Integer.MAX_VALUE);
+            assertEquals(ModelInfo.State.NOT_LOADED, d.result().get(10, TimeUnit.SECONDS).state());
+            assertEquals(2, joins.get(), "one join, to adopt it");
+            assertEquals(0, b.count("POST /v1/models/m/download tok-b"), "never started again");
+            assertTrue(b.count("GET /v1/models/m tok-b") >= 1, b.requests.toString());
+        }
+    }
+
+    /** A video job, likewise: lost at its first poll with no reply, nothing sent to the run the file names. */
+    @Test void aVideoWhoseServerGivesNoReplyIsLostWhereTheFileNamesAnotherRun() throws Exception {
+        Stub a = stub("tok-a");
+        a.capabilities = "\"video\"";
+        try (Fornax fornax = shared(a)) {
+            CompletableFuture<Video> clip = fornax.videoMaker("m").videoAsync(VideoRequest.of("a kiln"), p -> {});
+            awaitRequest(a, "POST /v1/videos tok-a");
+            Stub b = current = stub("tok-b");
+            a.hangUps.set(Integer.MAX_VALUE);
+            var e = assertThrows(ExecutionException.class, () -> clip.get(10, TimeUnit.SECONDS));
+            var lost = assertInstanceOf(ServerUnreachableException.class, e.getCause());
+            assertTrue(lost.getMessage().contains("restarted while it made video video_1"), lost.getMessage());
+            assertEquals(1, joins.get(), "no join");
+            assertEquals(List.of(), b.requests);
+        }
+    }
+
+    /** No reply, no discovery file, and the server's process dead: gone, the video lost at once. */
+    @Test void aVideoWhoseServerGivesNoReplyIsLostWithNoFileAndItsProcessDead() throws Exception {
+        Stub a = stub("tok-a");   // its pid a dead one
+        a.capabilities = "\"video\"";
+        try (Fornax fornax = shared(a)) {
+            CompletableFuture<Video> clip = fornax.videoMaker("m").videoAsync(VideoRequest.of("a kiln"), p -> {});
+            awaitRequest(a, "POST /v1/videos tok-a");
+            current = null;
+            a.hangUps.set(Integer.MAX_VALUE);
+            var e = assertThrows(ExecutionException.class, () -> clip.get(10, TimeUnit.SECONDS));
+            var lost = assertInstanceOf(ServerUnreachableException.class, e.getCause());
+            assertTrue(lost.getMessage().contains("restarted while it made video video_1"), lost.getMessage());
+            assertEquals(1, joins.get(), "no join");
+        }
+    }
+
+    /** And a download so: lost, with no server to adopt it, and the launcher never run. */
+    @Test void aDownloadWhoseServerGivesNoReplyIsLostWithNoFileAndItsProcessDead() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = sharedMayStart(a)) {
+            a.downloadingPolls.set(1000);
+            Download d = fornax.download("m");
+            current = null;
+            a.hangUps.set(Integer.MAX_VALUE);
+            var e = assertThrows(ExecutionException.class, () -> d.result().get(10, TimeUnit.SECONDS));
+            var lost = assertInstanceOf(ServerUnreachableException.class, e.getCause());
+            assertTrue(lost.getMessage().contains("restarted while it downloaded m"), lost.getMessage());
+            assertEquals(0, launches.get());
+        }
+    }
+
+    /**
+     * No discovery file for a moment, but the server's process alive: busy, not gone, though its connections are
+     * refused. The polls are asked again, and the download goes on once the server answers again, on its port, with
+     * its token: no join, no adoption.
+     */
+    @Test void aDownloadWhoseServerIsRefusedWithNoFileButItsProcessAliveGoesOn() throws Exception {
+        Stub a = stub("tok-a");
+        a.pid = ProcessHandle.current().pid();
+        try (Fornax fornax = shared(a)) {
+            a.downloadingPolls.set(1000);
+            Download d = fornax.download("m");
+            int port = a.port();
+            current = null;   // its file gone for now
+            die(a);           // nothing listening on its port
+            Thread.sleep(1200);   // a poll or two refused
+            Stub back = new Stub("tok-a", port);   // the same server answering again
+            stubs.add(back);
+            back.pid = a.pid;
+            back.downloadingPolls.set(1);
+            assertEquals(ModelInfo.State.NOT_LOADED, d.result().get(20, TimeUnit.SECONDS).state());
+            assertEquals(1, joins.get(), "no join");
+            assertTrue(back.count("GET /v1/models/m tok-a") >= 1, back.requests.toString());
+        }
+    }
+
+    /**
+     * An uncoded 503 that doesn't prove the work's token (a proxy's, in front of the server): a passing fault, asked
+     * again, not another server, so the download goes on there with no join.
+     */
+    @Test void anUnprovedUncoded503IsAskedAgainNotLost() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            a.downloadingPolls.set(1000);
+            Download d = fornax.download("m");
+            a.proxied503 = true;
+            a.unavailable.set(2);
+            a.downloadingPolls.set(1);
+            assertEquals(ModelInfo.State.NOT_LOADED, d.result().get(20, TimeUnit.SECONDS).state());
+            assertEquals(1, joins.get(), "no join: never taken for another server");
+            assertEquals(0, a.unavailable.get(), "both 503s met");
+        }
+    }
+
+    /**
+     * A keyed server's 503 while its keys file can't be read, which proves the token as every reply of a Fornax4j
+     * Server does (its guard attests the refusal): the work's own server refusing for a moment, asked again.
+     */
+    @Test void aKeysFile503FromTheWorksServerIsAskedAgainNotLost() throws Exception {
+        Stub a = stub("tok-a");
+        a.capabilities = "\"video\"";
+        a.inProgressPolls.set(1);
+        try (Fornax fornax = shared(a)) {
+            CompletableFuture<Video> clip = fornax.videoMaker("m").videoAsync(VideoRequest.of("a kiln"), p -> {});
+            awaitRequest(a, "POST /v1/videos tok-a");
+            a.unavailable.set(1);   // its first poll's
+            assertEquals(64, clip.get(20, TimeUnit.SECONDS).width());
+            assertEquals(0, a.unavailable.get());
             assertEquals(1, joins.get());
         }
     }
@@ -1198,7 +1363,7 @@ class SharedRejoinTest {
             t.printStackTrace(new PrintWriter(trace));
             assertFalse(trace.toString().contains("secret"), trace.toString());
         }
-        var e = RemoteServer.Endpoint.of(URI.create("http://me:pw-secret@127.0.0.1:1"), Secret.of("tok-secret"), 3);
+        var e = RemoteServer.Endpoint.of(URI.create("http://me:pw-secret@127.0.0.1:1"), Secret.of("tok-secret"));
         assertFalse(e.toString().contains("secret"), e.toString());
     }
 
@@ -1276,6 +1441,17 @@ class SharedRejoinTest {
         private final HttpServer http;
         private final CountDownLatch closing = new CountDownLatch(1);
         volatile String token;
+        /**
+         * The process its discovery file names: a dead one unless a test says otherwise, so a stand-in stopped, with no
+         * file, is a server gone, as one that exits is.
+         */
+        volatile long pid = DEAD_PID;
+        /** How many more requests it takes and hangs up on, with no reply: a server alive but not answering. */
+        final AtomicInteger hangUps = new AtomicInteger();
+        /** How many more polls of its work it answers with an uncoded 503, attested as every reply of its is. */
+        final AtomicInteger unavailable = new AtomicInteger();
+        /** Whether its 503s are unattested, as a proxy's in front of it would be. */
+        volatile boolean proxied503;
         /** Whether it lets every token in, as a shared server without API keys does, its last run's included. */
         volatile boolean keyless;
         /** The token a join is given for it, if not its own: a join that finds a server it doesn't hold the key of. */
@@ -1329,9 +1505,12 @@ class SharedRejoinTest {
         /** What a held {@code /health} waits for. */
         volatile CountDownLatch healthRelease;
 
-        Stub(String token) throws IOException {
+        Stub(String token) throws IOException { this(token, 0); }
+
+        /** On {@code port}: 0 for any, or the port of a run stopped, to start again there. */
+        Stub(String token, int port) throws IOException {
             this.token = token;
-            http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            http = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
             http.setExecutor(Executors.newVirtualThreadPerTaskExecutor());   // a handler may stop it
             http.createContext("/", this::handle);
             http.start();
@@ -1342,7 +1521,7 @@ class SharedRejoinTest {
         int port() { return http.getAddress().getPort(); }
 
         RunningServer running() {
-            return new RunningServer(URI.create(url()), port(), ProcessHandle.current().pid(), "0.4.5",
+            return new RunningServer(URI.create(url()), port(), pid, "0.4.5",
                     Secret.of(joinsGive != null ? joinsGive : token), Instant.now(), null);
         }
 
@@ -1395,6 +1574,18 @@ class SharedRejoinTest {
                         ServerDiscoveryTest.mac(token, "fornax-attest.v1.", nonce));
             if (path.equals("/health") && nonce != null && auth == null) {   // discovery's: no token
                 send(ex, 200, "{\"status\": \"ok\"}");
+                return;
+            }
+            if (hangUps.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {   // taken, and no reply: the connection closed
+                ex.close();
+                return;
+            }
+            boolean poll = method.equals("GET") && (path.equals("/v1/models/m") || path.equals("/v1/videos/video_1"));
+            if (poll && unavailable.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                if (proxied503) ex.getResponseHeaders().remove("X-Desk-Attestation");
+                // as a Fornax4j Server refuses while its keys file can't be read: no code (Guard's 503)
+                send(ex, 503, "{\"error\": {\"message\": \"the server's API keys couldn't be read\", \"type\": "
+                        + "\"server_error\", \"param\": null, \"code\": null}}");
                 return;
             }
             String sent = auth != null && auth.startsWith("Bearer ") ? auth.substring(7) : null;

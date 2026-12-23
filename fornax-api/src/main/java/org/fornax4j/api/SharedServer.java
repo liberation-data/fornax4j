@@ -164,12 +164,27 @@ public final class SharedServer {
         }
     }
 
+    /** The data directory {@code o} names, else the default one on the machine {@code env} says, made absolute. */
+    private static Path dataDir(Options o, Environment env) {
+        return (o.dataDir() != null ? o.dataDir()
+                : ServerDiscovery.dataDir(env.variables()::get, env.osName(), env.home())).toAbsolutePath();
+    }
+
+    /**
+     * The server the discovery file of {@code o}'s data directory names now, without the stale check
+     * ({@link ServerDiscovery#read}: bounded at 2 seconds, and empty for no file or one it refuses): how
+     * {@link Fornax#shared} tells a server that holds work, and doesn't answer, gone (the file names another run, or
+     * none and its process is dead) from busy. Never asks a server anything, and never starts one.
+     */
+    static Optional<RunningServer> listed(Options o) {
+        return ServerDiscovery.read(ServerDiscovery.file(dataDir(o, Environment.current())));
+    }
+
     /** {@link #connect(Options)} on the machine {@code env} says. */
     static RunningServer connect(Options o, Environment env) {
         long deadline = System.nanoTime() + o.timeout().toNanos();
         VersionRange wanted = o.range();
-        Path data = (o.dataDir() != null ? o.dataDir()
-                : ServerDiscovery.dataDir(env.variables()::get, env.osName(), env.home())).toAbsolutePath();
+        Path data = dataDir(o, env);
         Optional<RunningServer> found = ServerDiscovery.find(data);
         if (found.isPresent()) return checked(found.get(), wanted, deadline);
         if (!o.start()) throw new NotRunning(data.toString());
