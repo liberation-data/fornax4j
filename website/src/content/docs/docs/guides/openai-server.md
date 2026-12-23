@@ -1144,10 +1144,9 @@ cap for a pin refused by that) and the `holders`, largest first, each with its `
 still `insufficient_memory`, and that field is how a client tells it apart (unpinning a model makes room for it,
 unloading one doesn't). On a server with an [allowed-models file](#allowed-models) or a plugin's
 [rules](/docs/guides/server-plugins/#rules-and-records), the memory error names only models the caller may see: a
-holder its `GET /v1/models` leaves out isn't in `holders` or the message. With one left out, the message names only
-the others, and `budget_bytes` and `pin_cap_bytes` are left out (fornax-api reads them as -1, not known), as with what
-is free they would add up to what the hidden models hold; `needed_bytes`, `available_bytes` and `max_context_length`
-stay. With nothing hidden, the 409 is as below:
+holder its `GET /v1/models` leaves out isn't in `holders` or named in the message. The message is otherwise the
+pool's, its reason and figures as they are, and every field beside it stays; server-wide totals are handled
+separately. With nothing hidden, the 409 is as below:
 
 ```json
 {"error": {"message": "flux2-klein can't be pinned: it needs 7.6 GB, and 3.5 GB of the 12 GB pin cap is free: qwen3-4b (pinned, 8.5 GB) holds it. Unpin a model first, or raise the pin cap",

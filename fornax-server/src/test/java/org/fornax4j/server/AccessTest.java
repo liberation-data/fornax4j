@@ -2172,6 +2172,29 @@ class AccessTest {
 
     private static Object json(HttpResponse<String> r) { return org.fornax4j.Json.parse(r.body()); }
 
+    /**
+     * Asserts {@code r}, the 409 told a caller who may not know of {@code hidden}, is {@code told}, the one a caller who
+     * may know of every holder gets, with only {@code hidden} left out: not in its {@code holders}, and in its message
+     * the part naming the holders, {@code heldAll}, said as {@code heldShown}. Every figure and the rest of the
+     * message, its reason among it, are the same.
+     */
+    private static void assertToldWithout(HttpResponse<String> told, HttpResponse<String> r, String hidden,
+                                          String heldAll, String heldShown) {
+        assertEquals(409, r.statusCode(), r.body());
+        assertFalse(r.body().contains(hidden), "names the hidden model: " + r.body());
+        var all = new java.util.LinkedHashMap<>((Map<?, ?>) json(told));
+        var some = new java.util.LinkedHashMap<>((Map<?, ?>) json(r));
+        var allError = new java.util.LinkedHashMap<>((Map<?, ?>) all.remove("error"));
+        var someError = new java.util.LinkedHashMap<>((Map<?, ?>) some.remove("error"));
+        String message = (String) allError.remove("message");
+        assertTrue(message.contains(heldAll), message);
+        assertEquals(message.replace(heldAll, heldShown), someError.remove("message"));
+        assertEquals(allError, someError);
+        assertEquals(((List<?>) all.remove("holders")).stream().filter(h -> !hidden.equals(get(h, "id"))).toList(),
+                some.remove("holders"), r.body());
+        assertEquals(all, some, "every figure as the pool gives it");
+    }
+
     /** The rules refuse alice what a listing reads of {@link #OTHER} (info), and allow everything else. */
     private void otherHiddenFromAlice() {
         decide = (c, a) -> c.name().equals("alice") && a.kind().equals("info") && a.model().equals(OTHER)
@@ -2192,10 +2215,10 @@ class AccessTest {
 
     /**
      * The 409 for a load that doesn't fit names no model its caller may not know of: not in its holders, not in its
-     * message, and its budget is left out, which with what is free would add up to what the hidden model holds. What the
-     * load needs and what is free stay. The model is hidden by the same decision a listing makes, recorded as any
-     * other, and the request recorded as failed, not refused: the rules refused it nothing it asked for. A caller who
-     * may know of it is told it as before.
+     * message, which is otherwise the pool's, its reason (the budget) and figures as they are; the body's figures stay
+     * too. The model is hidden by the same decision a listing makes, recorded as any other, and the request recorded
+     * as failed, not refused: the rules refused it nothing it asked for. A caller who may know of it is told it as
+     * before.
      */
     @Test void aMemoryErrorNamesNoModelItsCallerMayNotKnowOf() throws Exception {
         filesOfTheirOwn();
@@ -2207,22 +2230,17 @@ class AccessTest {
         var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
         assertEquals(409, r.statusCode(), r.body());
         assertEquals("insufficient_memory", get(json(r), "error", "code"));
-        assertFalse(r.body().contains(OTHER), "names the hidden model: " + r.body());
         assertEquals(List.of(), get(json(r), "holders"), r.body());
-        assertFalse(((Map<?, ?>) json(r)).containsKey("budget_bytes"), r.body());
-        assertTrue(((Number) get(json(r), "needed_bytes")).longValue() >= 600 * MB, r.body());
-        assertTrue(((Map<?, ?>) json(r)).containsKey("available_bytes"), r.body());
-        String message = (String) get(json(r), "error", "message");
-        assertTrue(message.startsWith(CHAT + " needs 0.6 GB; 0.4 GB of the budget is free."), message);
+        assertEquals(MAIN_409.replace(": qwen3-4b (loaded, 0.6 GB) holds it", "").replace(",\"holders\":[{\"id\":\"qwen3-4b"
+                + "\",\"resident_bytes\":629145850,\"pinned\":false,\"in_use\":false}]", ",\"holders\":[]"), r.body(),
+                "main's 409 with the hidden holder left out, every figure and the budget's reason as they are");
         Event e = recordOf("alice", 409, CHAT);
         assertEquals(Event.Outcome.FAILED, e.outcome(), "a 409, not a refusal by the rules");
         assertTrue(e.actions().stream().anyMatch(a -> a.kind().equals("info") && a.model().equals(OTHER)),
                 e.actions().toString());
 
         var told = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "admin");
-        assertEquals(409, told.statusCode(), told.body());
-        assertTrue(told.body().contains(OTHER), "named to a caller who may know of it: " + told.body());
-        assertTrue(((Map<?, ?>) json(told)).containsKey("budget_bytes"), told.body());
+        assertEquals(MAIN_409, told.body(), "named to a caller who may know of it");
     }
 
     /**
@@ -2265,9 +2283,7 @@ class AccessTest {
         var r = chatAs(CHAT, "alice");
         assertEquals(409, r.statusCode(), r.body());
         assertEquals("insufficient_memory", get(json(r), "error", "code"));
-        assertFalse(r.body().contains(OTHER), "names the hidden model: " + r.body());
         assertEquals(List.of(), get(json(r), "holders"), r.body());
-        assertFalse(((Map<?, ?>) json(r)).containsKey("budget_bytes"), r.body());
         var streamed = sendAs("POST", "/v1/chat/completions", "{\"model\": \"" + CHAT + "\", \"stream\": true, "
                 + "\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}", "alice");
         assertTrue(streamed.body().contains("insufficient_memory"), streamed.body());
@@ -2275,12 +2291,15 @@ class AccessTest {
 
         var told = chatAs(CHAT, "admin");
         assertEquals(409, told.statusCode(), told.body());
-        assertTrue(told.body().contains(OTHER + " (pinned, "), told.body());
+        assertToldWithout(told, r, OTHER, ": " + OTHER + " (pinned, 0.4 GB) holds it", "");
+        String message = (String) get(json(r), "error", "message");
+        assertTrue(message.contains(" of the machine's memory free, under the 4 GB kept for the rest of it"),
+                "the floor's reason, as the pool says it: " + message);
     }
 
     /**
-     * A pin refused for the pin cap names no pinned model its caller may not know of either, and says no
-     * {@code pin_cap_bytes}, which with what is free of the cap would add up to what the hidden one holds of it.
+     * A pin refused for the pin cap names no pinned model its caller may not know of either; its message is otherwise
+     * the pool's, the pin cap's reason and advice as they are, and {@code pin_cap_bytes} stays, as every figure does.
      */
     @Test void aPinCapsMemoryErrorNamesNoModelItsCallerMayNotKnowOf() throws Exception {
         filesOfTheirOwn();
@@ -2292,18 +2311,14 @@ class AccessTest {
         var r = sendAs("POST", "/v1/models/" + CHAT + "/pin", null, "alice");
         assertEquals(409, r.statusCode(), r.body());
         assertEquals("insufficient_memory", get(json(r), "error", "code"));
-        assertFalse(r.body().contains(OTHER), "names the hidden model: " + r.body());
         assertEquals(List.of(), get(json(r), "holders"), r.body());
-        assertFalse(((Map<?, ?>) json(r)).containsKey("pin_cap_bytes"), r.body());
-        assertFalse(((Map<?, ?>) json(r)).containsKey("budget_bytes"), r.body());
-        String message = (String) get(json(r), "error", "message");
-        assertTrue(message.startsWith(CHAT + " can't be pinned: it needs 0.2 GB, and 0.1 GB of the pin cap is free."),
-                message);
+        assertEquals(CHAT + " can't be pinned: it needs 0.2 GB, and 0.1 GB of the 0.5 GB pin cap is free. Unpin a model "
+                + "first, or raise the pin cap", get(json(r), "error", "message"));
 
         var told = sendAs("POST", "/v1/models/" + CHAT + "/pin", null, "admin");
         assertEquals(409, told.statusCode(), told.body());
-        assertTrue(told.body().contains(OTHER + " (pinned, "), told.body());
         assertTrue(((Map<?, ?>) json(told)).containsKey("pin_cap_bytes"), told.body());
+        assertToldWithout(told, r, OTHER, ": " + OTHER + " (pinned, 0.4 GB) holds it", "");
     }
 
     /**
@@ -2356,7 +2371,7 @@ class AccessTest {
 
     /**
      * With one holder the caller may know of and one it may not, only the first is listed, as whole as before, and the
-     * message names it alone.
+     * message names it alone, said as the pool says one holder.
      */
     @Test void aMemoryErrorListsOnlyTheHoldersItsCallerMayKnowOf() throws Exception {
         filesOfTheirOwn();
@@ -2373,11 +2388,23 @@ class AccessTest {
 
         var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
         assertEquals(409, r.statusCode(), r.body());
-        assertFalse(r.body().contains(OTHER), "names the hidden model: " + r.body());
         assertEquals(List.of(third), get(json(r), "holders"), "the one she may know of, whole");
-        assertFalse(((Map<?, ?>) json(r)).containsKey("budget_bytes"), r.body());
-        String message = (String) get(json(r), "error", "message");
-        assertTrue(message.contains(": " + THIRD + " (loaded, 0.3 GB) holds some of it."), message);
+        String heldAll = ": " + String.join(", ", ((List<?>) get(json(all), "holders")).stream()
+                .map(h -> get(h, "id") + " (loaded, 0.3 GB)").toList()) + " hold it";
+        assertToldWithout(all, r, OTHER, heldAll, ": " + THIRD + " (loaded, 0.3 GB) holds it");
+    }
+
+    /**
+     * A message in which the part naming the holders isn't found (worded otherwise than the pool words it) is said
+     * again naming no holder, rather than risk one hidden; with every holder shown, it is as it is.
+     */
+    @Test void aMemoryErrorWordedOtherwiseNamesNoHolder() {
+        var hidden = new org.fornax4j.api.NoRoomException.Holder(OTHER, 600 * MB, false, false);
+        var shown = new org.fornax4j.api.NoRoomException.Holder(THIRD, 300 * MB, true, false);
+        String message = "worded otherwise: " + OTHER + " and " + THIRD;
+        assertEquals(CHAT + " doesn't fit in memory just now",
+                ApiError.named(CHAT, message, false, List.of(hidden, shown), List.of(shown)));
+        assertEquals(message, ApiError.named(CHAT, message, false, List.of(hidden, shown), List.of(hidden, shown)));
     }
 
     /**
@@ -2399,7 +2426,7 @@ class AccessTest {
         assertEquals("insufficient_memory", get(json(r), "error", "code"));
         assertFalse(r.body().contains(OTHER), "names the undecided model: " + r.body());
         assertEquals(List.of(), get(json(r), "holders"), r.body());
-        assertFalse(((Map<?, ?>) json(r)).containsKey("budget_bytes"), r.body());
+        assertEquals(1073741824L, ((Number) get(json(r), "budget_bytes")).longValue(), "the figures stay: " + r.body());
         assertEquals(Event.Outcome.FAILED, recordOf("alice", 409, CHAT).outcome());
     }
 

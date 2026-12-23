@@ -316,8 +316,7 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   upsampler) are decided on as models of their own, with no use, each a `run`. A refusal is a 403 with its reason. A listing leaves out a model whose `info` is refused, and asked for
   by id it is a 404, as a model not here is. Nor does an `insufficient_memory` 409 name it: the memory error names
   only models the caller may see, asking `info` of each model holding the memory, and one refused, or that couldn't
-  be decided on, is left out of its `holders` and its message. With any left out, the 409 doesn't say
-  `budget_bytes` or `pin_cap_bytes` either, which with what is free would add up to what the hidden models hold
+  be decided on, is left out of its `holders` and its message
   ([the 409's fields](/docs/guides/openai-server/#load-unload-and-pin)). That `info` refused is no refusal of
   the request: it is recorded `FAILED`, as a 409 is.
 - **What.** A `UsageRecorder` is given an `Event` for each request that decided on a model or was refused: its caller
