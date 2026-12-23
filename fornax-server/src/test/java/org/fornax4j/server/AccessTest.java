@@ -1585,11 +1585,10 @@ class AccessTest {
      * A hand-over is decided once: raced against its time limit, many times over, it has begun once the call returns or
      * throws if and only if the supplier is then called, so a record never names as unasked what a policy decided.
      *
-     * <p>The race is lopsided: with limits of up to 49 us, each round's call thread starting while the last one's is
-     * still awake, it begins before its caller gives up in all but some 2 to 260 rounds of 5,000 on Linux, and a fast
-     * machine can see none given up (#1157). Rounds at a limit of 0 one after another, the call threads given time to
-     * sleep, mostly give up. So after the 5,000 it races at a limit of 0 until both sides have been seen, for up to a
-     * minute, rather than counting on either: the invariant is checked in every round however the race falls.
+     * <p>The race is lopsided: with limits of up to 49 us it begins before its caller gives up in all but some 2 to 260
+     * rounds of 5,000 on Linux, and a fast machine can see none given up (#1157). So after the 5,000 it goes on until
+     * both sides have been seen, for up to a minute, at the limit that gives the side still missing: 0, which gives up
+     * far more often, or a second, which begins. The invariant is checked in every round however the race falls.
      */
     @Test void aHandOverHasBegunIfAndOnlyIfItsSupplierIsCalled() throws Exception {
         withRules();
@@ -1604,7 +1603,7 @@ class AccessTest {
         for (; i < n || (began == 0 || gaveUp == 0) && i < most && System.nanoTime() - until < 0; i++) {
             int k = i;
             var h = new Access.HandOver();
-            Duration limit = Duration.ofNanos(i < n ? i % 50 * 1_000 : 0);
+            Duration limit = i < n ? Duration.ofNanos(i % 50 * 1_000) : began == 0 ? Duration.ofSeconds(1) : Duration.ZERO;
             try { access.call(s, h, () -> { entered.set(k, 1); return null; }, limit); }
             catch (java.util.concurrent.TimeoutException e) { /* past it: the race */ }
             atReturn[i] = h.began();
