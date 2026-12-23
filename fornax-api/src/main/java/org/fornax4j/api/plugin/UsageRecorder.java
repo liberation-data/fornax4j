@@ -18,7 +18,7 @@ package org.fornax4j.api.plugin;
 @FunctionalInterface
 public interface UsageRecorder {
 
-    /** Takes {@code event}, the record of one request or of the server's own work, once it has ended. */
+    /** Takes {@code event}, the record of one call ({@link Event}; one request can have several), once it has ended. */
     void record(Event event) throws Exception;
 
     /**

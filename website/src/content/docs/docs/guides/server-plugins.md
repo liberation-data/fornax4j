@@ -316,7 +316,7 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   on each model. Files the runtime runs beside a model (a live transcription's VAD, an image set's prompt
   upsampler) are decided on as models of their own, with no use, each a `run`. A refusal is a 403 with its reason. A listing leaves out a model whose `info` is refused, and asked for
   by id it is a 404, as a model not here is.
-- **What.** A `UsageRecorder` is given an `Event` for each request that decided on a model or was refused: its caller
+- **What.** A `UsageRecorder` is given an `Event` for each call that decided on a model or was refused: its caller
   (none for a request refused before it was known), its actions, how it ended (`COMPLETED` for a request answered in
   full, a listing that left out a refused model among them; `REFUSED`; `FAILED`, a supplier's 503 and a stream that
   ended in an error event among them;
