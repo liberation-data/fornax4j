@@ -84,7 +84,8 @@ class AccessTest {
     /**
      * How many times the rules' policy was handed each action, by every way in: one action at a time
      * ({@link AccessPolicy#decide}), or many at once ({@link BatchAccessPolicy#decideAll}), counted through
-     * {@link #handed(java.util.Collection)}, so a check that each reaches the policy at most once per call counts both. An action carries its request's id, so counting by action counts within a call.
+     * {@link #handed(java.util.Collection)}, so a check that each reaches the policy at most once per call counts both.
+     * An action carries its request's id, so counting by action counts within a call.
      */
     static final class PolicyCalls {
         private final Map<Action, java.util.concurrent.atomic.AtomicInteger> times =
@@ -2125,6 +2126,37 @@ class AccessTest {
         for (int i = 0; i < e.actions().size(); i++) byModel.put(e.actions().get(i).model(), e.asked(i));
         assertEquals(true, byModel.get(CHAT), byModel.toString());
         assertEquals(false, byModel.get(VIDEO), "refused by the file, never asked: " + byModel);
+    }
+
+    /**
+     * With an allowed-models file that refuses some of a listing's models, its record decided together holds what it
+     * would decided alone, each asked or not as then, but in the order decided: those handed in the one call first, in
+     * its order, then those the file refused, as the listing reaches them.
+     */
+    @Test void aListingDecidedTogetherRecordsTheCallsActionsFirst() throws Exception {
+        List<Event> events = new ArrayList<>();
+        for (boolean together : List.of(false, true)) {
+            decideAll = together ? (c, as) -> as.stream().map(a -> Decision.allow()).toList() : null;
+            start(b -> b.allowedModels(allowed(VIDEO + "\n"))
+                    .plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                    .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+            assertEquals(200, sendAs("GET", "/v1/models", null, "alice").statusCode());
+            Event e = records.poll(10, TimeUnit.SECONDS);
+            assertNotNull(e, "recorded");
+            events.add(e);
+            if (!together) server.close();
+        }
+        Event alone = events.get(0), together = events.get(1);
+        Map<List<Object>, Boolean> asAlone = new HashMap<>(), asTogether = new HashMap<>();
+        for (int i = 0; i < alone.actions().size(); i++) asAlone.put(withoutIds(alone).get(i), alone.asked(i));
+        for (int i = 0; i < together.actions().size(); i++)
+            asTogether.put(withoutIds(together).get(i), together.asked(i));
+        assertEquals(alone.actions().size(), together.actions().size());
+        assertEquals(asAlone, asTogether, "the same actions, each asked as alone");
+        assertNotEquals(VIDEO, alone.actions().getFirst().model(), "a model the file refuses is listed before it");
+        assertEquals(askedAll.getFirst(), together.actions().subList(0, askedAll.getFirst().size()), "the call's first");
+        assertTrue(together.asked().subList(askedAll.getFirst().size(), together.asked().size()).stream()
+                .noneMatch(b -> b), "then the file's, unasked: " + together.asked());
     }
 
     /**
