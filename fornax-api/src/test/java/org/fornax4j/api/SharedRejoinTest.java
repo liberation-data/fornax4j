@@ -23,6 +23,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -441,6 +442,103 @@ class SharedRejoinTest {
         }
     }
 
+    /**
+     * A sized load whose server restarted, and whose new server's {@code /health} the check must ask too: one join and
+     * one sending more between them, whether the check's {@code /health} or the load itself found the old server gone.
+     */
+    @Test void aSizedLoadAfterARestartMakesOneJoinAndOneResend() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            assertTrue(fornax.takesContextSizes("m"));   // a's answer kept: the load itself finds a gone
+            a.token = "tok-b";
+            assertEquals(ModelInfo.State.LOADED, fornax.load("m", 4096).state());
+            assertEquals(2, joins.get(), "one join");
+            assertEquals(List.of("GET /health tok-a", "POST /v1/models/m/load tok-a", "GET /health tok-b",
+                    "POST /v1/models/m/load tok-b"), a.requests);
+        }
+    }
+
+    /** As above, the check's own {@code /health} the first to find the server gone: it joins nothing of its own. */
+    @Test void aSizedLoadWhoseCheckFindsTheRestartMakesOneJoinAndOneResend() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            a.token = "tok-b";
+            assertEquals(ModelInfo.State.LOADED, fornax.load("m", 4096).state());
+            assertEquals(2, joins.get(), "one join");
+            assertEquals(List.of("GET /health tok-a", "GET /health tok-b", "POST /v1/models/m/load tok-b"),
+                    a.requests);
+            die(a);
+            Stub b = current = stub("tok-c");   // the load never connects: one join, and b's /health asked once
+            assertEquals(ModelInfo.State.LOADED, fornax.load("m", 4096).state());
+            assertEquals(3, joins.get());
+            assertEquals(List.of("GET /health tok-c", "POST /v1/models/m/load tok-c"), b.requests);
+        }
+    }
+
+    /**
+     * Each server's {@code /health} is asked of it once, and kept with it: an answer on its way from the server before
+     * a join applies only to that server, never to the one joined since.
+     */
+    @Test void eachServerAsksItsOwnHealthOnce() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            var arrived = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            a.healthArrived = arrived;
+            a.healthRelease = release;
+            var asked = CompletableFuture.supplyAsync(() -> fornax.takesContextSizes("m"),
+                    Executors.newVirtualThreadPerTaskExecutor());
+            assertTrue(arrived.await(10, TimeUnit.SECONDS));
+            a.token = "tok-x";
+            Stub b = current = stub("tok-b");
+            b.contextSizes = false;
+            b.idleMinutes = 30;
+            fornax.models();     // joins b while a's answer is on its way
+            release.countDown();
+            assertTrue(asked.get(10, TimeUnit.SECONDS), "a's answer, for a");
+            assertFalse(fornax.takesContextSizes("m"), "b's own");
+            assertTrue(fornax.reportsIdleTimeout("m"));
+            assertEquals(Duration.ofMinutes(30), fornax.idleTimeout("m").orElseThrow());
+            assertThrows(UnsupportedByServerException.class, () -> fornax.load("m", 4096));
+            assertEquals(1, a.count("GET /health tok-a"));
+            assertEquals(1, b.count("GET /health tok-b"), b.requests.toString());
+            assertEquals(0, b.count("POST /v1/models/m/load tok-b"));
+        }
+    }
+
+    /** A handle opened on a server: after a join to an upgrade with a trait more, that trait is allowed. */
+    @Test void aHandleTakesTheTraitsOfTheServerJoined() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = shared(a)) {
+            Model m = fornax.open("m");
+            assertFalse(m.is(Embedder.class));
+            die(a);
+            Stub b = current = stub("tok-b");
+            b.capabilities = "\"chat\", \"embedding\"";
+            fornax.models();   // joins b
+            assertTrue(m.is(Embedder.class), "b's traits");
+            assertSame(m, m.as(Embedder.class));
+            assertEquals(Set.of(Capability.CHAT, Capability.EMBEDDING), m.capabilities());
+            assertEquals(1, b.count("GET /v1/models/m tok-b"), "asked again once for the join");
+        }
+    }
+
+    /** And the reverse: a trait the server joined lacks is refused by its traits, not the old server's. */
+    @Test void aHandleIsRefusedWhatTheServerJoinedLacks() throws Exception {
+        Stub a = stub("tok-a");
+        a.capabilities = "\"chat\", \"embedding\"";
+        try (Fornax fornax = shared(a)) {
+            Embedder e = fornax.embedder("m");
+            die(a);
+            Stub b = current = stub("tok-b");
+            fornax.models();   // joins b, which has no embedding
+            var refused = assertThrows(UnsupportedCapabilityException.class, () -> e.embed(List.of("hi")));
+            assertFalse(refused.getMessage().contains("tok-"), refused.getMessage());
+            assertEquals(List.of("GET /v1/models tok-b", "GET /v1/models/m tok-b"), b.requests, "nothing sent");
+            assertEquals(Set.of(Capability.CHAT), ((Model) e).capabilities());
+        }
+    }
+
     /** A download the server joined goes on with is followed there to its end. */
     @Test void downloadPollingContinuesAcrossARestart() throws Exception {
         Stub a = stub("tok-a");
@@ -518,6 +616,27 @@ class SharedRejoinTest {
         }
     }
 
+    /**
+     * A plain remote asks {@code /health} once for all its calls, as before shared servers were joined again, and a
+     * model's traits once, at its open.
+     */
+    @Test void aPlainRemoteAsksHealthAndTraitsOnce() throws Exception {
+        Stub a = stub("tok-a");
+        try (Fornax fornax = Fornax.open(FornaxConfig.builder().server(URI.create(a.url()), "tok-a").build())) {
+            assertTrue(fornax.takesContextSizes("m"));
+            assertTrue(fornax.reportsIdleTimeout("m"));
+            assertEquals(Duration.ofMinutes(15), fornax.idleTimeout("m").orElseThrow());
+            fornax.load("m", 4096);
+            fornax.load("m", 4096);
+            Chat chat = fornax.chat("m");
+            chat.chat(List.of(Message.user("hi")));
+            chat.chat(List.of(Message.user("hi")));
+            assertTrue(((Model) chat).is(Chat.class));
+            assertEquals(1, a.count("GET /health tok-a"), a.requests.toString());
+            assertEquals(1, a.count("GET /v1/models/m tok-a"), a.requests.toString());
+        }
+    }
+
     // ---- the real join ----
 
     /**
@@ -570,6 +689,8 @@ class SharedRejoinTest {
         volatile boolean slowModels;
         /** How many more polls of the model list it as downloading. */
         final AtomicInteger downloadingPolls = new AtomicInteger();
+        /** The model's traits as it lists them, as JSON strings. */
+        volatile String capabilities = "\"chat\"";
         /** Whether the model is whole on disk, once it isn't downloading. */
         volatile boolean onDisk = true;
         final List<String> requests = new CopyOnWriteArrayList<>();
@@ -611,11 +732,11 @@ class SharedRejoinTest {
             http.stop(0);
         }
 
-        private static final String MODEL = "{\"id\": \"m\", \"object\": \"model\", \"capabilities\": [\"chat\"], "
+        private static final String MODEL = "{\"id\": \"m\", \"object\": \"model\", \"capabilities\": [%s], "
                 + "\"state\": {\"status\": \"%s\"}%s}";
 
         private String model(String status) {
-            return MODEL.formatted(status, onDisk ? ", \"disk_bytes\": 100, \"size_bytes\": 100" : "");
+            return MODEL.formatted(capabilities, status, onDisk ? ", \"disk_bytes\": 100, \"size_bytes\": 100" : "");
         }
 
         /** The model as a download of it lists it, {@code done} bytes of 100 in. */

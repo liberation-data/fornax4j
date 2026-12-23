@@ -555,6 +555,9 @@ Whether a request is sent again depends on whether a server could have acted on 
   request finds the server gone and joins it again. That holds for every route, loads, pins and downloads included.
   `neverConnected()` on the exception tells the two apart, for an app that retries for itself.
 
+The server joined may be another version, so what it takes is asked of it afresh: whether it takes a context size,
+its idle timeout, and the traits of a model opened before (a trait it lacks is refused, one it adds is allowed).
+
 Requests that find the server gone at once make one join between them. A download the restart stopped fails, unless
 the server joined has the model whole on disk; download it again. A video's job is gone with its server.
 `onRejoin(listener)` is told of each server joined again (never the first), for a log line, on the thread of the

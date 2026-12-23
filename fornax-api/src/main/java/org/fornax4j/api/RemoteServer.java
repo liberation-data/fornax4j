@@ -95,7 +95,9 @@ import java.util.function.UnaryOperator;
  * throughout, so that its messages name the server it asked. On the shared server ({@link Fornax#shared}), whose
  * address and token change when any app restarts it, the endpoint is replaced when a request finds the server gone
  * ({@link #refresh}), through the one {@link HttpClient}, so its models, opened from it before, go on: a request is
- * sent once more, there, only when its failure proves no server acted on it ({@link #neverActedOn}).
+ * sent once more, there, only when its failure proves no server acted on it ({@link #neverActedOn}). What a server
+ * says of itself is kept with the endpoint it was asked of, and a model's traits with the join they were read on, so
+ * that the server joined, which may be an upgrade or a downgrade, is asked afresh rather than taken for the last.
  */
 final class RemoteServer {
 
@@ -216,14 +218,6 @@ final class RemoteServer {
     private final FornaxConfig.Timeouts timeouts;
     /** The one client every request goes through, whichever server it goes to: so {@link #close} cuts off them all. */
     private final HttpClient http;
-    /**
-     * The server's {@code /health}, as it answered ({@link #health()}), with the endpoint that answered it: null until
-     * one has. Asked once for each server joined, not before each sized call: what a server takes, and its idle
-     * timeout, are fixed for as long as it runs, and a client that offers a size asks before each offer. Kept only
-     * while that endpoint is the current one, as another server may take other things; only an answer is kept, never
-     * a failure to ask.
-     */
-    private volatile Health health;
     private volatile boolean closed;
     /** The most a stream may send in one event or line, and an older server's whole speech: {@link #MAX_EVENT_BYTES}, or set. */
     private final long maxEvent;
@@ -255,16 +249,20 @@ final class RemoteServer {
 
     /**
      * The server requests go to: its API base (ending in {@code /v1}), that base as messages show it (never its user
-     * info, query or fragment: {@link FornaxConfig#shown}), the key sent, and which join of a shared server it is
-     * ({@code generation}: 0 for the first, and one more for each join after). Prints as messages show the server,
-     * never with the key.
+     * info, query or fragment: {@link FornaxConfig#shown}), the key sent, which join of a shared server it is
+     * ({@code generation}: 0 for the first, and one more for each join after), and its {@code /health} as it answered
+     * ({@code said}: null until it has; {@link #health(Endpoint)}). The answer is kept on the endpoint that gave it,
+     * not on the {@link RemoteServer}, so that what one server said can never stand for another's: a shared server
+     * joined again is a new endpoint, asked afresh. It is asked once for each, not before each sized call, as what a
+     * server takes, and its idle timeout, are fixed for as long as it runs. Only an answer is kept, never a failure to
+     * ask. Prints as messages show the server, never with the key.
      */
-    record Endpoint(URI base, String shown, Secret key, long generation) {
-        /** {@code server}'s endpoint: its URL with {@code /v1} added, unless it ends in it. */
+    record Endpoint(URI base, String shown, Secret key, long generation, AtomicReference<Map<String, Object>> said) {
+        /** {@code server}'s endpoint, its health not asked yet: its URL with {@code /v1} added unless it ends in it. */
         static Endpoint of(URI server, Secret key, long generation) {
             String s = server.toString().replaceAll("/+$", "");
             URI base = URI.create(s.endsWith("/v1") ? s : s + "/v1");
-            return new Endpoint(base, FornaxConfig.shown(base.toString()), key, generation);
+            return new Endpoint(base, FornaxConfig.shown(base.toString()), key, generation, new AtomicReference<>());
         }
 
         /** The server's {@code /health}: beside {@link #base}'s {@code /v1}, under the same path. */
@@ -288,7 +286,7 @@ final class RemoteServer {
         }
     }
 
-    /** A {@code /health} answer ({@code said}), and the endpoint that gave it. */
+    /** A {@code /health} answer ({@code said}), and the endpoint that gave it, for messages that name it. */
     private record Health(Endpoint at, Map<String, Object> said) {}
 
     /** The base of the server requests go to now. */
@@ -324,13 +322,28 @@ final class RemoteServer {
         if (closed) throw new IllegalStateException("this Fornax is closed");
     }
 
-    /** The model by this name on the server, its traits asked for now: a name it doesn't have fails here. */
-    Model open(String id) {
+    /**
+     * The model by this name on the server, its traits asked for now ({@link #listed}): a name it doesn't have fails
+     * here.
+     */
+    Model open(String id) { return new RemoteModel(id, listed(id)); }
+
+    /**
+     * The model's traits as the server lists them now ({@code GET /v1/models/{id}}), with the join of the server that
+     * listed them: a name it doesn't have fails, as {@link UnknownModelException}.
+     */
+    private Traits listed(String id) {
         Replied r = json(get(modelPath(id)));
         Map<String, Object> m = Json.map(r.json());
         if (info(m) == null) throw notA(r.at(), "a model");
-        return new RemoteModel(id, traits(m));
+        return new Traits(r.at().generation(), Set.copyOf(traits(m)));
     }
+
+    /**
+     * A model's traits ({@code set}), as the join {@code generation} of the server listed them
+     * ({@link Endpoint#generation}): a shared server restarted may be another version, with other traits.
+     */
+    private record Traits(long generation, Set<Capability> set) {}
 
     /**
      * {@code models/{id}}, the id encoded whole, its slashes too ({@code org%2Fname%3ATAG}): the server decodes the
@@ -436,39 +449,62 @@ final class RemoteServer {
     }
 
     /**
-     * The server's {@code GET /health}, asked with its key the first time and its answer kept ({@link #health}) for as
-     * long as the endpoint that gave it is the current one: empty for a server without a health route (a 404), which is
-     * older than every field in it. Asked of the current endpoint, as every request is, so a shared server joined
-     * again is asked again.
-     *
-     * @throws ServerRefusedException   for a health refused for the key
-     * @throws UnexpectedReplyException for a health that isn't a JSON object
-     * @throws UncheckedIOException     for a server that can't be reached; nothing is kept, so the next call asks again
+     * The current endpoint's {@code /health} ({@link #health(Endpoint)}), with the endpoint that answered. On a shared
+     * server, a failure that proves no server acted on it ({@link #neverActedOn(RuntimeException)}: the server
+     * restarted) has it asked once more of the server joined again, as any request is sent once more.
      */
     private Health health() {
-        Health known = health;
-        if (known != null && known.at().generation() == endpoint.generation()) return known;
-        Duration bound = shorter(HEALTH_TIMEOUT);
-        Answer res = send(call(Endpoint::health, b -> b.timeout(bound).GET()));
-        Health said = new Health(res.at(),
-                res.statusCode() == 404 ? Map.of() : object(res.at(), reply(res), "a health"));
-        health = said;
-        return said;
+        checkOpen();
+        Endpoint at = endpoint;
+        try { return new Health(at, health(at)); }
+        catch (RuntimeException e) {
+            if (rejoin == null || !neverActedOn(e)) throw e;
+            Endpoint fresh = rejoined(at, e);
+            return new Health(fresh, health(fresh));
+        }
     }
 
     /**
-     * Refuses a call with a context size, before anything is sent, on a server that doesn't say it takes one
-     * ({@link #takesContextSizes}): it would drop the size and load the model at its own, and say nothing. Else the
-     * endpoint that said it does, for the call to go to.
+     * {@code at}'s {@code GET /health}, asked of it with its key the first time and its answer kept on it
+     * ({@link Endpoint#said}): empty for a server without a health route (a 404), which is older than every field in
+     * it. Sent to {@code at} alone, once, with no join and no second sending of its own: a failure is the failure of
+     * the call that asked, whose own one sending more ({@link #open}) is the only one, so a call joins at most once.
+     *
+     * @throws ServerRefusedException     for a health refused for the key
+     * @throws UnexpectedReplyException   for a health that isn't a JSON object
+     * @throws ServerUnreachableException for a server that can't be reached: nothing is kept, so the next call asks
      */
-    private Endpoint needContextSizes() {
-        Health h = health();
-        String shown = h.at().shown();
-        if (!Boolean.TRUE.equals(h.said().get(CONTEXT_SIZES)))
-            throw new UnsupportedByServerException(shown + " takes no context size with a load, pin or estimate: its "
-                    + "/health doesn't say \"" + CONTEXT_SIZES + "\": true, as a Fornax4j Server from before sizes "
-                    + "doesn't. Load or pin without a size, or upgrade the server", shown, CONTEXT_SIZES);
-        return h.at();
+    private Map<String, Object> health(Endpoint at) {
+        Map<String, Object> known = at.said().get();
+        if (known != null) return known;
+        Duration bound = shorter(HEALTH_TIMEOUT);
+        Call call = call(Endpoint::health, b -> b.timeout(bound).GET());
+        HttpRequest req = build(call, at);
+        HttpResponse<InputStream> res;
+        try { res = http.send(req, idleBound()); }
+        catch (IOException e) { throw unreachable(at, req, e); }
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw interrupted(at);
+        }
+        Opened o = new Opened(at, req, res);
+        Answer answer = new Answer(at, res.statusCode(), res.headers(), whole(o));
+        Map<String, Object> said = answer.statusCode() == 404 ? Map.of() : object(at, reply(answer), "a health");
+        at.said().compareAndSet(null, said);
+        return at.said().get();
+    }
+
+    /**
+     * Refuses a call with a context size, before it is sent to {@code at}, where {@code at} doesn't say it takes one
+     * ({@link #takesContextSizes}): it would drop the size and load the model at its own, and say nothing. Asked of
+     * the endpoint the call is about to be sent to, each time it is, so a call sent once more to a shared server
+     * joined again is checked there.
+     */
+    private void needContextSizes(Endpoint at) {
+        if (!Boolean.TRUE.equals(health(at).get(CONTEXT_SIZES)))
+            throw new UnsupportedByServerException(at.shown() + " takes no context size with a load, pin or estimate: "
+                    + "its /health doesn't say \"" + CONTEXT_SIZES + "\": true, as a Fornax4j Server from before sizes "
+                    + "doesn't. Load or pin without a size, or upgrade the server", at.shown(), CONTEXT_SIZES);
     }
 
     /**
@@ -713,17 +749,17 @@ final class RemoteServer {
      * asked for on the thread that made it. So a request sent once more, to a shared server joined again
      * ({@link #open}), is the same request, built again for the new endpoint, whichever thread sends it. Each body is
      * made from what was made once, as {@link #post} makes it. {@code check} is what the request needs of a server
-     * ({@link #needContextSizes}), asked before each sending, the one sent once more included: it gives the endpoint
-     * that said yes, which the request is sent to, so that a join by another request between the check and the
-     * sending can't send it to a server never asked; null for none.
+     * ({@link #needContextSizes}), asked of the very endpoint it is about to be sent to before each sending, the one
+     * sent once more included, so that a join by another request between the check and the sending can't send it to
+     * a server never asked; null for none.
      */
     private record Call(Function<Endpoint, URI> where, UnaryOperator<HttpRequest.Builder> how, Priority priority,
-                        Supplier<Endpoint> check) {
-        /** This call, sent only to an endpoint that {@code check} gives, having asked it. */
-        Call checked(Supplier<Endpoint> check) { return new Call(where, how, priority, check); }
+                        Consumer<Endpoint> check) {
+        /** This call, sent to an endpoint only once {@code check} has passed it. */
+        Call checked(Consumer<Endpoint> check) { return new Call(where, how, priority, check); }
 
-        /** The endpoint to send to: the one {@link #check} asked, or {@code otherwise} for a call with no check. */
-        Endpoint checkedAt(Endpoint otherwise) { return check == null ? otherwise : check.get(); }
+        /** Asks {@link #check} of {@code at}, which the call is about to be sent to: it throws for one it refuses. */
+        void check(Endpoint at) { if (check != null) check.accept(at); }
     }
 
     /** A call to {@code path} under the endpoint's {@code /v1}, its method and the rest as {@code how} sets them. */
@@ -844,31 +880,37 @@ final class RemoteServer {
     }
 
     /**
-     * {@code call} sent to the current endpoint (or the one its check asked: {@link Call#checkedAt}), and its reply
-     * begun: its status and headers, its body ({@link #idleBound}) still to be read. On a shared server
-     * ({@link #rejoin}), a request whose failure proves that no server acted on it ({@link #neverActedOn}) is sent once
-     * more, to the server joined again ({@link #rejoined}): whatever that one answers, or however it fails, is the
-     * request's. Any other failure is the request's at once.
+     * {@code call} checked against the current endpoint ({@link Call#check}) and sent there, and its reply begun: its
+     * status and headers, its body ({@link #idleBound}) still to be read. On a shared server ({@link #rejoin}), a
+     * request whose failure, or its check's, proves that no server acted on it ({@link #neverActedOn}) is checked
+     * against the server joined again ({@link #rejoined}) and sent once more, there: whatever that one answers, or
+     * however it or its check fails, is the request's. So a call sends at most once more, and joins at most once. Any
+     * other failure is the request's at once.
      */
     private Opened open(Call call) {
         checkOpen();
-        Endpoint at = call.checkedAt(endpoint);
+        Endpoint at = endpoint;
         for (boolean last = rejoin == null; ; last = true) {
-            HttpRequest req = build(call, at);
             RuntimeException failure;
             try {
-                HttpResponse<InputStream> res = http.send(req, idleBound());
-                if (last || !neverActedOn(res, null)) return new Opened(at, req, res);
-                quietlyClose(res.body());
-                failure = refused(at, res);
-            } catch (IOException e) {
-                failure = unreachable(at, req, e);
-                if (last || !neverActedOn(null, failure)) throw failure;
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw interrupted(at);
+                call.check(at);
+                HttpRequest req = build(call, at);
+                try {
+                    HttpResponse<InputStream> res = http.send(req, idleBound());
+                    if (last || !neverActedOn(res, null)) return new Opened(at, req, res);
+                    quietlyClose(res.body());
+                    failure = refused(at, res);
+                } catch (IOException e) {
+                    throw unreachable(at, req, e);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw interrupted(at);
+                }
+            } catch (RuntimeException e) {
+                if (last || !neverActedOn(e)) throw e;
+                failure = e;
             }
-            at = call.checkedAt(rejoined(at, failure));
+            at = rejoined(at, failure);
         }
     }
 
@@ -883,7 +925,16 @@ final class RemoteServer {
      */
     private static boolean neverActedOn(HttpResponse<?> res, RuntimeException failure) {
         if (res != null) return res.statusCode() == 401;
-        return failure instanceof ServerUnreachableException u && u.neverConnected();
+        return neverActedOn(failure);
+    }
+
+    /**
+     * {@link #neverActedOn(HttpResponse, RuntimeException)} for a failure thrown: a 401 refusal (a check's
+     * {@code /health} refused for the old token, as {@link #reply} throws it), or a connection never made.
+     */
+    private static boolean neverActedOn(RuntimeException failure) {
+        return failure instanceof ServerRefusedException r && r.status() == 401
+                || failure instanceof ServerUnreachableException u && u.neverConnected();
     }
 
     /** A 401 or 403 from {@code at}: the status alone, as {@link #reply} says it. */
@@ -908,8 +959,8 @@ final class RemoteServer {
     /**
      * The endpoint after {@code used}, single-flight: the current one, with no join, if it is newer already (another
      * request found the server gone, and joined it again, since {@code used} was read); else the shared server joined
-     * again ({@link Rejoin#join}), installed as the next generation, which drops the {@link #health} kept for the
-     * one before. A request that finds the server gone while another joins waits for that join, and takes what it
+     * again ({@link Rejoin#join}), installed as the next generation, a new {@link Endpoint} with no {@code /health}
+     * asked of it yet. A request that finds the server gone while another joins waits for that join, and takes what it
      * joined: requests that fail at once make one join. The listener ({@link Rejoin#told}) is told of the server
      * joined once it is installed, holding no lock, on this thread; what it throws is dropped. Never once this is
      * closed: no join starts, and none that ends after the close is installed, so nothing starts the shared server for
@@ -930,7 +981,6 @@ final class RemoteServer {
             checkOpen();   // closed while it joined: the server it found stays, but this has done with it
             fresh = Endpoint.of(joined.url(), joined.token(), now.generation() + 1);
             endpoint = fresh;
-            health = null;
         } finally {
             rejoining.unlock();
         }
@@ -1039,7 +1089,7 @@ final class RemoteServer {
             InputStream in = body.get();
             if (in != null) quietlyClose(in);
         });
-        openAsync(call, call.checkedAt(endpoint), rejoin == null, out, sent, o -> {
+        openAsync(call, endpoint, rejoin == null, out, sent, o -> {
             HttpResponse<InputStream> res = o.res();
             body.set(res.body());
             if (out.isDone()) { quietlyClose(res.body()); return; }   // cancelled while the headers came
@@ -1057,15 +1107,22 @@ final class RemoteServer {
     }
 
     /**
-     * {@link #open}, off the calling thread: {@code call} sent to {@code at}, and its reply, once begun, handed to
-     * {@code onReply} on the client's thread; or {@code out} failed as the request did. The exchange under way is kept
-     * in {@code sent}, so cancelling {@code out} aborts it, the one sent once more included. Sent once more as
-     * {@link #open} sends it, unless {@code last}: the join it waits for on a virtual thread of its own, so that no
-     * client thread waits for a launcher, and nothing is sent once {@code out} is done. The first request is built on
-     * the calling thread, so a key no header can carry is refused there, as {@link #open} refuses it.
+     * {@link #open}, off the calling thread: {@code call} checked against {@code at} ({@link Call#check}) and sent
+     * there, and its reply, once begun, handed to {@code onReply} on the client's thread; or {@code out} failed as the
+     * request did. The exchange under way is kept in {@code sent}, so cancelling {@code out} aborts it, the one sent
+     * once more included. Sent once more as {@link #open} sends it, unless {@code last}: the join it waits for on a
+     * virtual thread of its own ({@link #resendAfter}), so that no client thread waits for a launcher, and nothing is
+     * sent once {@code out} is done. The first request is checked and built on the calling thread, so a key no header
+     * can carry, or a server that refuses the call, is refused there, as {@link #open} refuses it.
      */
     private void openAsync(Call call, Endpoint at, boolean last, CompletableFuture<?> out,
                            AtomicReference<CompletableFuture<?>> sent, Consumer<Opened> onReply) {
+        try { call.check(at); }
+        catch (RuntimeException e) {
+            if (last || !neverActedOn(e)) throw e;
+            resendAfter(call, at, e, out, sent, onReply);
+            return;
+        }
         HttpRequest req = build(call, at);
         var exchange = http.sendAsync(req, idleBound());
         sent.set(exchange);
@@ -1080,12 +1137,22 @@ final class RemoteServer {
             }
             RuntimeException why = res != null ? refused(at, res) : failure;
             if (res != null) quietlyClose(res.body());
-            Thread.ofVirtual().name("fornax-rejoin").start(() -> {
-                try {
-                    Endpoint fresh = call.checkedAt(rejoined(at, why));
-                    if (!out.isDone()) openAsync(call, fresh, true, out, sent, onReply);
-                } catch (RuntimeException | Error x) { out.completeExceptionally(x); }
-            });
+            resendAfter(call, at, why, out, sent, onReply);
+        });
+    }
+
+    /**
+     * {@link #openAsync}'s one sending more, after {@code why} on {@code used} proved that no server acted on the call:
+     * the server joined again on a virtual thread of its own, and the call checked and sent there, for the last time,
+     * unless {@code out} is done by then. A failure of either is {@code out}'s.
+     */
+    private void resendAfter(Call call, Endpoint used, RuntimeException why, CompletableFuture<?> out,
+                             AtomicReference<CompletableFuture<?>> sent, Consumer<Opened> onReply) {
+        Thread.ofVirtual().name("fornax-rejoin").start(() -> {
+            try {
+                Endpoint fresh = rejoined(used, why);
+                if (!out.isDone()) openAsync(call, fresh, true, out, sent, onReply);
+            } catch (RuntimeException | Error x) { out.completeExceptionally(x); }
         });
     }
 
@@ -1459,20 +1526,50 @@ final class RemoteServer {
     final class RemoteModel implements Chat, Embedder, Reranker, Transcriber, ImageMaker, ImageEditor, Speaker, SongMaker,
             StemSeparator, VideoMaker, Detector, Decider {
         private final String id;
-        private final Set<Capability> traits;
+        /**
+         * Its traits, as listed by the join of the server they were read on. Read again ({@link #traits()}) once a
+         * shared server has been joined again since: the server joined may be an upgrade or a downgrade, so the old
+         * server's traits would allow what the new one lacks, or refuse what it has. A server the config names is
+         * never joined again, so its model's are read once, at {@link #open}.
+         */
+        private volatile Traits traits;
 
-        RemoteModel(String id, Set<Capability> traits) {
+        RemoteModel(String id, Traits traits) {
             this.id = id;
-            this.traits = Set.copyOf(traits);
+            this.traits = traits;
+        }
+
+        /** With {@code traits} as the server requests go to now lists them: for tests. */
+        RemoteModel(String id, Set<Capability> traits) {
+            this(id, new Traits(endpoint.generation(), Set.copyOf(traits)));
         }
 
         @Override public String id() { return id; }
 
-        @Override public Set<Capability> capabilities() { return traits; }
+        /** Its traits on the server requests go to now ({@link #traits()}). */
+        @Override public Set<Capability> capabilities() { return traits().set(); }
 
-        /** For a call on a handle cast rather than given by {@link #as}: it implements every interface. */
+        /**
+         * Its traits on the server requests go to now: as read, unless a shared server has been joined again since
+         * they were, when the model is asked for again ({@code GET /v1/models/{id}}) of the server joined, once for
+         * each join, and what that server lists kept. A model the server joined doesn't have is
+         * {@link UnknownModelException}, as opening it there would be.
+         */
+        private Traits traits() {
+            Traits known = traits;
+            if (known.generation() == endpoint.generation()) return known;
+            Traits fresh = listed(id);
+            traits = fresh;
+            return fresh;
+        }
+
+        /**
+         * For a call on a handle cast rather than given by {@link #as}: it implements every interface. Asked of the
+         * traits of the server requests go to now ({@link #traits()}).
+         */
         private void need(Capability c) {
-            if (!traits.contains(c)) throw new UnsupportedCapabilityException(id, c, traits);
+            Set<Capability> has = traits().set();
+            if (!has.contains(c)) throw new UnsupportedCapabilityException(id, c, has);
         }
 
         @Override public Reply chat(List<Message> messages) {
