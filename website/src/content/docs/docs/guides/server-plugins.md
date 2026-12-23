@@ -332,7 +332,7 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   waited for and marked as it then was, and once the record is made, the call's later decisions (work still
   running for a client that went) are refused with a 503 ("the request has ended"), the policy not asked. Records are written one at a time on a thread of the
   server's own; past 10,000 waiting, a record is dropped and counted, and the count given to `dropped(count)` before the
-  next record: the outcomes of those requests are missing from what the recorder sees, so one that relies on them can
+  next record: the outcomes of those calls are missing from what the recorder sees, so one that relies on them can
   note the gap.
 - **Which models at all.** `fornax server --allowed-models FILE` (the builder's `allowedModels`) runs only the models
   the file lists, whatever a policy says: see the server guide's
@@ -346,7 +346,7 @@ stops it from starting. Without any of them, the server sets no rules and works 
 Past the 5 seconds, the call's thread is interrupted, and whatever it returns or throws after that is ignored. For an
 `Identifier` or an `AccessPolicy` the request fails with a 503, even where the late answer is an allow, and its
 `Event` is `FAILED` with status 503; for a `UsageRecorder`, that record isn't given again, and the request it is of
-was answered already. So a plugin that keeps its own record of what it allowed should take each request's outcome
+was answered already. So a plugin that keeps its own record of what it allowed should take each call's outcome
 from the `Event` its `UsageRecorder` is given, not from its `decide` or `identify` having returned. Each should respond
 to the interrupt, as blocking calls that throw `InterruptedException` do, or by checking `Thread.interrupted()`: a
 call still running holds one of its 64 places until it ends. A hook that waits on something of its own (a service it

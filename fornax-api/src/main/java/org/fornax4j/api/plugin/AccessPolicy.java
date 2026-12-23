@@ -13,7 +13,7 @@ import java.time.Duration;
  *
  * <p>Past the server's time limit ({@link #TIME_LIMIT}), the call's thread is interrupted, and whatever it returns or
  * throws after that is ignored: the request fails with a 503, even where its late answer is an allow. A plugin that
- * keeps its own record of what it allowed should take each request's outcome from the {@link Event} its
+ * keeps its own record of what it allowed should take each call's outcome from the {@link Event} its
  * {@link UsageRecorder} is given, not from its {@code decide} having returned: {@link Event#asked} marks the actions
  * it was asked, and it isn't asked of a call once that call has ended, its event made (a 503 then). It matches
  * each decision to its event by {@link Action#call}, which is {@link Event#call}: one request can have several calls

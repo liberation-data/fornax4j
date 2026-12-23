@@ -34,7 +34,7 @@ import java.util.Objects;
 public record Event(Caller caller, List<Action> actions, Outcome outcome, int status, Instant started, Instant ended,
                     String request, List<Boolean> asked, String call) {
 
-    /** How a request ended. */
+    /** How its call ended. */
     public enum Outcome {
         /** It was answered in full (a 1xx to 3xx), even if a listing in it left out a model refused. */
         COMPLETED,

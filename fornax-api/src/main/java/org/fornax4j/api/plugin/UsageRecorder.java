@@ -22,8 +22,8 @@ public interface UsageRecorder {
     void record(Event event) throws Exception;
 
     /**
-     * That {@code count} records were dropped since the last told, before the next record is given: requests whose
-     * outcomes this recorder never sees, so one that relies on each request's outcome (a count of what was allowed, a
+     * That {@code count} records were dropped since the last told, before the next record is given: calls whose
+     * outcomes this recorder never sees, so one that relies on each call's outcome (a count of what was allowed, a
      * total per caller) can note the gap. Not told of a record whose {@link #record} threw or was late, which it was
      * given, nor of those still waiting as the server stops, which its log counts.
      */
