@@ -17,6 +17,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.net.ConnectException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -101,7 +102,7 @@ import java.util.function.UnaryOperator;
  *
  * <p>Work a request leaves on a server (a download, a video job) is {@link Held} by the endpoint that answered it,
  * and its follow-ups are fenced to it ({@link #on}): sent there alone, never joining, and {@link Lost}, with nothing
- * sent, once the endpoint has moved on or that server proves gone. So another server's 404 can never be taken for
+ * sent, once the shared server is another or that server proves gone. So another server's 404 can never be taken for
  * the work stopped, no follow-up starts a server, and what was lost to a restart is decided in that one place; what
  * a lost download then does, adopted by the server joined or not ({@link #adopt}), is its own follower's choice, and
  * a video job, which no other server has, is simply over.
@@ -280,6 +281,13 @@ final class RemoteServer {
             return URI.create(b.substring(0, b.length() - "/v1".length()) + "/health");
         }
 
+        /**
+         * Whether {@code other} is this same server: the same base and key. A shared server joined again as it was
+         * (a request that couldn't reach it for a moment) is a new generation but the same server, with the work it
+         * holds; one restarted has a new token.
+         */
+        boolean sameServer(Endpoint other) { return base.equals(other.base) && Objects.equals(key, other.key); }
+
         @Override public String toString() { return shown + " (join " + generation + ")"; }
     }
 
@@ -309,8 +317,8 @@ final class RemoteServer {
     record Held(Endpoint home, String id) {}
 
     /**
-     * What {@link #on} throws for work whose server is no longer the shared server (another request joined a server
-     * since), or proves gone (a 401, a connection never made): nothing of it is sent anywhere else. Its follower
+     * What {@link #on} throws for work whose server is no longer the shared server (another request joined another
+     * server since), or proves gone (a 401, a connection refused): nothing of it is sent anywhere else. Its follower
      * decides what that means: a download tries adopting it ({@link #adopt}), a video job is over ({@link #as}). It
      * never reaches an app: {@link #as} makes it the {@link ServerUnreachableException} it stands for. {@code now} is
      * the endpoint current when it was found, which its message names; {@code why}, a failure that proved it, if any.
@@ -356,9 +364,9 @@ final class RemoteServer {
     void close() {
         if (closed) return;
         closed = true;
-        long now = endpoint.generation();
+        Endpoint now = endpoint;
         CompletableFuture<?>[] deletes = videoJobs.stream()
-                .filter(h -> h.home().generation() == now)
+                .filter(h -> h.home().sameServer(now))
                 .map(h -> http.sendAsync(build(videoDelete(h.id()), h.home()), HttpResponse.BodyHandlers.discarding()))
                 .toArray(CompletableFuture<?>[]::new);
         try { CompletableFuture.allOf(deletes).get(videoDeleteTimeout().toMillis(), TimeUnit.MILLISECONDS); }
@@ -1040,23 +1048,24 @@ final class RemoteServer {
      * {@code call} sent to the server that holds the work ({@code held}, {@link Held#home}) alone, and its reply
      * begun: a follow-up of a call of several requests (a download's poll and cancel, a video job's poll, clip and
      * DELETE). It never joins, so it never starts a server, and never reaches another server, whose 404 for the work
-     * would read as the work stopped. On a shared server, it is {@link Lost}, with nothing sent, once a server has been
-     * joined since {@code held}'s ({@link Endpoint#generation}), and lost too if it finds its server gone, by a
-     * failure that proves no server acted on it ({@link #neverActedOn}: a 401, a restarted server's on its port, or a
-     * connection never made). So this, alone, decides that work was lost to a restart; anything else it meets,
-     * 404s included, is the request's own error, as for a server the config names, which is never lost.
+     * would read as the work stopped. On a shared server, it is {@link Lost}, with nothing sent, once another server
+     * has been joined since {@code held}'s ({@link Endpoint#sameServer}: a join that found the same one again, after a
+     * request couldn't reach it for a moment, leaves its work held), and lost too if it finds its server gone
+     * ({@link #provesGone}: a 401, a restarted server's on its port, or a connection refused). So this, alone, decides
+     * that work was lost to a restart; anything else it meets, a connect that timed out and 404s included, is the
+     * request's own error, as for a server the config names, which is never lost.
      */
     private Opened on(Held held, Call call) {
         checkOpen();
         Endpoint home = held.home();
         boolean fenced = rejoin != null;
-        if (fenced && endpoint.generation() != home.generation()) throw new Lost(endpoint, null);
+        if (fenced && !endpoint.sameServer(home)) throw new Lost(endpoint, null);
         HttpRequest req = build(call, home);
         HttpResponse<InputStream> res;
         try { res = http.send(req, idleBound()); }
         catch (IOException e) {
             RuntimeException failure = unreachable(home, req, e);
-            if (fenced && neverActedOn(failure)) throw new Lost(endpoint, failure);
+            if (fenced && provesGone(failure)) throw new Lost(endpoint, failure);
             throw failure;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -1090,6 +1099,18 @@ final class RemoteServer {
     private static boolean neverActedOn(RuntimeException failure) {
         return failure instanceof ServerRefusedException r && r.status() == 401
                 || failure instanceof ServerUnreachableException u && u.neverConnected();
+    }
+
+    /**
+     * Whether a follow-up's failure ({@link #on}) proves the server that holds the work gone: a 401 (another server on
+     * its port, or its token no longer taken) or a connection refused (nothing listening). Narrower than
+     * {@link #neverActedOn}: a connect that timed out, or a TLS handshake that failed, proves no request was acted on,
+     * so it may be sent again, but not that the server is gone; it may be alive and busy (stopped for a moment, its
+     * backlog full), its work going on, so it is a passing fault ({@link #passing}), asked again.
+     */
+    static boolean provesGone(RuntimeException failure) {
+        return failure instanceof ServerRefusedException r && r.status() == 401
+                || failure instanceof ServerUnreachableException u && u.getCause() instanceof ConnectException;
     }
 
     /** A 401 or 403 from {@code at}: the status alone, as {@link #reply} says it. */

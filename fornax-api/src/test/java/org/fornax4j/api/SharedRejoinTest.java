@@ -13,8 +13,10 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.net.ConnectException;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.http.HttpConnectTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -886,6 +888,40 @@ class SharedRejoinTest {
         fornax.models();   // joins b
         fornax.close();
         assertEquals(0, b.count("DELETE /v1/videos/video_1 tok-b"), b.requests.toString());
+    }
+
+    /**
+     * A join that finds the same server again (a request it refused, or couldn't connect to, for a moment): its video
+     * job goes on there, as the server does, and the clip comes, rather than failing as restarted and left running.
+     */
+    @Test void aJoinOfTheSameServerLeavesItsVideoJobFollowed() throws Exception {
+        Stub a = stub("tok-a");
+        a.capabilities = "\"video\"";
+        a.inProgressPolls.set(2);
+        try (Fornax fornax = shared(a)) {
+            CompletableFuture<Video> clip = fornax.videoMaker("m").videoAsync(VideoRequest.of("a kiln"), p -> {});
+            a.refuseList = true;
+            assertThrows(ServerRefusedException.class, fornax::models);   // joins a again, as it is
+            a.refuseList = false;
+            assertEquals(2, joins.get());
+            assertEquals(64, clip.get(20, TimeUnit.SECONDS).width());
+            assertEquals(1, a.count("GET /v1/videos/video_1/content tok-a"));
+        }
+    }
+
+    /**
+     * Only a 401 or a refused connection proves a work's server gone: a connect that timed out may be a server alive
+     * but busy (stopped for a moment, its backlog full), so it is a passing fault, asked again, not work lost.
+     */
+    @Test void onlyARefusalOrARefusedConnectionProvesAServerGone() {
+        assertTrue(RemoteServer.provesGone(new ServerRefusedException("s", 401)));
+        assertTrue(RemoteServer.provesGone(new ServerUnreachableException("s", new ConnectException("refused"))));
+        var timedOut = new ServerUnreachableException("s", new HttpConnectTimeoutException("not connected"));
+        assertTrue(timedOut.neverConnected());
+        assertFalse(RemoteServer.provesGone(timedOut));
+        assertTrue(RemoteServer.passing(timedOut));
+        assertFalse(RemoteServer.provesGone(new ServerUnreachableException("s", new IOException("reset"))));
+        assertFalse(RemoteServer.provesGone(new ServerRefusedException("s", 403)));
     }
 
     /** A connection cut mid-reply on a poll, the server going on: asked again, and the clip comes; not cancelled. */
