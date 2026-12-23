@@ -2430,6 +2430,38 @@ class AccessTest {
         assertEquals(Event.Outcome.FAILED, recordOf("alice", 409, CHAT).outcome());
     }
 
+    /**
+     * Once the policy fails on one holder, no more are decided on: each would wait for the policy as long, so every
+     * holder after it is hidden unasked. A refusal of one, though, leaves the rest to be decided on and listed.
+     */
+    @Test void aMemoryErrorDecidesOnNoMoreHoldersOnceThePolicyFails() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherLoaded(f -> f.id().equals(CHAT) ? 600 * MB : f.id().equals(OTHER) ? 300 * MB : 200 * MB);
+        assertEquals(200, sendAs("POST", "/v1/models/" + THIRD + "/load", null, "admin").statusCode());
+        var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        boolean[] fails = {true};
+        decide = (c, a) -> {
+            if (!c.name().equals("alice") || !a.kind().equals("info")) return Decision.allow();
+            asked.add(a.model());
+            if (!a.model().equals(OTHER)) return Decision.allow();
+            if (fails[0]) throw new IllegalStateException("down");
+            return Decision.refuse("not yours");
+        };
+
+        var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(List.of(), get(json(r), "holders"), "the one it failed on, and the one after: " + r.body());
+        assertEquals(List.of(OTHER), asked, "the largest holder first, then no more");
+
+        fails[0] = false;
+        asked.clear();
+        var refused = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
+        assertEquals(409, refused.statusCode(), refused.body());
+        assertEquals(THIRD, get(json(refused), "holders", 0, "id"), "decided on after a refusal: " + refused.body());
+        assertEquals(List.of(OTHER, THIRD), asked);
+    }
+
     /** A pool's own refusal of {@link #CHAT}, {@link #OTHER} holding what it would need, by their pool keys. */
     private static org.fornax4j.NoRoomException poolsRefusal() throws Exception {
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {

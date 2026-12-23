@@ -449,21 +449,28 @@ final class Access implements AutoCloseable {
      * to whoever runs the server. For an error that names models besides the one asked for (a 409's holders,
      * {@link ApiError#insufficientMemory}): a model a listing leaves out for the caller is one it may not be told of
      * anywhere else either. Each answer is the gate's decision, made once per call and recorded as any other; a refusal,
-     * or a failure to decide (a 503), is a no, so a policy that is down hides rather than tells. A refusal found so is
-     * no refusal of the request, which asked for nothing it was refused: {@link #check} doesn't mark the call
-     * {@link Call#refused} for it ({@link #KNOWING}), so a 409 is recorded as failed, as it is without rules, while a
-     * refusal on another thread of the same call meanwhile (a stream's model thread) still marks it.
+     * or a failure to decide (a 503), is a no, so a policy that is down hides rather than tells. A refusal hides only
+     * its model, and the rest are decided on, to be listed; after a failure the predicate decides on no more, every
+     * model asked of it after a no, so that a policy that is down holds a 409 up once, not once for each holder. A
+     * refusal found so is no refusal of the request, which asked for nothing it was refused: {@link #check} doesn't
+     * mark the call {@link Call#refused} for it ({@link #KNOWING}), so a 409 is recorded as failed, as it is without
+     * rules, while a refusal on another thread of the same call meanwhile (a stream's model thread) still marks it.
      */
     static Predicate<String> knowing() {
         Call c = current();
         Predicate<String> knows = c == null ? null : c.access.knows;
         if (knows == null || c.caller == SERVER) return null;
+        boolean[] failed = {false};
         return key -> {
+            // once the policy has failed on one, decided on no more: each would wait as long, and be hidden alike
+            if (failed[0]) return false;
             boolean before = KNOWING.get();
             KNOWING.set(true);
             try { return knows.test(key); }
-            catch (RuntimeException e) { return false; }
-            finally { KNOWING.set(before); }
+            catch (RuntimeException e) {
+                failed[0] = true;
+                return false;
+            } finally { KNOWING.set(before); }
         };
     }
 
