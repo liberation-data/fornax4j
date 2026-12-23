@@ -655,9 +655,17 @@ final class Access implements AutoCloseable {
         // engine work its client left (a drawing still stopping) is counted in full: waited for, up to the bound
         var idle = c.tally == null ? CompletableFuture.<Void>completedFuture(null) : c.tally.whenIdle();
         if (idle.isDone()) deliver(c, outcome, status, ended, true);
-        else idle.orTimeout(engineWait.toNanos(), TimeUnit.NANOSECONDS)
-                .whenComplete((v, late) -> deliver(c, outcome, status, ended, late == null));
+        else {
+            waitingForEngines.add(idle);   // its own: the tally makes one for each wait
+            idle.orTimeout(engineWait.toNanos(), TimeUnit.NANOSECONDS).whenComplete((v, late) -> {
+                waitingForEngines.remove(idle);
+                deliver(c, outcome, status, ended, late == null);
+            });
+        }
     }
+
+    /** The records waiting for engine work ({@link #record}): given, incomplete, as the server stops. */
+    private final Set<CompletableFuture<Void>> waitingForEngines = ConcurrentHashMap.newKeySet();
 
     /** How long a record waits for engine work its client left ({@link #record}); a test's may be shorter. */
     static final Duration ENGINE_WAIT = Duration.ofSeconds(60);
@@ -758,6 +766,9 @@ final class Access implements AutoCloseable {
     /** Stops calling the suppliers; the records still queued written first, within the time limit. */
     @Override public void close() {
         if (records != null) {
+            // those waiting for engine work given now, as they stand, before the queue closes: not lost with it
+            for (CompletableFuture<Void> w : List.copyOf(waitingForEngines))
+                w.completeExceptionally(new java.util.concurrent.CancellationException("the server is stopping"));
             recorderReady.countDown();   // a recorder's plugin that never started: what waits is logged, not given
             records.shutdown();
             try { records.awaitTermination(TIMEOUT.toNanos(), TimeUnit.NANOSECONDS); }

@@ -1914,6 +1914,27 @@ class InProcessProviderTest {
     }
 
     /**
+     * A tally with several async calls under way is idle only once the last of them ends, each wait told then; an end
+     * with none under way changes nothing, so it can't make a later call's wait end early (#1143).
+     */
+    @Test
+    void aTallyIsIdleOnceTheLastOfItsAsyncCallsEnds() {
+        var tally = new org.fornax4j.internal.CallTally();
+        tally.ended();   // none under way: ignored
+        tally.handedOff();
+        tally.handedOff();
+        CompletableFuture<Void> first = tally.whenIdle(), second = tally.whenIdle();
+        tally.ended();
+        assertFalse(first.isDone(), "one still under way");
+        tally.ended();
+        assertTrue(first.isDone() && second.isDone(), "each wait told as the last ends");
+        tally.handedOff();
+        assertFalse(tally.whenIdle().isDone(), "under way again");
+        tally.ended();
+        assertTrue(tally.whenIdle().isDone());
+    }
+
+    /**
      * A call tells its request's tally when its work starts, after its waits, and when it gives its first output, the
      * first of each kept: what a server's chat line and timings are made of. On the CPU too, where it has no turn (#1086).
      */

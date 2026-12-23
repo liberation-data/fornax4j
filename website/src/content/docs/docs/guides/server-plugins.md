@@ -330,7 +330,7 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   seat, not a share of the device: calls the gate runs at once (live and interactive ones, a chat model's slots) each
   count their whole span. A call whose client hung up while its engine work ran on (a drawing still stopping) is counted
   in full: its record waits for that work to end, up to 60 seconds, and `gpuTimeComplete` is false for one made when
-  that wait ran out, its `gpuTime` then what was held so far. And `bodySha256`, the SHA-256 of its request's body as the
+  that wait ran out or the server stopped, its `gpuTime` then what was held so far. And `bodySha256`, the SHA-256 of its request's body as the
   client sent it (a chunked transfer's framing taken off, no gzip undone), worked out as the server read it and never
   buffered: null for a call with no body of its own (a video's clip, a saved pin, the server's own work, whose request's
   own record has it), and for a request whose body wasn't read to its end (one its identifier refused, a `GET`), never

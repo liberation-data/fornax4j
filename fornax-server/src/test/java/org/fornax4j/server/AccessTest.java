@@ -2012,6 +2012,27 @@ class AccessTest {
         assertNull(records.poll(300, TimeUnit.MILLISECONDS));
     }
 
+    /**
+     * A record still waiting for engine work as the server stops is given to its plugin then, marked incomplete, not
+     * lost with the records' queue (#1143).
+     */
+    @Test void aRecordWaitingForEngineWorkIsGivenAsTheServerStops() throws Exception {
+        withRules();
+        Access access = server.access();
+        Access.Call c = access.call(Caller.of("alice"));
+        c.tally = new org.fornax4j.internal.CallTally();
+        c.tally.handedOff();   // a draw its client left, still stopping
+        c.tally.held(java.time.Duration.ofMillis(300));
+        access.record(c, Event.Outcome.CANCELLED, 499);
+        assertNull(records.poll(200, TimeUnit.MILLISECONDS), "waiting for its draw");
+        server.close();
+        Event e = records.poll(1, TimeUnit.SECONDS);
+        assertNotNull(e, "given as the server stopped: " + logged);
+        assertFalse(e.gpuTimeComplete(), "its draw was still running");
+        assertEquals(java.time.Duration.ofMillis(300), e.gpuTime());
+        assertTrue(recordedAfterStop.isEmpty(), "before its plugin stopped");
+    }
+
     /** A call with no engine work under way is recorded at once, complete (#1143). */
     @Test void aCallWithNoEngineWorkUnderWayIsRecordedAtOnceComplete() throws Exception {
         withRules();

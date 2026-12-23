@@ -54,8 +54,8 @@ import java.util.Objects;
  *                   its end: one refused before it was (by its {@link Identifier}; a policy's refusal comes after),
  *                   one that failed reading it, or a route that reads none (a {@code GET})
  * @param gpuTimeComplete whether {@code gpuTime} holds all of its engine calls' time: false for a record made when
- *                   engine work its client left was still running past the server's bound on waiting for it (its time
- *                   so far is in {@code gpuTime}, never more), and in an event built without {@code gpuTime}. A
+ *                   engine work its client left was still running past the server's bound on waiting for it, or as
+ *                   the server stopped (its time so far is in {@code gpuTime}, never more), and in an event built without {@code gpuTime}. A
  *                   recorder that counts usage should treat a false one as at least that much, not as all of it
  */
 public record Event(Caller caller, List<Action> actions, Outcome outcome, int status, Instant started, Instant ended,
