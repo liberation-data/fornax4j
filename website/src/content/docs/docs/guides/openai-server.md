@@ -1159,7 +1159,8 @@ it by. Read a `limit` you don't know as `budget`.
 
 With an [access policy](/docs/guides/server-plugins/#rules-and-records), a caller it doesn't let `observe` the
 server gets the 409 without `budget_bytes`, `available_bytes` and `pin_cap_bytes`, and with a message that quotes
-none of them. It keeps `needed_bytes`, the `holders` and `limit`, and adds `visible_holders_bytes`, what the holders
+none of them. It keeps only `id`, `pinned`, `needed_bytes`, `max_context_length`, the `holders` and `limit`, so a
+field a later release adds is left out of it, and adds `visible_holders_bytes`, what the holders
 listed would free (all of them for `budget`, by unloading or unpinning; the pinned ones alone for `pin_cap`), so a
 client can still offer "unpinning these frees 8.5 GB". A refused `observe` hides the server's memory totals, not
 whether a load would fit: the estimate's `fits` and `pin_fits`, and the 409 itself, always say that, so free memory

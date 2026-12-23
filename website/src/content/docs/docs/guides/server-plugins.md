@@ -327,13 +327,20 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   - An estimate keeps, for each size, `context_length`, `memory_bytes`, `fits` and `pin_fits`, with `reason` and
     `pin_reason` where one doesn't fit, and leaves out the server-wide totals: `budget_bytes`, `available_bytes`,
     `pin_cap_bytes` and `pinned_bytes`.
-  - An `insufficient_memory` 409, from any route, leaves out `budget_bytes`, `available_bytes` and `pin_cap_bytes`,
-    and its message quotes none of them. It keeps `needed_bytes`, the `holders` and `limit` (`budget` or `pin_cap`),
-    and adds `visible_holders_bytes`, what the holders listed would free, so the caller can still act on it. Here
-    `observe` is asked only once the request is refused for memory.
+  - An `insufficient_memory` 409, from any route, keeps only the model's `id` and `pinned`, `needed_bytes`,
+    `max_context_length`, `limit` (`budget` or `pin_cap`) and the `holders` (each with its `id`, `resident_bytes`,
+    `pinned` and `in_use`), and adds `visible_holders_bytes`, what the holders listed would free, so the caller can
+    still act on it. Anything else, `budget_bytes`, `available_bytes` and `pin_cap_bytes` among it, is left out, and
+    its message quotes none of the totals. Here `observe` is asked only once the request is refused for memory.
 
-  A refused `observe` hides the server's memory totals, but not whether a load would fit: `fits`, `pin_fits` and the
-  409 always answer that, so free memory can still be seen over time.
+  A refused `observe` hides the server's memory totals, but some of what the server is doing stays visible:
+  - whether a load fits: `fits`, `pin_fits` and the 409 always answer that, so free memory can still be seen over time;
+  - a video job's own `queue_position`;
+  - each device's `description`, such as its GPU's model, from which its total memory may be inferred;
+  - timings: detection's `waited_ms` and `loaded_ms`, and a stream's comment that its model is loading.
+
+  Not yet covered, and planned: the voice plugin's address on `GET /api/voice`, and the video 429s' totals of kept
+  clips and their `Retry-After` timing.
 
   A policy that fails on `observe` (throws, answers null or is late) gets the same reduced answer (a `200` for `/health`), not a 503, so a
   liveness check keeps working while the policy is down; the request's `Event` is `FAILED` with that `200`, and the
@@ -343,7 +350,8 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
 - **What.** A `UsageRecorder` is given an `Event` for each request that decided on a model or on `observe`, or was refused: its caller
   (none for a request refused before it was known), its actions, how it ended (`COMPLETED` for a request answered in
   full, a listing that left out a refused model among them; `REFUSED`; `FAILED`, a supplier's 503, a stream that
-  ended in an error event and a reduced `/health` or estimate whose `observe` the policy failed on among them;
+  ended in an error event, and a request answered without an action the policy failed on, such as a reduced `/health`
+  or estimate whose `observe` it failed on, among them;
   `CANCELLED` for a client that went), its status and times, and its id. Each action is marked by whether it was handed
   to the policy (`asked(i)`): true for one it allowed or refused, and for one whose call to it threw, answered null or
   was late, as the policy may have kept its decision on it; false for one the allowed-models file refused, one the

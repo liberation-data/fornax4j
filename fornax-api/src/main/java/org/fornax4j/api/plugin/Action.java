@@ -13,16 +13,32 @@ import java.util.Objects;
  * id: the pin is the server's setting, and one refused leaves the request's load of the model without it.
  *
  * <p>One kind is asked of the server rather than of a model: {@code observe}, with model {@code (server)}, asked once
- * per {@code GET /health}, per {@code GET /v1/models/{id}/estimate}, and for a request refused for want of memory. It
- * decides whether the caller may see what the server is doing now, which tells of its other callers' work: what runs
- * and waits on the GPU, how much memory is in use. Refused, or where the policy fails, the answer is the one it would
- * be, with less in it, so a liveness check and an estimate's "would it fit" keep working: {@code /health} without
- * its {@code gpu}, its {@code budget}, its devices' {@code memory_free} and {@code memory_total} (their
- * {@code label}s without the memory) and its plugins' URLs;
- * an estimate, and an {@code insufficient_memory} 409, without the server-wide totals ({@code budget_bytes},
- * {@code available_bytes}, {@code pin_cap_bytes}, {@code pinned_bytes}), the 409's message quoting none of them. It
- * hides the server's memory totals, not whether a load would fit: an estimate's {@code fits} and {@code pin_fits},
- * and a 409, always say that, so free memory can still be seen over time.
+ * per call that needs it: a {@code GET /health}, a {@code GET /v1/models/{id}/estimate}, and a request refused for
+ * want of memory. It decides whether the caller may see what the server is doing now, which tells of its other
+ * callers' work. Refused, or where the policy fails, the answer is the one it would be, with less in it, so a liveness
+ * check and an estimate's "would it fit" keep working. What it covers is exactly:
+ * <ul>
+ *   <li>{@code GET /health}: it drops {@code gpu} (what runs and waits, and the last job), {@code budget}, each
+ *       plugin's {@code url}, and each device's {@code memory_total} and {@code memory_free}, its {@code label}
+ *       then naming no memory;</li>
+ *   <li>an estimate's server-wide totals: {@code budget_bytes}, {@code available_bytes}, {@code pin_cap_bytes} and
+ *       {@code pinned_bytes};</li>
+ *   <li>an {@code insufficient_memory} 409's totals, the same four, its message quoting none of them: it keeps
+ *       {@code needed_bytes}, {@code max_context_length}, {@code limit} and the {@code holders} listed, and adds
+ *       {@code visible_holders_bytes}, what those holders would free.</li>
+ * </ul>
+ * What stays visible to a caller refused it:
+ * <ul>
+ *   <li>whether a load fits: an estimate's {@code fits} and {@code pin_fits}, and a 409, always say so, so free
+ *       memory can still be worked out over time;</li>
+ *   <li>a video job's own {@code queue_position};</li>
+ *   <li>each device's {@code description}, such as its GPU's model, from which its total memory may be
+ *       inferred;</li>
+ *   <li>timings: detection's {@code waited_ms} and {@code loaded_ms}, and a stream's comment that its model is
+ *       loading, which tell of other callers' use of a model.</li>
+ * </ul>
+ * Planned, not yet covered: the voice plugin's address on {@code GET /api/voice}, and the video routes' 429s' totals
+ * of kept clips and their {@code Retry-After} timing.
  *
  * <p>Each value of {@code kind} and {@code use} below is one this server gives; a later release can add one, so a
  * policy should refuse a value it doesn't know rather than allow it. A policy written before {@code observe} that does
