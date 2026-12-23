@@ -2357,4 +2357,47 @@ class AccessTest {
         String message = (String) get(json(r), "error", "message");
         assertTrue(message.contains(": " + THIRD + " (loaded, 0.3 GB) holds some of it."), message);
     }
+
+    /**
+     * The 409's own decisions on its holders leave the call's refusals alone, on its own thread only: another thread of
+     * the same call (a stream's model thread) refused while one is made is still a refusal, and the call is recorded so.
+     */
+    @Test void aRefusalOnAnotherThreadWhileTheHoldersAreDecidedOnIsKept() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        var asking = new CountDownLatch(1);
+        var refusedThere = new CountDownLatch(1);
+        decide = (c, a) -> {
+            if (!c.name().equals("alice")) return Decision.allow();
+            if (a.kind().equals("info") && a.model().equals(OTHER)) {
+                asking.countDown();
+                try { assertTrue(refusedThere.await(10, TimeUnit.SECONDS), "refused on the other thread"); }
+                catch (InterruptedException x) { throw new IllegalStateException(x); }
+                return Decision.refuse("not yours");
+            }
+            return a.model().equals(THIRD) ? Decision.refuse("nor this") : Decision.allow();
+        };
+        Access access = server.access();
+        String id = "race-" + System.nanoTime();
+        boolean[] known = {true};
+        assertThrows(IllegalStateException.class, () -> access.runAs(Caller.of("alice"), id, () -> {
+            Access.Call c = Access.current();
+            Thread other = Thread.ofPlatform().start(() -> {
+                try { assertTrue(asking.await(10, TimeUnit.SECONDS)); }
+                catch (InterruptedException x) { throw new IllegalStateException(x); }
+                try { org.fornax4j.internal.CallScope.run(c.bound(), () -> access.check(resolved(THIRD), org.fornax4j.Gate.Kind.RUN)); }
+                catch (ApiError e) { /* refused, as asked */ }
+                refusedThere.countDown();
+            });
+            known[0] = Access.knowing().test(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, OTHER));
+            try { other.join(10_000); }
+            catch (InterruptedException x) { throw new IllegalStateException(x); }
+            throw new IllegalStateException("failed after");
+        }));
+        assertFalse(known[0], "hidden from her");
+        Event e;
+        do { e = records.poll(10, TimeUnit.SECONDS); } while (e != null && !e.request().equals(id));
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.REFUSED, e.outcome(), "refused on the other thread: " + e.actions());
+    }
 }

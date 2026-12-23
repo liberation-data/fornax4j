@@ -450,20 +450,29 @@ final class Access implements AutoCloseable {
      * {@link ApiError#insufficientMemory}): a model a listing leaves out for the caller is one it may not be told of
      * anywhere else either. Each answer is the gate's decision, made once per call and recorded as any other; a refusal,
      * or a failure to decide (a 503), is a no, so a policy that is down hides rather than tells. A refusal found so is
-     * no refusal of the request, which asked for nothing it was refused: the call's {@link Call#refused} is left as it
-     * was, so a 409 is recorded as failed, as it is without rules.
+     * no refusal of the request, which asked for nothing it was refused: {@link #check} doesn't mark the call
+     * {@link Call#refused} for it ({@link #KNOWING}), so a 409 is recorded as failed, as it is without rules, while a
+     * refusal on another thread of the same call meanwhile (a stream's model thread) still marks it.
      */
     static Predicate<String> knowing() {
         Call c = current();
         Predicate<String> knows = c == null ? null : c.access.knows;
         if (knows == null || c.caller == SERVER) return null;
         return key -> {
-            boolean refused = c.refused;
+            boolean before = KNOWING.get();
+            KNOWING.set(true);
             try { return knows.test(key); }
             catch (RuntimeException e) { return false; }
-            finally { c.refused = refused; }
+            finally { KNOWING.set(before); }
         };
     }
+
+    /**
+     * Whether this thread is deciding whether a call's caller may know of a model ({@link #knowing}): a refusal then
+     * hides the model, and is no refusal of the call. On the thread, not the call, so that another thread's refusal
+     * on the same call is kept; the gate decides on this thread ({@link #check}).
+     */
+    private static final ThreadLocal<Boolean> KNOWING = ThreadLocal.withInitial(() -> false);
 
     /** The models whose saved pin a request's load didn't apply, each logged once until one is applied again. */
     private final Set<String> pinsNotApplied = ConcurrentHashMap.newKeySet();
@@ -588,7 +597,8 @@ final class Access implements AutoCloseable {
         }
         RuntimeException outcome = c.decided.computeIfAbsent(action, a -> ask(c, a));
         if (outcome != ALLOWED) {
-            if (outcome instanceof ApiError e && e.status == 403) c.refused = true;   // a failure (503) is no refusal
+            // a failure (503) is no refusal, nor one found asking whether the caller may know of a model (knowing)
+            if (outcome instanceof ApiError e && e.status == 403 && !KNOWING.get()) c.refused = true;
             throw outcome;
         }
         passed(model);
