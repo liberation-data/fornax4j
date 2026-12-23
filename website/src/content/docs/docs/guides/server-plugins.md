@@ -308,7 +308,8 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   `download`, `cancel`, `estimate` or `info`), what the model is used as (`chat`, `embedding`, `rerank`, `image`,
   `video`, `speech`, `transcription`, `song`, `detection` or `stems`), the model's id as `GET /v1/models` lists it, the
   SHA-256 of its main file (the Hub's for a file it keeps in LFS, before its download too; none for a file it keeps in
-  git until that is downloaded, when it is decided on again), and the request's id. Every kind reaches the policy, for
+  git until that is downloaded, when it is decided on again), the request's id, and the id of the call it is decided
+  for (`call`, below). Every kind reaches the policy, for
   requests and for the server's own callers alike (a listing asks `info`, a start with models `load`), so a policy
   answers each; a later release can add a kind or a use, so a policy should refuse one it doesn't know. It is asked by the server's runtime once a
   model's name is resolved to its files and before any is downloaded, loaded or read, once per request for each action
@@ -319,7 +320,11 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   (none for a request refused before it was known), its actions, how it ended (`COMPLETED` for a request answered in
   full, a listing that left out a refused model among them; `REFUSED`; `FAILED`, a supplier's 503 and a stream that
   ended in an error event among them;
-  `CANCELLED` for a client that went), its status and times, and its id. Each action is marked by whether it was handed
+  `CANCELLED` for a client that went), its status and times, its request's id, and its call's id (`call`). Every
+  action it lists carries that `call`, so a policy can match each decision to its own record: one request can have
+  several calls under it (a video's clips, a saved pin decided as `(server)`) deciding the same action at once, each
+  with a call id of its own. For a request's own call, `call` is the request's id. Ids are random UUIDs, not counters,
+  so ids kept across a restart don't repeat. Each action is marked by whether it was handed
   to the policy (`asked(i)`): true for one it allowed or refused, and for one whose call to it threw, answered null or
   was late, as the policy may have kept its decision on it; false for one the allowed-models file refused, one the
   policy wasn't called for (64 calls to it still running, a call timed out before it began, the server closing), and every action with no policy. A request's
@@ -352,7 +357,7 @@ starts with, as caller `(server)`), each plugin's `start` (as `(plugin NAME)`), 
 caller whose request asked for it, who alone sees the job; a video is decided on when it is asked for, so one refused
 makes no job. A request that loads a model the server keeps pinned, and that isn't pinned, loaded and well now, pins
 it, and that `pin` is the server's setting, not the caller's: it is decided and recorded as `(server)`, in an `Event` of its own with the
-request's id (its `Action` carries the id too), while the request's own `run` is decided as its caller's. A `pin` refused there is
+request's id and a call id of its own (its `Action` carries both), while the request's own `run` is decided as its caller's. A `pin` refused there is
 logged and not applied: the request goes on with the model loaded without that pin (one still pinned from before it failed keeps its pin), and the next request that loads it decides
 the pin again. A pin that fails otherwise (over the pin cap or the memory budget, or a policy that fails: a 503)
 fails the request. With a policy or a recorder, a call with no request behind it (a plugin's own threads, or an embedding

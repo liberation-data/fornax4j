@@ -266,7 +266,10 @@ final class Access implements AutoCloseable {
      */
     static final class Call {
         final Caller caller;
+        /** Its own id ({@link Action#call}, {@link Event#call}): a random UUID, never a counter. */
         final String id;
+        /** Its request's id ({@link Action#request}, {@link Event#request}): {@link #id}, for a request's own call. */
+        final String request;
         final Instant started;
         /** What it decided on, in order, each with whether the policy was asked about it ({@link Event#asked}). */
         final List<Decided> actions = new CopyOnWriteArrayList<>();
@@ -275,9 +278,10 @@ final class Access implements AutoCloseable {
         /** Whether its reply failed once its status had gone out (a stream's error event): not answered in full. */
         volatile boolean failedMidReply;
 
-        Call(Caller caller, String id, Instant started) {
+        Call(Caller caller, String id, String request, Instant started) {
             this.caller = caller;
             this.id = id;
+            this.request = request;
             this.started = started;
         }
 
@@ -394,23 +398,28 @@ final class Access implements AutoCloseable {
     /** What every decision allowed is kept as. */
     private static final RuntimeException ALLOWED = new RuntimeException("allowed", null, false, false) {};
 
-    /** A call for {@code caller}, as of now, with a new id. */
-    Call call(Caller caller) { return new Call(caller, UUID.randomUUID().toString(), clock.instant()); }
+    /** A request's own call for {@code caller}, as of now, with a new id that is also its request's. */
+    Call call(Caller caller) {
+        String id = UUID.randomUUID().toString();
+        return new Call(caller, id, id, clock.instant());
+    }
 
     /** The call bound on this thread; null for none. */
     static Call current() { return CallScope.context() instanceof Call c ? c : null; }
 
     /**
      * Runs {@code work} as {@code caller}'s own call, which is recorded once it ends if it decided anything: the
-     * server's own work, a plugin's start, or a video job's clip, made after its request ended. Without the gate, as
-     * before: nothing bound.
+     * server's own work, a plugin's start, or a video job's clip, made after its request ended. Its call has a new id
+     * of its own; its request's is {@code request}, or that new id for work with no request behind it. Without the gate,
+     * as before: nothing bound.
      */
     void runAs(Caller caller, String request, Runnable work) {
         if (!gates()) {
             work.run();
             return;
         }
-        Call c = new Call(caller, request != null ? request : UUID.randomUUID().toString(), clock.instant());
+        String id = UUID.randomUUID().toString();
+        Call c = new Call(caller, id, request != null ? request : id, clock.instant());
         Event.Outcome outcome = Event.Outcome.FAILED;
         try {
             CallScope.run(c.bound(), work);
@@ -441,12 +450,12 @@ final class Access implements AutoCloseable {
             decision.run();
             return true;
         }
-        try { runAs(SERVER, c.id, decision); }
+        try { runAs(SERVER, c.request, decision); }
         catch (org.fornax4j.GateRefusedException e) {
             ApiError a = refusal(e);
             if (a == null) throw e;
             if (pinsNotApplied.add(model))
-                log.accept("the saved pin of " + model + " wasn't applied for request " + c.id + ", which loads it "
+                log.accept("the saved pin of " + model + " wasn't applied for request " + c.request + ", which loads it "
                         + "without pinning it: " + HostedPlugin.Log.oneLine(a.getMessage()));
             return false;
         }
@@ -537,7 +546,7 @@ final class Access implements AutoCloseable {
     private RuntimeException decide(Call c, Resolved model, Gate.Kind kind) {
         String sha = policy != null || recorder != null ? mainSha256(model) : null;   // what they are given
         Action action = new Action(kind.name().toLowerCase(Locale.ROOT),
-                model.use().map(u -> u.name().toLowerCase(Locale.ROOT)).orElse(null), model.id(), sha, c.id);
+                model.use().map(u -> u.name().toLowerCase(Locale.ROOT)).orElse(null), model.id(), sha, c.request, c.id);
         boolean listed = passesTheList(model);
         // its record made already, as its request or its work ended (Call#end): nothing it decided now would be in it
         Decided decided = c.enter(action);
@@ -631,14 +640,14 @@ final class Access implements AutoCloseable {
         if (recorder == null) return;
         List<Decided> decided = List.copyOf(c.actions);
         Event event = new Event(c.caller, decided.stream().map(d -> d.action).toList(), outcome, status, c.started,
-                clock.instant(), c.id, decided.stream().map(d -> d.handOver.began()).toList());
+                clock.instant(), c.request, decided.stream().map(d -> d.handOver.began()).toList(), c.id);
         try {
             records.execute(() -> {
                 try { recorderReady.await(); }
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); }
                 if (!recorderStarted) {   // closed before its plugin started
                     log.accept("the server is stopping: plugin " + recorder.plugin() + " wasn't given the record of "
-                            + "request " + c.id + ", as it hadn't started");
+                            + "request " + c.request + ", as it hadn't started");
                     return;
                 }
                 long n = dropped.getAndSet(0);
@@ -658,7 +667,7 @@ final class Access implements AutoCloseable {
         } catch (RejectedExecutionException e) {
             if (records.isShutdown()) {   // stopping: past close, each logged here
                 log.accept("the server is stopping: plugin " + recorder.plugin() + " wasn't given the record of request "
-                        + c.id);
+                        + c.request);
                 return;
             }
             if (dropped.getAndIncrement() == 0)

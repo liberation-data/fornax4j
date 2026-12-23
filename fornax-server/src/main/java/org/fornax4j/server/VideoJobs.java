@@ -464,7 +464,7 @@ final class VideoJobs implements AutoCloseable {
             Runnable run = () -> made[0] = job.priority == null ? engines.video(plan, p -> progress(job, p), job.stop)
                     : Priority.where(job.priority, () -> engines.video(plan, p -> progress(job, p), job.stop));
             if (job.call == null) run.run();
-            else access.runAs(job.call.caller, job.call.id, run);   // its own record: its request has ended
+            else access.runAs(job.call.caller, job.call.request, run);   // its own record: its request has ended
             clip = made[0];
             synchronized (folder) {
                 file = dir().resolve(job.id + ".mp4");

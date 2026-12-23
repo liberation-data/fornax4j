@@ -19,9 +19,14 @@ import java.util.Objects;
  *                and recorded on its own, has its request's
  * @param asked   for each of {@code actions}, in the same order, whether it was handed to the server's access policy
  *                ({@link #asked(int)}); as long as {@code actions}
+ * @param call    the id of the call it records: every one of {@code actions} carries it ({@link Action#call}), so each
+ *                record matches only the decisions made for it. A random UUID, as request ids are, never a counter, so
+ *                ids kept across a restart don't repeat. For a request's own call it is {@code request}; a call recorded
+ *                on its own under a request (a video's clip, a saved pin decided as {@code (server)}) has an id of its
+ *                own, and its request's as {@code request}
  */
 public record Event(Caller caller, List<Action> actions, Outcome outcome, int status, Instant started, Instant ended,
-                    String request, List<Boolean> asked) {
+                    String request, List<Boolean> asked, String call) {
 
     /** How a request ended. */
     public enum Outcome {
@@ -51,10 +56,16 @@ public record Event(Caller caller, List<Action> actions, Outcome outcome, int st
         }
     }
 
-    /** An event none of whose actions was asked of the policy. */
+    /** An event of its request's own call ({@code call} is {@code request}). */
+    public Event(Caller caller, List<Action> actions, Outcome outcome, int status, Instant started, Instant ended,
+                 String request, List<Boolean> asked) {
+        this(caller, actions, outcome, status, started, ended, request, asked, request);
+    }
+
+    /** An event of its request's own call, none of whose actions was asked of the policy. */
     public Event(Caller caller, List<Action> actions, Outcome outcome, int status, Instant started, Instant ended,
                  String request) {
-        this(caller, actions, outcome, status, started, ended, request, null);
+        this(caller, actions, outcome, status, started, ended, request, null, request);
     }
 
     /**

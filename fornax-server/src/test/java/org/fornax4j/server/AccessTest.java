@@ -608,6 +608,8 @@ class AccessTest {
         assertEquals(200, e.status());
         assertEquals("alice", e.caller().name());
         assertEquals(run.request(), e.request(), "the action carries its request's id");
+        assertEquals(e.request(), e.call(), "a request's own call has its request's id");
+        assertEquals(e.call(), run.call(), "the action carries its record's call");
         assertTrue(e.actions().contains(run));
         assertTrue(e.asked(e.actions().indexOf(run)), "asked of the policy");
     }
@@ -791,6 +793,9 @@ class AccessTest {
         Event server = by.get("(server)"), alice = by.get("alice");
         assertNotNull(server, by.toString());
         assertEquals(run.request(), server.request());
+        assertNotEquals(server.request(), server.call(), "the pin is a call of its own under the request");
+        assertEquals(server.call(), asked.get(pin).call(), "the pin carries its own record's call");
+        assertEquals(alice.call(), run.call(), "the run carries the request's record's call");
         assertEquals(List.of(asked.get(pin)), server.actions());
         assertEquals(Event.Outcome.COMPLETED, server.outcome());
         assertTrue(alice.actions().stream().noneMatch(a -> a.kind().equals("pin")), alice.actions().toString());
@@ -1806,7 +1811,7 @@ class AccessTest {
      * hand-over is final; then no decide enters it, and ending it again is at once.
      */
     @Test void endingACallWaitsForADecideInHandOver() throws Exception {
-        Access.Call c = new Access.Call(Caller.of("alice"), "r", java.time.Instant.now());
+        Access.Call c = new Access.Call(Caller.of("alice"), "r", "r", java.time.Instant.now());
         Access.Decided d = c.enter(new Action("run", "chat", CHAT, null, c.id));
         assertNotNull(d, "entered");
         boolean[] stillInterrupted = {false};
@@ -1850,5 +1855,48 @@ class AccessTest {
         assertNotNull(r, "recorded");
         assertEquals(List.of(CHAT), r.actions().stream().map(Action::model).toList());
         assertEquals(List.of(true), r.asked());
+    }
+
+    /**
+     * Two calls under one request, by one caller, deciding the same action at once (two clips of one video, say) each
+     * get a call id of their own: the policy can tell their decisions apart, and each record holds only its own (#1134).
+     */
+    @Test void twoCallsUnderOneRequestEachMatchOnlyTheirOwnDecisions() throws Exception {
+        withRules();
+        Access access = server.access();
+        Caller alice = Caller.of("alice");
+        String request = java.util.UUID.randomUUID().toString();
+        int before = asked.size();
+        var both = new java.util.concurrent.CyclicBarrier(2);
+        Runnable work = () -> {
+            try { both.await(10, TimeUnit.SECONDS); }
+            catch (Exception e) { throw new IllegalStateException(e); }
+            access.check(resolved(CHAT), org.fornax4j.Gate.Kind.RUN);
+        };
+        Thread other = Thread.ofPlatform().daemon().start(() -> access.runAs(alice, request, work));
+        access.runAs(alice, request, work);
+        other.join(10_000);
+        List<Action> decided = asked.subList(before, asked.size());
+        assertEquals(2, decided.size(), decided.toString());
+        Action first = decided.get(0), second = decided.get(1);
+        assertEquals(first.kind(), second.kind());
+        assertEquals(first.model(), second.model());
+        assertEquals(request, first.request());
+        assertEquals(request, second.request());
+        assertNotEquals(first.call(), second.call(), "a call id each");
+        assertNotEquals(request, first.call(), "neither is the request's own call");
+        assertNotEquals(request, second.call(), "neither is the request's own call");
+        Map<String, Event> byCall = new java.util.HashMap<>();
+        while (byCall.size() < 2) {
+            Event e = records.poll(10, TimeUnit.SECONDS);
+            assertNotNull(e, "recorded: " + byCall);
+            if (request.equals(e.request())) assertNull(byCall.put(e.call(), e), "recorded once: " + e.call());
+        }
+        for (Action a : decided) {
+            Event e = byCall.get(a.call());
+            assertNotNull(e, "its record: " + a.call());
+            assertEquals(List.of(a), e.actions(), "its own decision only");
+            assertTrue(e.actions().stream().allMatch(x -> x.call().equals(e.call())));
+        }
     }
 }
