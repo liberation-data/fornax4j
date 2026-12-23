@@ -1024,6 +1024,25 @@ class AccessTest {
         assertTrue(askedOn("run", CHAT), "asked about " + CHAT + ": " + asked);
     }
 
+    /**
+     * The allowed-models file lists a model by the name it was asked by as well as by its id, so a call's decision on
+     * one spelling of a model never stands for another the file doesn't list, which is refused in either order.
+     */
+    @Test void aSpellingTheFileListsNeverStandsForOneItDoesnt() throws Exception {
+        String listed = CHAT.toUpperCase(java.util.Locale.ROOT);
+        start(b -> b.allowedModels(allowed(listed + "\n")));
+        Access access = server.access();
+        org.fornax4j.Resolved asListed = resolved(listed), byId = resolved(CHAT);
+        assertEquals(asListed, byId, "the same files");
+        assertEquals(asListed.id(), byId.id(), "the same id");
+        Access.Call first = access.call(Caller.of("alice"));
+        assertNull(decideOn(access, first, asListed), "listed");
+        assertNotNull(decideOn(access, first, byId), "not listed, after one listed");
+        Access.Call second = access.call(Caller.of("alice"));
+        assertNotNull(decideOn(access, second, byId), "not listed");
+        assertNull(decideOn(access, second, asListed), "listed, after one not listed");
+    }
+
     /** A supplier named that no plugin of the server has stops the start: a missing jar never means no rules. */
     @Test void aSupplierNamedThatNoPluginHasStopsTheStart() {
         var e = assertThrows(IllegalArgumentException.class, () -> start(b -> b.decisionFrom("nobody")));
