@@ -137,7 +137,9 @@ public final class SharedServer {
      *                                                  the end of what it said
      * @throws SharedServerException.StartTimedOut      when none serves within the timeout; one still starting goes on
      * @throws SharedServerException                    for a server that wouldn't say its version, or a wait that was
-     *                                                  interrupted (the thread's interrupt status is set again)
+     *                                                  interrupted (the thread's interrupt status is set again; a
+     *                                                  launcher it started goes on, so the server it starts is the
+     *                                                  next caller's)
      * @throws UnsupportedOperationException            on Windows, when none runs: starting one isn't available there
      *                                                  yet
      */
@@ -437,7 +439,16 @@ public final class SharedServer {
             out.await(Duration.ofSeconds(1));
             err.await(Duration.ofSeconds(1));
         } catch (InterruptedException e) {
-            p.destroyForcibly();
+            // the caller stops waiting, the start doesn't: a launcher killed before it has started the server would
+            // leave none for the next caller, so it runs on, and is killed only past its wait and grace, as above
+            long until = deadline + o.grace().toNanos();
+            Thread.ofVirtual().name("fornax-shared-server-launcher").start(() -> {
+                try {
+                    if (!p.waitFor(until - System.nanoTime(), TimeUnit.NANOSECONDS)) p.destroyForcibly();
+                } catch (InterruptedException never) {
+                    p.destroyForcibly();
+                }
+            });
             Thread.currentThread().interrupt();
             throw new SharedServerException("interrupted waiting for " + launcher + " server --detach");
         }

@@ -21,6 +21,7 @@ import org.fornax4j.api.ServerRefusedException;
 import org.fornax4j.api.ServerUnreachableException;
 import org.fornax4j.api.ServerDiscovery.RunningServer;
 import org.fornax4j.api.SharedServer;
+import org.fornax4j.api.SharedServerException;
 import org.fornax4j.api.SongMaker;
 import org.fornax4j.api.Transcriber;
 import org.fornax4j.api.UnexpectedReplyException;
@@ -46,7 +47,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
@@ -93,10 +93,12 @@ import java.util.function.UnaryOperator;
  * says it has them ({@link #loads}).
  *
  * <p>The shared server ({@code FORNAX_STUDIO_ENGINE=shared}, {@link #shared}, fornax4j#1205) is a server too, the one
- * this user's apps share on this computer, joined through fornax-api's {@link SharedServer}, which finds it or starts
- * it. A restarted one has a new token, and may have a new port, so a request it refuses for the key (a 401) or that
- * can't reach it joins it again, once, and is asked again, once; the status says it is the shared one
- * ({@code shared}), and which installed launcher was passed over for Studio's own, and why ({@code olderInstall}).
+ * this user's apps share on this computer, asked through fornax-api's {@link Fornax#shared(SharedServer.Options)},
+ * which finds it or starts it, and joins it again when it restarts (a new token, and maybe a new port). That client's
+ * rule is the one rule for sending a request again: only one no server could have acted on (a 401 for the old token,
+ * a connection never made) is sent again, once; one lost once sent fails, and is never sent twice. The status says
+ * it is the shared one ({@code shared}), and which installed launcher was passed over for Studio's own, and why
+ * ({@code olderInstall}).
  *
  * <p>The studio knows a model by its own id ({@link Catalog}); a server by the names Fornax gives it in
  * {@code /v1/models} ({@link #serverName}): the catalogue's set ids ({@code qwen3-4b}, {@code qwen3-vl-4b}), and the
@@ -126,10 +128,11 @@ final class Placement implements AutoCloseable {
     static final Where HERE = new Where(null, THIS_COMPUTER);
 
     /**
-     * The server, as one connection, so that joining the shared server again changes all of it at once: its URL (null:
-     * every model runs here), that as reported (no user info, query or fragment), fornax-api's client on it (null
-     * without a server, or with one that can't be used), and the key for {@code /health} alone ({@link #health});
-     * fornax-api's client holds its own.
+     * The server, as one connection, so that the shared server joined again ({@link #rejoined}) changes all of it at
+     * once: its URL (null: every model runs here, or the shared server's isn't known), that as reported (no user info,
+     * query or fragment), fornax-api's client on it (null without a server, or with one that can't be used, or the
+     * shared server not joined yet), and the key for {@code /health} alone ({@link #health}); fornax-api's client holds
+     * its own, and follows the shared server itself.
      */
     private record Link(URI server, String shown, Fornax fornax, String key) {
         static final Link NONE = new Link(null, null, null, null);
@@ -228,44 +231,51 @@ final class Placement implements AutoCloseable {
 
     /**
      * The server this user's apps share on this computer ({@code FORNAX_STUDIO_ENGINE=shared}, fornax4j#1205), joined
-     * now by {@code join} ({@link SharedServer#connect}, which finds it or starts it): every request is placed as on a
-     * server ({@link #place}) and sent there with the token its discovery file gives. Provided: the backend chose it,
-     * so Settings' server field doesn't offer to change it. One that can't be joined now doesn't stop the backend, so
-     * that the person can choose Studio's own server in Settings: its status says why ({@code notJoined}), and each
-     * request that needs it tries again, once, and is that one's error ({@link ServerFailure}) should it fail again.
+     * now by {@code open} ({@link Fornax#shared(SharedServer.Options)}, which finds it or starts it): every request is
+     * placed as on a server ({@link #place}) and sent through that client. Provided: the backend chose it, so Settings'
+     * server field doesn't offer to change it. One that can't be joined now doesn't stop the backend, so that the
+     * person can choose Studio's own server in Settings: its status says why ({@code notJoined}), and each request
+     * that needs it tries to join it, once, before it sends anything, and is that one's error ({@link ServerFailure})
+     * should it fail again.
      *
-     * <p>A request the server refuses for the token (a 401: a server restarted since has a new one), or that can't
-     * reach it (one that stopped, or restarted on another port), joins it again through {@code join}, once, as another
-     * request that failed with it may have done already, and is asked again, once ({@link #asked}); a reply streaming
-     * when the server went is lost with it, as is one on the old connection when another request's join closes it.
-     * A join that finds the same server, its token unchanged, asks nothing again: a load or download lost on the way
-     * may be under way there already ({@link #again}). Each join after the first is logged, in one line.
+     * <p>Once it is joined, the client joins it again when it restarts, as {@link Fornax#shared} says, and is the one
+     * rule for what is sent again: a request no server could have acted on (a 401 for the old token, a connection never
+     * made) is sent again, once, to the server joined; one lost once sent (a load whose reply was lost, a chat cut off)
+     * fails as the server lost ({@link #failure}), and is never sent twice, so a generation never runs twice. Each
+     * server it joins so is told to {@link #rejoined}, which logs it, in one line, and moves the status's
+     * {@code server} and {@link #health} to it. A join there that fails is the request's error, saying so, and logged.
      *
-     * @param join what joins the server, told of an installed launcher passed over for Studio's own
-     *             ({@link SharedServer.Options.Builder#olderInstall}): {@link StudioServer#sharedJoin} for
-     *             {@link SharedServer#connect}, a test's own
-     * @param log  where a join's lines go: the backend's log
+     * @param options how to join ({@link StudioServer#sharedOptions}, a test's), told here of an installed launcher
+     *                passed over for Studio's own ({@link SharedServer.Options.Builder#olderInstall}) and of each
+     *                server joined again ({@link SharedServer.Options.Builder#onRejoin}), which this sets
+     * @param open    what opens the client on those options: {@link Fornax#shared(SharedServer.Options)}, a test's
+     * @param log     where a join's lines go: the backend's log
      */
-    static Placement shared(Function<Consumer<SharedServer.OlderInstall>, RunningServer> join, Consumer<String> log) {
-        var p = new Placement(new Shared(java.util.Objects.requireNonNull(join, "join"),
-                java.util.Objects.requireNonNull(log, "log")));
-        try { p.rejoin(Link.NONE, null); }
+    static Placement shared(SharedServer.Options.Builder options, Function<SharedServer.Options, Fornax> open,
+                            Consumer<String> log) {
+        var shared = new Shared(java.util.Objects.requireNonNull(open, "open"),
+                java.util.Objects.requireNonNull(log, "log"));
+        var p = new Placement(shared);
+        shared.options = options.olderInstall(p::passedOver).onRejoin(p::rejoined).build();
+        try { p.join(); }
         catch (ServerFailure e) { /* said in the status (notJoined), and tried again by the next request */ }
         return p;
     }
 
     /** How the shared server is joined, and what is known of the last join. */
     private static final class Shared {
-        final Function<Consumer<SharedServer.OlderInstall>, RunningServer> join;
+        final Function<SharedServer.Options, Fornax> open;
         final Consumer<String> log;
-        final Object joining = new Object();   // one join at a time: another failing request waits, then uses it
+        final Object joining = new Object();   // one join at a time: another request waits, then uses it
+        final Object moving = new Object();   // one move of the link to a server joined again at a time (rejoined)
+        SharedServer.Options options;   // set once, before the first join, which reads it under joining
         volatile String notJoined;   // why the last join failed, in SharedServer's words (never the token); else null
         volatile SharedServer.OlderInstall olderInstall;   // the installed launcher passed over, once one was
         volatile boolean closed;   // the placement closed: a join that ends after closes what it joined
         int tries;   // under joining: the first, at start, isn't logged, as the backend's start line names the server
 
-        Shared(Function<Consumer<SharedServer.OlderInstall>, RunningServer> join, Consumer<String> log) {
-            this.join = join;
+        Shared(Function<SharedServer.Options, Fornax> open, Consumer<String> log) {
+            this.open = open;
             this.log = log;
         }
     }
@@ -273,82 +283,122 @@ final class Placement implements AutoCloseable {
     /** The words of a request's failure when the shared server can't be joined: SharedServer's follow. */
     static final String NOT_JOINED = "couldn't join the shared Fornax4j server";
 
+    /** What a request is told once the placement is closed (the backend stopping). */
+    private static final String STOPPING = "Studio's server is stopping";
+
     /**
-     * The connection to ask, with the shared server joined first should it not be yet ({@link #rejoin}); as it is for
+     * The connection to ask, with the shared server joined first should it not be yet ({@link #join}); as it is for
      * any other placement.
      *
      * @throws ServerFailure when the shared server can't be joined
      */
     private Link joined() {
         Link l = link;
-        return shared != null && l.fornax() == null ? rejoin(l, null) : l;
+        return shared != null && l.fornax() == null ? join() : l;
     }
 
     /**
-     * Whether {@code e}, from asking the shared server, is one that joining it again may mend: it can't be reached
-     * (fornax-api's {@link ServerUnreachableException}, or any {@link UncheckedIOException}: it stopped, or restarted
-     * on another port), or it refused the token with a 401 ({@link ServerRefusedException}: one restarted on the same
-     * port has a new token). A 403 is no stale token. Never with another placement, whose key is the person's.
-     */
-    private boolean rejoins(RuntimeException e) {
-        return shared != null && (e instanceof UncheckedIOException
-                || e instanceof ServerRefusedException r && r.status() == 401);
-    }
-
-    /**
-     * Joins the shared server again, as the connection {@code failed} couldn't be used ({@code cause}: why, or null
-     * when it was never joined), and returns the new one: or the one another request has joined since, rather than
-     * join twice; or {@code failed} itself when the join finds the same server, with the same token, as there is
-     * nothing to mend ({@link #again}). The old client is closed once the new one is in place, as what it was asking
-     * is lost with the server. None once the placement is closed: a join could start the shared server, which goes on
-     * after Studio quits. An installed launcher passed over is logged, in one line, and kept for the status.
+     * Joins the shared server, as it isn't yet: opens fornax-api's client on it ({@link Shared#open}), which joins it
+     * again by itself from then on, and returns the connection; or the one another request has joined since, rather
+     * than join twice. Nothing has been sent yet, so this is no request sent again. None once the placement is
+     * closed: a join could start the shared server, which goes on after Studio quits. The server's URL and token, for
+     * the status and {@link #health}, are those of the server the client joined ({@link Fornax#server}).
      *
-     * @throws ServerFailure when it can't be joined ({@link #NOT_JOINED}, then SharedServer's words, which name the
-     *                       launcher and the data directory, never the token), kept for the status too
+     * @throws ServerFailure         when it can't be joined ({@link #NOT_JOINED}, then SharedServer's words, which
+     *                               name the launcher and the data directory, never the token), kept for the status
      * @throws CancellationException once the placement is closed, before a join or during one
      */
-    private Link rejoin(Link failed, RuntimeException cause) {
+    private Link join() {
         synchronized (shared.joining) {
-            if (link != failed) return link;
-            // closed: a join could start the shared server, which goes on after Studio quits, for a Studio that has
-            if (shared.closed) throw new CancellationException("Studio's server is stopping");
+            if (link.fornax() != null) return link;
+            if (shared.closed) throw new CancellationException(STOPPING);
             boolean logged = shared.tries++ > 0;
-            RunningServer s;
+            Fornax fornax;
             try {
-                s = shared.join.apply(older -> {
-                    shared.olderInstall = older;
-                    shared.log.accept("passed over the installed Fornax4j launcher " + older.launcher()
-                            + (older.version() == null ? "" : " (" + older.version() + ")") + ", as " + older.reason()
-                            + ": started the shared server with Studio's own launcher");
-                });
+                fornax = shared.open.apply(shared.options);
             } catch (RuntimeException e) {   // SharedServerException, or UnsupportedOperationException on Windows
-                String why = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                String why = words(e);
                 shared.notJoined = why;
                 if (logged) shared.log.accept(NOT_JOINED + " again: " + why);
                 throw new ServerFailure(NOT_JOINED + ": " + why + NOTHING_RAN_HERE, e);
             }
-            URI at = s.url();
-            if (failed.fornax() != null && at.equals(failed.server()) && s.token().reveal().equals(failed.key())) {
-                shared.notJoined = null;
-                return failed;   // the same server, still there: its connection kept, and the request not sent again
-            }
-            Link next = new Link(at, shown(at),
-                    Fornax.open(FornaxConfig.builder().server(at, s.token().reveal()).build()), s.token().reveal());
+            RunningServer s = fornax.server().orElse(null);   // never empty from Fornax.shared; a test's own may be
+            Link next = linkTo(fornax, s);
             link = next;
-            // the old client closed here, whatever close() does: it may have read link after this set it
-            if (failed.fornax() != null) failed.fornax().close();
             if (shared.closed) {   // after link is set, so that close() or this closes it, whichever is last
-                next.fornax().close();
-                throw new CancellationException("Studio's server is stopping");
+                fornax.close();
+                throw new CancellationException(STOPPING);
             }
             shared.notJoined = null;
             if (logged)
-                shared.log.accept("joined the shared Fornax4j server again, at " + next.shown() + " (pid " + s.pid()
-                        + "), as " + (cause instanceof ServerRefusedException ? "it refused the token (a restarted "
-                        + "server has a new one)" : cause != null ? "it couldn't be reached" : "it couldn't be joined "
-                        + "before"));
+                shared.log.accept("joined the shared Fornax4j server, at " + next.shown()
+                        + (s == null ? "" : " (pid " + s.pid() + ")") + ", as it couldn't be joined before");
             return next;
         }
+    }
+
+    /** The connection of {@code fornax} on the shared server {@code s}: its URL, as shown, and its token for health. */
+    private static Link linkTo(Fornax fornax, RunningServer s) {
+        URI at = s == null ? null : s.url();
+        return new Link(at, at == null ? null : shown(at), fornax, s == null ? null : s.token().reveal());
+    }
+
+    /**
+     * fornax-api's client has joined the shared server again ({@link SharedServer.Options.Builder#onRejoin}), on the
+     * thread of the request that found it gone: the status's {@code server} and {@link #health} move to the server the
+     * client is on now ({@link Fornax#server}), the client being the same, and it is logged, in one line. The server
+     * told ({@code told}) is not taken: two joins close on each other, on two threads, may tell their listeners in
+     * either order, and the later notice would leave the status on the older server. The current one is read, and
+     * set, under {@link Shared#moving}, so that whichever is set last was read last.
+     */
+    private void rejoined(RunningServer told) {
+        Link next;
+        RunningServer s;
+        synchronized (shared.moving) {
+            Fornax fornax = link.fornax();
+            if (fornax == null) return;   // never: the client tells only of its own joins
+            s = fornax.server().orElse(told);
+            next = linkTo(fornax, s);
+            link = next;
+        }
+        shared.notJoined = null;
+        shared.log.accept("joined the shared Fornax4j server again, at " + next.shown() + " (pid " + s.pid()
+                + "), as a request found it stopped or restarted");
+    }
+
+    /** An installed launcher passed over for Studio's own, at a join: logged, in one line, and kept for the status. */
+    private void passedOver(SharedServer.OlderInstall older) {
+        shared.olderInstall = older;
+        shared.log.accept("passed over the installed Fornax4j launcher " + older.launcher()
+                + (older.version() == null ? "" : " (" + older.version() + ")") + ", as " + older.reason()
+                + ": started the shared server with Studio's own launcher");
+    }
+
+    /**
+     * Why fornax-api's client couldn't join the shared server again, for a request that failed so ({@code e}, a
+     * request that no server acted on, its join's failure added to it as suppressed), in SharedServer's words; null
+     * for any other failure, or another placement.
+     */
+    private String rejoinFailure(RuntimeException e) {
+        if (shared == null) return null;
+        for (Throwable t : e.getSuppressed())
+            if (t instanceof SharedServerException || t instanceof UnsupportedOperationException)
+                return words((RuntimeException) t);
+        return null;
+    }
+
+    /** {@code e}'s message, or its type's name with none. */
+    private static String words(RuntimeException e) {
+        return e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+    }
+
+    /**
+     * How long a request asked for {@code wait} waits for the server: that, and on the shared server as long again as
+     * a start of it may take ({@link SharedServer.Options#timeout}, 30 s unless set), which the request's join may
+     * need. A server that doesn't answer is still found out, that much later.
+     */
+    private Duration waitFor(Duration wait) {
+        return shared == null ? wait : wait.plus(shared.options.timeout());
     }
 
     /** A server set in Settings that can't be used, for {@code problem}: shown as far as it is a URL, never asked. */
@@ -779,7 +829,7 @@ final class Placement implements AutoCloseable {
      */
     Health health() {
         Link l = link;   // not joined here: a status polled while the shared server is down mustn't start it
-        if (l.fornax() == null) return Health.UNKNOWN;
+        if (l.fornax() == null || l.server() == null) return Health.UNKNOWN;
         var req = HttpRequest.newBuilder(URI.create(base(l.server()) + "/health")).timeout(askTimeout).GET();
         if (l.key() != null) req.header("Authorization", "Bearer " + l.key());
         try {
@@ -835,21 +885,13 @@ final class Placement implements AutoCloseable {
     FutureTask<ModelInfo> manage(String name, Manage action, int contextLength) {
         if (problem != null)
             throw new InvalidServer(problem + "; nothing was asked of a model (change the server in Settings)", SERVER_UNUSABLE);
-        Link before = joined();
-        if (before.fornax() == null) throw new IllegalStateException("no server to ask");
-        Function<Fornax, ModelInfo> act = fornax -> switch (action) {
+        Fornax fornax = joined().fornax();
+        if (fornax == null) throw new IllegalStateException("no server to ask");
+        var task = new FutureTask<>(() -> switch (action) {
             case LOAD -> contextLength > 0 ? fornax.load(name, contextLength) : fornax.load(name);
             case UNLOAD -> fornax.unload(name);
             case PIN -> contextLength > 0 ? fornax.pin(name, contextLength) : fornax.pin(name);
             case UNPIN -> fornax.unpin(name);
-        };
-        var task = new FutureTask<>(() -> {
-            try { return act.apply(before.fornax()); }
-            catch (RuntimeException e) {   // the shared server restarted: joined again, and asked again, once
-                Link next = again(before, e);
-                if (next == null) throw e;
-                return act.apply(next.fornax());
-            }
         });
         Thread.ofVirtual().name("fornax-studio-manage").start(task);
         return task;
@@ -1014,42 +1056,16 @@ final class Placement implements AutoCloseable {
     private <T> T asked(Function<Fornax, T> ask) { return asked(ask, askTimeout); }
 
     /**
-     * {@link #asked(Function)}, for at most {@code wait}; with the shared server, once more, of the connection
-     * {@link #again} gives, outside the wait, as a start takes longer. Each ask is given the client it is of, so the
-     * second is of the server joined again, and never of the one that failed. Never a third: one that fails again is
-     * the request's error.
+     * {@link #asked(Function)}, for at most {@code wait}, of the client of the connection now (the shared server joined
+     * first, should it not be yet: {@link #joined}). It is sent once here: on the shared server, fornax-api's client
+     * sends it again, once, only as {@link #shared} says. On the shared server the wait is longer by the start's own
+     * ({@link SharedServer.Options#timeout}, {@link #waitFor}), as a request that finds the server stopped joins it
+     * again inside the call, which may start it, and a start mustn't fail the request it serves.
      */
-    private <T> T asked(Function<Fornax, T> ask, Duration wait) {
-        Link before = link;
-        try { return askedOnce(() -> ask.apply(before.fornax()), wait); }
-        catch (RuntimeException e) {
-            Link next = again(before, e);
-            if (next == null) throw e;
-            return askedOnce(() -> ask.apply(next.fornax()), wait);
-        }
-    }
-
-    /**
-     * The connection to ask again a request that failed with {@code e} on {@code before}, or null for none: with the
-     * shared server, the one joined again ({@link #rejoin}) after a 401 or a server that can't be reached
-     * ({@link #rejoins}), unless that join finds the same server, with the same token, which may have done the work
-     * already (a load or a download whose reply was lost) and isn't asked twice; or the one another request joined
-     * meanwhile, when {@code e} is {@code before}'s client cut off by that join closing it.
-     */
-    private Link again(Link before, RuntimeException e) {
-        if (shared == null) return null;
-        Link now = link;
-        // fornax-api's closed client is a plain IllegalStateException; the server's own replies (a refusal, no room, a
-        // failed model) are subclasses of it, and are the old server's answer, never asked again.
-        if (now != before && e.getClass() == IllegalStateException.class) return now;
-        if (!rejoins(e)) return null;
-        Link next = rejoin(before, e);
-        return next == before ? null : next;
-    }
-
-    /** {@code ask}, for at most {@code wait}, as {@link #asked(Function)} says. */
-    private <T> T askedOnce(Callable<T> ask, Duration wait) {
-        var task = new FutureTask<>(ask);
+    private <T> T asked(Function<Fornax, T> ask, Duration asked) {
+        Fornax fornax = joined().fornax();
+        Duration wait = waitFor(asked);
+        var task = new FutureTask<>(() -> ask.apply(fornax));
         Thread.ofVirtual().name("fornax-studio-ask").start(task);
         try {
             return task.get(wait.toMillis(), TimeUnit.MILLISECONDS);
@@ -1079,10 +1095,17 @@ final class Placement implements AutoCloseable {
      * {@code model_not_loaded} is the server's failure, a 502 like any other,
      * never this computer's 409; and any other {@link RuntimeException} is said as it is, under its name. Not the
      * request's fault (a 400 from the server, as from a model here), nor the model's ({@code ModelFailedException}),
-     * nor a page that left, which stay as they are.
+     * nor a page that left, which stay as they are. On the shared server, a request fornax-api's client would have
+     * sent again but couldn't join a server for ({@link #rejoinFailure}) says that, in SharedServer's words
+     * ({@link #NOT_JOINED}), and is logged.
      */
     RuntimeException failure(RuntimeException e) {
         if (e instanceof ServerFailure) return e;
+        String notJoined = rejoinFailure(e);
+        if (notJoined != null) {
+            shared.log.accept(NOT_JOINED + " again: " + notJoined);
+            return new ServerFailure(NOT_JOINED + ": " + notJoined + NOTHING_RAN_HERE, e);
+        }
         if (e instanceof UncheckedIOException)
             return new ServerFailure("can't reach the server (" + link.shown() + ")" + NOTHING_RAN_HERE, e);
         if (e instanceof IllegalArgumentException || e instanceof ModelFailedException || e instanceof CancellationException)

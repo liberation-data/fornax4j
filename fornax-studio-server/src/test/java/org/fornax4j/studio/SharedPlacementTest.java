@@ -1,37 +1,38 @@
 package org.fornax4j.studio;
 
-import org.fornax4j.api.Secret;
-import org.fornax4j.api.ServerDiscovery.RunningServer;
+import org.fornax4j.api.Fornax;
 import org.fornax4j.api.SharedServer;
 import org.fornax4j.api.SharedServerException;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.server.FornaxServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Consumer;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Studio on the shared server ({@code FORNAX_STUDIO_ENGINE=shared}, fornax4j#1205): joined through fornax-api's
- * {@link SharedServer}, its requests placed as on any server, and joined again, once, when it refuses the token (a 401:
- * restarted, with a new one) or can't be reached. A real {@link FornaxServer} that writes its discovery file in a data
- * directory under tmp, found as SharedServer finds the user's, with a stand-in model so that no engine loads; and
- * {@link StubFornaxServer}s, which a test makes refuse the token or go away. No launcher runs: SharedServer's own tests
- * run those (stand-ins in fornax-api, the real one in fornax-cli).
+ * Studio on the shared server ({@code FORNAX_STUDIO_ENGINE=shared}, fornax4j#1205): asked through fornax-api's
+ * {@link Fornax#shared(SharedServer.Options)}, its requests placed as on any server, and joined again by that client
+ * when the server restarts, with its one rule for what is sent again (fornax4j#1264): a request no server could have
+ * acted on (a 401 for the old token, a connection never made) is sent once more; one lost once sent fails, and is
+ * never sent again. A real {@link FornaxServer} that writes its discovery file in a data directory under tmp, found as
+ * SharedServer finds the user's, with a stand-in model so that no engine loads; and {@link StubFornaxServer}s shared as
+ * a run of the shared server is ({@link StubFornaxServer#shareAs}), which a test restarts with a new token, or stops.
+ * No launcher runs: SharedServer's own tests run those (stand-ins in fornax-api, the real one in fornax-cli).
  */
+@DisabledOnOs(value = OS.WINDOWS, disabledReason = "the discovery file's owner-only folders, as POSIX has them")
 class SharedPlacementTest {
     @TempDir Path dir;
     private final List<AutoCloseable> closing = new ArrayList<>();
@@ -47,29 +48,45 @@ class SharedPlacementTest {
         return c;
     }
 
-    /** What SharedServer gives for a server at {@code url} with {@code token}. */
-    static RunningServer running(String url, String token) {
-        URI u = URI.create(url);
-        return new RunningServer(u, u.getPort(), ProcessHandle.current().pid(), "0.4.9", Secret.of(token),
-                Instant.now(), null);
+    /** The data directory the tests' shared server is found in. */
+    private Path data() { return dir.resolve("data"); }
+
+    /** {@link StudioServer#sharedOptions}' kind, on {@code data}: the server running there, never one started. */
+    static SharedServer.Options.Builder joinOnly(Path data) {
+        return SharedServer.Options.builder().dataDir(data).start(false).clientVersion(null)
+                .timeout(Duration.ofSeconds(5));
     }
 
-    /** A join that gives each of {@code servers} in turn, the last again after, counting its calls. */
-    static final class Joins implements Function<Consumer<SharedServer.OlderInstall>, RunningServer> {
+    /** What opens the client, as the backend does ({@link Fornax#shared(SharedServer.Options)}), counting its calls. */
+    static final class Opens implements Function<SharedServer.Options, Fornax> {
         final List<RuntimeException> fail = new ArrayList<>();
-        final List<RunningServer> servers = new ArrayList<>();
         final AtomicInteger calls = new AtomicInteger();
         volatile SharedServer.OlderInstall passedOver;
+        /** The options the placement opened the client with, its onRejoin among them. */
+        volatile SharedServer.Options options;
 
-        @Override public RunningServer apply(Consumer<SharedServer.OlderInstall> told) {
+        @Override public Fornax apply(SharedServer.Options options) {
+            this.options = options;
             int n = calls.getAndIncrement();
-            if (passedOver != null) told.accept(passedOver);
+            if (passedOver != null) options.olderInstall().accept(passedOver);
             if (n < fail.size() && fail.get(n) != null) throw fail.get(n);
-            return servers.get(Math.min(n, servers.size() - 1));
+            return Fornax.shared(options);
         }
     }
 
-    private Placement shared(Joins joins) { return closed(Placement.shared(joins, logged::add)); }
+    private Placement shared(Opens opens) { return closed(Placement.shared(joinOnly(data()), opens, logged::add)); }
+
+    private Placement shared() { return shared(new Opens()); }
+
+    /** A stub shared as the data directory's server, with {@code token}. */
+    private StubFornaxServer stub(String token) throws Exception {
+        return closed(new StubFornaxServer()).shareAs(data(), token);
+    }
+
+    /** How many of {@code stub}'s requests were for {@code path}. */
+    private static long asked(StubFornaxServer stub, String path) {
+        return stub.paths.stream().filter(path::equals).count();
+    }
 
     // ---- a real server, found as SharedServer finds one ----
 
@@ -81,20 +98,15 @@ class SharedPlacementTest {
                 .log(s -> {}).build().start());
     }
 
-    /** {@link StudioServer#sharedJoin}'s, on {@code data}: the server running there, never one started. */
-    static Function<Consumer<SharedServer.OlderInstall>, RunningServer> joinOnly(Path data) {
-        return told -> SharedServer.connect(SharedServer.Options.builder().dataDir(data).start(false)
-                .clientVersion(null).timeout(Duration.ofSeconds(5)).olderInstall(told).build());
-    }
-
     /**
-     * Joined through SharedServer: the server the data directory attests, asked with its token, its placement a
-     * server's, provided by the backend, and shared; and the server that took its place, found again by the same join.
+     * Joined through Fornax.shared: the server the data directory attests, asked with its token, its placement a
+     * server's, provided by the backend, and shared; and the server that took its place, joined again by the client,
+     * which the status and the log then name.
      */
-    @Test void theSharedServerIsJoinedThroughSharedServerAndAgainWhenItRestarts() throws Exception {
-        Path data = dir.resolve("data");
+    @Test void theSharedServerIsJoinedThroughFornaxSharedAndAgainWhenItRestarts() throws Exception {
+        Path data = data();
         FornaxServer first = serverFor(data, 0);
-        Placement p = closed(Placement.shared(joinOnly(data), logged::add));
+        Placement p = closed(Placement.shared(joinOnly(data), Fornax::shared, logged::add));
         assertEquals(List.of(), p.served(), "a stand-in's server lists nothing over /v1");
         Map<String, Object> status = p.status();
         assertEquals("server", status.get("placement"));
@@ -108,127 +120,206 @@ class SharedPlacementTest {
 
         first.close();   // stopped, and another started for the same data directory: another port, another token
         FornaxServer second = serverFor(data, 0);
-        assertEquals(List.of(), p.served(), "joined again, and asked again");
+        assertEquals(List.of(), p.served(), "never connected to the old one: joined again, and sent once more");
         assertEquals("http://127.0.0.1:" + second.port(), p.server());
+        assertEquals("http://127.0.0.1:" + second.port(), p.status().get("server"));
         assertEquals(1, logged.size(), logged.toString());
         assertTrue(logged.getFirst().startsWith("joined the shared Fornax4j server again, at http://127.0.0.1:"
-                + second.port()) && logged.getFirst().contains("couldn't be reached"), logged.getFirst());
+                + second.port() + " (pid "), logged.getFirst());
     }
 
-    // ---- joining again ----
+    // ---- what is sent again: fornax-api's one rule ----
 
-    /** A 401, as a restarted server's to the old token: joined again, once, and the request asked again, once. */
-    @Test void aRefusedTokenJoinsAgainAndAsksAgainOnce() throws Exception {
-        var stub = closed(new StubFornaxServer());
-        stub.key = "token-1";
-        var joins = new Joins();
-        joins.servers.addAll(List.of(running(stub.url(), "token-1"), running(stub.url(), "token-2")));
-        Placement p = shared(joins);
+    /**
+     * A 401, as a restarted server's to the old token, which it never acted on: joined again, and sent once more, once;
+     * the status and the log say the server joined. Refused again there, it is the request's error: never a loop.
+     */
+    @Test void aRefusedTokenIsSentOnceMore() throws Exception {
+        var stub = stub("token-1");
+        Placement p = shared();
         assertEquals("qwen3-0.6b", p.served().getFirst().id());
-        stub.key = "token-2";   // restarted, with a new token, on the same port
+        stub.shareAs(data(), "token-2");   // restarted, with a new token, on the same port
         assertEquals("qwen3-0.6b", p.served().getFirst().id());
-        assertEquals(2, joins.calls.get());
+        assertEquals(3, asked(stub, "/v1/models"), "once, refused once, and once more");
         assertEquals(1, logged.size(), logged.toString());
-        assertTrue(logged.getFirst().contains("refused the token"), logged.getFirst());
+        assertTrue(logged.getFirst().startsWith("joined the shared Fornax4j server again, at " + stub.url()),
+                logged.getFirst());
 
-        // refused again after the join: the request's error, never a loop
-        stub.key = "token-3";
+        stub.key = "token-3";   // refuses the token its discovery file gives: sent once more, then the request's error
         var e = assertThrows(Placement.ServerFailure.class, p::served);
         assertTrue(e.getMessage().contains("refused the key"), e.getMessage());
-        assertEquals(3, joins.calls.get(), "one join for the request, no more");
+        assertEquals(5, asked(stub, "/v1/models"), "sent once more, no more");
         assertFalse(e.getMessage().contains("token-"), "never the token: " + e.getMessage());
     }
 
-    /** A server that went: the one that took its place is joined, and asked. */
-    @Test void anUnreachableServerJoinsAgain() throws Exception {
-        var gone = new StubFornaxServer();
-        var next = closed(new StubFornaxServer());
-        next.served = Map.of("qwen3-4b", List.of("chat"));
-        var joins = new Joins();
-        joins.servers.addAll(List.of(running(gone.url(), "t"), running(next.url(), "t")));
-        Placement p = shared(joins);
-        assertEquals("qwen3-0.6b", p.served().getFirst().id());
-        gone.close();
-        assertEquals("qwen3-4b", p.served().getFirst().id());
-        assertEquals(next.url(), p.server());
-        assertTrue(logged.getFirst().contains("couldn't be reached"), logged.toString());
-    }
-
-    /** A load through the model routes joins again too, on its own thread, once. */
-    @Test void aModelRouteJoinsAgainOnARefusedToken() throws Exception {
-        var stub = closed(new StubFornaxServer());
-        stub.key = "token-1";
-        var joins = new Joins();
-        joins.servers.addAll(List.of(running(stub.url(), "token-1"), running(stub.url(), "token-2")));
-        Placement p = shared(joins);
-        stub.key = "token-2";
+    /** A load refused for the old token is sent once more too, on its own thread, to the server joined. */
+    @Test void aLoadRefusedForTheOldTokenIsSentOnceMore() throws Exception {
+        var stub = stub("token-1");
+        Placement p = shared();
+        stub.shareAs(data(), "token-2");
         var loaded = p.answer(p.manage("qwen3-0.6b", Placement.Manage.LOAD), System.nanoTime() + 10_000_000_000L);
         assertNotNull(loaded);
-        assertEquals(List.of("load qwen3-0.6b"), stub.manages);
-        assertEquals(2, joins.calls.get());
+        assertEquals(List.of("load qwen3-0.6b"), stub.manages, "refused once, unread, then loaded once");
+        assertEquals(1, logged.size(), logged.toString());
     }
 
     /**
-     * A load lost on the way, from a server still there (the join finds the same one, its token unchanged), isn't sent
-     * again: that server may be loading it already. Nor is the connection swapped, which would cut off others' streams.
+     * A server that went, a connection to it never made: the one that took its place (another port, another token)
+     * is joined, and the request sent there; the status's server, and its health, are that one's.
      */
-    @Test void aRequestLostOnAServerStillThereIsntAskedAgain() throws Exception {
-        var stub = closed(new StubFornaxServer());
-        var joins = new Joins();
-        joins.servers.add(running(stub.url(), "t"));
-        Placement p = shared(joins);
-        stub.dropManage = true;
-        var task = p.manage("qwen3-0.6b", Placement.Manage.LOAD);
-        assertThrows(RuntimeException.class, () -> p.answer(task, System.nanoTime() + 10_000_000_000L));
-        assertEquals(List.of("load qwen3-0.6b"), stub.manages, "sent once");
-        assertEquals(2, joins.calls.get(), "looked for again, and found the same");
-        assertEquals(List.of(), logged, "not joined again: it was there");
-        stub.dropManage = false;
-        assertEquals("qwen3-0.6b", p.served().getFirst().id(), "its connection kept");
+    @Test void aServerNeverConnectedToIsJoinedAgainAndTheStatusFollows() throws Exception {
+        var gone = stub("t1");
+        Placement p = shared();
+        assertEquals("qwen3-0.6b", p.served().getFirst().id());
+        gone.close();
+        var next = stub("t2");
+        next.served = Map.of("qwen3-4b", List.of("chat"));
+        assertEquals("qwen3-4b", p.served().getFirst().id());
+        assertEquals(next.url(), p.server());
+        int before = next.paths.size();
+        assertEquals(next.url(), p.status().get("server"));
+        assertEquals(List.of("/health"), next.paths.subList(before, next.paths.size()), "its health asked there");
+        assertEquals("Bearer t2", next.auths.getLast(), "with the token the server joined has");
+        assertEquals(List.of("joined the shared Fornax4j server again, at " + next.url() + " (pid "
+                + ProcessHandle.current().pid() + "), as a request found it stopped or restarted"), logged);
     }
 
     /**
-     * A request under way when another request's join closes the old connection is cut off by that close, not by the
-     * server: asked again, once, on the server joined, as one that failed for the server would be.
+     * A load sent, and lost with its server (gone mid-load, restarted on another port, with another token), may be
+     * under way: it fails as the server lost, and is never sent again, to that server or the one joined after. The
+     * next request, which can't connect, joins the new one.
      */
-    @Test void aRequestCutOffByAnotherRequestsJoinIsAskedAgainOnTheServerJoined() throws Exception {
-        var old = closed(new StubFornaxServer(true));   // its listing answered while the load is held
-        var next = closed(new StubFornaxServer());
-        old.key = "token-1";
-        next.key = "token-2";
-        var joins = new Joins();
-        joins.servers.addAll(List.of(running(old.url(), "token-1"), running(next.url(), "token-2")));
-        Placement p = shared(joins);
-        var gate = new java.util.concurrent.CountDownLatch(1);
-        old.manageGate = gate;
+    @Test void aLoadLostOnceSentIsntSentAgainAfterARestart() throws Exception {
+        var old = stub("token-1");
+        Placement p = shared();
+        old.dropManage = true;   // takes the load, and hangs up
         var task = p.manage("qwen3-0.6b", Placement.Manage.LOAD);
-        for (long end = System.nanoTime() + 10_000_000_000L; old.manages.isEmpty() && System.nanoTime() < end; )
-            Thread.sleep(10);
-        assertEquals(List.of("load qwen3-0.6b"), old.manages);
-        old.key = "token-3";   // restarted: the next request is refused, and joins the next server
+        var e = assertThrows(Placement.ServerFailure.class, () -> p.answer(task, System.nanoTime() + 10_000_000_000L));
+        assertTrue(e.getMessage().startsWith("can't reach the server (" + old.url() + ")"), e.getMessage());
+        old.close();
+        var next = stub("token-2");
+        assertEquals(List.of("load qwen3-0.6b"), old.manages, "sent once");
+        assertEquals(List.of(), logged, "nothing joined for the lost load");
+        assertEquals("qwen3-0.6b", p.served().getFirst().id(), "the next request joins the new server");
+        assertEquals(next.url(), p.server());
+        assertEquals(List.of(), next.manages, "the lost load never sent again");
+        assertEquals(1, logged.size(), logged.toString());
+    }
+
+    /**
+     * A generation sent, and lost with its server (gone mid-image, another started in its place), may have run: it
+     * fails as the server lost, and is never sent again, to that server or the one joined after.
+     */
+    @Test void anImageLostOnceSentIsntSentAgainAfterARestart() throws Exception {
+        var old = stub("token-1");
+        old.served = Map.of("qwen-image", List.of("image"));
+        Placement p = shared();
+        var images = p.remote(new Placement.Where("qwen-image", old.url()), org.fornax4j.api.ImageMaker.class);
+        old.dropWork = true;   // takes the image, and hangs up
+        var e = assertThrows(RuntimeException.class,
+                () -> images.generate(org.fornax4j.api.ImageRequest.of("a fox")));
+        assertInstanceOf(Placement.ServerFailure.class, p.failure(e), e.toString());
+        old.close();
+        var next = stub("token-2");
+        assertEquals(1, old.work.size(), "sent once");
+        assertEquals(List.of(), next.work, "never sent again");
+        assertEquals(List.of(), logged, "nothing joined for the lost image");
+    }
+
+    /**
+     * Two joins close on each other, on two threads, may tell onRejoin in either order. A notice of the older server
+     * that arrives after the newer one's (here, told again once the newer is joined, the deterministic equivalent)
+     * leaves the status and health on the server the client is on now, as the placement reads that, not the notice.
+     */
+    @Test void anOnRejoinNoticeOutOfOrderLeavesTheStatusOnTheServerNow() throws Exception {
+        var old = stub("t1");
+        var opens = new Opens();
+        Placement p = shared(opens);
+        assertEquals("qwen3-0.6b", p.served().getFirst().id());
+        old.close();
+        var next = stub("t2");
         assertEquals("qwen3-0.6b", p.served().getFirst().id());
         assertEquals(next.url(), p.server());
-        try {
-            assertNotNull(p.answer(task, System.nanoTime() + 10_000_000_000L));
-            assertEquals(List.of("load qwen3-0.6b"), next.manages, "asked again on the server joined");
-        } finally {
-            gate.countDown();
-        }
-        assertEquals(2, joins.calls.get());
+        var stale = new org.fornax4j.api.ServerDiscovery.RunningServer(java.net.URI.create(old.url()),
+                java.net.URI.create(old.url()).getPort(), ProcessHandle.current().pid(), "0.4.9",
+                org.fornax4j.api.Secret.of("t1"), java.time.Instant.now(), null);
+        opens.options.onRejoin().accept(stale);   // the older join's notice, late
+        assertEquals(next.url(), p.server());
+        int before = next.paths.size();
+        assertEquals(next.url(), p.status().get("server"));
+        assertEquals(List.of("/health"), next.paths.subList(before, next.paths.size()), "its health asked there");
+        assertEquals("Bearer t2", next.auths.getLast());
+        assertTrue(logged.getLast().startsWith("joined the shared Fornax4j server again, at " + next.url()),
+                logged.getLast());
     }
 
     /**
-     * A server that can't be joined at start doesn't stop the backend: the status says why, each request tries again,
-     * once, and is that one's error; one that then can be is used, and that is logged.
+     * A request whose join after a restart takes longer than Studio's usual wait for a server (here its discovery
+     * check held a second, for a wait of 300 ms, standing in for a cold start) waits for it, as the wait on the shared
+     * server covers a start's own timeout, and is answered rather than failed.
+     */
+    @Test void aRequestWhoseRejoinIsSlowerThanTheUsualWaitIsAnswered() throws Exception {
+        var old = stub("t1");
+        Placement p = shared();
+        assertEquals("qwen3-0.6b", p.served().getFirst().id());
+        old.close();
+        var next = stub("t2");
+        next.challengeDelay = Duration.ofSeconds(1);
+        Duration before = Placement.askTimeout;
+        Placement.askTimeout = Duration.ofMillis(300);
+        try {
+            long start = System.nanoTime();
+            assertEquals("qwen3-0.6b", p.served().getFirst().id());
+            assertTrue(System.nanoTime() - start > 300_000_000L, "longer than the usual wait");
+            assertEquals(next.url(), p.server());
+        } finally {
+            Placement.askTimeout = before;
+        }
+    }
+
+    /** A load lost on a server still there isn't sent again either, and its connection is kept. */
+    @Test void aLoadLostOnAServerStillThereIsntSentAgain() throws Exception {
+        var stub = stub("t");
+        Placement p = shared();
+        stub.dropManage = true;
+        var task = p.manage("qwen3-0.6b", Placement.Manage.LOAD);
+        assertThrows(Placement.ServerFailure.class, () -> p.answer(task, System.nanoTime() + 10_000_000_000L));
+        assertEquals(List.of("load qwen3-0.6b"), stub.manages, "sent once");
+        assertEquals(List.of(), logged, "not joined again");
+        stub.dropManage = false;
+        assertEquals("qwen3-0.6b", p.served().getFirst().id(), "its connection kept");
+        assertEquals(List.of(), logged);
+    }
+
+    /**
+     * A server gone, with none to join in its place: the request's error says it couldn't be joined, in SharedServer's
+     * words, and that is logged.
+     */
+    @Test void aRejoinThatFailsIsTheRequestsError() throws Exception {
+        var gone = stub("t");
+        Placement p = shared();
+        gone.close();   // its discovery file left behind, stale
+        var e = assertThrows(Placement.ServerFailure.class, p::served);
+        assertTrue(e.getMessage().startsWith(Placement.NOT_JOINED + ": ")
+                && e.getMessage().endsWith(Placement.NOTHING_RAN_HERE), e.getMessage());
+        assertEquals(1, logged.size(), logged.toString());
+        assertTrue(logged.getFirst().startsWith(Placement.NOT_JOINED + " again: "), logged.getFirst());
+        assertFalse(p.status().containsKey("notJoined"), "joined once: the status keeps its server");
+    }
+
+    // ---- joining at start ----
+
+    /**
+     * A server that can't be joined at start doesn't stop the backend: the status says why, each request tries to join
+     * it, once, before sending anything, and is that one's error; one that then can be is used, and that is logged.
      */
     @Test void aServerThatCantBeJoinedAtStartIsTriedAgainByEachRequest() throws Exception {
-        var stub = closed(new StubFornaxServer());
-        var joins = new Joins();
+        var stub = stub("t");
+        var opens = new Opens();
         var notInstalled = new SharedServerException.NotInstalled("Fornax4j isn't installed (NOT-INSTALLED)",
                 List.of());
-        joins.fail.addAll(List.of(notInstalled, notInstalled));
-        joins.servers.add(running(stub.url(), "t"));
-        Placement p = shared(joins);
+        opens.fail.addAll(List.of(notInstalled, notInstalled));
+        Placement p = shared(opens);
         assertTrue(p.onServer(), "nothing runs here meanwhile");
         assertNull(p.server());
         assertEquals("Fornax4j isn't installed (NOT-INSTALLED)", p.status().get("notJoined"));
@@ -237,10 +328,34 @@ class SharedPlacementTest {
         assertTrue(e.getMessage().startsWith(Placement.NOT_JOINED + ": Fornax4j isn't installed")
                 && e.getMessage().endsWith(Placement.NOTHING_RAN_HERE), e.getMessage());
         assertEquals(List.of(Placement.NOT_JOINED + " again: Fornax4j isn't installed (NOT-INSTALLED)"), logged);
+        assertEquals(0, asked(stub, "/v1/models"), "nothing sent while it couldn't be joined");
         assertEquals("qwen3-0.6b", p.served().getFirst().id());
-        assertEquals(3, joins.calls.get());
+        assertEquals(3, opens.calls.get());
         assertFalse(p.status().containsKey("notJoined"));
-        assertTrue(logged.getLast().contains("couldn't be joined before"), logged.toString());
+        assertEquals(stub.url(), p.status().get("server"));
+        assertEquals("joined the shared Fornax4j server, at " + stub.url() + " (pid " + ProcessHandle.current().pid()
+                + "), as it couldn't be joined before", logged.getLast());
+    }
+
+    /**
+     * On Windows with no server running, {@code Fornax.shared} can't start one and throws
+     * {@link UnsupportedOperationException}: the backend still starts, its status says why, and a request tries again,
+     * failing so, until a server runs.
+     */
+    @Test void windowsWithNoServerRunningIsNotJoinedAndTriedAgain() throws Exception {
+        var opens = new Opens();
+        var windows = new UnsupportedOperationException("starting the shared Fornax4j server isn't available on "
+                + "Windows yet (WINDOWS)");
+        opens.fail.addAll(List.of(windows, windows));
+        Placement p = shared(opens);
+        assertEquals(windows.getMessage(), p.status().get("notJoined"));
+        var e = assertThrows(Placement.ServerFailure.class, p::served);
+        assertTrue(e.getMessage().startsWith(Placement.NOT_JOINED + ": " + windows.getMessage()), e.getMessage());
+        assertEquals(List.of(Placement.NOT_JOINED + " again: " + windows.getMessage()), logged);
+        var stub = stub("t");   // one started by hand: the next request joins it
+        assertEquals("qwen3-0.6b", p.served().getFirst().id());
+        assertEquals(stub.url(), p.server());
+        assertFalse(p.status().containsKey("notJoined"));
     }
 
     /**
@@ -248,27 +363,25 @@ class SharedPlacementTest {
      * which goes on after Studio quits, for a Studio that has.
      */
     @Test void aRequestAfterCloseDoesntJoin() throws Exception {
-        var stub = closed(new StubFornaxServer());
-        var joins = new Joins();
-        joins.fail.add(new SharedServerException.NotInstalled("Fornax4j isn't installed (NOT-INSTALLED)", List.of()));
-        joins.servers.add(running(stub.url(), "t"));
-        Placement p = shared(joins);
+        var stub = stub("t");
+        var opens = new Opens();
+        opens.fail.add(new SharedServerException.NotInstalled("Fornax4j isn't installed (NOT-INSTALLED)", List.of()));
+        Placement p = shared(opens);
         p.close();
         assertThrows(java.util.concurrent.CancellationException.class, p::served);
-        assertEquals(1, joins.calls.get(), "joined at start alone");
-        assertEquals(List.of(), stub.manages);
+        assertEquals(1, opens.calls.get(), "joined at start alone");
+        assertEquals(0, stub.requests.get() - asked(stub, "/health"), "nothing asked but discovery's check");
     }
 
     // ---- an installed launcher too old: Studio's own in its place (decision b) ----
 
     /** The launcher passed over is logged, in one line naming it and why, and kept for the status (step 7's offer). */
     @Test void anOlderInstallPassedOverIsLoggedAndInTheStatus() throws Exception {
-        var stub = closed(new StubFornaxServer());
-        var joins = new Joins();
-        joins.servers.add(running(stub.url(), "t"));
-        joins.passedOver = new SharedServer.OlderInstall(Path.of("/home/jo/.local/share/fornax/current/bin/fornax"),
+        stub("t");
+        var opens = new Opens();
+        opens.passedOver = new SharedServer.OlderInstall(Path.of("/home/jo/.local/share/fornax/current/bin/fornax"),
                 "0.4.8", "it is version 0.4.8, older than [0.4.9,0.5)");
-        Placement p = shared(joins);
+        Placement p = shared(opens);
         assertEquals(List.of("passed over the installed Fornax4j launcher "
                 + "/home/jo/.local/share/fornax/current/bin/fornax (0.4.8), as it is version 0.4.8, older than "
                 + "[0.4.9,0.5): started the shared server with Studio's own launcher"), logged);
@@ -283,10 +396,8 @@ class SharedPlacementTest {
      * video needs Studio's own server, and the shared server reads Hugging Face's own token.
      */
     @Test void videoAndTheHubTokenSayWhatToDoInstead() throws Exception {
-        var stub = closed(new StubFornaxServer());
-        var joins = new Joins();
-        joins.servers.add(running(stub.url(), "t"));
-        Placement p = shared(joins);
+        var stub = stub("t");
+        Placement p = shared();
         assertEquals(PlacementTest.SERVER_FEATURES, p.status().get("features"));
         var video = assertThrows(Features.NotSupported.class, () -> Features.require(p, Features.Feature.VIDEO));
         assertEquals(Features.VIDEO_NEEDS_OWN_SERVER, video.getMessage());

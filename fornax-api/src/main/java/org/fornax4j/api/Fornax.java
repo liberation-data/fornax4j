@@ -56,6 +56,8 @@ public final class Fornax implements AutoCloseable {
     private final boolean hosted;
     /** How {@link #shared} joins its server again once it is found gone; null for every other {@code Fornax}. */
     private final RemoteServer.Rejoin rejoin;
+    /** The client of {@link #shared}'s server, once a call has made it; kept after {@link #close}, for {@link #server}. */
+    private volatile RemoteServer onShared;
 
     static {
         Hosting.install(new Hosting.Access() {
@@ -110,7 +112,7 @@ public final class Fornax implements AutoCloseable {
      * the server joined for its traits at its first use there, {@link Model#capabilities}, {@link Model#is} and
      * {@link Model#as} included, as that server may be another version: so those can fail as a request does, and a
      * model it doesn't have is {@link UnknownModelException}. {@link SharedServer.Options.Builder#onRejoin} is told of
-     * each server joined so. Once this is closed it never joins again, so nothing starts the shared server for an app
+     * each server joined so, and {@link #server} says which server it is on now. Once this is closed it never joins again, so nothing starts the shared server for an app
      * that has closed.
      *
      * <p>A download and a video are work on the server that answered their first request, and their follow-ups (a
@@ -172,6 +174,26 @@ public final class Fornax implements AutoCloseable {
         ServerDiscovery.RunningServer s = join.get();
         return new Fornax(FornaxConfig.builder().serverWithToken(s.url(), s.token()).build(),
                 Thread.currentThread().getContextClassLoader(), new RemoteServer.Rejoin(s, join, find, listed, told));
+    }
+
+    /**
+     * The shared server this {@code Fornax} is on now, as its discovery file named it when it was joined: for a
+     * {@code Fornax} from {@link #shared}, the server first joined, then each server joined again after a restart;
+     * empty for every other {@code Fornax} ({@link #open}, on a server the config names or in-process, and one over a
+     * host's providers), which never joins one. It is the server as of now, and it changes when the shared server
+     * restarts and is joined again: read it again in {@link SharedServer.Options.Builder#onRejoin}, which is told once
+     * this already gives the new one (read there, it may even be a later one than the listener was told of, should
+     * two joins follow close on each other), rather than keep the one read once. After {@link #close}, the last one.
+     * It asks no server, and never joins one.
+     *
+     * <p>It carries the server's token ({@link ServerDiscovery.RunningServer#token}), for an app's own requests to
+     * that server. {@code RunningServer}'s {@code toString} prints the token as {@link Secret} does, hidden, never its
+     * value, but callers mustn't log or show {@code token().reveal()}, nor send it anywhere but that server.
+     */
+    public Optional<ServerDiscovery.RunningServer> server() {
+        if (rejoin == null) return Optional.empty();
+        RemoteServer s = onShared;   // read without the lock: a call under way, or a close, holds it
+        return Optional.of(s == null ? rejoin.first() : s.endpoint().running());
     }
 
     /**
@@ -523,8 +545,10 @@ public final class Fornax implements AutoCloseable {
 
     private synchronized RemoteServer server(FornaxConfig.Target target) {
         checkOpen();
-        return servers.computeIfAbsent(target,
+        RemoteServer s = servers.computeIfAbsent(target,
                 t -> new RemoteServer(t.server(), t.key(), config.timeouts(), config.maxStreamEvent(), rejoin));
+        if (rejoin != null) onShared = s;
+        return s;
     }
 
     private synchronized List<LocalProvider> providers() {

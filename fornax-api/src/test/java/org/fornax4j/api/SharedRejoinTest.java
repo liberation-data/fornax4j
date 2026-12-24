@@ -1457,6 +1457,53 @@ class SharedRejoinTest {
         }
     }
 
+    // ---- the server a shared Fornax is on (#1264) ----
+
+    /** Whether {@code s} is {@code stub}'s run: its port and its token. */
+    private static boolean isRun(Stub stub, RunningServer s) {
+        return s.port() == stub.port() && s.token().reveal().equals(stub.token);
+    }
+
+    /** {@link Fornax#server}: empty for a {@code Fornax} that isn't shared, whether in-process or on a server named. */
+    @Test void serverIsEmptyForAFornaxThatIsntShared() {
+        try (Fornax local = Fornax.open(FornaxConfig.local());
+             Fornax named = Fornax.open(FornaxConfig.builder().server(URI.create("http://127.0.0.1:1"), "k").build())) {
+            assertEquals(Optional.empty(), local.server());
+            assertEquals(Optional.empty(), named.server());
+        }
+    }
+
+    /**
+     * {@link Fornax#server}: the run joined first, before any call and after; then the run joined again after a
+     * restart, already when onRejoin is told, read inside the listener, and after it; and after close, the last.
+     * Its token never prints.
+     */
+    @Test void serverIsTheRunJoinedNowReadInOnRejoinAndAfter() throws Exception {
+        Stub a = stub("tok-a");
+        current = a;
+        var self = new java.util.concurrent.atomic.AtomicReference<Fornax>();
+        List<RunningServer> readInListener = new CopyOnWriteArrayList<>();
+        Fornax fornax = Fornax.shared(join, listed, s -> {
+            told.add(s);
+            readInListener.add(self.get().server().orElseThrow());
+        });
+        self.set(fornax);
+        try (fornax) {
+            assertTrue(isRun(a, fornax.server().orElseThrow()), "joined, before any call");
+            fornax.models();
+            assertTrue(isRun(a, fornax.server().orElseThrow()));
+            assertFalse(fornax.server().orElseThrow().toString().contains("tok-a"), "never the token");
+            die(a);
+            Stub b = stub("tok-b");
+            current = b;
+            assertEquals(1, fornax.models().size());
+            assertEquals(1, readInListener.size(), readInListener.toString());
+            assertTrue(isRun(b, readInListener.getFirst()), "the new run, inside onRejoin");
+            assertTrue(isRun(b, fornax.server().orElseThrow()), "and after it");
+        }
+        assertTrue(isRun(stubs.getLast(), fornax.server().orElseThrow()), "after close, the last");
+    }
+
     // ---- the real join ----
 
     /**
