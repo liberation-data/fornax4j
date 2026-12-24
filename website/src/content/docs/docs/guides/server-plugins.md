@@ -314,7 +314,12 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   model's name is resolved to its files and before any is downloaded, loaded or read, once per request for each action
   on each model. Files the runtime runs beside a model (a live transcription's VAD, an image set's prompt
   upsampler) are decided on as models of their own, with no use, each a `run`. A refusal is a 403 with its reason. A listing leaves out a model whose `info` is refused, and asked for
-  by id it is a 404, as a model not here is.
+  by id it is a 404, as a model not here is. Nor does an `insufficient_memory` 409 name it: the memory error names
+  only models the caller may see, asking `info` of each model holding the memory, and one refused, or that couldn't
+  be decided on, is left out of its `holders` and its message
+  ([the 409's fields](/docs/guides/openai-server/#load-unload-and-pin)). Once one couldn't be decided on, the rest
+  aren't asked, and are left out too. That `info` refused is no refusal of the request: it is recorded `FAILED`, as
+  a 409 is.
 - **What.** A `UsageRecorder` is given an `Event` for each request that decided on a model or was refused: its caller
   (none for a request refused before it was known), its actions, how it ended (`COMPLETED` for a request answered in
   full, a listing that left out a refused model among them; `REFUSED`; `FAILED`, a supplier's 503 and a stream that
@@ -322,8 +327,9 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   `CANCELLED` for a client that went), its status and times, and its id. Each action is marked by whether it was handed
   to the policy (`asked(i)`): true for one it allowed or refused, and for one whose call to it threw, answered null or
   was late, as the policy may have kept its decision on it; false for one the allowed-models file refused, one the
-  policy wasn't called for (64 calls to it still running, a call timed out before it began, the server closing), and every action with no policy. A request's
-  record holds every action it will ever decide on: one still being handed to the policy as the request ends is
+  policy wasn't called for (64 calls to it still running, a call timed out before it began, the server closing), and every action with no policy. An
+  `insufficient_memory` 409's record holds the `info` actions it decided on the models holding the memory too, besides
+  the request's own, so a recorder sees them in the caller's record. A request's record holds every action it will ever decide on: one still being handed to the policy as the request ends is
   waited for and marked as it then was, and once the record is made, the request's later decisions (work still
   running for a client that went) are refused with a 503 ("the request has ended"), the policy not asked. Records are written one at a time on a thread of the
   server's own; past 10,000 waiting, a record is dropped and counted, and the count given to `dropped(count)` before the
