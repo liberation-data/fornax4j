@@ -17,6 +17,7 @@ import org.fornax4j.sd.DiffusionModel;
 import org.fornax4j.tts.TtsModel;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -66,6 +67,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * <p>On a GPU backend only, with whisper-large-v3-turbo and Kokoro in the Hugging Face cache, and each case's set
  * (and ffmpeg, for the video's mp4); skipped otherwise.
  */
+// 55 minutes a test, not the build's 10 (#1290): its waits add up to 50 minutes: two listens of 5, a first step in 10, the renders in 30, and its own message says more than a JUnit timeout.
+@Timeout(value = 55, unit = TimeUnit.MINUTES)
 class LiveDuringRenderIT {
     static final String TRANSCRIPTION = "whisper-large-v3-turbo", VIDEO = "ltx-2.5-distilled", SONG = "ace-step-turbo";
     static final double PIECE = 0.02, PAUSE = 1.5;
