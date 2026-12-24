@@ -250,8 +250,10 @@ class ServerLoadTest {
                 var r = post(path, "{\"id\": \"chat:qwen3-0.6b\"}");
                 assertEquals(409, r.statusCode(), path + " " + r.body());
                 var expected = Json.obj("error", "the server (" + remote.url() + "): " + impostor, "code", c[2], "server", remote.url());
-                // no room carries the server's figures: what it needs, and what is free (none said is none)
-                if (c[2].equals(Placement.REFUSED_NO_ROOM)) expected.putAll(Json.obj("neededBytes", 9L, "availableBytes", 0L));
+                // no room carries the server's figures: what it needs, and what refused it; what is free, not said,
+                // is left out rather than shown as 0
+                if (c[2].equals(Placement.REFUSED_NO_ROOM))
+                    expected.putAll(Json.obj("neededBytes", 9L, "limit", "budget"));
                 assertEquals(expected, Json.object(r.body()), path);
             }
         }
@@ -658,6 +660,7 @@ class ServerLoadTest {
         assertEquals(24L << 30, ((Number) body.get("budgetBytes")).longValue());
         assertEquals(40960, ((Number) body.get("maxContextLength")).intValue());
         assertNull(body.get("pinCapBytes"), "a refusal for the budget, not the pin cap");
+        assertEquals("budget", body.get("limit"));
     }
 
     @Test void aContextLengthThatIsntAWholeNumberOfTokensIsRefusedBeforeTheServerIsAsked() throws Exception {
@@ -687,6 +690,21 @@ class ServerLoadTest {
         assertEquals("insufficient_memory", out.get(3).get("reason"));
     }
 
+    /**
+     * An estimate the server gives without its totals (as to a caller its access policy doesn't let observe it) has them
+     * left out, not shown as 0 free: what the size takes and whether it fits stay.
+     */
+    @SuppressWarnings("unchecked")
+    @Test void anEstimateWithoutTheServersTotalsLeavesThemOut() throws Exception {
+        remote.manageStatus = 200;
+        remote.manageBody = "[{\"context_length\": 8192, \"memory_bytes\": 5, \"fits\": true, \"pin_fits\": true}]";
+        var r = post("/api/models/estimate", Json.write(Json.obj("id", "chat:qwen3-0.6b", "contextLengths", List.of(8192))));
+        assertEquals(200, r.statusCode(), r.body());
+        var out = (List<Map<String, Object>>) Json.object(r.body()).get("estimates");
+        assertEquals(Json.obj("contextLength", 8192, "memoryBytes", 5L, "fits", true, "reason", null,
+                "pinFits", true, "pinReason", null), normalised(out.getFirst()));
+    }
+
     /** A pin is weighed by its own check, the server's pin cap with it: a size a load fits may be over the cap. */
     @Test void anEstimateSaysWhetherAPinFitsThePinCap() throws Exception {
         remote.pinCapBytes = 4L << 30;     // 32K's 3 GB is within it beside nothing, not beside 2 GB pinned
@@ -713,6 +731,41 @@ class ServerLoadTest {
         var body = Json.object(r.body());
         assertEquals(Placement.REFUSED_NO_ROOM, body.get("code"));
         assertEquals(12L, ((Number) body.get("pinCapBytes")).longValue());
+        assertEquals("pin_cap", body.get("limit"), "an older server's, told by its pin_cap_bytes");
+    }
+
+    /** A pin-cap refusal told in full, its {@code limit} with it, says the cap and what is free, 0 among it. */
+    @Test void aPinCapRefusalInFullSaysItsLimitTheCapAndNothingFree() throws Exception {
+        remote.manageStatus = 409;
+        remote.manageBody = "{\"error\": {\"message\": \"pins would be over the cap\", \"code\": \"insufficient_memory\"}, "
+                + "\"id\": \"qwen3-0.6b\", \"needed_bytes\": 9, \"available_bytes\": 0, \"budget_bytes\": 24, "
+                + "\"pin_cap_bytes\": 12, \"holders\": [], \"limit\": \"pin_cap\"}";
+        var r = sized("/api/models/pin", "chat:qwen3-0.6b", 32768);
+        assertEquals(409, r.statusCode(), r.body());
+        var body = Json.object(r.body());
+        assertEquals("pin_cap", body.get("limit"));
+        assertEquals(12L, ((Number) body.get("pinCapBytes")).longValue());
+        assertEquals(0L, ((Number) body.get("availableBytes")).longValue(), "said as 0: nothing free, kept");
+        assertEquals(24L, ((Number) body.get("budgetBytes")).longValue());
+    }
+
+    /**
+     * A pin-cap refusal told without the server's totals (as to a caller its access policy doesn't let observe it) is
+     * told by its {@code limit}, not by a cap it doesn't give, and has no free figure rather than 0 free.
+     */
+    @Test void aPinCapRefusalWithoutTheTotalsIsToldByItsLimit() throws Exception {
+        remote.manageStatus = 409;
+        remote.manageBody = "{\"error\": {\"message\": \"the model can't be pinned\", \"code\": \"insufficient_memory\"}, "
+                + "\"id\": \"qwen3-0.6b\", \"needed_bytes\": 9, \"holders\": [], \"limit\": \"pin_cap\", "
+                + "\"visible_holders_bytes\": 0}";
+        var r = sized("/api/models/pin", "chat:qwen3-0.6b", 32768);
+        assertEquals(409, r.statusCode(), r.body());
+        var body = Json.object(r.body());
+        assertEquals(Placement.REFUSED_NO_ROOM, body.get("code"));
+        assertEquals("pin_cap", body.get("limit"));
+        assertEquals(9L, ((Number) body.get("neededBytes")).longValue());
+        assertFalse(body.containsKey("availableBytes"), "not said: " + body);
+        assertFalse(body.containsKey("pinCapBytes"), body.toString());
     }
 
     @Test void anEstimateNeedsOneToSixteenSizesAndAModelThatTakesOne() throws Exception {

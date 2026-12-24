@@ -505,7 +505,8 @@ class ServerModelsTest {
                     var r = call("POST", path, Json.write(Json.obj("id", id)));
                     assertEquals(409, r.statusCode(), id + " " + path + ": " + r.body());
                     var expected = Json.obj("error", "the server (" + remote.url() + "): no room", "code", c[2], "server", remote.url());
-                    if (c[2].equals(Placement.REFUSED_NO_ROOM)) expected.putAll(Json.obj("neededBytes", 9L, "availableBytes", 4L));
+                    if (c[2].equals(Placement.REFUSED_NO_ROOM))
+                        expected.putAll(Json.obj("neededBytes", 9L, "availableBytes", 4L, "limit", "budget"));
                     assertEquals(expected, Json.object(r.body()), id + " " + path);
                 }
             }

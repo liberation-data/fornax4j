@@ -305,50 +305,93 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   caller sent.
   With one, a video job is seen only by the caller named for the request that made it.
 - **Whether.** An `AccessPolicy` decides each `Action`: what is asked (`run`, `load`, `pin`, `unpin`, `unload`,
-  `download`, `cancel`, `estimate` or `info`), what the model is used as (`chat`, `embedding`, `rerank`, `image`,
-  `video`, `speech`, `transcription`, `song`, `detection` or `stems`), the model's id as `GET /v1/models` lists it, the
-  SHA-256 of its main file (the Hub's for a file it keeps in LFS, before its download too; none for a file it keeps in
-  git until that is downloaded, when it is decided on again), and the request's id. Every kind reaches the policy, for
-  requests and for the server's own callers alike (a listing asks `info`, a start with models `load`), so a policy
-  answers each; a later release can add a kind or a use, so a policy should refuse one it doesn't know. It is asked by the server's runtime once a
-  model's name is resolved to its files and before any is downloaded, loaded or read, once per request for each action
-  on each model. Files the runtime runs beside a model (a live transcription's VAD, an image set's prompt
-  upsampler) are decided on as models of their own, with no use, each a `run`. A refusal is a 403 with its reason. A listing leaves out a model whose `info` is refused, and asked for
-  by id it is a 404, as a model not here is. Nor does an `insufficient_memory` 409 name it: the memory error names only
-  models the caller may see, asking `info` of each model holding the memory, and one refused, or that couldn't be
-  decided on, is left out of its `holders` and its message ([the 409's
-  fields](/docs/guides/openai-server/#load-unload-and-pin)). Once one couldn't be decided on, the rest aren't asked, and
-  are left out too. That `info` refused is no refusal of the request: it is recorded `FAILED`, as a 409 is. A policy
-  that implements `BatchAccessPolicy` is asked about all of a listing's models in one call, `decideAll(caller, actions)`
-  (`GET /v1/models`, and what answers through the listing: `GET /v1/models/{id}`, a download's answer and its cancel's),
-  and answers a `Map<Action, Decision>`: exactly one entry for each action given, keyed by that action, so it may be
-  built in any order, with no null key or value, each meaning what `decide` would answer for it alone, all within the
-  one time limit. A plain `AccessPolicy` (a lambda, a proxy) is asked `decide` on each model, each its own call with its
-  own time limit. A policy that does better with the actions together (one that writes each decision durably before it
-  answers can write them all at once) may implement it. The call holds each action the request hasn't decided yet, once;
-  a model the allowed-models file refuses isn't in it, and an image set's prompt upsampler whose set the file hasn't let
-  through yet is asked of `decide` alone once it has. On success, a listing's record holds the actions its lone decides
-  would, each asked or not as then, those in the call first, save for a model that changed or went between the call and
-  the listing, whose action as the call found it stays in the record too. A map whose keys aren't exactly the actions
-  given (one missing, or one for an action not given), null, or holding a null key or value or anything but a `Decision`
-  fails the listing with a 503, none of it taken, as a policy that throws or is late does, and every action in the call
-  is recorded as asked where the call was made, since all were then handed to the policy; a call given up on before its
-  thread began it, or refused a place, records them not asked.
-- **What.** A `UsageRecorder` is given an `Event` for each request that decided on a model or was refused: its caller
-  (none for a request refused before it was known), its actions, how it ended (`COMPLETED` for a request answered in
-  full, a listing that left out a refused model among them; `REFUSED`; `FAILED`, a supplier's 503 and a stream that
-  ended in an error event among them;
-  `CANCELLED` for a client that went), its status and times, and its id. Each action is marked by whether it was handed
-  to the policy (`asked(i)`): true for one it allowed or refused, and for one whose call to it threw, answered null or
-  was late, as the policy may have kept its decision on it; false for one the allowed-models file refused, one the
-  policy wasn't called for (64 calls to it still running, a call timed out before it began, the server closing), and every action with no policy. An
-  `insufficient_memory` 409's record holds the `info` actions it decided on the models holding the memory too, besides
-  the request's own, so a recorder sees them in the caller's record. A request's record holds every action it will ever decide on: one still being handed to the policy as the request ends is
-  waited for and marked as it then was, and once the record is made, the request's later decisions (work still
-  running for a client that went) are refused with a 503 ("the request has ended"), the policy not asked. Records are written one at a time on a thread of the
-  server's own; past 10,000 waiting, a record is dropped and counted, and the count given to `dropped(count)` before the
-  next record: the outcomes of those requests are missing from what the recorder sees, so one that relies on them can
-  note the gap.
+  `download`, `cancel`, `estimate`, `info` or `observe`), what the model is used as (`chat`, `embedding`, `rerank`,
+  `image`, `video`, `speech`, `transcription`, `song`, `detection` or `stems`), the model's id as `GET /v1/models` lists
+  it, the SHA-256 of its main file (the Hub's for a file it keeps in LFS, before its download too; none for a file it
+  keeps in git until that is downloaded, when it is decided on again), and the request's id. Every kind reaches the
+  policy, for requests and for the server's own callers alike (a listing asks `info`, a start with models `load`), so a
+  policy answers each; a later release can add a kind or a use, so a policy should refuse one it doesn't know. It is
+  asked by the server's runtime once a model's name is resolved to its files and before any is downloaded, loaded or
+  read, once per request for each action on each model. Files the runtime runs beside a model (a live transcription's
+  VAD, an image set's prompt upsampler) are decided on as models of their own, with no use, each a `run`. A refusal is a
+  403 with its reason. A listing leaves out a model whose `info` is refused, and asked for by id it is a 404, as a model
+  not here is. Nor does an `insufficient_memory` 409 name it: the memory error names only models the caller may see,
+  asking `info` of each model holding the memory, and one refused, or that couldn't be decided on, is left out of its
+  `holders` and its message ([the 409's fields](/docs/guides/openai-server/#load-unload-and-pin)). Once one couldn't be
+  decided on, the rest aren't asked, and are left out too. That `info` refused is no refusal of the request: it is
+  recorded `FAILED`, as a 409 is. A policy that implements `BatchAccessPolicy` is asked about all of a listing's models
+  in one call, `decideAll(caller, actions)` (`GET /v1/models`, and what answers through the listing:
+  `GET /v1/models/{id}`, a download's answer and its cancel's), and answers a `Map<Action, Decision>`: exactly one entry
+  for each action given, keyed by that action, so it may be built in any order, with no null key or value, each meaning
+  what `decide` would answer for it alone, all within the one time limit. A plain `AccessPolicy` (a lambda, a proxy) is
+  asked `decide` on each model, each its own call with its own time limit. A policy that does better with the actions
+  together (one that writes each decision durably before it answers can write them all at once) may implement it. The
+  call holds each action the request hasn't decided yet, once; a model the allowed-models file refuses isn't in it, and
+  an image set's prompt upsampler whose set the file hasn't let through yet is asked of `decide` alone once it has. On
+  success, a listing's record holds the actions its lone decides would, each asked or not as then, those in the call
+  first, save for a model that changed or went between the call and the listing, whose action as the call found it stays
+  in the record too. A map whose keys aren't exactly the actions given (one missing, or one for an action not given),
+  null, or holding a null key or value or anything but a `Decision` fails the listing with a 503, none of it taken, as a
+  policy that throws or is late does, and every action in the call is recorded as asked where the call was made, since
+  all were then handed to the policy; a call given up on before its thread began it, or refused a place, records them
+  not asked.
+- **Who sees the server's activity.** One kind is asked of the server, not of a model: `observe`, with model `(server)`
+  and no use or SHA-256, once per `GET /health`, once per `GET /v1/models/{id}/estimate` (after the estimate's own
+  `estimate` of its model) and for a request refused for want of memory. It decides whether the caller may see what the
+  server is doing now, which tells of its other callers' work. Refused, the request isn't: it is answered as it would
+  be, with less in it.
+  - `/health` keeps `status`, `load`, `downloads`, `context_sizes`, `idle_minutes`, `video`, `detection` and each device
+    and plugin, so a liveness check works for every caller. It leaves out `gpu` (what runs and waits, and `last_job`,
+    which names a model), `budget` and each device's `memory_free` and `memory_total`, its `label` then without the
+    memory (fixed or not, beside what an estimate's `fits` says is free they would tell what the models hidden from the
+    caller hold), and each plugin's `url`: a plugin is `{"name", "version"}`, as in `GET /v1/info`.
+  - An estimate keeps, for each size, `context_length`, `memory_bytes`, `fits` and `pin_fits`, with `reason` and
+    `pin_reason` where one doesn't fit, and leaves out the server-wide totals: `budget_bytes`, `available_bytes`,
+    `pin_cap_bytes` and `pinned_bytes`.
+  - An `insufficient_memory` 409, from any route, keeps only the model's `id` and `pinned`, `needed_bytes`,
+    `max_context_length`, `limit` (`budget` or `pin_cap`) and the `holders` (each with its `id`, `resident_bytes`,
+    `pinned` and `in_use`), and adds `visible_holders_bytes`, the sum of the `resident_bytes` of the holders it lists
+    (the pinned ones alone for `pin_cap`; for `budget`, those in use too, so not strictly what unloading them would
+    free), so the caller can still act on it; the message quotes that sum and names no model. Its `holders` are only
+    those the caller may see (above), so a hidden holder's size isn't in that sum either. Anything else, `budget_bytes`,
+    `available_bytes` and `pin_cap_bytes` among it, is left out, and its message quotes none of those. Here `observe` is
+    asked only once the request is refused for memory.
+
+  A refused `observe` hides the server's memory totals, but some of what the server is doing stays visible:
+  - whether a load fits: `fits`, `pin_fits` and the 409 always answer that. One estimate asks up to 16 `context_length`s
+    and gives each one's `memory_bytes` with them, so a single call narrows the free memory and the pin cap's room to
+    one size step;
+  - a video job's own `queue_position`;
+  - each device's `description`, such as its GPU's model, from which its total memory may be inferred;
+  - timings: detection's `waited_ms` and `loaded_ms`, and a stream's comment that its model is loading.
+
+  Not yet covered, and planned: the voice plugin's address on `GET /api/voice`, and the video 429s' totals of kept clips
+  and their `Retry-After` timing.
+
+  A policy that fails on `observe` (throws, answers null or is late) gets the same reduced answer (a `200` for
+  `/health`), not a 503, so a liveness check keeps being answered. For a policy that hangs, that is after the policy's
+  time limit (5 s), longer than a 1 s probe timeout such as Kubernetes' default. The request's `Event` is `FAILED` with
+  that `200`, and the failure is logged. Without a policy, every caller gets the whole of each, as before, and a
+  recorder alone isn't given a record of each `/health`. With a policy, every `GET /health`, so every liveness probe,
+  asks it about `observe` and makes an `Event`, where before it asked nothing: a recorder that counts events sees one
+  for each probe. A policy that refuses a kind it doesn't know, as it should, gives its callers the reduced view until
+  it allows `observe`.
+- **What.** A `UsageRecorder` is given an `Event` for each request that decided on a model or on `observe`, or was
+  refused: its caller (none for a request refused before it was known), its actions, how it ended (`COMPLETED` for a
+  request answered in full, a listing that left out a refused model among them; `REFUSED`; `FAILED`, a supplier's 503, a
+  stream that ended in an error event and a reduced `/health` or estimate whose `observe` the policy failed on among
+  them; `CANCELLED` for a client that went), its status and times, and its id. Each action is marked by whether it was
+  handed to the policy (`asked(i)`): true for one it allowed or refused, and for one whose call to it threw, answered
+  null or was late, as the policy may have kept its decision on it; false for one the allowed-models file refused, one
+  the policy wasn't called for (64 calls to it still running, a call timed out before it began, the server closing), and
+  every action with no policy. An `insufficient_memory` 409's record holds the `info` actions it decided on the models
+  holding the memory too, besides the request's own, so a recorder sees them in the caller's record. A request's record
+  holds every action it will ever decide on: one still being handed to the policy as the request ends is waited for and
+  marked as it then was, and once the record is made, the request's later decisions (work still running for a client
+  that went) are refused with a 503 ("the request has ended"), the policy not asked. Records are written one at a time
+  on a thread of the server's own; past 10,000 waiting, a record is dropped and counted, and the count given to
+  `dropped(count)` before the next record: the outcomes of those requests are missing from what the recorder sees, so
+  one that relies on them can note the gap.
 - **Which models at all.** `fornax server --allowed-models FILE` (the builder's `allowedModels`) runs only the models
   the file lists, whatever a policy says: see the server guide's
   [Allowed models](/docs/guides/openai-server/#allowed-models).

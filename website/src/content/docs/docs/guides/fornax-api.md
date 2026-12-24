@@ -404,7 +404,11 @@ check: as a load that fits, and within the pin cap (`pinCapBytes()`) beside what
 (`pinnedBytes()`, the model's own pin counted as free if it is pinned), with the `pinReason()` where it wouldn't
 (`CONTEXT_TOO_LARGE`, `PIN_CAP_EXCEEDED`, `INSUFFICIENT_MEMORY`, in the order the pin checks), so an app can offer a
 size for a load but not for a pin. A pin refused for the pin cap is a `NoRoomException` whose `pinCapBytes()` says
-the cap (-1 for any other refusal), and whose `available()` is what is left of it. A size past the trained window, or one for a model that takes none (an
+the cap (-1 for any other refusal), and whose `available()` is what is left of it. A server leaves the estimate's
+`budgetBytes()`, `availableBytes()`, `pinCapBytes()` and `pinnedBytes()`, and a refusal's `available()`,
+`budgetBytes()` and `pinCapBytes()`, out for a caller its [access policy](/docs/guides/server-plugins/#rules-and-records)
+doesn't let `observe` it: they are -1 then, not said, never 0. A refusal's `limit()`, `BUDGET` or `PIN_CAP`, still says
+which refused it. A size past the trained window, or one for a model that takes none (an
 embedding model, a reranker, or one that isn't a language model), is a `ContextLengthException`, its `reason()`
 saying which (`CONTEXT_TOO_LARGE`, `CONTEXT_LENGTH_UNSUPPORTED`) and `maxContextLength()` the window where it is known;
 a size for a model loaded with another is a `ContextMismatchException` (its

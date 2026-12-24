@@ -125,6 +125,8 @@ class AccessTest {
     private final List<Event> recordedAfterStop = new CopyOnWriteArrayList<>();
     /** Held by the recorder until it counts down; null for none. */
     private volatile CountDownLatch recording;
+    /** The runtime's pin cap, in bytes, for a test that sets one; -1 for the default. */
+    private long pinCap = -1;
     /** What the rules' plugin does as it starts; nothing by default. */
     private volatile java.util.function.Consumer<PluginContext> onStart = ctx -> {};
 
@@ -200,7 +202,12 @@ class AccessTest {
     /** {@link #start(List, UnaryOperator)} over {@code hub}, downloading from it if {@code downloads}. */
     private FornaxServer start(FornaxHub hub, boolean downloads, List<String> models, UnaryOperator<FornaxServer.Builder> b)
             throws Exception {
-        engines = new ProviderEngines(ProviderEnginesTest.settings(hub, models, 0, 1, PullListener.NONE, s -> {}, downloads),
+        var settings = ProviderEnginesTest.settings(hub, models, 0, 1, PullListener.NONE, s -> {}, downloads);
+        if (pinCap >= 0) settings = new org.fornax4j.LocalRuntime.Settings(settings.hub(), settings.budgetBytes(), pinCap,
+                settings.idleTimeout(), settings.contextSize(), settings.parallel(), settings.fullWindowCache(),
+                settings.models(), settings.allowDownloads(), settings.loading(), settings.embeddings(),
+                settings.embeddingSha256(), settings.wording(), settings.pulls(), settings.log());
+        engines = new ProviderEngines(settings,
                 FornaxServer.LanguageEngine.LLAMA_CPP, List.of((config, shared) -> fake = new Fake(shared)),
                 MemoryReader.linux(dir.resolve("machine")));
         engines.ffmpeg(() -> "ffmpeg");
@@ -1234,7 +1241,8 @@ class AccessTest {
                 new String[]{"GET", "/v1/models/" + upper}, new String[]{"POST", "/v1/models/" + upper + "/download"},
                 new String[]{"DELETE", "/v1/models/" + CHAT + "/download"},
                 new String[]{"DELETE", "/v1/models/" + OTHER + "/pin"},
-                new String[]{"POST", "/v1/models/" + VIDEO + "/unload"});
+                new String[]{"POST", "/v1/models/" + VIDEO + "/unload"}, new String[]{"GET", "/health"},
+                new String[]{"GET", "/v1/models/" + CHAT + "/estimate"});
         for (String[] route : routes) {
             var r = sendAs(route[0], route[1], null, "alice");
             if (route[1].contains(OTHER) || route[1].contains(VIDEO))
@@ -1243,6 +1251,105 @@ class AccessTest {
         assertEquals(200, chatAs(upper, "alice").statusCode());
         assertFalse(handed.none(), "asked");
         assertEquals(Map.of(), handed.moreThanOnce(), asked.toString());
+    }
+
+    /**
+     * A call's {@code observe} is kept by its action as its others are: asked of the policy once, however many times
+     * the call asks, and a refusal of it is a view with less in it, so it never marks the call refused.
+     */
+    @Test void anObserveIsAskedOncePerCallAndRefusesNoCall() throws Exception {
+        withRules();
+        decide = (c, a) -> a.kind().equals("observe") ? Decision.refuse("not an operator") : Decision.allow();
+        Access access = server.access();
+        Access.Call c = access.call(Caller.of("alice"));
+        asked.clear();
+        for (int i = 0; i < 3; i++) assertFalse(access.observes(c), "refused: " + i);
+        assertEquals(List.of(new Action("observe", null, "(server)", null, c.id)), asked);
+        assertEquals(Map.of(), handed.moreThanOnce(), asked.toString());
+        assertFalse(c.refused, "a lessened view, not a refused call");
+        assertEquals(1, c.actions.size(), "entered once");
+    }
+
+    /**
+     * A listing decided together and an {@code observe} in one call are claimed by their actions alike: the listing's
+     * models are handed over in its one call, the {@code observe} alone, once however many times the call asks, and
+     * each is in the record once, asked. A refused {@code observe} leaves the call completed; one the policy failed on
+     * marks it failed, as without a listing.
+     */
+    @Test void aListingDecidedTogetherAndAnObserveInOneCallAreEachAskedOnce() throws Exception {
+        decideAll = (c, as) -> each(as, a -> Decision.allow());
+        withRules();
+        Access access = server.access();
+        for (boolean fails : List.of(false, true)) {
+            decide = (c, a) -> {
+                if (!a.kind().equals("observe")) return Decision.allow();
+                if (fails) throw new IllegalStateException("the rules' store is down");
+                return Decision.refuse("not an operator");
+            };
+            asked.clear();
+            askedAll.clear();
+            records.clear();
+            String id = "listing-and-observe-" + fails;
+            var listed = new AtomicReference<List<Engines.Listed>>();
+            access.runAs(Caller.of("alice"), id, () -> {
+                listed.set(engines.models());
+                for (int i = 0; i < 3; i++) assertFalse(access.observes(), "not observed: " + i);
+            });
+            assertFalse(listed.get().isEmpty(), "listed");
+            assertEquals(1, askedAll.size(), "the listing in one call: " + askedAll);
+            List<Action> infos = askedAll.getFirst();
+            assertTrue(infos.stream().allMatch(a -> a.kind().equals("info")), infos.toString());
+            assertEquals(List.of(new Action("observe", null, "(server)", null, id)), asked, "observe alone, once");
+            assertEquals(Map.of(), handed.moreThanOnce(), "no action handed twice: " + asked);
+            Event r;
+            do { r = records.poll(10, TimeUnit.SECONDS); } while (r != null && !r.request().equals(id));
+            assertNotNull(r, "recorded");
+            List<Action> expected = new ArrayList<>(infos);
+            expected.add(asked.getFirst());
+            assertEquals(expected, r.actions(), "the listing's actions, then the observe, each once");
+            assertTrue(r.asked().stream().allMatch(b -> b), r.asked().toString());
+            assertEquals(fails ? Event.Outcome.FAILED : Event.Outcome.COMPLETED, r.outcome(),
+                    "a refused observe refuses no call; a failed one is recorded failed");
+        }
+    }
+
+    /**
+     * Two {@code observe}s of one call at once, on two threads, ask the policy once: the second waits for the first's
+     * claim and takes its answer, an allow here, rather than asking again or failing closed.
+     */
+    @Test void twoObservesRacingInOneCallAskThePolicyOnce() throws Exception {
+        var inCall = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        decide = (c, a) -> {
+            if (calls.incrementAndGet() == 1) {
+                inCall.countDown();
+                try { release.await(10, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                return Decision.allow();
+            }
+            return Decision.refuse("asked again");
+        };
+        withRules();
+        Access access = server.access();
+        Access.Call c = access.call(Caller.of("alice"));
+        var first = new AtomicReference<Boolean>();
+        var second = new AtomicReference<Boolean>();
+        Thread one = Thread.ofPlatform().start(() -> first.set(access.observes(c)));
+        Thread two = null;
+        try {
+            assertTrue(inCall.await(10, TimeUnit.SECONDS), "the first's call made");
+            two = Thread.ofPlatform().start(() -> second.set(access.observes(c)));
+            awaitParkedOrDone(two);
+        } finally { release.countDown(); }
+        one.join(Duration.ofSeconds(10));
+        two.join(Duration.ofSeconds(10));
+        assertEquals(1, calls.get(), "the policy asked once");
+        assertEquals(Map.of(), handed.moreThanOnce());
+        assertEquals(1, c.actions.size(), "entered once");
+        assertEquals(true, first.get(), "the claimer's allow");
+        assertEquals(true, second.get(), "the waiter's: the claimer's allow");
+        assertFalse(c.undecided(), "allowed: not undecided");
     }
 
     /** A supplier named that no plugin of the server has stops the start: a missing jar never means no rules. */
@@ -3062,6 +3169,478 @@ class AccessTest {
         assertEquals(List.of(true), r.asked());
     }
 
+    // ---- observe (#1222) ----
+
+    /** /health's fields, in the order the server has always written them. */
+    static final List<String> HEALTH = List.of("status", "load", "downloads", "context_sizes", "idle_minutes", "devices",
+            "video", "detection", "budget", "plugins", "gpu");
+    /** An estimate's fields for each size, in that order, without the reasons a size that doesn't fit adds. */
+    static final List<String> ESTIMATE = List.of("context_length", "memory_bytes", "fits", "budget_bytes",
+            "available_bytes", "pin_fits", "pin_cap_bytes", "pinned_bytes");
+
+    private static Map<String, Object> object(HttpResponse<String> r) {
+        return org.fornax4j.api.internal.Json.map(org.fornax4j.api.internal.Json.parse(r.body()));
+    }
+
+    /**
+     * Asserts that {@code r} is the whole of /health, as the server wrote it before {@code observe}: each field, in its
+     * order, written as the server writes it, the GPU gates' as they are now, and each plugin with its URL.
+     */
+    private static void assertWholeHealth(HttpResponse<String> r) {
+        assertEquals(200, r.statusCode(), r.body());
+        Map<String, Object> h = object(r);
+        assertEquals(HEALTH, List.copyOf(h.keySet()), r.body());
+        Map<String, Object> expected = new java.util.LinkedHashMap<>();
+        for (String k : HEALTH) expected.put(k, h.get(k));
+        expected.put("gpu", FornaxServer.gpuGates());
+        assertEquals(org.fornax4j.api.internal.Json.write(expected), r.body(), "byte for byte");
+        for (Object d : org.fornax4j.api.internal.Json.list(h.get("devices")))
+            assertTrue(((Map<?, ?>) d).containsKey("memory_free"), r.body());
+        for (Object p : org.fornax4j.api.internal.Json.list(h.get("plugins")))
+            assertTrue(((Map<?, ?>) p).containsKey("url"), r.body());
+    }
+
+    /** The next record that decided {@code kind}, the others skipped; null for none within 10 seconds. */
+    private Event recordOf(String kind) throws InterruptedException {
+        for (Event e; (e = records.poll(10, TimeUnit.SECONDS)) != null; )
+            if (e.actions().stream().anyMatch(a -> a.kind().equals(kind))) return e;
+        return null;
+    }
+
+    /** With no plugin, /health is as it always was, and nothing is asked. */
+    @Test void withNoPluginHealthIsWhole() throws Exception {
+        start(b -> b);
+        assertWholeHealth(send("GET", "/health", null, null));
+        server.close();
+        start(b -> b.allowedModels(allowed(CHAT + "\n")));   // the file is about models: it has no say here
+        assertWholeHealth(send("GET", "/health", null, null));
+    }
+
+    /**
+     * A recorder alone asks no one, so /health is whole and isn't recorded: a liveness probe polling it doesn't fill the
+     * records.
+     */
+    @Test void withARecorderAloneHealthIsWholeAndNotRecorded() throws Exception {
+        start(b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").recordFrom("rules"));
+        assertWholeHealth(sendAs("GET", "/health", null, "alice"));
+        assertNull(records.poll(300, TimeUnit.MILLISECONDS), "no record of a /health");
+    }
+
+    /** A policy that allows {@code observe} gets the whole of /health; it is asked once, of {@code (server)}. */
+    @Test void anObserveAllowedGetsTheWholeHealth() throws Exception {
+        withRules();
+        asked.clear();
+        assertWholeHealth(sendAs("GET", "/health", null, "alice"));
+        assertEquals(List.of(new Action("observe", null, "(server)", null, asked.getFirst().request())), asked);
+        assertEquals("alice", askedFor.getFirst().name());
+    }
+
+    /**
+     * A refused {@code observe} is a 200 still, with what says the server is up and how it is set (its status, its
+     * plugins' names and versions, its devices) and none of what it is doing now: no {@code gpu}, no plugin's URL, and
+     * none of the memory figures (no device's free or total memory, no budget), which beside an estimate's
+     * {@code fits} would tell what hidden models hold.
+     */
+    @Test void anObserveRefusedGetsALessenedHealth() throws Exception {
+        withRules();
+        decide = (c, a) -> a.kind().equals("observe") ? Decision.refuse("not an operator") : Decision.allow();
+        var r = sendAs("GET", "/health", null, "alice");
+        assertEquals(200, r.statusCode(), "a view, not an error: " + r.body());
+        Map<String, Object> h = object(r);
+        assertEquals(HEALTH.stream().filter(k -> !k.equals("gpu") && !k.equals("budget")).toList(),
+                List.copyOf(h.keySet()), r.body());
+        assertEquals("ok", h.get("status"));
+        assertEquals("on-request", h.get("load"));
+        List<Object> plugins = org.fornax4j.api.internal.Json.list(h.get("plugins"));
+        assertEquals(1, plugins.size(), r.body());
+        assertEquals(List.of("name", "version"), List.copyOf(((Map<?, ?>) plugins.getFirst()).keySet()));
+        assertEquals("rules", ((Map<?, ?>) plugins.getFirst()).get("name"));
+        for (Object d : org.fornax4j.api.internal.Json.list(h.get("devices"))) {
+            assertFalse(((Map<?, ?>) d).containsKey("memory_free"), r.body());
+            assertFalse(((Map<?, ?>) d).containsKey("memory_total"), r.body());
+            assertTrue(((Map<?, ?>) d).containsKey("label"), "what a device is stays: " + r.body());
+        }
+        assertFalse(r.body().contains("last_job"), r.body());
+        decide = (c, a) -> Decision.allow();
+        assertWholeHealth(sendAs("GET", "/health", null, "alice"));   // asked again by the next request
+    }
+
+    /**
+     * A device's label names its memory, as {@code (Vulkan, 96 GB)}: not observed, it is said without it, as its
+     * {@code memory_total} is left out; observed, the device is as it always was.
+     */
+    @Test void aDeviceNotObservedHasNoMemoryInItsLabel() {
+        var gpu = new org.fornax4j.llama.Devices.Device("Vulkan0", "AMD Radeon 8060S Graphics", "Vulkan",
+                org.fornax4j.llama.Devices.Type.INTEGRATED_GPU,
+                java.util.Optional.of(new org.fornax4j.llama.Devices.Driver("radv", "Mesa 26.2.8")), 96_000_000_000L,
+                40_000_000_000L);
+        Map<String, Object> seen = FornaxServer.deviceList(List.of(gpu), true).getFirst();
+        assertEquals(List.of("name", "description", "backend", "type", "driver", "memory_total", "memory_free", "label"),
+                List.copyOf(seen.keySet()));
+        assertEquals(gpu.label(), seen.get("label"));
+        assertTrue(gpu.label().contains("96 GB"), gpu.label());
+        Map<String, Object> unseen = FornaxServer.deviceList(List.of(gpu), false).getFirst();
+        assertEquals(List.of("name", "description", "backend", "type", "driver", "label"), List.copyOf(unseen.keySet()));
+        assertEquals("AMD Radeon 8060S Graphics (Vulkan, radv Mesa 26.2.8)", unseen.get("label"));
+        assertEquals(gpu.label(false), unseen.get("label"), "the device's own label without its memory");
+        // no driver, and no description: named by its name, as the device's own label words it without memory
+        var cpu = new org.fornax4j.llama.Devices.Device("CPU", "", "CPU", org.fornax4j.llama.Devices.Type.CPU,
+                java.util.Optional.empty(), 130_000_000_000L, 130_000_000_000L);
+        Map<String, Object> cpuUnseen = FornaxServer.deviceList(List.of(cpu), false).getFirst();
+        assertEquals("CPU (CPU)", cpuUnseen.get("label"));
+        assertEquals(new org.fornax4j.llama.Devices.Device("CPU", "", "CPU", org.fornax4j.llama.Devices.Type.CPU,
+                java.util.Optional.empty(), 0, 0).label(), cpuUnseen.get("label"), "worded as the device words it");
+    }
+
+    /**
+     * The {@code observe} of a /health is in its record, asked of the policy; a refused one leaves the request completed,
+     * as it was answered.
+     */
+    @Test void anObserveIsInTheRecord() throws Exception {
+        withRules();
+        decide = (c, a) -> a.kind().equals("observe") ? Decision.refuse("not an operator") : Decision.allow();
+        assertEquals(200, sendAs("GET", "/health", null, "alice").statusCode());
+        Event e = recordOf("observe");
+        assertNotNull(e, "recorded");
+        assertEquals("alice", e.caller().name());
+        assertEquals(List.of(new Action("observe", null, "(server)", null, e.request())), e.actions());
+        assertEquals(List.of(true), e.asked());
+        assertEquals(Event.Outcome.COMPLETED, e.outcome());
+        assertEquals(200, e.status());
+    }
+
+    /**
+     * A policy that fails on {@code observe} doesn't fail /health: a liveness check keeps working while it is down. The
+     * body is the lessened one, as for a refusal, the failure logged, and the record says it failed, with the 200.
+     */
+    @Test void anObserveThePolicyFailsOnGetsALessenedHealthRecordedFailed() throws Exception {
+        withRules();
+        decide = (c, a) -> { throw new IllegalStateException("the rules' store is down"); };
+        var r = sendAs("GET", "/health", null, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals("ok", object(r).get("status"));
+        assertFalse(object(r).containsKey("gpu"), r.body());
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("plugin rules failed deciding")), logged.toString());
+        Event e = recordOf("observe");
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.FAILED, e.outcome());
+        assertEquals(200, e.status());
+        assertEquals(List.of(true), e.asked());
+    }
+
+    /**
+     * An estimate whose {@code observe} the policy fails on is answered as for a refusal, its model's own estimate
+     * allowed, and recorded failed with its 200: the record reads the failure from the call's answers as it is made.
+     */
+    @Test void anEstimateWhoseObserveThePolicyFailsOnIsRecordedFailed() throws Exception {
+        withRules();
+        decide = (c, a) -> {
+            if (a.kind().equals("observe")) throw new IllegalStateException("the rules' store is down");
+            return Decision.allow();
+        };
+        var r = estimateAs(CHAT, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertFalse(r.body().contains("budget_bytes"), r.body());
+        Event e = recordOf("observe");
+        assertNotNull(e, "recorded");
+        assertEquals(List.of("estimate", "observe"), e.actions().stream().map(Action::kind).toList());
+        assertEquals(Event.Outcome.FAILED, e.outcome());
+        assertEquals(200, e.status());
+    }
+
+    /**
+     * Work run as a call of its own ({@link Access#runAs}) that went on without an {@code observe} the policy failed
+     * on is recorded failed though it returned; one refused it, or allowed it, is completed.
+     */
+    @Test void workRunAsItsOwnCallIsRecordedFailedForAnObserveThePolicyFailedOn() throws Exception {
+        withRules();
+        Access access = server.access();
+        Map<String, Event.Outcome> expected = new java.util.LinkedHashMap<>();
+        expected.put("fail", Event.Outcome.FAILED);
+        expected.put("refuse", Event.Outcome.COMPLETED);
+        expected.put("allow", Event.Outcome.COMPLETED);
+        for (var each : expected.entrySet()) {
+            decide = (c, a) -> switch (each.getKey()) {
+                case "fail" -> throw new IllegalStateException("the rules' store is down");
+                case "refuse" -> Decision.refuse("not an operator");
+                default -> Decision.allow();
+            };
+            String id = "work-" + each.getKey();
+            access.runAs(Caller.of("alice"), id, () -> assertEquals(each.getKey().equals("allow"), access.observes()));
+            Event r;
+            do { r = records.poll(10, TimeUnit.SECONDS); } while (r != null && !r.request().equals(id));
+            assertNotNull(r, each.getKey() + ": recorded");
+            assertEquals(List.of("observe"), r.actions().stream().map(Action::kind).toList());
+            assertEquals(each.getValue(), r.outcome(), each.getKey());
+        }
+    }
+
+    /**
+     * Only an {@code observe} the policy failed on marks a call failed though it was answered: a model's failure that
+     * the call went on without leaves it completed, as before {@code observe}. A listing has no such case (it fails
+     * closed, {@link #aListingWhosePolicyFailsFailsClosed}), so the server's own work stands in for one here.
+     */
+    @Test void aModelThePolicyFailedOnAndWasGoneOnWithoutLeavesTheCallCompleted() throws Exception {
+        withRules();
+        decide = (c, a) -> {
+            if (!a.kind().equals("observe") && a.model().equals(OTHER)) throw new IllegalStateException("down");
+            return Decision.allow();
+        };
+        Access access = server.access();
+        Access.Call direct = access.call(Caller.of("alice"));
+        assertEquals(503, decideOn(access, direct, resolved(OTHER)).status);
+        assertFalse(direct.undecided(), "a model's 503: not undecided");
+        decide = (c, a) -> { throw new IllegalStateException("down"); };
+        assertFalse(access.observes(direct));
+        assertTrue(direct.undecided(), "an observe's 503: undecided");
+
+        decide = (c, a) -> {
+            if (a.model().equals(OTHER)) throw new IllegalStateException("down");
+            return Decision.allow();
+        };
+        String id = "work-without-" + OTHER;
+        access.runAs(Caller.of("alice"), id, () -> {
+            access.check(resolved(CHAT), org.fornax4j.Gate.Kind.RUN);
+            var e = assertThrows(ApiError.class, () -> access.check(resolved(OTHER), org.fornax4j.Gate.Kind.RUN));
+            assertEquals(503, e.status);   // gone on without, as a listing of what may be listed would
+        });
+        Event r;
+        do { r = records.poll(10, TimeUnit.SECONDS); } while (r != null && !r.request().equals(id));
+        assertNotNull(r, "recorded");
+        assertEquals(List.of(CHAT, OTHER), r.actions().stream().map(Action::model).toList());
+        assertEquals(Event.Outcome.COMPLETED, r.outcome(), "as on main: only an observe's failure marks it failed");
+    }
+
+    private HttpResponse<String> estimateAs(String model, String caller) throws Exception {
+        return sendAs("GET", "/v1/models/" + model + "/estimate?context_length=512&context_length=1024", null, caller);
+    }
+
+    /** With no plugin, or {@code observe} allowed, an estimate says every field, as it always did. */
+    @Test void anEstimateIsWholeWithNoPluginOrObserveAllowed() throws Exception {
+        start(b -> b);
+        assertWholeEstimate(estimateAs(CHAT, null));
+        server.close();
+        withRules();
+        asked.clear();
+        assertWholeEstimate(estimateAs(CHAT, "alice"));
+        assertEquals(List.of("estimate", "observe"), asked.stream().map(Action::kind).toList(),
+                "the model's own estimate decided first, as before");
+    }
+
+    private static void assertWholeEstimate(HttpResponse<String> r) {
+        assertEquals(200, r.statusCode(), r.body());
+        List<Object> sizes = org.fornax4j.api.internal.Json.list(org.fornax4j.api.internal.Json.parse(r.body()));
+        assertEquals(2, sizes.size(), r.body());
+        for (Object o : sizes)
+            assertEquals(ESTIMATE, List.copyOf(((Map<?, ?>) o).keySet()).subList(0, ESTIMATE.size()), r.body());
+    }
+
+    /**
+     * A refused {@code observe} leaves out the server-wide totals of an estimate, which beside /health would tell what
+     * others' models hold; what each size takes, and whether it fits now, as a load and as a pin, stay. The model's own
+     * estimate is decided as ever: refused, it is a 403, and {@code observe} isn't asked.
+     */
+    @Test void anObserveRefusedLeavesTheTotalsOutOfAnEstimate() throws Exception {
+        withRules();
+        decide = (c, a) -> a.kind().equals("observe") ? Decision.refuse("not an operator") : Decision.allow();
+        var r = estimateAs(CHAT, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        List<Object> sizes = org.fornax4j.api.internal.Json.list(org.fornax4j.api.internal.Json.parse(r.body()));
+        assertEquals(2, sizes.size(), r.body());
+        for (Object o : sizes) {
+            Map<?, ?> m = (Map<?, ?>) o;
+            assertEquals(List.of("context_length", "memory_bytes", "fits", "pin_fits"),
+                    List.copyOf(m.keySet()).subList(0, 4), r.body());
+            assertInstanceOf(Boolean.class, m.get("fits"), "it still says whether it fits");
+            for (String total : List.of("budget_bytes", "available_bytes", "pin_cap_bytes", "pinned_bytes"))
+                assertFalse(m.containsKey(total), total + ": " + r.body());
+        }
+        Event e = recordOf("observe");
+        assertNotNull(e, "recorded");
+        assertEquals(List.of("estimate", "observe"), e.actions().stream().map(Action::kind).toList());
+
+        decide = (c, a) -> a.kind().equals("estimate") ? Decision.refuse("no estimates") : Decision.allow();
+        asked.clear();
+        assertEquals(403, estimateAs(CHAT, "alice").statusCode());
+        assertEquals(List.of("estimate"), asked.stream().map(Action::kind).toList(), "observe not asked");
+    }
+
+    /**
+     * A refused {@code observe} leaves the server-wide totals out of a 409 too, and its message says none of them: it
+     * has what the model needs, the holders listed and what they would free, and its {@code limit}. Allowed, the 409 is
+     * whole.
+     */
+    @Test void anObserveRefusedLeavesTheTotalsOutOfA409() throws Exception {
+        pinCap = 0;   // every pin past it
+        withRules();
+        decide = (c, a) -> a.kind().equals("observe") ? Decision.refuse("not an operator") : Decision.allow();
+        var r = sendAs("POST", "/v1/models/" + CHAT + "/pin", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        Map<String, Object> body = object(r);
+        assertEquals("insufficient_memory", ((Map<?, ?>) body.get("error")).get("code"));
+        for (String total : ProviderEnginesTest.TOTALS) assertFalse(body.containsKey(total), total + ": " + r.body());
+        assertTrue(body.get("needed_bytes") instanceof Number n && n.longValue() > 0, r.body());
+        assertEquals(0L, body.get("visible_holders_bytes"), "nothing pinned to unpin: " + r.body());
+        assertEquals("pin_cap", body.get("limit"));
+        String message = (String) ((Map<?, ?>) body.get("error")).get("message");
+        assertFalse(message.contains("pin cap is free"), message);
+        Event e = recordOf("observe");
+        assertNotNull(e, "recorded");
+        assertEquals(List.of("pin", "observe"), e.actions().stream().map(Action::kind).toList());
+        assertEquals(Event.Outcome.FAILED, e.outcome(), "failed for memory, as before: the observe refused no request");
+        assertEquals(409, e.status());
+
+        decide = (c, a) -> Decision.allow();
+        r = sendAs("POST", "/v1/models/" + CHAT + "/pin", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(0L, object(r).get("pin_cap_bytes"), "whole: " + r.body());
+        assertTrue(object(r).containsKey("budget_bytes"), r.body());
+        assertFalse(object(r).containsKey("visible_holders_bytes"), r.body());
+        assertEquals("pin_cap", object(r).get("limit"));
+    }
+
+    // ---- observe: the keys of each reduced body, pinned ----
+    // Each test pins the whole body's keys and the reduced body's, exactly: a field added to the whole body fails it,
+    // so whoever adds one decides whether a caller that may not observe the server sees it.
+
+    /** The keys of {@code /health}, whole and reduced. */
+    @Test void healthsKeysArePinned() throws Exception {
+        withRules();
+        var whole = object(sendAs("GET", "/health", null, "alice"));
+        assertEquals(List.of("status", "load", "downloads", "context_sizes", "idle_minutes", "devices", "video",
+                "detection", "budget", "plugins", "gpu"), List.copyOf(whole.keySet()));
+        assertEquals(List.of("name", "version", "url"), List.copyOf(
+                ((Map<?, ?>) org.fornax4j.api.internal.Json.list(whole.get("plugins")).getFirst()).keySet()));
+        decide = (c, a) -> a.kind().equals("observe") ? Decision.refuse("not an operator") : Decision.allow();
+        var reduced = object(sendAs("GET", "/health", null, "alice"));
+        assertEquals(List.of("status", "load", "downloads", "context_sizes", "idle_minutes", "devices", "video",
+                "detection", "plugins"), List.copyOf(reduced.keySet()));
+        assertEquals(List.of("name", "version"), List.copyOf(
+                ((Map<?, ?>) org.fornax4j.api.internal.Json.list(reduced.get("plugins")).getFirst()).keySet()));
+    }
+
+    /** The keys of each device entry in {@code /health}, whole and reduced, with a driver and without. */
+    @Test void aDeviceEntrysKeysArePinned() {
+        var gpu = new org.fornax4j.llama.Devices.Device("Vulkan0", "AMD Radeon 8060S Graphics", "Vulkan",
+                org.fornax4j.llama.Devices.Type.INTEGRATED_GPU,
+                java.util.Optional.of(new org.fornax4j.llama.Devices.Driver("radv", "Mesa 26.2.8")), 96_000_000_000L,
+                40_000_000_000L);
+        var cpu = new org.fornax4j.llama.Devices.Device("CPU", "", "CPU", org.fornax4j.llama.Devices.Type.CPU,
+                java.util.Optional.empty(), 130_000_000_000L, 130_000_000_000L);
+        for (var d : List.of(gpu, cpu)) {
+            assertEquals(List.of("name", "description", "backend", "type", "driver", "memory_total", "memory_free",
+                    "label"), List.copyOf(FornaxServer.deviceList(List.of(d), true).getFirst().keySet()), d.name());
+            assertEquals(List.of("name", "description", "backend", "type", "driver", "label"),
+                    List.copyOf(FornaxServer.deviceList(List.of(d), false).getFirst().keySet()), d.name());
+        }
+        assertEquals(List.of("name", "info"), List.copyOf(
+                ((Map<?, ?>) FornaxServer.deviceList(List.of(gpu), false).getFirst().get("driver")).keySet()));
+    }
+
+    /**
+     * The keys of an estimate's entry, whole and reduced: a size that doesn't fit adds its reason, as a load and as a
+     * pin, in both.
+     */
+    @Test void anEstimateEntrysKeysArePinned() throws Exception {
+        withRules();
+        for (boolean observes : List.of(true, false)) {
+            decide = (c, a) -> a.kind().equals("observe") && !observes ? Decision.refuse("not an operator")
+                    : Decision.allow();
+            var r = estimateAs(CHAT, "alice");
+            assertEquals(200, r.statusCode(), r.body());
+            for (Object o : org.fornax4j.api.internal.Json.list(org.fornax4j.api.internal.Json.parse(r.body()))) {
+                Map<?, ?> m = (Map<?, ?>) o;
+                List<String> expected = new java.util.ArrayList<>(observes
+                        ? List.of("context_length", "memory_bytes", "fits", "budget_bytes", "available_bytes",
+                                "pin_fits", "pin_cap_bytes", "pinned_bytes")
+                        : List.of("context_length", "memory_bytes", "fits", "pin_fits"));
+                if (!Boolean.TRUE.equals(m.get("fits"))) expected.add("reason");
+                if (!Boolean.TRUE.equals(m.get("pin_fits"))) expected.add("pin_reason");
+                assertEquals(expected, List.copyOf(m.keySet()), (observes ? "whole: " : "reduced: ") + r.body());
+            }
+        }
+    }
+
+    /** A refusal for want of memory, as the pool gives one: its message quotes the budget's totals. */
+    private static org.fornax4j.NoRoomException noRoom() {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            pool.acquire("CHAT:a", 30, () -> (AutoCloseable) () -> {}).close();
+            return assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:b", 90, 1,
+                    org.fornax4j.ModelPool.Admission.STRICT, () -> (AutoCloseable) () -> {}));
+        }
+    }
+
+    /**
+     * A stream refused for want of memory once its 200 has gone out ends in an error event told as its caller may see
+     * it: without the totals for a caller refused {@code observe}, whole for one allowed it. Of its two holders, the one
+     * the caller may know of ({@link #CHAT}, decided on in the call) is listed and summed; the other ({@code CHAT:a}, no
+     * model the server keeps) is in neither.
+     */
+    @Test void aStreamsErrorEventForWantOfMemoryIsToldWithoutTheTotals() throws Exception {
+        org.fornax4j.NoRoomException refused;
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {   // CHAT, decided on in the call; a, no model kept
+            pool.acquire("CHAT:" + CHAT, 30, () -> (AutoCloseable) () -> {}).close();
+            pool.acquire("CHAT:a", 20, () -> (AutoCloseable) () -> {}).close();
+            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:b", 90, 1,
+                    org.fornax4j.ModelPool.Admission.STRICT, () -> (AutoCloseable) () -> {}));
+        }
+        assertEquals(2, refused.holders().size(), refused.getMessage());
+        withRules();
+        fake.failure = refused;
+        String chat = "{\"model\": \"" + CHAT + "\", \"stream\": true, \"messages\": [{\"role\": \"user\", "
+                + "\"content\": \"Hi\"}]}";
+        decide = (c, a) -> a.kind().equals("observe") ? Decision.refuse("not an operator") : Decision.allow();
+        var r = sendAs("POST", "/v1/chat/completions", chat, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.body().contains("insufficient_memory"), r.body());
+        assertTrue(r.body().contains("visible_holders_bytes"), r.body());
+        for (String total : ProviderEnginesTest.TOTALS) assertFalse(r.body().contains(total), total + ": " + r.body());
+        assertFalse(r.body().contains(ApiError.insufficientMemory(refused).getMessage()), r.body());
+        Map<?, ?> event = r.body().lines().filter(l -> l.startsWith("data: ") && l.contains("insufficient_memory"))
+                .map(l -> (Map<?, ?>) org.fornax4j.api.internal.Json.parse(l.substring("data: ".length())))
+                .findFirst().orElseThrow();
+        List<?> holders = (List<?>) event.get("holders");
+        assertEquals(List.of(CHAT), holders.stream().map(h -> get(h, "id")).toList(), "a hidden: " + r.body());
+        assertEquals(holders.stream().mapToLong(h -> ((Number) get(h, "resident_bytes")).longValue()).sum(),
+                ((Number) event.get("visible_holders_bytes")).longValue(), "the visible holders' sum: " + r.body());
+        assertEquals(30L, ((Number) event.get("visible_holders_bytes")).longValue(), "a's size left out: " + r.body());
+        decide = (c, a) -> Decision.allow();
+        r = sendAs("POST", "/v1/chat/completions", chat, "alice");
+        assertTrue(r.body().contains("\"budget_bytes\""), "whole: " + r.body());
+    }
+
+    /**
+     * A clip refused for want of memory, made after its request ended, fails with the message its caller may see: the
+     * one without the totals for a caller refused {@code observe}, decided in its clip's own call; the whole one for a
+     * caller allowed it. Its holder ({@link #noRoom}'s {@code CHAT:a}) is no model the server keeps, so with rules it is
+     * hidden from both ({@link Access#knowing}): the two compose, its size not in the sum without the totals either.
+     */
+    @Test void aClipRefusedForWantOfMemoryFailsWithoutTheTotals() throws Exception {
+        var refused = noRoom();
+        withRules();
+        fake.videoFailure = refused;
+        String withoutTotals = ApiError.withoutTotals(ApiError.insufficientMemory(refused, k -> false)).getMessage();
+        String whole = ApiError.insufficientMemory(refused, k -> false).getMessage();
+        assertNotEquals(whole, withoutTotals);
+        for (boolean observes : List.of(false, true)) {
+            decide = (c, a) -> a.kind().equals("observe") && !observes ? Decision.refuse("not an operator")
+                    : Decision.allow();
+            var r = sendAs("POST", "/v1/videos", "{\"model\": \"" + VIDEO + "\", \"prompt\": \"a kiln\", \"frames\": 9}",
+                    "alice");
+            assertEquals(200, r.statusCode(), r.body());
+            String id = (String) object(r).get("id");
+            Map<String, Object> job = Map.of();
+            for (long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+                 !"failed".equals(job.get("status")) && System.nanoTime() < deadline; Thread.sleep(20))
+                job = object(sendAs("GET", "/v1/videos/" + id, null, "alice"));
+            assertEquals("failed", job.get("status"), job.toString());
+            Map<?, ?> error = (Map<?, ?>) job.get("error");
+            assertEquals("insufficient_memory", error.get("code"), job.toString());
+            assertEquals(observes ? whole : withoutTotals, error.get("message"), job.toString());
+        }
+    }
+
     // ---- the memory error's holders ----
 
     /** A chat model besides {@link #CHAT} and {@link #OTHER}, for a refusal with two holders. */
@@ -3070,7 +3649,8 @@ class AccessTest {
 
     /**
      * The 409 that {@code main} builds when {@link #OTHER} (loaded, 600 MB) holds the budget and a load of {@link #CHAT}
-     * (600 MB) doesn't fit: what a server with no rules, or rules that hide nothing, still sends byte for byte.
+     * (600 MB) doesn't fit, with the {@code limit} every such 409 now ends with: what a server with no rules, or rules
+     * that hide nothing, still sends byte for byte.
      */
     static final String MAIN_409 =
             "{\"error\":{\"message\":\"qwen3-0.6b needs 0.6 GB; 0.4 GB of the 1 GB budget is free: qwen3-4b (load"
@@ -3078,7 +3658,7 @@ class AccessTest {
             + "n a model first, or raise the budget\",\"type\":\"invalid_request_error\",\"param\":\"model\",\"code"
             + "\":\"insufficient_memory\"},\"id\":\"qwen3-0.6b\",\"pinned\":false,\"needed_bytes\":629145850,\"avai"
             + "lable_bytes\":444595974,\"budget_bytes\":1073741824,\"holders\":[{\"id\":\"qwen3-4b\",\"resident_byt"
-            + "es\":629145850,\"pinned\":false,\"in_use\":false}],\"max_context_length\":32768}";
+            + "es\":629145850,\"pinned\":false,\"in_use\":false}],\"max_context_length\":32768,\"limit\":\"budget\"}";
 
     /**
      * The models' files, each its own bytes: with the gate, names whose files are the same share one loaded model, so
@@ -3350,6 +3930,43 @@ class AccessTest {
     }
 
     /**
+     * A caller refused {@code observe} and the {@code info} of one of two holders gets the 409 without the totals, which
+     * lists only the holder it may know of: {@code visible_holders_bytes} is that one's size alone, and neither the
+     * body nor its message names the hidden one or tells its size. Recorded failed, as a 409 is, with both decisions.
+     */
+    @Test void aMemoryErrorWithoutTheTotalsListsAndSumsOnlyTheHoldersItsCallerMayKnowOf() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        decide = (c, a) -> c.name().equals("alice") && (a.kind().equals("observe")
+                || a.kind().equals("info") && a.model().equals(OTHER)) ? Decision.refuse("not yours") : Decision.allow();
+        otherLoaded(f -> f.id().equals(CHAT) ? 600 * MB : f.id().equals(OTHER) ? 400 * MB : 300 * MB);
+        assertEquals(200, sendAs("POST", "/v1/models/" + THIRD + "/load", null, "admin").statusCode());
+        var all = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "admin");
+        assertEquals(409, all.statusCode(), all.body());
+        assertEquals(2, ((List<?>) get(json(all), "holders")).size(), all.body());
+        Object third = ((List<?>) get(json(all), "holders")).stream().filter(h -> THIRD.equals(get(h, "id"))).findFirst()
+                .orElseThrow();
+
+        var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertFalse(r.body().contains(OTHER), "names the hidden model: " + r.body());
+        Map<String, Object> body = object(r);
+        for (String total : ProviderEnginesTest.TOTALS) assertFalse(body.containsKey(total), total + ": " + r.body());
+        assertEquals(List.of(third), body.get("holders"), "the one she may know of, whole");
+        assertEquals(((Number) get(third, "resident_bytes")).longValue(),
+                ((Number) body.get("visible_holders_bytes")).longValue(), "the hidden holder's size left out");
+        assertEquals("budget", body.get("limit"));
+        assertEquals("the model needs 0.6 GB, more than is free for it now; the models listed hold 0.3 GB. Unload or "
+                + "unpin one first", ((Map<?, ?>) body.get("error")).get("message"));
+        Event e = recordOf("alice", 409, CHAT);
+        assertEquals(Event.Outcome.FAILED, e.outcome(), "a 409, not a refusal by the rules");
+        assertTrue(e.actions().stream().anyMatch(a -> a.kind().equals("observe")), e.actions().toString());
+        assertTrue(e.actions().stream().anyMatch(a -> a.kind().equals("info") && a.model().equals(OTHER)),
+                e.actions().toString());
+        assertEquals(Map.of(), handed.moreThanOnce(), "no action handed twice: " + asked);
+    }
+
+    /**
      * A message in which the part naming the holders isn't found (worded otherwise than the pool words it) is said
      * again naming no holder, rather than risk one hidden; with every holder shown, it is as it is.
      */
@@ -3493,31 +4110,34 @@ class AccessTest {
     }
 
     /**
-     * A request's log line says a raw memory error's status as the reply's, 409, without deciding on a holder: the
-     * body it would build only to read the status from asks the gate of each one ({@link Access#knowing}).
+     * A request's log line says a memory error's status as the reply's, 409, without deciding on a holder: the body it
+     * would build only to read the status from asks the gate of each one ({@link Access#knowing}). Raw, and wrapped as
+     * a load run on another thread throws it, which {@link ApiError#server(Throwable)} finds in the cause chain too.
      */
     @Test void theLogLineOfAMemoryErrorDecidesOnNoHolder() throws Exception {
         start(b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
                 .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
         Access access = server.access();
         var refusal = poolsRefusal();
-        var weighed = new java.util.concurrent.atomic.AtomicInteger();
-        String[] line = {null};
-        int[] replied = {0};
-        String id = "log-" + System.nanoTime();
-        assertThrows(IllegalStateException.class, () -> access.runAs(Caller.of("alice"), id, () -> {
-            access.knows(key -> {
-                weighed.incrementAndGet();
-                return true;
-            });
-            line[0] = ChatLog.ending(refusal, null, false);
-            assertEquals(0, weighed.get(), "the line decided on a holder");
-            replied[0] = ApiError.server(refusal).status;
-            throw new IllegalStateException("failed after");
-        }));
-        assertEquals("refused 409", line[0]);
-        assertEquals(409, replied[0], "the reply's status, as the line says it");
-        assertEquals(1, weighed.get(), "the reply's body weighs its holder");
+        for (Throwable failure : List.of(refusal, new java.util.concurrent.CompletionException(refusal))) {
+            var weighed = new java.util.concurrent.atomic.AtomicInteger();
+            String[] line = {null};
+            int[] replied = {0};
+            String id = "log-" + System.nanoTime();
+            assertThrows(IllegalStateException.class, () -> access.runAs(Caller.of("alice"), id, () -> {
+                access.knows(key -> {
+                    weighed.incrementAndGet();
+                    return true;
+                });
+                line[0] = ChatLog.ending(failure, null, false);
+                assertEquals(0, weighed.get(), "the line decided on a holder: " + failure);
+                replied[0] = ApiError.server(failure).status;
+                throw new IllegalStateException("failed after");
+            }));
+            assertEquals("refused 409", line[0], failure.toString());
+            assertEquals(409, replied[0], "the reply's status, as the line says it: " + failure);
+            assertEquals(1, weighed.get(), "the reply's body weighs its holder: " + failure);
+        }
     }
 
     /**

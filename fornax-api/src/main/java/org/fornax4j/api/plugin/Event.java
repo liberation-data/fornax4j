@@ -7,7 +7,8 @@ import java.util.Objects;
 
 /**
  * A record of one request to the server, or of the server's own work, given to a {@link UsageRecorder} once it ends:
- * only one that decided on a model, or that was refused or failed before its caller was known.
+ * only one that decided on a model or on an {@code observe} ({@link Action}), or that was refused or failed before its
+ * caller was known.
  *
  * @param caller  who it was for; null for a request refused before it was known
  * @param actions what it asked of models, each as decided, in order: those the policy wasn't asked about too
@@ -31,7 +32,10 @@ public record Event(Caller caller, List<Action> actions, Outcome outcome, int st
         REFUSED,
         /**
          * It failed: an error, a supplier that failed or was late (a 503), or a stream that ended in an error event once
-         * its status (a 200) had gone out.
+         * its status (a 200) had gone out. A {@code /health} or an estimate whose {@code observe} the policy failed to
+         * decide on is answered with a 200 and less in it, as if refused, so a liveness check keeps being answered, for
+         * a policy that hangs once its time limit (5 s) is up, longer than a 1 s probe timeout such as Kubernetes'
+         * default; its record is this, with that 200, so the failure isn't lost.
          */
         FAILED,
         /** Its client went before it was answered. */

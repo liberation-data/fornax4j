@@ -98,10 +98,16 @@ public final class Devices {
          * {@code AMD Radeon 8060S Graphics (Vulkan, radv Mesa 26.2.8, 96 GB)}. A device that reports no memory has none
          * shown.
          */
-        public String label() {
+        public String label() { return label(true); }
+
+        /**
+         * {@link #label()}, with its memory or without it, as {@code AMD Radeon 8060S Graphics (Vulkan, radv Mesa
+         * 26.2.8)}: for one shown to someone who may not see how much memory the device has.
+         */
+        public String label(boolean withMemory) {
             StringBuilder s = new StringBuilder(description.isBlank() ? name : description).append(" (").append(backend);
             driver.ifPresent(d -> s.append(", ").append(d.label()));
-            if (totalBytes > 0) s.append(", ").append(Sizes.bytes(totalBytes));
+            if (withMemory && totalBytes > 0) s.append(", ").append(Sizes.bytes(totalBytes));
             return s.append(')').toString();
         }
     }

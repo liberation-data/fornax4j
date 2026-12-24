@@ -17,6 +17,11 @@ import java.util.List;
 public class NoRoomException extends IllegalStateException {
     private static final long serialVersionUID = 1L;
 
+    /** {@link #limit()} for a refusal by the memory budget, the machine's free-memory floor kept. */
+    public static final String BUDGET = "budget";
+    /** {@link #limit()} for a pin refused because the pinned models with it would be over the pin cap. */
+    public static final String PIN_CAP = "pin_cap";
+
     /**
      * A model holding some of the memory when the load was refused.
      *
@@ -33,6 +38,7 @@ public class NoRoomException extends IllegalStateException {
     private final long needed, available, budgetBytes;
     private final int maxContextLength;
     private final long pinCapBytes;
+    private final String limit;
     /** An array, not a List, so that the exception stays serializable as an exception should. */
     private final Holder[] holders;
 
@@ -69,8 +75,19 @@ public class NoRoomException extends IllegalStateException {
      */
     public NoRoomException(String message, String model, long needed, long available, long budgetBytes,
                            int maxContextLength, long pinCapBytes, List<Holder> holders, Throwable cause) {
+        this(message, model, needed, available, budgetBytes, maxContextLength, pinCapBytes,
+                pinCapBytes >= 0 ? PIN_CAP : BUDGET, holders, cause);
+    }
+
+    /**
+     * @param limit what it was refused by: {@link #BUDGET} or {@link #PIN_CAP}, or a value a later server gives; null
+     *              for one worked out from {@code pinCapBytes}, as a server from before {@code limit} is read
+     */
+    public NoRoomException(String message, String model, long needed, long available, long budgetBytes,
+                           int maxContextLength, long pinCapBytes, String limit, List<Holder> holders, Throwable cause) {
         super(message, cause);
         this.pinCapBytes = pinCapBytes;
+        this.limit = limit != null ? limit : pinCapBytes >= 0 ? PIN_CAP : BUDGET;
         this.model = model;
         this.needed = needed;
         this.available = available;
@@ -85,7 +102,11 @@ public class NoRoomException extends IllegalStateException {
     /** The bytes it needs; 0 from a server that didn't say. */
     public long needed() { return needed; }
 
-    /** The bytes free for it (of the pin cap, for a pin refused by that): never negative. */
+    /**
+     * The bytes free for it (of the pin cap, for a pin refused by that), never negative where said; -1 from a server
+     * that didn't say, as one leaves it out for a caller its access policy doesn't let see the server's memory: not 0
+     * free.
+     */
     public long available() { return available; }
 
     /** The whole memory budget it was refused within, in bytes; -1 where not known (a server that didn't say). */
@@ -101,9 +122,18 @@ public class NoRoomException extends IllegalStateException {
      * The pin cap, in bytes, where this is a pin refused because the pinned models with it would be over the cap
      * ({@code pin_cap_bytes} from a server), so that a caller can tell that refusal from one for the budget: unpinning
      * a model, not unloading one, is what makes room for it, and {@link #available()} is what is left of the cap. -1
-     * for any other refusal, or from a server that didn't say.
+     * for any other refusal, or from a server that didn't say; {@link #limit()} tells the refusal.
      */
     public long pinCapBytes() { return pinCapBytes; }
+
+    /**
+     * What it was refused by, as a server's 409 says it in {@code limit}: {@link #BUDGET}, or {@link #PIN_CAP}, for which
+     * unpinning a model, not unloading one, makes room. A later server may give another value, kept as it is. From a
+     * server from before {@code limit}, worked out from {@link #pinCapBytes()}, which such a server gives for the pin cap
+     * alone; a newer one may leave the figures out for a caller its access policy doesn't let see the server's memory,
+     * so this, not whether {@link #pinCapBytes()} is known, tells a pin-cap refusal.
+     */
+    public String limit() { return limit; }
 
     /**
      * The models holding the memory, largest first, pinned ones included; none from a server that didn't say. From a

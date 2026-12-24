@@ -912,6 +912,141 @@ class ProviderEnginesTest {
         }
     }
 
+    /** The figures of an {@code insufficient_memory} 409 that are the server's as a whole, not the model's. */
+    static final List<String> TOTALS = List.of("budget_bytes", "available_bytes", "pin_cap_bytes", "pinned_bytes");
+
+    /**
+     * A 409's {@code limit} says what refused it, always and last: {@code budget} for a load the budget hasn't room
+     * for, {@code pin_cap} for a pin past the pin cap. A client tells the two apart by it, as the totals may be left out
+     * (#1222).
+     */
+    @Test void aRefusalSaysItsLimit() {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            pool.pin("CHAT:a", 40, () -> (AutoCloseable) () -> {});
+            var budget = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
+                    () -> pool.acquire("CHAT:b", 70, 1, org.fornax4j.ModelPool.Admission.STRICT,
+                            () -> (AutoCloseable) () -> {})));
+            assertEquals(List.of("error", "needed_bytes", "available_bytes", "budget_bytes", "holders", "limit"),
+                    List.copyOf(budget.body().keySet()), "as before, and limit last");
+            assertEquals("budget", budget.body().get("limit"));
+            var pinCap = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
+                    () -> pool.pin("CHAT:c", 20, () -> (AutoCloseable) () -> {})));
+            assertEquals("pin_cap", pinCap.body().get("limit"));
+            assertEquals(50L, pinCap.body().get("pin_cap_bytes"));
+            var keys = List.copyOf(pinCap.body().keySet());
+            assertEquals("limit", keys.getLast());
+        }
+    }
+
+    /**
+     * Told to a caller that may not observe the server, a 409 has no server-wide totals, in its body or its message;
+     * it keeps what the model needs, the holders listed and the limit, and says what the holders listed would free:
+     * all of them for the budget, the pinned ones for the pin cap (#1222). Any other error is as it is.
+     */
+    @Test void aRefusalWithoutTotalsSaysWhatTheHoldersListedWouldFree() {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            pool.pin("CHAT:a", 40, () -> (AutoCloseable) () -> {});
+            pool.acquire("CHAT:b", 30, () -> (AutoCloseable) () -> {}).close();
+            var budget = ApiError.withoutTotals(ApiError.insufficientMemory(assertThrows(
+                    org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:c", 70, 1,
+                            org.fornax4j.ModelPool.Admission.STRICT, () -> (AutoCloseable) () -> {}))));
+            assertEquals(409, budget.status);
+            assertEquals("insufficient_memory", budget.code);
+            Map<String, Object> body = budget.body();
+            for (String total : TOTALS) assertFalse(body.containsKey(total), total + ": " + body);
+            assertEquals(70L, body.get("needed_bytes"));
+            assertEquals(2, ((List<?>) body.get("holders")).size(), body.toString());
+            assertEquals("budget", body.get("limit"));
+            assertEquals(70L, body.get("visible_holders_bytes"), "both holders listed");
+            String message = budget.getMessage();
+            assertFalse(message.contains("budget is free") || message.contains("of the"), message);
+            assertTrue(message.startsWith("the model needs "), message);
+
+            var pinCap = ApiError.withoutTotals(ApiError.insufficientMemory(assertThrows(
+                    org.fornax4j.NoRoomException.class, () -> pool.pin("CHAT:d", 20, () -> (AutoCloseable) () -> {}))));
+            body = pinCap.body();
+            for (String total : TOTALS) assertFalse(body.containsKey(total), total + ": " + body);
+            assertEquals("pin_cap", body.get("limit"));
+            assertEquals(40L, body.get("visible_holders_bytes"), "the pinned one alone: " + body);
+            assertFalse(pinCap.getMessage().contains("pin cap is free"), pinCap.getMessage());
+            assertTrue(pinCap.getMessage().contains("Unpin a model first"), pinCap.getMessage());
+        }
+        var other = ApiError.badRequest("no", "model");
+        assertSame(other, ApiError.withoutTotals(other));
+    }
+
+    /**
+     * The keys of an {@code insufficient_memory} 409, whole and told without the totals, each holder's too, for the
+     * budget's refusal and the pin cap's: a field added to the whole body fails it, so whoever adds one decides
+     * whether a caller that may not observe the server sees it ({@link ApiError#KEPT_WITHOUT_TOTALS}).
+     */
+    @Test void aRefusalsKeysArePinned() {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            pool.pin("CHAT:a", 40, () -> (AutoCloseable) () -> {});
+            var budget = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
+                    () -> pool.acquire("CHAT:b", 70, 1, org.fornax4j.ModelPool.Admission.STRICT,
+                            () -> (AutoCloseable) () -> {}))).about("b", false);
+            var pinCap = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
+                    () -> pool.pin("CHAT:c", 20, () -> (AutoCloseable) () -> {}))).about("c", false);
+            assertEquals(List.of("error", "id", "pinned", "needed_bytes", "available_bytes", "budget_bytes", "holders",
+                    "limit"), List.copyOf(budget.body().keySet()));
+            assertEquals(List.of("error", "id", "pinned", "needed_bytes", "available_bytes", "budget_bytes", "holders",
+                    "pin_cap_bytes", "limit"), List.copyOf(pinCap.body().keySet()));
+            for (var whole : List.of(budget, pinCap)) {
+                List<?> holders = (List<?>) whole.body().get("holders");
+                assertFalse(holders.isEmpty(), whole.body().toString());
+                for (Object h : holders)
+                    assertEquals(List.of("id", "resident_bytes", "pinned", "in_use"), List.copyOf(((Map<?, ?>) h).keySet()));
+                var told = ApiError.withoutTotals(whole);
+                assertEquals(List.of("error", "id", "pinned", "needed_bytes", "holders", "limit",
+                        "visible_holders_bytes"), List.copyOf(told.body().keySet()), told.body().toString());
+                assertEquals(List.of("message", "type", "param", "code"),
+                        List.copyOf(((Map<?, ?>) told.body().get("error")).keySet()));
+                for (Object h : (List<?>) told.body().get("holders"))
+                    assertEquals(List.of("id", "resident_bytes", "pinned", "in_use"), List.copyOf(((Map<?, ?>) h).keySet()));
+            }
+        }
+    }
+
+    /**
+     * A refusal for want of memory wrapped in another exception, as work run on another thread throws it, is the 409
+     * it is, not a 500 whose message would quote the totals; told without them, it has none.
+     */
+    @Test void aWrappedRefusalIsA409() {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            var refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:a", 170, 1,
+                    org.fornax4j.ModelPool.Admission.STRICT, () -> (AutoCloseable) () -> {}));
+            for (Throwable wrapped : List.of(new RuntimeException(refused),
+                    new java.util.concurrent.CompletionException(new IllegalStateException("load failed", refused)))) {
+                var e = ApiError.server(wrapped);
+                assertEquals(409, e.status, wrapped.toString());
+                assertEquals("insufficient_memory", e.code);
+                assertEquals(ApiError.insufficientMemory(refused).body(), e.body());
+                var told = ApiError.withoutTotals(e).body();
+                for (String total : TOTALS) assertFalse(told.containsKey(total), total + ": " + told);
+            }
+        }
+    }
+
+    /** A field a later change adds to a 409, or to a holder in it, is left out of it told without the totals. */
+    @Test void aRefusalWithoutTotalsLeavesOutAFieldItDoesntList() {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            pool.acquire("CHAT:a", 30, () -> (AutoCloseable) () -> {}).close();
+            var whole = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
+                    () -> pool.acquire("CHAT:b", 90, 1, org.fornax4j.ModelPool.Admission.STRICT,
+                            () -> (AutoCloseable) () -> {})));
+            // as a later change might add them: one to the body, one to a holder
+            whole.extra.put("free_on_device_bytes", 12L);
+            @SuppressWarnings("unchecked")
+            var holder = (Map<String, Object>) ((List<?>) whole.extra.get("holders")).getFirst();
+            holder.put("loaded_for", "bob");
+            var told = ApiError.withoutTotals(whole).body();
+            assertFalse(told.containsKey("free_on_device_bytes"), told.toString());
+            assertEquals(List.of("id", "resident_bytes", "pinned", "in_use"),
+                    List.copyOf(((Map<?, ?>) ((List<?>) told.get("holders")).getFirst()).keySet()));
+        }
+    }
+
     /**
      * An edit runs on the image provider's {@link ImageEdits}, leased under IMAGE; it is refused before anything is
      * downloaded or loaded for a set that edits nothing (on model), more images than the set takes (on image), and a

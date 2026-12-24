@@ -303,6 +303,18 @@ final class Access implements AutoCloseable {
         /** Whether its reply failed once its status had gone out (a stream's error event): not answered in full. */
         volatile boolean failedMidReply;
 
+        /**
+         * Whether the policy failed (a 503) on its {@code observe} ({@link Access#observes}), which its reply was
+         * answered without rather than failing for, as {@code /health} and the estimate are: so its record says it
+         * failed, though its status is a 200. Read from its answers as its record is made, not set as they are given,
+         * so each way a record is made reads it alike. Only the {@code observe}: a listing that leaves out a model the
+         * policy failed on is recorded as it always was.
+         */
+        boolean undecided() {
+            return decided.entrySet().stream().anyMatch(d -> d.getKey().kind().equals("observe")
+                    && d.getValue().getNow(null) instanceof ApiError e && e.status == 503);
+        }
+
         Call(Access access, Caller caller, String id, Instant started) {
             this.access = access;
             this.caller = caller;
@@ -449,7 +461,9 @@ final class Access implements AutoCloseable {
     /**
      * Runs {@code work} as {@code caller}'s own call, which is recorded once it ends if it decided anything: the
      * server's own work, a plugin's start, or a video job's clip, made after its request ended. Without the gate, as
-     * before: nothing bound.
+     * before: nothing bound. Each run is a call of its own, deciding afresh, so an {@code observe} its work needs
+     * ({@link #observes}) is asked again, under {@code request}'s id where that is the id of a call that asked it
+     * already (a clip's).
      */
     void runAs(Caller caller, String request, Runnable work) {
         if (!gates()) {
@@ -463,6 +477,8 @@ final class Access implements AutoCloseable {
             outcome = Event.Outcome.COMPLETED;
         } finally {
             c.end();   // work it left running decides no more on it: one after its record would be in none
+            // done, though the policy failed on something it went on without: failed (Call#undecided)
+            if (outcome == Event.Outcome.COMPLETED && c.undecided()) outcome = Event.Outcome.FAILED;
             if (!c.actions.isEmpty())
                 record(c, outcome == Event.Outcome.FAILED && c.refused ? Event.Outcome.REFUSED : outcome, 0);
         }
@@ -710,6 +726,43 @@ final class Access implements AutoCloseable {
             }
             return d.allowed() ? ALLOWED : refused(d);
         } finally { decided.handOver.giveUp(); }   // never handed over (no policy): final, not asked
+    }
+
+    /**
+     * {@code e} as {@code c}'s caller is told it: an {@code insufficient_memory} 409 without the server-wide totals
+     * ({@link ApiError#withoutTotals}) for a caller that may not {@code observe} the server, asked only then; any
+     * other error as it is.
+     */
+    ApiError toldTo(Call c, ApiError e) {
+        return "insufficient_memory".equals(e.code) && !observes(c) ? ApiError.withoutTotals(e) : e;
+    }
+
+    /**
+     * Whether the request bound on this thread may see what the server is doing now: asked of the policy as an
+     * {@code observe} of {@code (server)}, once per call, decided and recorded as its other actions are
+     * ({@link #decided}). {@code /health}, the estimate route and an {@code insufficient_memory}
+     * 409 ({@link #toldTo}) answer with less for false, leaving out what tells of the server's other callers.
+     *
+     * <p>True without a policy: there is no one to ask, and a recorder alone doesn't turn each liveness probe of
+     * {@code /health} into a record. The allowed-models file has no say, as it is about models. False for a refusal, and
+     * also where the policy failed (a 503): the route answers its reduced view with a 200 rather than fail, so a liveness
+     * check keeps being answered, for a policy that hangs after its time limit ({@link #TIMEOUT}, 5 s, longer than a 1 s
+     * probe timeout such as Kubernetes' default), and its record says {@code FAILED}, as the failure is among the call's
+     * answers ({@link Call#undecided}). With no call bound, false, as fails closed.
+     */
+    boolean observes() { return observes(current()); }
+
+    /** {@link #observes()} for call {@code c}, bound on this thread or not; null for none. */
+    boolean observes(Call c) {
+        if (policy == null) return true;
+        if (c == null) return false;
+        // claimed by its action, as a model's is (decided): one per call, whichever route or thread asks, a concurrent
+        // claim waited for
+        RuntimeException outcome = decided(c, new Action("observe", null, SERVER.name(), null, c.id));
+        if (outcome == ALLOWED) return true;
+        // a refusal is a view with less in it, not a refused call; a failure is kept, and its record reads it
+        // (Call#undecided)
+        return false;
     }
 
     /**

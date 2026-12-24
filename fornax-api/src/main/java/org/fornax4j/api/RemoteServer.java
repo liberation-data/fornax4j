@@ -484,10 +484,11 @@ final class RemoteServer {
             if (e == null || !(e.get("context_length") instanceof Number n) || n.intValue() != contextLengths.get(i)
                     || !(e.get("fits") instanceof Boolean fits) || !(e.get("pin_fits") instanceof Boolean pinFits))
                 throw notA(r.at(), "an estimate for each size");
-            out.add(new ContextEstimate(n.intValue(), size(e.get("memory_bytes")), fits, bytes(e.get("budget_bytes")),
-                    bytes(e.get("available_bytes")), fits ? null : reason(e.get("reason")), pinFits,
-                    pinFits ? null : reason(e.get("pin_reason")), bytes(e.get("pin_cap_bytes")),
-                    bytes(e.get("pinned_bytes"))));
+            // the totals a server may leave out (a caller its policy doesn't let observe it): -1, never 0
+            out.add(new ContextEstimate(n.intValue(), size(e.get("memory_bytes")), fits, total(e.get("budget_bytes")),
+                    total(e.get("available_bytes")), fits ? null : reason(e.get("reason")), pinFits,
+                    pinFits ? null : reason(e.get("pin_reason")), total(e.get("pin_cap_bytes")),
+                    total(e.get("pinned_bytes"))));
         }
         return List.copyOf(out);
     }
@@ -869,6 +870,12 @@ final class RemoteServer {
 
     /** A count of bytes the server gave, or 0 for none (or for something that isn't one). */
     private static long bytes(Object n) { return n instanceof Number b ? Math.max(0, b.longValue()) : 0; }
+
+    /**
+     * A total of bytes the server gave, never negative, or -1, not said, for none (or for something that isn't one): a
+     * server leaves its totals out for a caller its access policy doesn't let observe it, and that isn't 0 free.
+     */
+    private static long total(Object n) { return n instanceof Number b ? Math.max(0, b.longValue()) : -1; }
 
     /** A size the server gave, or -1, not known, for none (or for something that isn't one), as {@link ModelInfo} says it. */
     private static long size(Object n) { return n instanceof Number b && b.longValue() >= 0 ? b.longValue() : -1; }
@@ -1761,9 +1768,11 @@ final class RemoteServer {
      * A 409 {@code insufficient_memory} as {@link NoRoomException}: the model ({@code id}), what it needs and what is
      * free ({@code needed_bytes}, {@code available_bytes}), the budget ({@code budget_bytes}), the model's trained
      * window for a language model's load ({@code max_context_length}), the pin cap for a pin refused by it
-     * ({@code pin_cap_bytes}), and the models holding the memory ({@code holders}, each
-     * with its {@code id}, {@code resident_bytes}, {@code pinned} and {@code in_use}) from the body beside the error,
-     * where the server gives them; never read from the message.
+     * ({@code pin_cap_bytes}), what it was refused by ({@code limit}), and the models holding the memory
+     * ({@code holders}, each with its {@code id}, {@code resident_bytes}, {@code pinned} and {@code in_use}) from the
+     * body beside the error, where the server gives them; never read from the message. A server from before
+     * {@code limit} gave {@code pin_cap_bytes} for the pin cap's refusals alone, so without it the limit is worked out
+     * from that ({@link NoRoomException#limit}).
      */
     private static NoRoomException noRoom(String message, Map<String, Object> reply) {
         List<NoRoomException.Holder> holders = new ArrayList<>();
@@ -1775,8 +1784,9 @@ final class RemoteServer {
                         Boolean.TRUE.equals(h.get("in_use"))));
         }
         return new NoRoomException(message, reply.get("id") instanceof String id ? id : null, bytes(reply.get("needed_bytes")),
-                bytes(reply.get("available_bytes")), reply.get("budget_bytes") instanceof Number b ? b.longValue() : -1,
-                tokens(reply.get("max_context_length")), size(reply.get("pin_cap_bytes")), holders, null);
+                total(reply.get("available_bytes")), reply.get("budget_bytes") instanceof Number b ? b.longValue() : -1,
+                tokens(reply.get("max_context_length")), size(reply.get("pin_cap_bytes")),
+                reply.get("limit") instanceof String limit ? limit : null, holders, null);
     }
 
     // ---- the capabilities ----
