@@ -506,8 +506,8 @@ library. In Gradle:
 
 ```kotlin
 dependencies {
-    testImplementation("org.fornax4j:fornax-server:0.4.8")
-    testImplementation(testFixtures("org.fornax4j:fornax-server:0.4.8"))
+    testImplementation("org.fornax4j:fornax-server:0.4.9")
+    testImplementation(testFixtures("org.fornax4j:fornax-server:0.4.9"))
 }
 ```
 
@@ -517,13 +517,13 @@ In Maven, the same artifact with the classifier `test-fixtures`, beside fornax-s
 <dependency>
     <groupId>org.fornax4j</groupId>
     <artifactId>fornax-server</artifactId>
-    <version>0.4.8</version>
+    <version>0.4.9</version>
     <scope>test</scope>
 </dependency>
 <dependency>
     <groupId>org.fornax4j</groupId>
     <artifactId>fornax-server</artifactId>
-    <version>0.4.8</version>
+    <version>0.4.9</version>
     <classifier>test-fixtures</classifier>
     <scope>test</scope>
 </dependency>

@@ -696,20 +696,20 @@ when the server is joined again, so read it again in `onRejoin`, where it alread
 keep the first one. Its `toString()` hides the token, but `token().reveal()` is the real one: don't log it or send it
 anywhere but that server.
 
-**Versions.** By default, a server on the app's own compatibility line at its version or later: `[0.4.8,0.5)` for an
-app on fornax-api 0.4.8. The app's version is fornax-api's own, from its jar's manifest (`Implementation-Version`);
+**Versions.** By default, a server on the app's own compatibility line at its version or later: `[0.4.9,0.5)` for an
+app on fornax-api 0.4.9. The app's version is fornax-api's own, from its jar's manifest (`Implementation-Version`);
 classes run outside a jar, a build from source or a test, have none, and then no version is checked. `versions(range)`
 takes another:
 
 - `*`: any version, unchecked (a server built from source says `dev`, which only `*` takes);
 - a [compatibility line](/docs/guides/openai-server/#its-version-get-v1info): `0.4` (any 0.4.x, snapshots included)
   or `1`;
-- an interval, as Maven writes them: `[0.4.8,0.5)` (0.4.8 or later before 0.5), `[0.4.8,)` (0.4.8 or later); `[`
-  and `]` take their bound, `(` and `)` leave it out. A pre-release is just below its release (`0.4.8-SNAPSHOT` is
-  below `0.4.8`), and an upper bound left out leaves out its pre-releases too, so `[0.4,0.5)` never takes a
+- an interval, as Maven writes them: `[0.4.9,0.5)` (0.4.9 or later before 0.5), `[0.4.9,)` (0.4.9 or later); `[`
+  and `]` take their bound, `(` and `)` leave it out. A pre-release is just below its release (`0.4.9-SNAPSHOT` is
+  below `0.4.9`), and an upper bound left out leaves out its pre-releases too, so `[0.4,0.5)` never takes a
   `0.5.0-SNAPSHOT`.
 
-A bare version (`0.4.8`) is refused, as it could mean "exactly" or "or later". A server of another version is left
+A bare version (`0.4.9`) is refused, as it could mean "exactly" or "or later". A server of another version is left
 running, as it is other apps' too.
 
 An app whose jar's manifest doesn't say its version, because the app ships one jar of every module with a manifest of
@@ -720,8 +720,9 @@ An app that bundles its own (`serverCommand`) can ask for an older install to be
 `olderInstall(told)`: an install whose record says a version below the range is passed over before it runs, so no
 server older than the app wants is started; and one that exits 2 at `--detach`, a launcher from before that option, is
 passed over once it has. `told` gets a `SharedServer.OlderInstall` first, with the launcher, the version its record
-gives (null for an install from before the record) and the reason, such as `it is version 0.4.8, older than
-[0.4.9,0.5)`, for the app to say so and offer to update the install, as Fornax4j Studio does. `FORNAX_SERVER_COMMAND`'s
+gives (null for an install from before the record) and the reason, such as
+`it is version 0.4.8, older than [0.4.9,0.5)`, <!-- version-history -->
+for the app to say so and offer to update the install, as Fornax4j Studio does. `FORNAX_SERVER_COMMAND`'s
 launcher is never passed over, nor is a newer install, nor a running server: one too old is still an
 `IncompatibleServer`.
 
