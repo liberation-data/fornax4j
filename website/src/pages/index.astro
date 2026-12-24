@@ -514,12 +514,13 @@ const theme = 'vitesse-dark';
             .platform-head { min-height: 44px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
             /* Linux: the system is chosen on the button row, just before the button it governs (choose, then act), with
                a segmented control, not a filled button, so a choice doesn't look like a download; the button names only
-               the file (.deb or .rpm). Radios, so it's keyboard-ready with no script; the 42 px track sits within the
-               button's height, and each segment's hit area is 44 px tall. The row sits under a heading row like the
-               macOS column's, so both buttons line up; on a phone's width the picker sits above the button, a column
-               gap (12 px) from it. */
-            .pick-row { align-items: center; gap: 8px; }
-            @media (max-width: 600px) { .pick-row { flex-direction: column; align-items: flex-start; gap: 12px; } }
+               the file (.deb or .rpm). Radios, so it's keyboard-ready with no script. The row stretches, so the track
+               takes the button's height and the buttons' tops don't depend on the track's; each segment's hit area is at
+               least 44 px tall. The row sits under a heading row like the macOS column's, so both buttons line up; on a
+               phone's width the picker sits above the button, the column's gap from it. */
+            .pick-row { align-items: stretch; gap: 8px; }
+            .seg span { display: flex; }
+            @media (max-width: 600px) { .pick-row { flex-direction: column; align-items: flex-start; gap: inherit; } }
             .seg { margin: 0; padding: 3px; border: 1px solid #9a8276; border-radius: 10px; background: var(--tint); display: inline-flex; gap: 4px; min-width: 0; }
             .seg-legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
             .seg input { position: absolute; opacity: 0; width: 1px; height: 1px; }
