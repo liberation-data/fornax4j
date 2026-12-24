@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
  * bin/fornax from the installed distribution ({@code installDist}, which the test task runs first): as it ships, reached
@@ -154,13 +155,23 @@ class LauncherTest {
 
     /**
      * The shared server's library path on macOS comes as FORNAX_DYLD_LIBRARY_PATH, as macOS takes DYLD_* out of
-     * /bin/sh's environment: the launcher exports it as DYLD_LIBRARY_PATH for java; without it, sets none.
+     * /bin/sh's environment: the launcher exports it as DYLD_LIBRARY_PATH for java; without it, sets none. The stand-in
+     * for java is a Java source file run by this JVM's java, as a real one is: macOS takes DYLD_* out of a protected
+     * binary's environment too, such as a {@code #!/bin/sh} stand-in's, and kills a copy of one run from elsewhere,
+     * while java keeps them (#1281).
      */
     @Test
     void exportsTheMacLibraryPathForJava() throws Exception {
-        Path java = Files.writeString(tmp.resolve("java"), """
-                #!/bin/sh
-                printf 'dyld [%s]\\n' "${DYLD_LIBRARY_PATH-unset}"
+        String self = java();
+        assumeFalse(self.chars().anyMatch(Character::isWhitespace), "a #! line can't name " + self);
+        Path java = Files.writeString(tmp.resolve("java"), "#!" + self + " --source " + Runtime.version().feature() + "\n"
+                + """
+                class Dyld {
+                    public static void main(String[] args) {
+                        String v = System.getenv("DYLD_LIBRARY_PATH");
+                        System.out.println("dyld [" + (v == null ? "unset" : v) + "]");
+                    }
+                }
                 """);
         Files.setPosixFilePermissions(java, PosixFilePermissions.fromString("rwx------"));
         Path fornax = install().resolve("bin/fornax");

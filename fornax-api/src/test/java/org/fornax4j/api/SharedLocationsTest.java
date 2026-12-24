@@ -125,10 +125,11 @@ class SharedLocationsTest {
         Map<String, String> env = Map.of("HOME", "/sandbox", "HF_HOME", "/sandbox/hf", "HF_HUB_CACHE", "/sandbox/hub",
                 "XDG_DATA_HOME", "/sandbox/data", "XDG_CACHE_HOME", "/sandbox/cache", "XDG_CONFIG_HOME", "/sandbox/config",
                 "LOCALAPPDATA", "/sandbox/local", "FORNAX_HOME", "/sandbox/fornax");
-        var l = SharedLocations.resolve("Linux", "/home/jb");
-        assertEquals(Path.of("/home/jb/.local/share/fornax/server"), l.dataDir());
-        assertEquals(Path.of("/home/jb/.cache/huggingface"), l.modelCache());
-        assertEquals(Path.of("/home/jb/.local/share/fornax/server"), ServerDiscovery.dataDir(env::get, "Linux", () -> "/home/jb"));
+        // a home under tmp: its config is looked for, its path checked, and macOS's /home is the admin group's (#1281)
+        var l = SharedLocations.resolve("Linux", home());
+        assertEquals(Path.of(home(), ".local/share/fornax/server"), l.dataDir());
+        assertEquals(Path.of(home(), ".cache/huggingface"), l.modelCache());
+        assertEquals(Path.of(home(), ".local/share/fornax/server"), ServerDiscovery.dataDir(env::get, "Linux", this::home));
         // FORNAX_DATA_DIR still names another data directory, a server of an app's own
         Map<String, String> own = new HashMap<>(env);
         own.put(ServerDiscovery.DATA_DIR_ENV, "/srv/mine");

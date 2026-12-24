@@ -47,7 +47,10 @@ class TranscribeIT {
     int run(String... argv) {
         out.reset();
         err.reset();
-        int code = Main.run(argv, new PrintStream(out, true, StandardCharsets.UTF_8), new PrintStream(err, true, StandardCharsets.UTF_8));
+        // the cache the skip check reads, not the command's own, which in this JVM is the tests' stand-in account's
+        // (org.fornax4j.hub.TestAccountHome): empty, so the model would be downloaded into it (#1281)
+        int code = Main.run(argv, org.fornax4j.hub.FornaxHub::standard, new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(err, true, StandardCharsets.UTF_8));
         System.out.print(err);
         return code;
     }
