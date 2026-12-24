@@ -213,6 +213,28 @@ class DeviceListingTest {
         assertEquals("Vulkan0", ((Map<?, ?>) devices(health(server)).getFirst()).get("name"));
     }
 
+    /**
+     * A load while a listing is stuck, from the start (a GPU driver that doesn't answer), completes: the listing it asks
+     * for waits its turn in the background, and the load never waits for a listing.
+     */
+    @Test void aLoadCompletesWhileAListingIsStuck() throws Exception {
+        var engines = new Listing();
+        var stuck = new CountDownLatch(1);
+        engines.hold = stuck;
+        try {
+            var server = start(builder(engines).announceWait(Duration.ofMillis(300)));
+            assertEquals(1, engines.listed.get(), "the start's, stuck");
+            var load = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port()
+                    + "/v1/models/qwen3-4b/load")).timeout(Duration.ofSeconds(10)).POST(HttpRequest.BodyPublishers.noBody())
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, load.statusCode(), load.body());
+            assertEquals(1, engines.listed.get(), "the load's listing waits for the stuck one");
+            assertEquals(200, health(server).statusCode(), "and /health answers meanwhile");
+        } finally {
+            stuck.countDown();
+        }
+    }
+
     /** A listing that fails keeps the last that returned: its devices, and when their memory was read. */
     @Test void aFailedListingKeepsTheLast() throws Exception {
         var engines = new Listing();

@@ -3,6 +3,7 @@ package org.fornax4j;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.fornax4j.api.Capability;
+import org.fornax4j.http.TestHttpServers;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.GgufHeaderTest;
 import org.fornax4j.hub.HubException;
@@ -203,7 +204,7 @@ class LocalModelsTest {
             assertEquals(Capability.RERANK, m.use(ref), "its header, read once it is here");
             assertEquals("RERANK:" + ref, m.find(ref, Capability.RERANK, true).key());
         } finally {
-            api.stop(0);
+            TestHttpServers.stop(api);
         }
     }
 
@@ -220,7 +221,7 @@ class LocalModelsTest {
             assertTrue(badRequest(() -> m.find(ref, Capability.CHAT, true)).contains("part of a ComfyUI model set"));
             assertEquals(1, asked.get(), "the file list, no file");
         } finally {
-            api.stop(0);
+            TestHttpServers.stop(api);
         }
     }
 
@@ -234,7 +235,7 @@ class LocalModelsTest {
         blob.write(("blob " + gguf.length + "\0").getBytes(java.nio.charset.StandardCharsets.UTF_8));
         blob.write(gguf);
         String etag = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-1").digest(blob.toByteArray()));
-        var api = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var api = TestHttpServers.loopback();
         api.createContext("/", x -> {
             asked.incrementAndGet();
             try (x) {
@@ -423,7 +424,7 @@ class LocalModelsTest {
             assertEquals(ref + " is " + T5ENCODER, badRequest(() -> m.find(ref, Capability.EMBEDDING, true)));
             assertEquals(before, asked.get(), "by its header on disk, before the Hub is asked again");
         } finally {
-            api.stop(0);
+            TestHttpServers.stop(api);
         }
     }
 
@@ -814,7 +815,7 @@ class LocalModelsTest {
     /** The Hub not having a reference is an unknown model; the Hub failing otherwise is an I/O failure. */
     @Test void aFailureOfTheHubIsUnknownOrIo() throws Exception {
         var answer = new AtomicInteger(404);
-        var fake = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var fake = TestHttpServers.loopback();
         fake.createContext("/", x -> { x.getResponseHeaders().set("X-Error-Code", "RepoNotFound"); x.sendResponseHeaders(answer.get(), -1); x.close(); });
         fake.start();
         var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(false)
@@ -830,7 +831,7 @@ class LocalModelsTest {
             assertTrue(io.getMessage().startsWith(REF + ": "), io.getMessage());
             assertTrue(m.found(Capability.EMBEDDING, REF).isEmpty(), "a failure isn't remembered");
         } finally {
-            fake.stop(0);
+            TestHttpServers.stop(fake);
         }
     }
 
@@ -889,7 +890,7 @@ class LocalModelsTest {
      */
     @Test void findDownloadedNeverAsksTheHub() throws Exception {
         var asked = new AtomicInteger();
-        var fake = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var fake = TestHttpServers.loopback();
         fake.createContext("/", x -> { asked.incrementAndGet(); x.sendResponseHeaders(500, -1); x.close(); });
         fake.start();
         var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(false)
@@ -918,7 +919,7 @@ class LocalModelsTest {
             assertTrue(branch.getMessage().contains(REF), branch.getMessage());
             assertEquals(0, asked.get(), "the Hub was asked");
         } finally {
-            fake.stop(0);
+            TestHttpServers.stop(fake);
         }
     }
 
@@ -930,7 +931,7 @@ class LocalModelsTest {
      */
     @Test void onDiskWithFilesNeverAsksTheHub() throws Exception {
         var asked = new AtomicInteger();
-        var fake = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var fake = TestHttpServers.loopback();
         fake.createContext("/", x -> { asked.incrementAndGet(); x.sendResponseHeaders(500, -1); x.close(); });
         fake.start();
         var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(new ModelFolders(List.of(dir.resolve("models"))))
@@ -996,7 +997,7 @@ class LocalModelsTest {
         } finally {
             stop.set(true);
             if (churn != null) churn.join();
-            fake.stop(0);
+            TestHttpServers.stop(fake);
         }
     }
 
