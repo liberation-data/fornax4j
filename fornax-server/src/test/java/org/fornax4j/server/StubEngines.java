@@ -577,6 +577,11 @@ class StubEngines implements Engines {
                 new Listed("flux2-klein", "image", kleinState, ModelFacts.NONE, List.of("image"), 0, -1, -1, false));
     }
 
+    /** Told after each of {@link #manage}'s loads and unloads, as a pool tells its listener: the server's. */
+    volatile Runnable loadsChanged = () -> {};
+
+    @Override public void onLoadsChanged(Runnable listener) { loadsChanged = listener; }
+
     /** What the model routes asked: "PIN qwen3-4b", or "LOAD qwen3-4b 16384" with a context size. */
     final List<String> managed = new CopyOnWriteArrayList<>();
 
@@ -587,6 +592,7 @@ class StubEngines implements Engines {
     @Override public Listed manage(String model, LocalProvider.Action action, int contextLength) {
         if (model.equals("missing")) throw ApiError.noSuchModel("no model missing");
         managed.add(action + " " + model + (contextLength > 0 ? " " + contextLength : ""));
+        loadsChanged.run();   // as a pool tells of a load or an unload
         return new Listed(model, "chat", State.LOADED, ModelFacts.NONE, List.of("chat"), 2500, 2500, 2300,
                 action == LocalProvider.Action.PIN, contextLength > 0 ? contextLength : 8192);
     }

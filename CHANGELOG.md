@@ -44,6 +44,13 @@ fixes for fornax-av streams, plugins' model loads and proxies.
 - The engines' native sources are unchanged since 0.4.8, so their natives jars are 0.4.7's, as
   `native/natives.properties` pins them (`artifact.version=0.4.7`), not published again. A build that imports the BOM
   needs no change.
+- `/health`'s `memory_free` comes from the server's last listing of its devices, not from one made for the request:
+  each `/health`, and each model's load and unload, starts the next listing in the background, one at a time, so the
+  next answer has it. The new `memory_checked_at`, beside `devices`, says when the memory was read (an ISO-8601
+  instant, `null` until the first listing); a caller the access policy doesn't let `observe` the server doesn't get it.
+  The pool tells the server of each load and unload through the new `ModelPool.onChange(listener)`, told on the thread
+  that loaded or unloaded the model; it adds a listener, and the `Listening` it returns removes it
+  ([#1280](https://github.com/liberation-data/fornax4j/issues/1280)).
 
 ### Upgrading
 
@@ -324,6 +331,12 @@ fixes for fornax-av streams, plugins' model loads and proxies.
   ([#1241](https://github.com/liberation-data/fornax4j/issues/1241)).
 - A fornax-av stream whose decoding thread fails to start is dropped as its open fails, rather than counting among
   the worker's streams until the worker ends ([#1243](https://github.com/liberation-data/fornax4j/issues/1243)).
+- An app that joins a server just started, or one that had never listed its devices, no longer takes it as not
+  running. The server lists its devices as it starts and is announced once they are listed, so `/health` answers at
+  once, never listing them on a request's time; before, the first `/health` loaded the engine library, which could
+  take longer than the 2 s a client gives it. A listing that hangs (a stuck GPU driver) holds the announcement for 10 s
+  at most: the server is then announced without its devices, saying so in its log, and `/health` lists them once the
+  listing returns ([#1280](https://github.com/liberation-data/fornax4j/issues/1280)).
 
 ### Deprecated
 

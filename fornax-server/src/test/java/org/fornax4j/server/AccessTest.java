@@ -3173,7 +3173,7 @@ class AccessTest {
 
     /** /health's fields, in the order the server has always written them. */
     static final List<String> HEALTH = List.of("status", "load", "downloads", "context_sizes", "idle_minutes", "devices",
-            "video", "detection", "budget", "plugins", "gpu");
+            "memory_checked_at", "video", "detection", "budget", "plugins", "gpu");
     /** An estimate's fields for each size, in that order, without the reasons a size that doesn't fit adds. */
     static final List<String> ESTIMATE = List.of("context_length", "memory_bytes", "fits", "budget_bytes",
             "available_bytes", "pin_fits", "pin_cap_bytes", "pinned_bytes");
@@ -3239,8 +3239,8 @@ class AccessTest {
     /**
      * A refused {@code observe} is a 200 still, with what says the server is up and how it is set (its status, its
      * plugins' names and versions, its devices) and none of what it is doing now: no {@code gpu}, no plugin's URL, and
-     * none of the memory figures (no device's free or total memory, no budget), which beside an estimate's
-     * {@code fits} would tell what hidden models hold.
+     * none of the memory figures (no device's free or total memory, nor when it was read, no budget), which beside an
+     * estimate's {@code fits} would tell what hidden models hold.
      */
     @Test void anObserveRefusedGetsALessenedHealth() throws Exception {
         withRules();
@@ -3248,7 +3248,7 @@ class AccessTest {
         var r = sendAs("GET", "/health", null, "alice");
         assertEquals(200, r.statusCode(), "a view, not an error: " + r.body());
         Map<String, Object> h = object(r);
-        assertEquals(HEALTH.stream().filter(k -> !k.equals("gpu") && !k.equals("budget")).toList(),
+        assertEquals(HEALTH.stream().filter(k -> !List.of("gpu", "budget", "memory_checked_at").contains(k)).toList(),
                 List.copyOf(h.keySet()), r.body());
         assertEquals("ok", h.get("status"));
         assertEquals("on-request", h.get("load"));
@@ -3508,8 +3508,8 @@ class AccessTest {
     @Test void healthsKeysArePinned() throws Exception {
         withRules();
         var whole = object(sendAs("GET", "/health", null, "alice"));
-        assertEquals(List.of("status", "load", "downloads", "context_sizes", "idle_minutes", "devices", "video",
-                "detection", "budget", "plugins", "gpu"), List.copyOf(whole.keySet()));
+        assertEquals(List.of("status", "load", "downloads", "context_sizes", "idle_minutes", "devices",
+                "memory_checked_at", "video", "detection", "budget", "plugins", "gpu"), List.copyOf(whole.keySet()));
         assertEquals(List.of("name", "version", "url"), List.copyOf(
                 ((Map<?, ?>) org.fornax4j.api.internal.Json.list(whole.get("plugins")).getFirst()).keySet()));
         decide = (c, a) -> a.kind().equals("observe") ? Decision.refuse("not an operator") : Decision.allow();

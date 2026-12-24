@@ -21,8 +21,8 @@ import java.util.Objects;
  * What it covers is exactly:
  * <ul>
  *   <li>{@code GET /health}: it drops {@code gpu} (what runs and waits, and the last job), {@code budget}, each
- *       plugin's {@code url}, and each device's {@code memory_total} and {@code memory_free}, its {@code label}
- *       then naming no memory;</li>
+ *       plugin's {@code url}, each device's {@code memory_total} and {@code memory_free}, its {@code label}
+ *       then naming no memory, and {@code memory_checked_at}, when that memory was read;</li>
  *   <li>an estimate's server-wide totals: {@code budget_bytes}, {@code available_bytes}, {@code pin_cap_bytes} and
  *       {@code pinned_bytes};</li>
  *   <li>an {@code insufficient_memory} 409's totals, those of the four it has ({@code budget_bytes},

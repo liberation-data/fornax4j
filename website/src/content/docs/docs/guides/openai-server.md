@@ -162,8 +162,8 @@ holds the chat models that list `tools`, and its Word times option is offered fo
 `word_times`.
 
 `GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true, "context_sizes": true,
-"idle_minutes": 15, "devices": [...], "video": true, "detection": true, "budget": {...}, "plugins": [...],
-"gpu": {...}}`: `load` is
+"idle_minutes": 15, "devices": [...], "memory_checked_at": "2026-12-25T09:14:03.512Z", "video": true,
+"detection": true, "budget": {...}, "plugins": [...], "gpu": {...}}`: `load` is
 how models load ([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`, `downloads`
 whether a client may [download a model](#downloading-a-model), `context_sizes` that a load or pin takes a
 [context size](#context-size) and the estimate route answers, `idle_minutes` how long a model stays loaded unused
@@ -201,13 +201,20 @@ its own listener serves, `null` for none; `version` `null` where it doesn't say)
 
 `backend` is `Vulkan`, `Metal`, `HIP`, `CUDA` or `CPU` (or another ggml names, such as `BLAS`); `type` is `gpu`,
 `integrated_gpu`, `cpu`, `accelerator` or `other`; `driver` is `null` where the backend can't say (only Vulkan's is
-read, and only when it can be told which physical device ggml took); memory is in bytes, the free memory read on each
-request (ggml counts all of the CPU's as free, but on Windows). The list is in ggml's order, and empty only when they
-can't be listed (the engine library can't be loaded, or the helper process failed): ggml always lists the CPU. Like
+read, and only when it can be told which physical device ggml took); memory is in bytes (ggml counts all of the CPU's
+as free, but on Windows). The devices are those of the server's last listing, never listed on the request's time:
+each `/health` starts the next listing in the background (one at a time), as each model's load and unload does, so the
+next answer has it. `memory_checked_at` says when the free memory was read, as an ISO-8601 instant
+(`"2026-12-25T09:14:03.512Z"`), `null` until the server has first listed its devices. The server lists them as it
+starts, and is announced (its discovery file written, `fornax server` saying its URL) once they are listed, or after 10
+seconds without them, saying so in its log: a GPU driver that hangs doesn't keep the server from being found, and
+`devices` is `[]` until its listing returns. The list is in ggml's order, and empty only when they can't be listed
+(the engine library can't be loaded, or the helper process failed) or haven't been yet: ggml always lists the CPU. Like
 every route, `/health` needs the server's key when it has [keys](#api-keys). With an
 [access policy](/docs/guides/server-plugins/#rules-and-records), a caller it doesn't let `observe` the server gets a
-`200` without `gpu`, `budget`, each device's `memory_free` and `memory_total` (its `label` without the memory), and each plugin's `url`, which tell of
-the server's other callers; the rest stays, so a liveness check works for every caller. Listing them starts the GPU's runtime in the server, or with
+`200` without `gpu`, `budget`, each device's `memory_free` and `memory_total` (its `label` without the memory),
+`memory_checked_at`, and each plugin's `url`, which tell of the server's other callers; the rest stays, so a liveness
+check works for every caller. Listing them starts the GPU's runtime in the server, or with
 `fornax.isolation=process` in the [helper process](/docs/guides/isolation/#how-it-works), but loads no model. A
 server from before each field leaves it out. Errors are OpenAI's: the HTTP status and
 `{"error": {"message": ..., "type": ..., "param": ..., "code": ...}}`, so a client's own exceptions work

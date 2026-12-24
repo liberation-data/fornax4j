@@ -1068,6 +1068,9 @@ final class ProviderEngines implements Engines {
     /** ggml's devices, read where {@code fornax.isolation} says engines run ({@link Devices#list}). */
     @Override public List<Devices.Device> devices() { return Devices.list(); }
 
+    /** Its pool's ({@link ModelPool#onChange}): told of every load and unload, a request's, a route's or the reaper's. */
+    @Override public void onLoadsChanged(Runnable listener) { pool.onChange(listener); }
+
     /**
      * The models it was started with, then what is here ({@link LocalModels#here}): those loaded or loading, the
      * catalogue's downloaded models and the embedding models known by name that are downloaded, as fornax-api's
