@@ -298,6 +298,10 @@ class PlacementRoutesTest {
         assertEquals(400, call("POST", "/api/models/load", "{\"id\": \"" + OTHER + "\"}").statusCode());
         String image = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1}").body();
         assertTrue(event(image, "error").get("message").toString().contains("FORNAX_LOCAL=off"), image);
+        // with upsample it is refused before the stream, and ahead of the upsampler's files (flux2-klein has none)
+        var upsampled = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"upsample\": true}");
+        assertEquals(400, upsampled.statusCode(), upsampled.body());
+        assertTrue(String.valueOf(Json.object(upsampled.body()).get("error")).contains("FORNAX_LOCAL=off"), upsampled.body());
         assertFalse(studio.isLoaded(OTHER));
         assertEquals(0, remote.requests.get(), "no server was asked");
     }

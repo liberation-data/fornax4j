@@ -1142,7 +1142,11 @@ there, so a client needn't read them from the message: `needed_bytes`, `budget_b
 cap for a pin refused by that) and the `holders`, largest first, each with its `id`, `resident_bytes`, `pinned` and
 `in_use`. A pin refused for the pin cap has `pin_cap_bytes` too, the cap, which no other refusal has: its code is
 still `insufficient_memory`, and that field is how a client tells it apart (unpinning a model makes room for it,
-unloading one doesn't):
+unloading one doesn't). On a server with an [allowed-models file](#allowed-models) or a plugin's
+[rules](/docs/guides/server-plugins/#rules-and-records), the memory error names only models the caller may see: a
+holder its `GET /v1/models` leaves out isn't in `holders` or named in the message. The message is otherwise the
+pool's, its reason and figures as they are, and every field beside it stays; server-wide totals are handled
+separately. With nothing hidden, the 409 is as below:
 
 ```json
 {"error": {"message": "flux2-klein can't be pinned: it needs 7.6 GB, and 3.5 GB of the 12 GB pin cap is free: qwen3-4b (pinned, 8.5 GB) holds it. Unpin a model first, or raise the pin cap",
@@ -2046,7 +2050,8 @@ ltx-2.5-distilled
 
 - **Any other model is refused** (403, `permission_error`), whatever name it is asked by, before any of it is
   downloaded, loaded or read: a chat, a load or pin, a download, an estimate, a video. `GET /v1/models` leaves it out,
-  and `GET /v1/models/{id}` is a 404, as for a model not here. The server's own work is held to the list too: the
+  and `GET /v1/models/{id}` is a 404, as for a model not here; an `insufficient_memory` 409 doesn't name it as holding
+  memory ([its fields](#load-unload-and-pin)). The server's own work is held to the list too: the
   models it starts with (`-m`), its saved pins, and what its plugins ask for, at start or later. A model it starts
   with that the list doesn't have stops it starting; a saved pin of one is logged and kept, as a pin that can't load is.
 - **Files the catalogue runs beside a listed model run with it**, unlisted: a live transcription's VAD

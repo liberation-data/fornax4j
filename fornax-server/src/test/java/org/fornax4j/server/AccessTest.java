@@ -51,11 +51,13 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BiFunction;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static org.fornax4j.Json.get;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -3014,7 +3016,7 @@ class AccessTest {
      * hand-over is final; then no decide enters it, and ending it again is at once.
      */
     @Test void endingACallWaitsForADecideInHandOver() throws Exception {
-        Access.Call c = new Access.Call(Caller.of("alice"), "r", java.time.Instant.now());
+        Access.Call c = new Access.Call(Access.NONE, Caller.of("alice"), "r", java.time.Instant.now());
         Access.Decided d = c.enter(new Action("run", "chat", CHAT, null, c.id));
         assertNotNull(d, "entered");
         boolean[] stillInterrupted = {false};
@@ -3058,5 +3060,717 @@ class AccessTest {
         assertNotNull(r, "recorded");
         assertEquals(List.of(CHAT), r.actions().stream().map(Action::model).toList());
         assertEquals(List.of(true), r.asked());
+    }
+
+    // ---- the memory error's holders ----
+
+    /** A chat model besides {@link #CHAT} and {@link #OTHER}, for a refusal with two holders. */
+    static final String THIRD = "qwen3-coder-30b";
+    private static final long MB = 1L << 20;
+
+    /**
+     * The 409 that {@code main} builds when {@link #OTHER} (loaded, 600 MB) holds the budget and a load of {@link #CHAT}
+     * (600 MB) doesn't fit: what a server with no rules, or rules that hide nothing, still sends byte for byte.
+     */
+    static final String MAIN_409 =
+            "{\"error\":{\"message\":\"qwen3-0.6b needs 0.6 GB; 0.4 GB of the 1 GB budget is free: qwen3-4b (load"
+            + "ed, 0.6 GB) holds it. Nothing is unloaded to make room for an explicit load or a pin: unload or unpi"
+            + "n a model first, or raise the budget\",\"type\":\"invalid_request_error\",\"param\":\"model\",\"code"
+            + "\":\"insufficient_memory\"},\"id\":\"qwen3-0.6b\",\"pinned\":false,\"needed_bytes\":629145850,\"avai"
+            + "lable_bytes\":444595974,\"budget_bytes\":1073741824,\"holders\":[{\"id\":\"qwen3-4b\",\"resident_byt"
+            + "es\":629145850,\"pinned\":false,\"in_use\":false}],\"max_context_length\":32768}";
+
+    /**
+     * The models' files, each its own bytes: with the gate, names whose files are the same share one loaded model, so
+     * {@link #CHAT} would be loaded already as {@link #OTHER} is. {@link #THIRD}'s too.
+     */
+    private void filesOfTheirOwn() throws Exception {
+        int bytes = 2048;
+        for (String id : List.of(OTHER, THIRD)) {
+            for (var p : ModelCatalog.require(id).parts()) {
+                Path f = dir.resolve("models").resolve(p.primary().file());
+                Files.createDirectories(f.getParent());
+                Files.write(f, ProviderEnginesTest.header(bytes));
+            }
+            bytes *= 2;
+        }
+    }
+
+    /** {@link #OTHER} loaded by a caller who may know of it, each model taking {@code bytes} of the budget. */
+    private void otherLoaded(java.util.function.ToLongFunction<org.fornax4j.LocalModels.Found> bytes) throws Exception {
+        fake.extra = bytes;
+        var r = sendAs("POST", "/v1/models/" + OTHER + "/load", null, "admin");
+        assertEquals(200, r.statusCode(), r.body());
+    }
+
+    private static Object json(HttpResponse<String> r) { return org.fornax4j.Json.parse(r.body()); }
+
+    /**
+     * Asserts {@code r}, the 409 told a caller who may not know of {@code hidden}, is {@code told}, the one a caller who
+     * may know of every holder gets, with only {@code hidden} left out: not in its {@code holders}, and in its message
+     * the part naming the holders, {@code heldAll}, said as {@code heldShown}. Every figure and the rest of the
+     * message, its reason among it, are the same.
+     */
+    private static void assertToldWithout(HttpResponse<String> told, HttpResponse<String> r, String hidden,
+                                          String heldAll, String heldShown) {
+        assertEquals(409, r.statusCode(), r.body());
+        assertFalse(r.body().contains(hidden), "names the hidden model: " + r.body());
+        var all = new java.util.LinkedHashMap<>((Map<?, ?>) json(told));
+        var some = new java.util.LinkedHashMap<>((Map<?, ?>) json(r));
+        var allError = new java.util.LinkedHashMap<>((Map<?, ?>) all.remove("error"));
+        var someError = new java.util.LinkedHashMap<>((Map<?, ?>) some.remove("error"));
+        String message = (String) allError.remove("message");
+        assertTrue(message.contains(heldAll), message);
+        assertEquals(message.replace(heldAll, heldShown), someError.remove("message"));
+        assertEquals(allError, someError);
+        assertEquals(((List<?>) all.remove("holders")).stream().filter(h -> !hidden.equals(get(h, "id"))).toList(),
+                some.remove("holders"), r.body());
+        assertEquals(all, some, "every figure as the pool gives it");
+    }
+
+    /** The rules refuse alice what a listing reads of {@link #OTHER} (info), and allow everything else. */
+    private void otherHiddenFromAlice() {
+        decide = (c, a) -> c.name().equals("alice") && a.kind().equals("info") && a.model().equals(OTHER)
+                ? Decision.refuse("not yours") : Decision.allow();
+    }
+
+    /**
+     * The next record of a request {@code caller} sent that was answered with {@code status} and decided on
+     * {@code model}: by its status, since a listing's record (a {@code GET /v1/models/{id}} that 404s) decides on every
+     * model too.
+     */
+    private Event recordOf(String caller, int status, String model) throws Exception {
+        for (Event e; (e = records.poll(10, TimeUnit.SECONDS)) != null; )
+            if (e.caller() != null && e.caller().name().equals(caller) && e.status() == status
+                    && e.actions().stream().anyMatch(a -> a.model().equals(model))) return e;
+        throw new AssertionError("no record of " + caller + " for " + model + " with " + status);
+    }
+
+    /**
+     * The 409 for a load that doesn't fit names no model its caller may not know of: not in its holders, not in its
+     * message, which is otherwise the pool's, its reason (the budget) and figures as they are; the body's figures stay
+     * too. The model is hidden by the same decision a listing makes, recorded as any other, and the request recorded
+     * as failed, not refused: the rules refused it nothing it asked for. A caller who may know of it is told it as
+     * before. No action reaches the policy twice in a call, the holders' among them ({@link PolicyCalls}).
+     */
+    @Test void aMemoryErrorNamesNoModelItsCallerMayNotKnowOf() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherHiddenFromAlice();
+        otherLoaded(f -> 600 * MB);
+        assertEquals(404, sendAs("GET", "/v1/models/" + OTHER, null, "alice").statusCode(), "hidden from her listing");
+
+        var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertEquals(List.of(), get(json(r), "holders"), r.body());
+        assertEquals(MAIN_409.replace(": qwen3-4b (loaded, 0.6 GB) holds it", "").replace(",\"holders\":[{\"id\":\"qwen3-4b"
+                + "\",\"resident_bytes\":629145850,\"pinned\":false,\"in_use\":false}]", ",\"holders\":[]"), r.body(),
+                "main's 409 with the hidden holder left out, every figure and the budget's reason as they are");
+        Event e = recordOf("alice", 409, CHAT);
+        assertEquals(Event.Outcome.FAILED, e.outcome(), "a 409, not a refusal by the rules");
+        assertTrue(e.actions().stream().anyMatch(a -> a.kind().equals("info") && a.model().equals(OTHER)),
+                e.actions().toString());
+
+        var told = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "admin");
+        assertEquals(MAIN_409, told.body(), "named to a caller who may know of it");
+        assertEquals(Map.of(), handed.moreThanOnce(), "the holders' decisions hand no action twice: " + asked);
+    }
+
+    /**
+     * A model loaded whose files are gone from disk since is still decided on, as what it was decided on when loaded:
+     * it is hidden from a caller the rules refuse, not named because its files can no longer be read.
+     */
+    @Test void aMemoryErrorHidesALoadedModelWhoseFilesAreGone() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherHiddenFromAlice();
+        otherLoaded(f -> 600 * MB);
+        for (var p : ModelCatalog.require(OTHER).parts())
+            Files.delete(dir.resolve("models").resolve(p.primary().file()));
+
+        var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertFalse(r.body().contains(OTHER), "names the hidden model: " + r.body());
+        assertEquals(List.of(), get(json(r), "holders"), r.body());
+        Event e = recordOf("alice", 409, CHAT);
+        assertTrue(e.actions().stream().anyMatch(a -> a.kind().equals("info") && a.model().equals(OTHER)),
+                "decided on, not skipped: " + e.actions());
+    }
+
+    /**
+     * A loaded model whose files are gone from disk since, which the caller is allowed {@code info} on, is still named:
+     * decided on as the model kept for its pool key, not read again from its files.
+     */
+    @Test void aMemoryErrorNamesALoadedModelWhoseFilesAreGoneToACallerWhoMayKnowOfIt() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherLoaded(f -> 600 * MB);
+        for (var p : ModelCatalog.require(OTHER).parts())
+            Files.delete(dir.resolve("models").resolve(p.primary().file()));
+
+        var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertEquals(OTHER, get(json(r), "holders", 0, "id"), r.body());
+        assertTrue(((String) get(json(r), "error", "message")).contains(OTHER), r.body());
+        Event e = recordOf("alice", 409, CHAT);
+        assertTrue(e.actions().stream().anyMatch(a -> a.kind().equals("info") && a.model().equals(OTHER)),
+                "decided on and allowed: " + e.actions());
+    }
+
+    /**
+     * A chat whose model doesn't fit beside a pinned one is the same 409, by the request's own load, which tells its
+     * refusal by id before the server does ({@code NoRoomException#told}): the hidden model is still not named, nor in a
+     * streamed chat's.
+     */
+    @Test void aChatsMemoryErrorNamesNoModelItsCallerMayNotKnowOf() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherHiddenFromAlice();
+        otherLoaded(f -> f.id().equals(CHAT) ? 700 * MB : 400 * MB);   // pinned within the 512 MB pin cap
+        assertEquals(200, sendAs("POST", "/v1/models/" + OTHER + "/pin", null, "admin").statusCode());
+        // going over the budget would leave the machine under its 4 GiB floor: refused, not let over
+        Files.writeString(dir.resolve("machine/proc/meminfo"), "MemTotal: " + (16L << 20) + " kB\nMemAvailable: "
+                + ((4L << 20) + 100 * 1024) + " kB\n");
+
+        var r = chatAs(CHAT, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertEquals(List.of(), get(json(r), "holders"), r.body());
+        var streamed = sendAs("POST", "/v1/chat/completions", "{\"model\": \"" + CHAT + "\", \"stream\": true, "
+                + "\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}", "alice");
+        assertTrue(streamed.body().contains("insufficient_memory"), streamed.body());
+        assertFalse(streamed.body().contains(OTHER), "a stream names the hidden model: " + streamed.body());
+
+        var told = chatAs(CHAT, "admin");
+        assertEquals(409, told.statusCode(), told.body());
+        assertToldWithout(told, r, OTHER, ": " + OTHER + " (pinned, 0.4 GB) holds it", "");
+        String message = (String) get(json(r), "error", "message");
+        assertTrue(message.contains(" of the machine's memory free, under the 4 GB kept for the rest of it"),
+                "the floor's reason, as the pool says it: " + message);
+    }
+
+    /**
+     * A pin refused for the pin cap names no pinned model its caller may not know of either; its message is otherwise
+     * the pool's, the pin cap's reason and advice as they are, and {@code pin_cap_bytes} stays, as every figure does.
+     */
+    @Test void aPinCapsMemoryErrorNamesNoModelItsCallerMayNotKnowOf() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherHiddenFromAlice();
+        otherLoaded(f -> f.id().equals(CHAT) ? 200 * MB : 400 * MB);   // with it pinned, 0.1 GB of the 0.5 GB cap is free
+        assertEquals(200, sendAs("POST", "/v1/models/" + OTHER + "/pin", null, "admin").statusCode());
+
+        var r = sendAs("POST", "/v1/models/" + CHAT + "/pin", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertEquals(List.of(), get(json(r), "holders"), r.body());
+        assertEquals(CHAT + " can't be pinned: it needs 0.2 GB, and 0.1 GB of the 0.5 GB pin cap is free. Unpin a model "
+                + "first, or raise the pin cap", get(json(r), "error", "message"));
+
+        var told = sendAs("POST", "/v1/models/" + CHAT + "/pin", null, "admin");
+        assertEquals(409, told.statusCode(), told.body());
+        assertTrue(((Map<?, ?>) json(told)).containsKey("pin_cap_bytes"), told.body());
+        assertToldWithout(told, r, OTHER, ": " + OTHER + " (pinned, 0.4 GB) holds it", "");
+    }
+
+    /**
+     * A video job's clip, made after its request ended, that doesn't fit beside a pinned model fails the job with the
+     * same 409, told as its call: the job's error names no model its caller may not know of.
+     */
+    @Test void aVideoJobsMemoryErrorNamesNoModelItsCallerMayNotKnowOf() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherHiddenFromAlice();
+        otherLoaded(f -> f.id().equals(OTHER) ? 400 * MB : 700 * MB);
+        assertEquals(200, sendAs("POST", "/v1/models/" + OTHER + "/pin", null, "admin").statusCode());   // not evicted
+        // going over the budget would leave the machine under its 4 GiB floor: refused, not let over
+        Files.writeString(dir.resolve("machine/proc/meminfo"), "MemTotal: " + (16L << 20) + " kB\nMemAvailable: "
+                + ((4L << 20) + 100 * 1024) + " kB\n");
+        var r = sendAs("POST", "/v1/videos", "{\"model\": \"" + VIDEO + "\", \"prompt\": \"a kiln\", \"frames\": 9}",
+                "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        String id = (String) get(json(r), "id");
+        long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+        HttpResponse<String> job;
+        do {
+            job = sendAs("GET", "/v1/videos/" + id, null, "alice");
+            Thread.sleep(20);
+        } while (!"failed".equals(get(json(job), "status")) && System.nanoTime() < deadline);
+        assertEquals("insufficient_memory", get(json(job), "error", "code"), job.body());
+        assertFalse(job.body().contains(OTHER), "names the hidden model: " + job.body());
+    }
+
+    /** With rules that hide nothing from the caller, the 409 is what it was, byte for byte. */
+    @Test void aMemoryErrorHidingNothingIsAsItWas() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherLoaded(f -> 600 * MB);
+        var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(MAIN_409, r.body());
+    }
+
+    /** With no rules, the 409 is what it was, byte for byte. */
+    @Test void aMemoryErrorWithNoRulesIsAsItWas() throws Exception {
+        filesOfTheirOwn();
+        start(b -> b);
+        fake.extra = f -> 600 * MB;
+        assertEquals(200, send("POST", "/v1/models/" + OTHER + "/load", null, null).statusCode());
+        var r = send("POST", "/v1/models/" + CHAT + "/load", null, null);
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(MAIN_409, r.body());
+    }
+
+    /**
+     * With one holder the caller may know of and one it may not, only the first is listed, as whole as before, and the
+     * message names it alone, said as the pool says one holder.
+     */
+    @Test void aMemoryErrorListsOnlyTheHoldersItsCallerMayKnowOf() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherHiddenFromAlice();
+        otherLoaded(f -> f.id().equals(CHAT) ? 600 * MB : 300 * MB);
+        assertEquals(200, sendAs("POST", "/v1/models/" + THIRD + "/load", null, "admin").statusCode());
+
+        var all = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "admin");
+        assertEquals(409, all.statusCode(), all.body());
+        assertEquals(2, ((List<?>) get(json(all), "holders")).size(), all.body());
+        Object third = ((List<?>) get(json(all), "holders")).stream().filter(h -> THIRD.equals(get(h, "id"))).findFirst()
+                .orElseThrow();
+
+        var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(List.of(third), get(json(r), "holders"), "the one she may know of, whole");
+        String heldAll = ": " + String.join(", ", ((List<?>) get(json(all), "holders")).stream()
+                .map(h -> get(h, "id") + " (loaded, 0.3 GB)").toList()) + " hold it";
+        assertToldWithout(all, r, OTHER, heldAll, ": " + THIRD + " (loaded, 0.3 GB) holds it");
+    }
+
+    /**
+     * A message in which the part naming the holders isn't found (worded otherwise than the pool words it) is said
+     * again naming no holder, rather than risk one hidden; with every holder shown, it is as it is.
+     */
+    @Test void aMemoryErrorWordedOtherwiseNamesNoHolder() {
+        var hidden = new org.fornax4j.api.NoRoomException.Holder(OTHER, 600 * MB, false, false);
+        var shown = new org.fornax4j.api.NoRoomException.Holder(THIRD, 300 * MB, true, false);
+        String message = "worded otherwise: " + OTHER + " and " + THIRD;
+        assertEquals(CHAT + " doesn't fit in memory just now",
+                ApiError.named(CHAT, message, false, List.of(hidden, shown), List.of(shown)));
+        assertEquals(message, ApiError.named(CHAT, message, false, List.of(hidden, shown), List.of(hidden, shown)));
+    }
+
+    /**
+     * A holder the policy fails to decide on is hidden too, as one refused is: the 409 stays a 409, not the 503 the
+     * failure is elsewhere, and names it nowhere. The failure is no refusal: the request is recorded as failed.
+     */
+    @Test void aMemoryErrorHidesAHolderThePolicyFailsToDecideOn() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        decide = (c, a) -> {
+            if (c.name().equals("alice") && a.kind().equals("info") && a.model().equals(OTHER))
+                throw new IllegalStateException("down");
+            return Decision.allow();
+        };
+        otherLoaded(f -> 600 * MB);
+
+        var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertFalse(r.body().contains(OTHER), "names the undecided model: " + r.body());
+        assertEquals(List.of(), get(json(r), "holders"), r.body());
+        assertEquals(1073741824L, ((Number) get(json(r), "budget_bytes")).longValue(), "the figures stay: " + r.body());
+        assertEquals(Event.Outcome.FAILED, recordOf("alice", 409, CHAT).outcome());
+    }
+
+    /**
+     * Once the policy fails on one holder, no more are decided on: each would wait for the policy as long, so every
+     * holder after it is hidden unasked. A refusal of one, though, leaves the rest to be decided on and listed.
+     */
+    @Test void aMemoryErrorDecidesOnNoMoreHoldersOnceThePolicyFails() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherLoaded(f -> f.id().equals(CHAT) ? 600 * MB : f.id().equals(OTHER) ? 300 * MB : 200 * MB);
+        assertEquals(200, sendAs("POST", "/v1/models/" + THIRD + "/load", null, "admin").statusCode());
+        var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        boolean[] fails = {true};
+        decide = (c, a) -> {
+            if (!c.name().equals("alice") || !a.kind().equals("info")) return Decision.allow();
+            asked.add(a.model());
+            if (!a.model().equals(OTHER)) return Decision.allow();
+            if (fails[0]) throw new IllegalStateException("down");
+            return Decision.refuse("not yours");
+        };
+
+        var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(List.of(), get(json(r), "holders"), "the one it failed on, and the one after: " + r.body());
+        assertEquals(List.of(OTHER), asked, "the largest holder first, then no more");
+
+        fails[0] = false;
+        asked.clear();
+        var refused = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
+        assertEquals(409, refused.statusCode(), refused.body());
+        assertEquals(THIRD, get(json(refused), "holders", 0, "id"), "decided on after a refusal: " + refused.body());
+        assertEquals(List.of(OTHER, THIRD), asked);
+    }
+
+    /**
+     * With an allowed-models file and no policy, a holder the file doesn't list is hidden from the 409 too, and the
+     * request is recorded as failed. The server's own work is held to the file, so such a holder is one the pool holds
+     * without a model kept for its key (here put in the pool past the gate), which is hidden unasked. And the file's
+     * refusal, found deciding whether the caller may know of a model, hides it and is no refusal of the call; the same
+     * action asked by the request after is one, its action in the record once, as {@link Access#check} enters it.
+     */
+    @Test void aMemoryErrorNamesNoModelTheAllowedModelsFileLeavesOut() throws Exception {
+        start(b -> b.allowedModels(allowed(CHAT + "\n"))
+                .plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").recordFrom("rules"));
+        fake.extra = f -> 600 * MB;
+        engines.runtime().pool().acquire(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, OTHER),
+                600 * MB, () -> () -> {}).close();
+
+        var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertFalse(r.body().contains(OTHER), "names the unlisted model: " + r.body());
+        assertEquals(List.of(), get(json(r), "holders"), r.body());
+        assertEquals(1073741824L, ((Number) get(json(r), "budget_bytes")).longValue(), r.body());
+        assertEquals(Event.Outcome.FAILED, recordOf("alice", 409, CHAT).outcome(), "a 409, not a refusal");
+
+        Access access = server.access();
+        String id = "file-" + System.nanoTime();
+        boolean[] seen = {true, true};
+        assertThrows(IllegalStateException.class, () -> access.runAs(Caller.of("alice"), id, () -> {
+            Access.Call c = Access.current();
+            Predicate<String> byTheFile = key -> {
+                access.check(resolved(OTHER), org.fornax4j.Gate.Kind.INFO);   // the file's 403, as a holder's would be
+                return true;
+            };
+            access.knows(byTheFile);
+            seen[0] = Access.knowing().test(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, OTHER));
+            seen[1] = c.refused;
+            throw new IllegalStateException("failed after");
+        }));
+        assertFalse(seen[0], "hidden by the file");
+        assertFalse(seen[1], "the file's refusal of the 409's own decision is no refusal of the call");
+        Event e;
+        do { e = records.poll(10, TimeUnit.SECONDS); } while (e != null && !e.request().equals(id));
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.FAILED, e.outcome(), e.actions().toString());
+
+        // the 409's first, then the request asking the same: the file's refusal, entered once, is one of the call
+        String asked = "file-asked-" + System.nanoTime();
+        assertThrows(IllegalStateException.class, () -> access.runAs(Caller.of("alice"), asked, () -> {
+            Access.Call c = Access.current();
+            access.knows(key -> {
+                access.check(resolved(OTHER), org.fornax4j.Gate.Kind.INFO);
+                return true;
+            });
+            assertFalse(Access.knowing().test(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, OTHER)));
+            assertFalse(c.refused, "the 409's own decision");
+            var refused = assertThrows(ApiError.class, () -> access.check(resolved(OTHER), org.fornax4j.Gate.Kind.INFO));
+            assertEquals(403, refused.status);
+            assertTrue(c.refused, "the request's own, the action entered already");
+            throw new IllegalStateException("failed after");
+        }));
+        do { e = records.poll(10, TimeUnit.SECONDS); } while (e != null && !e.request().equals(asked));
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.REFUSED, e.outcome(), e.actions().toString());
+        assertEquals(1, e.actions().stream().filter(a -> a.kind().equals("info") && a.model().equals(OTHER)).count(),
+                "entered once: " + e.actions());
+    }
+
+    /** A pool's own refusal of {@link #CHAT}, {@link #OTHER} holding what it would need, by their pool keys. */
+    private static org.fornax4j.NoRoomException poolsRefusal() throws Exception {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            pool.acquire("CHAT:" + OTHER, 60, () -> () -> {}).close();
+            return assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:" + CHAT, 50, 1,
+                    org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+        }
+    }
+
+    /**
+     * A request's log line says a raw memory error's status as the reply's, 409, without deciding on a holder: the
+     * body it would build only to read the status from asks the gate of each one ({@link Access#knowing}).
+     */
+    @Test void theLogLineOfAMemoryErrorDecidesOnNoHolder() throws Exception {
+        start(b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+        Access access = server.access();
+        var refusal = poolsRefusal();
+        var weighed = new java.util.concurrent.atomic.AtomicInteger();
+        String[] line = {null};
+        int[] replied = {0};
+        String id = "log-" + System.nanoTime();
+        assertThrows(IllegalStateException.class, () -> access.runAs(Caller.of("alice"), id, () -> {
+            access.knows(key -> {
+                weighed.incrementAndGet();
+                return true;
+            });
+            line[0] = ChatLog.ending(refusal, null, false);
+            assertEquals(0, weighed.get(), "the line decided on a holder");
+            replied[0] = ApiError.server(refusal).status;
+            throw new IllegalStateException("failed after");
+        }));
+        assertEquals("refused 409", line[0]);
+        assertEquals(409, replied[0], "the reply's status, as the line says it");
+        assertEquals(1, weighed.get(), "the reply's body weighs its holder");
+    }
+
+    /**
+     * Holders whose pool keys can't be had, one each (none in the refusal's chain, or not as many as it has holders),
+     * can't be weighed, so every one is hidden, whatever would be decided on them; with their keys they are weighed.
+     */
+    @Test void aMemoryErrorWhoseHoldersHaveNoKeysHidesThemAll() throws Exception {
+        var told = poolsRefusal().told();
+        for (List<String> keys : java.util.Arrays.<List<String>>asList(null, List.of(),
+                List.of("CHAT:" + OTHER, "CHAT:" + THIRD))) {
+            var body = ApiError.insufficientMemory(told, keys, k -> true).body();
+            assertEquals(List.of(), body.get("holders"), "keys " + keys);
+            assertFalse(((String) get(body, "error", "message")).contains(OTHER), "keys " + keys + ": " + body);
+        }
+        var body = ApiError.insufficientMemory(told, List.of("CHAT:" + OTHER), k -> true).body();
+        assertEquals(OTHER, get(body, "holders", 0, "id"), "with its key: " + body);
+    }
+
+    /**
+     * With every holder hidden while requests hold memory of their own, the message says what they hold as the pool
+     * says it when no model holds any (": requests running hold"), not after an "and" that follows no list.
+     */
+    @Test void aMemoryErrorHidingEveryHolderSaysWhatRequestsHoldAsThePoolDoes() throws Exception {
+        long g = 1L << 30;
+        try (var pool = new org.fornax4j.ModelPool(10 * g, null); var held = pool.hold("work", 2 * g)) {
+            pool.acquire("CHAT:" + OTHER, 4 * g, () -> () -> {}).close();
+            var refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:" + CHAT, 5 * g, 1,
+                    org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+            String all = (String) get(ApiError.insufficientMemory(refused, k -> true).body(), "error", "message");
+            String part = ": " + OTHER + " (loaded, 4 GB) holds it, and requests running hold 2 GB";
+            assertTrue(all.contains(part), all);
+            assertEquals(all.replace(part, ": requests running hold 2 GB"),
+                    get(ApiError.insufficientMemory(refused, k -> false).body(), "error", "message"));
+        }
+    }
+
+    /**
+     * The budget's message with two holders while requests hold memory, each hidden in turn and both: the message the
+     * pool words for the holders shown alone, byte for byte, the "and" before what requests hold kept while one is
+     * named; the body's holders the shown ones.
+     */
+    @Test void aMemoryErrorHidingSomeHoldersWhileRequestsHoldMemoryIsWordedAsThePoolWordsIt() throws Exception {
+        long g = 1L << 30;
+        try (var pool = new org.fornax4j.ModelPool(10 * g, null, 0, 10 * g); var held = pool.hold("work", g)) {
+            pool.acquire("CHAT:" + OTHER, 4 * g, () -> () -> {}).close();
+            pool.acquire("CHAT:" + THIRD, 3 * g, () -> () -> {}).close();
+            var refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:" + CHAT, 5 * g, 1,
+                    org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+            String start = CHAT + " needs 5 GB; 2 GB of the 10 GB budget is free", end = " of their own. Nothing is"
+                    + " unloaded to make room for an explicit load or a pin: unload or unpin a model first, or raise"
+                    + " the budget";
+            Map<Predicate<String>, List<Object>> said = new java.util.LinkedHashMap<>();
+            said.put(k -> true, List.of(": " + OTHER + " (loaded, 4 GB), " + THIRD + " (loaded, 3 GB) hold it, and "
+                    + "requests running hold 1 GB", List.of(OTHER, THIRD)));
+            said.put(k -> !k.endsWith(OTHER), List.of(": " + THIRD + " (loaded, 3 GB) holds it, and requests running "
+                    + "hold 1 GB", List.of(THIRD)));
+            said.put(k -> !k.endsWith(THIRD), List.of(": " + OTHER + " (loaded, 4 GB) holds it, and requests running "
+                    + "hold 1 GB", List.of(OTHER)));
+            said.put(k -> false, List.of(": requests running hold 1 GB", List.of()));
+            for (var s : said.entrySet()) {
+                var body = ApiError.insufficientMemory(refused, s.getKey()).body();
+                assertEquals(start + s.getValue().get(0) + end, get(body, "error", "message"));
+                assertEquals(s.getValue().get(1),
+                        ((List<?>) body.get("holders")).stream().map(h -> get(h, "id")).toList());
+            }
+        }
+    }
+
+    /**
+     * The pin cap's message, which names only the pinned holders: one of two pinned hidden is said as the pool says
+     * one; both, as it says none; an unpinned holder hidden leaves the message as it is, byte for byte, and only its
+     * holders without it.
+     */
+    @Test void aPinCapsMemoryErrorHidingSomeHoldersIsWordedAsThePoolWordsIt() throws Exception {
+        long g = (1L << 30) / 10;   // tenths of a GB: a pin is weighed against the machine's free memory too
+        try (var pool = new org.fornax4j.ModelPool(20 * g, null, 0, 8 * g)) {
+            pool.pin("CHAT:" + OTHER, 4 * g, () -> () -> {});
+            pool.pin("CHAT:" + THIRD, 3 * g, () -> () -> {});
+            pool.acquire("CHAT:" + VAD, 2 * g, () -> () -> {}).close();
+            var refused = assertThrows(org.fornax4j.NoRoomException.class,
+                    () -> pool.pin("CHAT:" + CHAT, 2 * g, () -> () -> {}));
+            String start = CHAT + " can't be pinned: it needs 0.2 GB, and 0.1 GB of the 0.8 GB pin cap is free",
+                    end = ". Unpin a model first, or raise the pin cap";
+            String both = ": " + OTHER + " (pinned, 0.4 GB), " + THIRD + " (pinned, 0.3 GB) hold it";
+            Map<Predicate<String>, List<Object>> said = new java.util.LinkedHashMap<>();
+            said.put(k -> true, List.of(both, List.of(OTHER, THIRD, VAD)));
+            said.put(k -> !k.endsWith(VAD), List.of(both, List.of(OTHER, THIRD)));
+            said.put(k -> !k.endsWith(OTHER),
+                    List.of(": " + THIRD + " (pinned, 0.3 GB) holds it", List.of(THIRD, VAD)));
+            said.put(k -> k.endsWith(VAD), List.of("", List.of(VAD)));
+            said.put(k -> false, List.of("", List.of()));
+            for (var s : said.entrySet()) {
+                var body = ApiError.insufficientMemory(refused, s.getKey()).body();
+                assertEquals(start + s.getValue().get(0) + end, get(body, "error", "message"));
+                assertEquals(s.getValue().get(1),
+                        ((List<?>) body.get("holders")).stream().map(h -> get(h, "id")).toList());
+                assertEquals(8 * g, ((Number) body.get("pin_cap_bytes")).longValue(), body.toString());
+            }
+        }
+    }
+
+    /**
+     * A key that names no use ({@link org.fornax4j.LocalModels#key}: a use, a colon, an id), or one the pool holds no
+     * decision for, is hidden: no model is told of without the gate's yes on it. The model's own key is decided on.
+     */
+    @Test void aKeyNamingNoUseIsHidden() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherLoaded(f -> 100 * MB);
+        boolean[] known = new boolean[3];
+        server.access().runAs(Caller.of("alice"), null, () -> {
+            var knowing = Access.knowing();
+            known[0] = knowing.test(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, OTHER));
+            known[1] = knowing.test(OTHER);
+            known[2] = knowing.test("NOT_A_USE:" + OTHER);
+        });
+        assertArrayEquals(new boolean[] {true, false, false}, known);
+    }
+
+    /**
+     * A loaded model another name shares (the same files) is decided on as the name the 409 tells it by, the one
+     * that loaded it, never as the other: a caller who may know of {@link #CHAT} but not {@link #OTHER} isn't told
+     * of {@link #OTHER} for {@link #CHAT}'s model, kept for the same pool key, whichever was decided on last.
+     */
+    @Test void aSharedLoadIsDecidedOnAsTheNameItIsToldBy() throws Exception {
+        withRules();
+        otherHiddenFromAlice();
+        for (String id : List.of(OTHER, CHAT, OTHER))   // OTHER's decision then the last used, CHAT's first
+            assertEquals(200, sendAs("POST", "/v1/models/" + id + "/load", null, "admin").statusCode());
+        boolean[] known = {true};
+        server.access().runAs(Caller.of("alice"), null, () -> known[0] = Access.knowing()
+                .test(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, OTHER)));
+        assertFalse(known[0], "told of by the other name's decision");
+    }
+
+    /**
+     * A refusal for want of memory that escapes a route, rather than one the route tells, is told as its call too, the
+     * call bound again for it: it names no model its caller may not know of.
+     */
+    @Test void aMemoryErrorEscapingTheRoutesNamesNoModelItsCallerMayNotKnowOf() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherHiddenFromAlice();
+        otherLoaded(f -> 100 * MB);
+        fake.failure = poolsRefusal();   // thrown from the engine's run, out of the route
+        var r = chatAs(CHAT, "alice");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertFalse(r.body().contains(OTHER), "names the hidden model: " + r.body());
+        assertEquals(List.of(), get(json(r), "holders"), r.body());
+        var told = chatAs(CHAT, "admin");
+        assertEquals(OTHER, get(json(told), "holders", 0, "id"), "to a caller who may know of it: " + told.body());
+    }
+
+    /**
+     * The server's own work hides nothing from itself: its errors go to its log, for whoever runs the server. A
+     * caller's call, run the same way, has its holders decided on.
+     */
+    @Test void theServersOwnWorkIsToldEveryHolder() throws Exception {
+        withRules();
+        Access access = server.access();
+        boolean[] hides = {true, false};
+        access.runAs(Access.SERVER, null, () -> hides[0] = Access.knowing() != null);
+        access.runAs(Caller.of("alice"), null, () -> hides[1] = Access.knowing() != null);
+        assertFalse(hides[0], "the server's own work");
+        assertTrue(hides[1], "a caller's");
+    }
+
+    /**
+     * The 409's own decisions on its holders leave the call's refusals alone, on its own thread only: another thread of
+     * the same call (a stream's model thread) refused while one is made is still a refusal, and the call is recorded so.
+     */
+    @Test void aRefusalOnAnotherThreadWhileTheHoldersAreDecidedOnIsKept() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherLoaded(f -> 100 * MB);   // a holder: what the 409 decides on
+        var asking = new CountDownLatch(1);
+        var refusedThere = new CountDownLatch(1);
+        decide = (c, a) -> {
+            if (!c.name().equals("alice")) return Decision.allow();
+            if (a.kind().equals("info") && a.model().equals(OTHER)) {
+                asking.countDown();
+                try { assertTrue(refusedThere.await(10, TimeUnit.SECONDS), "refused on the other thread"); }
+                catch (InterruptedException x) { throw new IllegalStateException(x); }
+                return Decision.refuse("not yours");
+            }
+            return a.model().equals(THIRD) ? Decision.refuse("nor this") : Decision.allow();
+        };
+        Access access = server.access();
+        String id = "race-" + System.nanoTime();
+        boolean[] known = {true};
+        assertThrows(IllegalStateException.class, () -> access.runAs(Caller.of("alice"), id, () -> {
+            Access.Call c = Access.current();
+            Thread other = Thread.ofPlatform().start(() -> {
+                try { assertTrue(asking.await(10, TimeUnit.SECONDS)); }
+                catch (InterruptedException x) { throw new IllegalStateException(x); }
+                try { org.fornax4j.internal.CallScope.run(c.bound(), () -> access.check(resolved(THIRD), org.fornax4j.Gate.Kind.RUN)); }
+                catch (ApiError e) { /* refused, as asked */ }
+                refusedThere.countDown();
+            });
+            known[0] = Access.knowing().test(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, OTHER));
+            try { other.join(10_000); }
+            catch (InterruptedException x) { throw new IllegalStateException(x); }
+            throw new IllegalStateException("failed after");
+        }));
+        assertFalse(known[0], "hidden from her");
+        Event e;
+        do { e = records.poll(10, TimeUnit.SECONDS); } while (e != null && !e.request().equals(id));
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.REFUSED, e.outcome(), "refused on the other thread: " + e.actions());
+    }
+
+    /**
+     * A refusal is marked where {@link Access#check} gives a decision to its caller, not where it is made: a decision
+     * kept for the rest of the call counts as its first use did not. Decided first for the 409's holders, and refused
+     * there unmarked, the same decision asked by the request itself is a refusal of the call, from what was kept. And a
+     * request's refusal first stays one when the 409 then asks the same, which still hides the model. The 409 asks the
+     * action the request does ({@link org.fornax4j.LocalRuntime#mayInform}, on the model kept for its pool key), so
+     * each reaches the policy once, whichever asks first ({@link PolicyCalls}).
+     */
+    @Test void aKeptDecisionIsARefusalWhereverItIsAskedFrom() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherLoaded(f -> 100 * MB);   // holders: what the 409 decides on
+        assertEquals(200, sendAs("POST", "/v1/models/" + THIRD + "/load", null, "admin").statusCode());
+        var asked = new java.util.concurrent.atomic.AtomicInteger();
+        decide = (c, a) -> {
+            if (!c.name().equals("alice") || !a.kind().equals("info")) return Decision.allow();
+            asked.incrementAndGet();
+            return Decision.refuse("not yours");
+        };
+        Access access = server.access();
+        String id = "kept-" + System.nanoTime();
+        assertThrows(IllegalStateException.class, () -> access.runAs(Caller.of("alice"), id, () -> {
+            Access.Call c = Access.current();
+            // the 409's first: refused and kept, no refusal of the call
+            assertFalse(Access.knowing().test(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, OTHER)));
+            assertFalse(c.refused, "the 409's own decision");
+            var refused = assertThrows(ApiError.class, () -> access.check(resolved(OTHER), org.fornax4j.Gate.Kind.INFO));
+            assertEquals(403, refused.status);
+            assertTrue(c.refused, "the request's own, from what was kept");
+            // the request's first: the 409 asking the same leaves it refused, and the model hidden
+            var third = assertThrows(ApiError.class, () -> access.check(resolved(THIRD), org.fornax4j.Gate.Kind.INFO));
+            assertEquals(403, third.status);
+            assertFalse(Access.knowing().test(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, THIRD)));
+            assertTrue(c.refused, "still refused");
+            throw new IllegalStateException("failed after");
+        }));
+        assertEquals(2, asked.get(), "each decided once in the call, then kept");
+        assertEquals(Map.of(), handed.moreThanOnce(), "each action handed to the policy once: " + this.asked);
+        Event e;
+        do { e = records.poll(10, TimeUnit.SECONDS); } while (e != null && !e.request().equals(id));
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.REFUSED, e.outcome(), e.actions().toString());
     }
 }

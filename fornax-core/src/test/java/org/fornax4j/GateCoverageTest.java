@@ -117,6 +117,7 @@ class GateCoverageTest {
                 driven(ON_DISK, e -> e.runtime.defaultContextLength(REF, Capability.CHAT), INFO));
         DRIVEN.put("LocalRuntime.info(String,Capability,Set)",
                 driven(ON_DISK, e -> e.runtime.info(REF, Capability.CHAT, Set.of(Capability.CHAT)), INFO, INFO, INFO, INFO));
+        DRIVEN.put("LocalRuntime.mayInform(String)", driven(DECIDED, e -> e.runtime.mayInform(e.found.key()), INFO));
         DRIVEN.put("LocalRuntime.forCall(String,Capability)", driven(NOTHING, DECIDED, RUN));
         DRIVEN.put("LocalRuntime.forCall(Resolved)", driven(e -> e.resolved = e.runtime.resolveForCall(REF, Capability.CHAT),
                 e -> e.runtime.forCall(e.resolved), RUN));

@@ -10,6 +10,7 @@ import org.fornax4j.hub.ModelFacts;
 import org.fornax4j.hub.ModelSet;
 import org.fornax4j.hub.TextEncoders;
 import org.fornax4j.llama.LlamaModel;
+import org.fornax4j.sd.PromptUpsampler;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -20,7 +21,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.ToLongBiFunction;
 import java.util.stream.Collectors;
@@ -62,6 +66,10 @@ final class Studio implements AutoCloseable, ModelListing {
      * model that isn't the catalogue's ({@link Catalog#traits}); none while chat is stubbed, but in tests.
      */
     private final Function<Path, Set<Capability>> templates;
+    /** What loads an image set's prompt upsampler (fornax-studio#226): llama.cpp's vision chat, or a stub. */
+    private final PromptUpsampler.Loader upsamplers;
+    /** The turn to run a prompt upsampler ({@link #upsampling}): one at a time, in the order asked. */
+    private final UpsampleTurns upsampleTurns = new UpsampleTurns();
 
     Studio(Catalog catalog, long budgetBytes, Duration idleTimeout, Set<Catalog.Kind> stubs, Path outputs) throws IOException {
         this(catalog, budgetBytes, idleTimeout, stubs, outputs, LlamaModel::kvCacheBytes);
@@ -90,6 +98,19 @@ final class Studio implements AutoCloseable, ModelListing {
      */
     Studio(Catalog catalog, long budgetBytes, Duration idleTimeout, Set<Catalog.Kind> stubs, Path outputs,
            ToLongBiFunction<String, Integer> kvCache, Function<Path, Set<Capability>> templates) throws IOException {
+        // a stub image model's prompt is rewritten by a stub, so that nothing loads on the GPU for it either
+        this(catalog, budgetBytes, idleTimeout, stubs, outputs, kvCache, templates,
+                stubs.contains(Catalog.Kind.image) ? Engines.stubUpsampler() : PromptUpsampler.LLAMA);
+    }
+
+    /**
+     * {@link #Studio(Catalog, long, Duration, Set, Path, ToLongBiFunction, Function)}, with an image set's prompt
+     * upsampler loaded by {@code upsamplers} ({@link #upsamplers}): a test's.
+     */
+    Studio(Catalog catalog, long budgetBytes, Duration idleTimeout, Set<Catalog.Kind> stubs, Path outputs,
+           ToLongBiFunction<String, Integer> kvCache, Function<Path, Set<Capability>> templates,
+           PromptUpsampler.Loader upsamplers) throws IOException {
+        this.upsamplers = upsamplers;
         this.kvCache = kvCache;
         this.templates = templates;
         this.catalog = catalog;
@@ -292,6 +313,48 @@ final class Studio implements AutoCloseable, ModelListing {
      * {@link org.fornax4j.NoRoomException} naming {@code what} when there is none. Close it when done.
      */
     ModelPool.Hold hold(String what, long bytes) { return pool.hold(what, bytes); }
+
+    /**
+     * What loads an image set's prompt upsampler ({@link PromptUpsampler#LLAMA}, or with image models stubbed a stub):
+     * it isn't one of the pool's models, as it is loaded, asked and freed within a request, but its memory is held
+     * from the pool's budget meanwhile, one request at a time ({@link #upsampling}).
+     */
+    PromptUpsampler.Loader upsamplers() { return upsamplers; }
+
+    /**
+     * The studio's turn to run a prompt upsampler of about {@code bytes} ({@link #upsamplers}), its memory held from
+     * the pool's budget for the turn ({@link #hold}); closing it gives both back. One request upsamples at a time, the
+     * others waiting in the order they asked ({@link UpsampleTurns}), so that two requests never load two copies of a
+     * model larger than the image model's own files. A waiting request asks {@code wanted} each second, and once more
+     * when its turn comes, and gives up once it says no (the page has gone: a stream sees that within about a tenth of
+     * a second on Linux and macOS, {@link Sse#open}). The hold is not waited for: with no room for it once the turn
+     * comes, as when another request's image model is drawing and can't be unloaded, it is refused, as the pool
+     * refuses a hold.
+     *
+     * @throws CancellationException once {@code wanted} says no, or the wait is interrupted (the interrupt kept)
+     * @throws org.fornax4j.NoRoomException with no room for the hold
+     */
+    ModelPool.Hold upsampling(String what, long bytes, BooleanSupplier wanted) {
+        Runnable giveBack = upsampleTurns.take(wanted);
+        ModelPool.Hold held;
+        try {
+            held = pool.hold(what, bytes);
+        } catch (RuntimeException | Error e) {
+            giveBack.run();
+            throw e;
+        }
+        var given = new AtomicBoolean();
+        return () -> {
+            if (!given.compareAndSet(false, true)) return;
+            try { held.close(); } finally { giveBack.run(); }
+        };
+    }
+
+    /** Requests waiting their turn to upsample now ({@link #upsampling}). */
+    int upsamplesWaiting() { return upsampleTurns.waiting(); }
+
+    /** What requests hold of the pool's budget now of their own ({@link #hold}, {@link #upsampling}). */
+    long workingBytes() { return pool.workingBytes(); }
 
     /**
      * Unloads the model, and its variants with another text encoder ({@link #withTextEncoder}), which no listing names
