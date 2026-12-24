@@ -90,7 +90,8 @@ final class ChatRequests {
         return ", \"max_tokens\": " + o.maxTokens() + ", \"temperature\": " + Math.max(0f, o.temperature())
                 + ", \"top_p\": " + o.topP() + ", \"min_p\": " + o.minP() + ", \"top_k\": 0, \"seed\": " + o.seed()
                 + (o.thinking() ? "" : ", \"enable_thinking\": false")
-                + (o.reasoningEffort() == null ? "" : ", \"reasoning_effort\": " + Json.quote(o.reasoningEffort()));
+                + (o.reasoningEffort() == null ? "" : ", \"reasoning_effort\": " + Json.quote(o.reasoningEffort()))
+                + (o.frequencyPenalty() == null ? "" : ", \"frequency_penalty\": " + o.frequencyPenalty());
     }
 
     /**

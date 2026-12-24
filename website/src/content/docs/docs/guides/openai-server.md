@@ -315,7 +315,9 @@ has none). A request takes:
   counts them; and `logit_bias`, an object from token ids (the model's tokenizer's) to a bias from -100 to 100 added to
   that token's logit. A key that isn't a whole number in plain digits (no sign, space or leading 0), or a bias out of range, is a 400 on `logit_bias` before the
   model loads; a token id the model hasn't got is a 400 too, once it is loaded (llama-server drops it), rather than a
-  reply made without it. jitllm refuses all three (a 400), but for penalties of 0 and `{}`
+  reply made without it. jitllm refuses all three (a 400), but for penalties of 0 and `{}`. A request with no
+  `frequency_penalty` gets the model's own default where it has one, for free text only (MedGemma's 0.3; see
+  [A model's own defaults](/docs/guides/fornax-api/#a-models-own-defaults))
 - `stop`: a string or a list; the reply ends before the first one, and the model stops there
 - `stream: true`: server-sent events in OpenAI's chunk format, ending with `data: [DONE]`;
   `stream_options: {"include_usage": true}` adds the token counts in a last chunk

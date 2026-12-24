@@ -113,6 +113,28 @@ class ImageTest {
         assertEquals("Total?", Json.get(req, "messages", 0, "content"));
     }
 
+    /**
+     * A frequency penalty is sent only when given, 0 included (#835): none by default, and the withers keep it; out of
+     * OpenAI's range it is refused before the engine.
+     */
+    @Test
+    void aFrequencyPenaltyIsSentOnlyWhenGiven() {
+        assertNull(Options.DEFAULT.frequencyPenalty());
+        assertNull(new Options(10, 0, 0.9f, 0.05f, 1, true, null).frequencyPenalty());   // the seven-value constructor, as before
+        assertNull(Json.get(Json.parse(ChatRequests.chat(List.of(Message.user("Hi")), Options.DEFAULT, new ArrayList<>(), new ArrayList<>())),
+                "frequency_penalty"));
+        for (double p : new double[] {0, 0.3, -1.5}) {
+            Options o = Options.DEFAULT.withFrequencyPenalty(p).withSeed(3).withMaxTokens(9).withTemperature(0).withThinking(false)
+                    .withReasoningEffort("low");
+            assertEquals(p, o.frequencyPenalty());
+            Object req = Json.parse(ChatRequests.chat(List.of(Message.user("Hi")), o, new ArrayList<>(), new ArrayList<>()));
+            assertEquals(p, ((Number) Json.get(req, "frequency_penalty")).doubleValue());
+        }
+        assertNull(Options.DEFAULT.withFrequencyPenalty(0.3).withFrequencyPenalty(null).frequencyPenalty());
+        assertThrows(IllegalArgumentException.class, () -> Options.DEFAULT.withFrequencyPenalty(2.5));
+        assertThrows(IllegalArgumentException.class, () -> Options.DEFAULT.withFrequencyPenalty(Double.NaN));
+    }
+
     @Test
     void thinkingIsOnUnlessTurnedOffAndOnlyAnOffSwitchIsSent() {
         assertTrue(Options.DEFAULT.thinking());

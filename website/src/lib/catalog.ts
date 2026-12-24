@@ -19,6 +19,8 @@ export interface Model {
     featured: boolean;
     gated: boolean;
     license: { name: string | null; note: string | null };
+    /** The model's own sampling where a chat sets none, for free text only (MedGemma's frequency penalty); absent for none. */
+    chatDefaults?: { frequencyPenalty?: number };
     hf: { repo: string; revision: string };
     files: { role: string; repo: string; file: string; revision: string; bytes: number }[];
     downloadBytes: number;

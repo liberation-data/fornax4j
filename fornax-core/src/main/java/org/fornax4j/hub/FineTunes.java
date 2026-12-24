@@ -383,7 +383,7 @@ public final class FineTunes {
     }
 
     /**
-     * The fine-tune as a set: its id the reference (its base by id), its kind, engine and capabilities the base's, a
+     * The fine-tune as a set: its id the reference (its base by id), its kind, engine, capabilities and chat defaults the base's, a
      * title that names the base, the repo and the variant, and the base's license with a note that the fine-tune's own
      * applies to its parts. A role whose source is the base's own part's file is the base's part, every source of it.
      */
@@ -398,7 +398,7 @@ public final class FineTunes {
             gated |= basePart && base.gated();
         }
         return new ModelSet(ft.reference().toString(), base.kind(), title(base, ft), base.engine(), parts, license(base, ft),
-                gated, List.of(), base.capabilities(), List.of(), ft);
+                gated, List.of(), base.capabilities(), List.of(), ft, base.chatDefaults());
     }
 
     /**

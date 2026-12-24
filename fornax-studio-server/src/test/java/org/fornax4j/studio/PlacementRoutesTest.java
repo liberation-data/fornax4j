@@ -337,8 +337,8 @@ class PlacementRoutesTest {
         assertEquals(Catalog.MEDGEMMA_FREQUENCY_PENALTY, remote.chats.getFirst().get("frequency_penalty"));
     }
 
-    /** With a schema the JSON is constrained, and a count-based penalty would shift its repeated digits: none is sent. */
-    @Test void inspectWithASchemaSendsNoFrequencyPenalty() throws Exception {
+    /** With a schema the JSON is constrained, and a count-based penalty would shift its repeated digits: 0 is sent. */
+    @Test void inspectWithASchemaSendsAFrequencyPenaltyOfZero() throws Exception {
         remote.served = Map.of("medgemma-4b", List.of("chat", "vision"));
         remote.pieces = List.of("{\"total\": 1}");
         var png = new ByteArrayOutputStream();
@@ -347,7 +347,7 @@ class PlacementRoutesTest {
         call("POST", "/api/inspect", "{\"model\": \"vision:medgemma-4b\", \"prompt\": \"Read it.\","
                 + "\"schema\": {\"type\": \"object\", \"properties\": {\"total\": {\"type\": \"number\"}}},\"image\": \"" + url + "\"}");
         assertNotNull(remote.chats.getFirst().get("response_format"));
-        assertNull(remote.chats.getFirst().get("frequency_penalty"));
+        assertEquals(0.0, ((Number) remote.chats.getFirst().get("frequency_penalty")).doubleValue());
     }
 
     /** An OCR read and a schema filled from it, both on the server, each step saying where it ran. */

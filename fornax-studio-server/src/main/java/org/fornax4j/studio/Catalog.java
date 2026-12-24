@@ -397,11 +397,33 @@ final class Catalog {
     /** A chat model's generation settings, which the page fills its form with: a fresh map, for the caller to keep. */
     static Map<String, Object> chatDefaults() { return Json.obj("maxTokens", 1024L, "temperature", 0.7, "contextSize", 8192L); }
 
-    /** MedGemma's {@code frequencyPenalty} default in Inspect, for free text: 0.1 already stopped its review on Vulkan, 0.2 on the CPU. */
-    static final double MEDGEMMA_FREQUENCY_PENALTY = 0.3;
+    /** {@link #chatDefaults()}, with the model's own where its catalogue set has them ({@link #withModelsOwn}). */
+    static Map<String, Object> chatDefaults(ModelSet set) { return withModelsOwn(chatDefaults(), set); }
+
+    /**
+     * MedGemma's {@code frequencyPenalty} default, for free text, as the catalogue gives it ({@link ModelCatalog#chatDefaults}):
+     * 0.1 already stopped its review on Vulkan, 0.2 on the CPU.
+     */
+    static final double MEDGEMMA_FREQUENCY_PENALTY = ModelCatalog.MEDGEMMA_FREQUENCY_PENALTY;
 
     /** A vision model's, greedy as reading a document wants, before a preset's own: a fresh map, for the caller to change. */
     static Map<String, Object> visionDefaults() { return Json.obj("maxTokens", 1024L, "temperature", 0.0, "contextSize", 8192L); }
+
+    /** {@link #visionDefaults()}, with the model's own where its catalogue set has them ({@link #withModelsOwn}). */
+    static Map<String, Object> visionDefaults(ModelSet set) { return withModelsOwn(visionDefaults(), set); }
+
+    /**
+     * {@code defaults} with the model's own sampling, where its catalogue set (null for none) has it
+     * ({@link ModelCatalog#chatDefaults}): its {@code frequencyPenalty} (MedGemma's). The routes that start a chat take
+     * it from here for free text where the page sends none ({@code StudioServer.frequencyPenalty}). Only a model named
+     * by its catalogue name has one: a vision preset, or a server's model it serves by that name. A chat model Studio
+     * found in the cache by its file has none, as a GGUF by path or reference has none anywhere in Fornax4j (#835).
+     */
+    private static Map<String, Object> withModelsOwn(Map<String, Object> defaults, ModelSet set) {
+        Double penalty = set == null ? null : ModelCatalog.chatDefaults(set.id()).frequencyPenalty();
+        if (penalty != null) defaults.put("frequencyPenalty", penalty);
+        return defaults;
+    }
 
     // ---- image, song and video: presets, as the Fornax examples have them ----
 
@@ -554,7 +576,9 @@ final class Catalog {
         List<Model> out = new ArrayList<>();
         for (var w : VISION) {
             boolean ocr = w == LlamaModel.Weights.PADDLEOCR_VL;
-            var defaults = visionDefaults();
+            // its files and license as the catalogue pins them, and its own frequency penalty (MedGemma's, #832)
+            ModelSet set = ModelCatalog.require(visionId(w));
+            var defaults = visionDefaults(set);
             if (ocr) defaults.put("ocr", true);
             // OCRia-1 writes the page twice with thinking on (inside its think block, then again); a page takes more context
             if (w == LlamaModel.Weights.OCRIA_1) {
@@ -563,15 +587,10 @@ final class Catalog {
                 defaults.put("maxTokens", 4096L);
                 defaults.put("contextSize", 16384L);
             }
-            // MedGemma, greedy, can list "Cannot assess for ..." lines until maxTokens runs out (fornax4j#832): whether it
-            // stops turns on near-ties that a GPU's rounding decides. A light frequency penalty ends the list on every
-            // backend tried (Vulkan, Vulkan in f32, CPU), and the review keeps its sections.
-            if (w == LlamaModel.Weights.MEDGEMMA_4B) defaults.put("frequencyPenalty", MEDGEMMA_FREQUENCY_PENALTY);
             // Qwen3.5 can reason until maxTokens runs out: thinking off, as the CLI has it (ModelCatalog.thinksTooLong)
             if (w != LlamaModel.Weights.OCRIA_1 && org.fornax4j.hub.ModelCatalog.thinksTooLong(visionId(w)))
                 defaults.put("thinking", false);
-            // its files and license as the catalogue pins them: a model split across files has each file as a part
-            ModelSet set = ModelCatalog.require(visionId(w));
+            // a model split across files has each file as a part
             var m = preset(visionId(w), Kind.vision, switch (w) {
                         case QWEN3_VL_4B -> "Qwen3-VL 4B";
                         case PADDLEOCR_VL -> "PaddleOCR-VL 1.6";

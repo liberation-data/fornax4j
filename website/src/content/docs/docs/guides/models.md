@@ -405,7 +405,8 @@ on disk never needs to write there: a manifest already as it is isn't written ag
 only logged.
 
 A fine-tune behaves as its base wherever Fornax4j keys behaviour on a set: its steps, guidance and reference images,
-its video recipe (the distilled set's two stages), its capabilities and kind. `ModelCatalog.base(set)` gives the
+its video recipe (the distilled set's two stages), its capabilities and kind, and its chat defaults (MedGemma's
+frequency penalty). `ModelCatalog.base(set)` gives the
 catalogue set it is a fine-tune of. Its license is the base's, and the fine-tune's own, which its repo's model card
 states, applies to its parts too.
 

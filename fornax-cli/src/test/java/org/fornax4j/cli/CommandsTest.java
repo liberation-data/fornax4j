@@ -405,6 +405,42 @@ class CommandsTest {
         assertTrue(See.USAGE.contains("--effort "), See.USAGE);
     }
 
+    /**
+     * MedGemma is asked with its catalogue frequency penalty where --frequency-penalty gives none, as in-process and on a
+     * server (#835): an explicit value wins, 0 turning it off; a model with none, and a GGUF by path, are asked as given.
+     */
+    @Test
+    void medgemmaIsAskedWithItsFrequencyPenaltyUnlessOneIsGiven() {
+        assertNull(Chat.options(Args.parse(List.of(), Chat.OPTIONS, Chat.FLAGS)).frequencyPenalty());
+        assertEquals(0.5, Chat.options(Args.parse(List.of("--frequency-penalty", "0.5"), See.OPTIONS, See.FLAGS)).frequencyPenalty());
+        assertEquals(0.3, Chat.options(Args.parse(List.of("--frequency-penalty", "0.3"), Chat.OPTIONS, Chat.FLAGS)).frequencyPenalty(),
+                "read as a double: 0.3, not a float's 0.30000001192092896");
+        assertEquals(0.3, See.options(Options.DEFAULT, "medgemma-4b", false).frequencyPenalty());
+        assertEquals(0.3, Chat.forModel(Options.DEFAULT, "medgemma-4b", false).frequencyPenalty(), "fornax chat too");
+        // a default only where the engine takes one: jitllm, which refuses --frequency-penalty, is asked with none
+        assertNull(Chat.forModel(Options.DEFAULT, "medgemma-4b", false, Chat.Engine.JITLLM).frequencyPenalty());
+        assertEquals(0.3, Chat.forModel(Options.DEFAULT, "medgemma-4b", false, Chat.Engine.LLAMA_CPP).frequencyPenalty());
+        assertEquals(0.0, See.options(Options.DEFAULT.withFrequencyPenalty(0.0), "medgemma-4b", false).frequencyPenalty(), "0 is off");
+        assertEquals(0.5, See.options(Options.DEFAULT.withFrequencyPenalty(0.5), "medgemma-4b", false).frequencyPenalty());
+        assertNull(See.options(Options.DEFAULT, "qwen3-vl-4b", false).frequencyPenalty());
+        assertNull(See.options(Options.DEFAULT, null, false).frequencyPenalty(), "a GGUF by path or reference");
+        assertTrue(See.options(Options.DEFAULT, "medgemma-4b", false).thinking(), "its thinking as given");
+        assertFalse(See.options(Options.DEFAULT.withFrequencyPenalty(0.2), "ocria-1", false).thinking());
+        assertEquals(0.2, See.options(Options.DEFAULT.withFrequencyPenalty(0.2), "ocria-1", false).frequencyPenalty(),
+                "a penalty kept with thinking turned off");
+        var e = assertThrows(Args.UsageException.class,
+                () -> Chat.options(Args.parse(List.of("--frequency-penalty", "3"), Chat.OPTIONS, Chat.FLAGS)));
+        assertTrue(e.getMessage().contains("from -2 to 2"), e.getMessage());
+        for (String bad : List.of("NaN", "Infinity", "-2.01", "x")) {   // what parseDouble reads, and what it doesn't
+            var refused = assertThrows(Args.UsageException.class,
+                    () -> Chat.options(Args.parse(List.of("--frequency-penalty", bad), Chat.OPTIONS, Chat.FLAGS)), bad);
+            assertTrue(refused.getMessage().contains("--frequency-penalty"), refused.getMessage());
+        }
+        assertEquals(-2.0, Chat.options(Args.parse(List.of("--frequency-penalty", "-2"), Chat.OPTIONS, Chat.FLAGS)).frequencyPenalty());
+        assertTrue(See.USAGE.contains("--frequency-penalty F"), See.USAGE);
+        assertTrue(Chat.USAGE.contains("--frequency-penalty F"), Chat.USAGE);
+    }
+
     @Test
     void noThinkTurnsThinkingOffAndItIsOnOtherwise() {
         assertTrue(Chat.options(Args.parse(List.of(), Chat.OPTIONS, Chat.FLAGS)).thinking());
@@ -613,6 +649,8 @@ class CommandsTest {
         assertTrue(err.toString().contains("--gpu-layers is for llama.cpp"), err.toString());
         assertEquals(2, run("chat", "qwen3-4b", "hi", "--engine", "jitllm", "--effort", "low"));
         assertTrue(err.toString().contains("--effort is for llama.cpp"), err.toString());
+        assertEquals(2, run("chat", "qwen3-4b", "hi", "--engine", "jitllm", "--frequency-penalty", "0.3"));
+        assertTrue(err.toString().contains("--frequency-penalty is for llama.cpp"), err.toString());
         assertEquals(2, run("chat", "qwen3-4b", "hi", "--engine", "vllm"));
         assertTrue(err.toString().contains("--engine must be llama.cpp or jitllm, not vllm"), err.toString());
         assertEquals(1, run("chat", "qwen3-vl-4b", "hi", "--engine", "jitllm"));

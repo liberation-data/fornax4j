@@ -96,6 +96,28 @@ class JitLlmProviderTest {
     }
 
     /**
+     * A catalogue model's own frequency penalty (MedGemma's, #835) never meets jitllm, which refuses any but 0: this
+     * provider applies no catalogue default (only llama.cpp's does), and every set that has one is a model it refuses
+     * to run. That matters because Studio works a model's default out itself and sends it to a server as an explicit
+     * number, which a server whose language engine is jitllm can't tell from one a user typed and refuses. Should a
+     * model jitllm runs get a default, this fails: Studio would first need to know the server's engine.
+     */
+    @Test void noModelWithItsOwnFrequencyPenaltyRunsHere() {
+        try (var p = provider(1)) {
+            var models = LocalRuntime.in(shared).models();
+            var withDefaults = org.fornax4j.hub.ModelCatalog.all().stream().filter(s -> !s.chatDefaults().isEmpty()).toList();
+            assertFalse(withDefaults.isEmpty(), "MedGemma has one");
+            for (var set : withDefaults)
+                assertThrows(ModelRefusedException.class, () -> p.check(models.find(set.id(), Capability.CHAT, false), false), set.id());
+            // and what a user asks for is still refused, not dropped: 0 alone is taken
+            Chat chat = p.open("qwen3-4b").as(Chat.class);
+            var hi = ChatRequest.of(List.of(Message.user("hi")));
+            assertEquals("frequency_penalty isn't supported by the jitllm engine", assertThrows(IllegalArgumentException.class,
+                    () -> chat.chatAsync(hi.withFrequencyPenalty(0.3), d -> {})).getMessage());
+        }
+    }
+
+    /**
      * An embedding model whose GGUF says BERT is refused for itself, by its header and not its name: by path, and
      * known by name (bge-m3) once its file is here, and by a reference whose file is in the cache. Another embedding
      * model, or one whose file isn't here, isn't.

@@ -1068,8 +1068,10 @@ public final class StudioServer {
     }
 
     /**
-     * {"model": id, "messages": [{"role", "content"}], "maxTokens", "temperature", "seed", "think": false}
+     * {"model": id, "messages": [{"role", "content"}], "maxTokens", "temperature", "seed", "think": false, "frequencyPenalty"}
      * think false asks the model to answer without reasoning (Options.withThinking), where its template can turn it off.
+     * frequencyPenalty is worked out here ({@link #frequencyPenalty(Map, Catalog.Model, boolean)}), a chat being free
+     * text: the request's, 0 included; else the model's own default (MedGemma's); else 0.
      * done's "ranOn" says where it ran: "this computer", or the Fornax4j Server's URL ({@link Placement}).
      */
     private void chat(HttpExchange ex) throws IOException {
@@ -1081,9 +1083,10 @@ public final class StudioServer {
             messages.add(new LlamaModel.Message(Json.str(msg, "role", "user"), Json.str(msg, "content", "")));
         }
         if (messages.isEmpty()) throw new IllegalArgumentException("no messages");
+        double penalty = frequencyPenalty(req, m, false);   // free text: this route takes no schema or tools
         var options = new LlamaModel.Options((int) Json.num(req, "maxTokens", 1024), (float) Json.dbl(req, "temperature", 0.7),
                 (float) Json.dbl(req, "topP", 0.9), (float) Json.dbl(req, "minP", 0.05), (int) Json.num(req, "seed", -1),
-                Json.bool(req, "think", true));
+                Json.bool(req, "think", true)).withFrequencyPenalty(penalty);
         var where = place(m, Capability.CHAT);
 
         try (var sse = new Sse(ex)) {
@@ -1118,8 +1121,40 @@ public final class StudioServer {
     }
 
     /**
-     * The tool-calling demo: {"model", "messages", "maxTokens", "temperature"}. The model is offered {@link Tools}; each
-     * call it makes is run here and its answer given back, until it answers in words (at most six rounds).
+     * The frequency penalty a chat Studio starts is run with (#835), worked out once, at the route, and sent as an
+     * explicit number to the engine here and to a server alike, so the two answer alike and nothing below works it out
+     * again: the request's own ({@link #frequencyPenalty(Map)}), 0 included; else, for free text, the model's own default
+     * ({@code m}'s {@code frequencyPenalty} default, which only a model named by its catalogue name has: MedGemma's);
+     * else 0. A {@code constrained} chat ({@link ModelSet.ChatDefaults#constrained}: a schema, tools it may call) gets
+     * no default, as the runtime gives it none.
+     *
+     * <p>Studio's engines here are llama.cpp's, which take a penalty. A server's language engine may be jitllm, which
+     * refuses one other than 0, but it runs no vision model, and only vision models have a default
+     * ({@code JitLlmProviderTest}), so a default never reaches it; a value the page sends is refused there, as asked.
+     */
+    static double frequencyPenalty(Map<String, Object> req, Catalog.Model m, boolean constrained) {
+        Double own = m.defaults().get("frequencyPenalty") instanceof Number n ? n.doubleValue() : null;
+        Double penalty = new ModelSet.ChatDefaults(own).frequencyPenalty(frequencyPenalty(req), constrained);
+        return penalty == null ? 0.0 : penalty;
+    }
+
+    /**
+     * A request's {@code "frequencyPenalty"}, OpenAI's {@code frequency_penalty} from -2 to 2, as the page sends it: 0
+     * included (off), null where it sends none (or null); anything else is a 400.
+     */
+    static Double frequencyPenalty(Map<String, Object> req) {
+        Object p = req.get("frequencyPenalty");
+        if (p == null) return null;
+        if (p instanceof Number n && Math.abs(n.doubleValue()) <= org.fornax4j.api.internal.Requests.MAX_PENALTY)
+            return n.doubleValue();
+        throw new IllegalArgumentException("frequencyPenalty is a number from -2 to 2, or null for none");
+    }
+
+    /**
+     * The tool-calling demo: {"model", "messages", "maxTokens", "temperature", "frequencyPenalty"}. The model is offered
+     * {@link Tools}; each call it makes is run here and its answer given back, until it answers in words (at most six
+     * rounds). Its tools constrain its output, so its frequency penalty is the request's or 0, never the model's default
+     * ({@link #frequencyPenalty(Map, Catalog.Model, boolean)}).
      */
     @SuppressWarnings("unchecked")
     private void chatTools(HttpExchange ex) throws IOException {
@@ -1127,6 +1162,11 @@ public final class StudioServer {
         var m = models().known(Json.str(req, "model", ""), Catalog.Kind.chat);
         List<Object> messages = new ArrayList<>(Json.list(req, "messages"));
         if (messages.isEmpty()) throw new IllegalArgumentException("no messages");
+        // what each round asks with, but its messages: tools it may call, so constrained
+        var asked = Json.obj("tools", Tools.DEFINITIONS, "tool_choice", "auto",
+                "max_tokens", Json.num(req, "maxTokens", 1024), "temperature", Json.dbl(req, "temperature", 0.7));
+        asked.put("frequency_penalty", frequencyPenalty(req, m, ModelSet.ChatDefaults.constrained(asked)));
+        if (req.get("seed") != null) asked.put("seed", Json.num(req, "seed", -1));
         var where = place(m, Capability.CHAT);
 
         try (var sse = new Sse(ex)) {
@@ -1135,9 +1175,8 @@ public final class StudioServer {
                 var first = new AtomicLong();
                 long prompt = 0, generated = 0;
                 for (int round = 0; round < 6; round++) {
-                    var call = Json.obj("messages", messages, "tools", Tools.DEFINITIONS, "tool_choice", "auto",
-                            "max_tokens", Json.num(req, "maxTokens", 1024), "temperature", Json.dbl(req, "temperature", 0.7));
-                    if (req.get("seed") != null) call.put("seed", Json.num(req, "seed", -1));
+                    var call = Json.obj("messages", messages);
+                    call.putAll(asked);
                     String reply = run.model().chatJson(Json.write(call), piece -> {
                         if (first.get() == 0) first.set(System.nanoTime());
                         sse.stream("token", Json.obj("text", piece));
@@ -1726,8 +1765,10 @@ public final class StudioServer {
 
     /**
      * {"model", "image" (a data: URL or base64 of a PNG or JPEG), "prompt", "schema" (a JSON Schema, optional),
-     * "maxTokens", "temperature"}: the preset's defaults for those left out, and its "prompt" when none is given. A preset
-     * with a "frequencyPenalty" default (MedGemma's) asks the model with it, as OpenAI's frequency_penalty, unless a schema is given. A preset
+     * "maxTokens", "temperature", "frequencyPenalty"}: the preset's defaults for those left out, and its "prompt" when none is given.
+     * Each chat it starts, the reader's and the filler's, is asked with a frequency penalty worked out here
+     * ({@link #frequencyPenalty(Map, Catalog.Model, boolean)}): the request's, 0 included; else, for free text, the
+     * model's default (MedGemma's), which a schema's JSON never gets; else 0. A preset
      * whose "thinking" default is false (OCRia-1, Qwen3.5) is asked with its template's thinking off, as the filler too. The reply streams as tokens; with a schema it
      * is constrained to it, and done carries it parsed as "json". An OCR model (PaddleOCR-VL) reads the image with its task
      * prompt ("OCR:" unless the prompt is one); with a schema, another vision model then fills it from the text read, as
@@ -1788,8 +1829,10 @@ public final class StudioServer {
                 "max_tokens", maxTokens, "temperature", temperature);
         if (schema != null && filler == null) ask.put("json_schema", schema);
         if (!Json.bool(d, "thinking", true)) ask.put("enable_thinking", false);
-        // free text only: a count-based penalty on a schema's JSON would shift the repeated digits and keys it forces
-        if (schema == null && d.get("frequencyPenalty") instanceof Number penalty) ask.put("frequency_penalty", penalty.doubleValue());
+        // the page's own, 0 included; else the preset's (MedGemma's), for free text only: a count-based penalty on a
+        // schema's JSON would shift the repeated digits and keys it forces. An OCR model's read is free text, the schema
+        // being the filler's.
+        ask.put("frequency_penalty", frequencyPenalty(req, m, ModelSet.ChatDefaults.constrained(ask)));
         int width = picture.getWidth(), height = picture.getHeight();
         if (filler != null && fillerWhere == null) fillerWhere = place(filler, served, Capability.CHAT);
 
@@ -1821,6 +1864,7 @@ public final class StudioServer {
                                     fill + "\n\nThe text, as read from the image:\n\n" + read)),
                             "json_schema", schema, "max_tokens", maxTokens, "temperature", temperature);
                     if (!Json.bool(filler.defaults(), "thinking", true)) structure.put("enable_thinking", false);
+                    structure.put("frequency_penalty", frequencyPenalty(req, filler, ModelSet.ChatDefaults.constrained(structure)));
                     sse.send("status", Json.obj("state", "structuring", "model", filler.id(), "read", read,
                             "readSeconds", readSeconds, "ranOn", fillerWhere.ranOn(), "readRanOn", readRanOn));
                     try (var run = run(sse, filler, fillerWhere, Engines.Seer.class)) {

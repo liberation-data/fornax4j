@@ -58,6 +58,23 @@ The reply has its finish reason (`stop`, `length`, `tool_calls`), the prompt's a
 taken where you call, a server's network included: to the first piece (`firstToken()`) and to the end (`elapsed()`).
 `tokensPerSecond()` counts the tokens after the first, over the time after it.
 
+### A model's own defaults
+
+A catalogue model can have its own sampling defaults, for what greedy or plain sampling gets wrong with it. A model's
+default applies only when the request sets none; explicit 0 means off. It applies to free text only: a request with a
+JSON schema (`responseSchema`, or a server's `response_format` of `json_schema` or `json_object`), a grammar, or tools
+the model may call is asked without it, as a count-based penalty would shift the keys and digits the JSON repeats.
+MedGemma 1.5 4B (`medgemma-4b`) has one: `frequencyPenalty` 0.3, for free text, as greedy it can list "Cannot assess
+for ..." lines until `maxTokens` runs out. The same runtime gives it to a chat in-process, on a Fornax4j Server's
+`/v1/chat/completions` and in `fornax chat` and `fornax see` (`--frequency-penalty 0` turns it off), so all of them
+answer alike. `ModelCatalog.chatDefaults("medgemma-4b")` gives a model's, and the website's catalogue lists them as
+`chatDefaults`. Defaults go by catalogue name alone: a GGUF given by path or reference gets no catalogue defaults; pick
+the catalogue name to get them (a fine-tune `fornax pull` keeps has its base's). Fornax4j Studio works the value out once for each chat it starts (its chat, tools and
+Inspect windows, an OCR model's read and the fill after it): the request's own `frequencyPenalty`, 0 included, else the
+model's default for free text, else 0. It sends that number to a model on this computer and to a Fornax4j Server alike,
+so the two answer alike. A default applies only where the engine takes the option: jitllm samples with temperature and
+top-p alone and is given none, while a value you set is refused there rather than dropped.
+
 ### While the model loads
 
 A model is loaded on its first call, which can take seconds before anything is generated. When a call loads its
