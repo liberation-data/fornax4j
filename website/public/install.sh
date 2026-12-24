@@ -535,13 +535,14 @@ record_setting() {
         return 0
     fi
     value=$(printf '%s\n' "$2" | sed 's/\\/\\\\/g')
+    # a file whose last line has no newline gets one first, read before the append rather than inside it
+    lead=
+    if [ -s "$user_file" ] && [ -n "$(tail -c 1 "$user_file")" ]; then lead='
+'; fi
     if ! (
         umask 077
         mkdir -p "$user_config" &&
-            {
-                if [ -s "$user_file" ] && [ -n "$(tail -c 1 "$user_file")" ]; then echo; fi
-                printf '%s = %s\n' "$1" "$value"
-            } >> "$user_file"
+            printf '%s%s = %s\n' "$lead" "$1" "$value" >> "$user_file"
     ) 2> /dev/null; then
         warn "couldn't record $1 = $2 in $user_file; set it there yourself (https://fornax4j.org/docs/guides/shared-server-config/)"
         return 0
