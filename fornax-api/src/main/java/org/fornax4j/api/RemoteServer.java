@@ -1,8 +1,10 @@
 package org.fornax4j.api;
 
+import org.fornax4j.api.ServerDiscovery.RunningServer;
 import org.fornax4j.api.internal.ChatAssembly;
 import org.fornax4j.api.internal.ContentTokens;
 import org.fornax4j.api.internal.Decisions;
+import org.fornax4j.api.internal.DirectHere;
 import org.fornax4j.api.internal.DownloadFailures;
 import org.fornax4j.api.internal.Json;
 import org.fornax4j.api.internal.Languages;
@@ -47,8 +49,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
 /**
@@ -86,6 +91,24 @@ import java.util.function.UnaryOperator;
  * {@link FornaxConfig} says: to connect, for its reply to begin, and, once it has, for each read of its body to get a
  * byte, every body being read as a stream ({@link IdleBound}), which is what bounds a streamed chat; a bound run out is
  * {@link ServerUnreachableException}, naming it.
+ *
+ * <p>Requests go to its {@link Endpoint}, the server's address and key, which each request reads once and uses
+ * throughout, so that its messages name the server it asked. On the shared server ({@link Fornax#shared}), whose
+ * address and token change when any app restarts it, the endpoint is replaced when a request finds the server gone
+ * ({@link #refresh}), through the one {@link HttpClient}, so its models, opened from it before, go on: a request is
+ * sent once more, there, only when its failure proves no server acted on it ({@link #neverActedOn}). What a server
+ * says of itself is kept with the endpoint it was asked of, and a model's traits with the join they were read on, so
+ * that the server joined, which may be an upgrade or a downgrade, is asked afresh rather than taken for the last.
+ *
+ * <p>Work a request leaves on a server (a download, a video job) is {@link Held} by the server that answered it, and
+ * its follow-ups are fenced to it ({@link #on}): sent there alone, never joining, and {@link Lost} only once that
+ * server is gone. On a shared server, which server answers is told by one signal: the token in its discovery file,
+ * fresh at each start, which the server proves it holds on every reply ({@link ServerDiscovery.Challenge}). A reply
+ * that proves it is home, whatever its status; one that doesn't is another server, unless it is a passing fault; and
+ * no reply at all is settled by the discovery file and home's process. So another server's 404 can never be taken for
+ * the work stopped, no follow-up starts a server, and what was lost to a restart is decided in that one place; what
+ * a lost download then does, adopted by the server joined or not ({@link #adopt}), is its own follower's choice, and
+ * a video job, which no other server has, is simply over.
  */
 final class RemoteServer {
 
@@ -143,11 +166,12 @@ final class RemoteServer {
     static final Duration DOWNLOAD_POLL = Duration.ofMillis(500);
 
     /**
-     * How many polls of a download in a row may fail as a passing fault before its follower says so ({@link #follow}):
-     * the server lost for a moment (an I/O error, a timeout) or a proxy's 502, 503 or 504. Each waits twice as long as
-     * the last, from {@link #DOWNLOAD_POLL}: some 15 seconds in all before the fourth retry's failure stands (#466).
+     * How many polls in a row, of a download or a video job, may fail as a passing fault before their follower says so
+     * ({@link #poll}): the server lost for a moment (an I/O error, a timeout) or a proxy's 502, 503 or 504. Each waits
+     * twice as long as the last, from the poll's own wait: for a download ({@link #DOWNLOAD_POLL}) some 15 seconds in
+     * all before the fourth retry's failure stands (#466), for a video job ({@link #VIDEO_POLL}) some 30.
      */
-    static final int DOWNLOAD_POLL_RETRIES = 4;
+    static final int POLL_RETRIES = 4;
 
     /** How often a video job is asked after ({@code GET /v1/videos/{id}}): a clip takes minutes. */
     static final Duration VIDEO_POLL = Duration.ofSeconds(1);
@@ -189,47 +213,169 @@ final class RemoteServer {
     /** The error code of a video job deleted, or expired, on the server: its {@code GET} a 404. */
     private static final String VIDEO_NOT_FOUND = "video_not_found";
 
-    private final URI base;   // ends in /v1
-    /** {@link #base} as messages show it: never its user info, query or fragment ({@link FornaxConfig#shown}). */
-    private final String shown;
-    private final Secret apiKey;
+    /**
+     * Where requests go now: read once by each request, which then uses it throughout, its messages included, so that
+     * each names the server it asked. Replaced only by {@link #refresh}, once a shared server is joined again.
+     */
+    private volatile Endpoint endpoint;
+    /** How a shared server is joined again ({@link Rejoin}), or null for a server the config names, never rejoined. */
+    private final Rejoin rejoin;
+    /**
+     * Held by {@link #refresh} while it joins: requests that find the server gone at once make one join, and those
+     * that wait for it then take what it joined. A lock rather than {@code synchronized}, as a join waits for a
+     * launcher, which would pin a virtual thread to its carrier on a JDK before 24.
+     */
+    private final ReentrantLock rejoining = new ReentrantLock();
     /** How long to wait to connect, for a reply to begin, and between a reply's bytes ({@link FornaxConfig}). */
     private final FornaxConfig.Timeouts timeouts;
+    /** The one client every request goes through, whichever server it goes to: so {@link #close} cuts off them all. */
     private final HttpClient http;
-    /**
-     * The server's {@code /health}, as it answered ({@link #health()}): empty for a server without one; null until it
-     * has answered. Asked once, not before each sized call: what a server takes, and its idle timeout, are fixed for as
-     * long as it runs, and a client that offers a size asks before each offer. Only an answer is kept, never a failure
-     * to ask.
-     */
-    private volatile Map<String, Object> health;
     private volatile boolean closed;
     /** The most a stream may send in one event or line, and an older server's whole speech: {@link #MAX_EVENT_BYTES}, or set. */
     private final long maxEvent;
     /** How often a video job is asked after: {@link #VIDEO_POLL}, or a test's. */
     private volatile Duration videoPoll = VIDEO_POLL;
     /**
-     * The video jobs posted and not yet let go of ({@link #letGo}): followed, or being deleted. {@link #close} deletes
-     * those left, so that a client closed mid-clip doesn't leave the server making it.
+     * The video jobs posted and not yet let go of ({@link #letGo}), each with the server that holds it: followed, or
+     * being deleted. {@link #close} deletes those left on a server still current, so that a client closed mid-clip
+     * doesn't leave the server making it.
      */
-    private final Set<String> videoJobs = ConcurrentHashMap.newKeySet();
+    private final Set<Held> videoJobs = ConcurrentHashMap.newKeySet();
 
     /** With the default timeouts ({@link FornaxConfig.Timeouts#DEFAULT}) and stream cap ({@link #MAX_EVENT_BYTES}). */
     RemoteServer(URI server, Secret apiKey) { this(server, apiKey, FornaxConfig.Timeouts.DEFAULT, MAX_EVENT_BYTES); }
 
-    /** {@code maxEvent} is the most a stream may send in one event or line, in bytes ({@link #MAX_EVENT_BYTES}). */
+    /**
+     * {@code maxEvent} is the most a stream may send in one event or line, in bytes ({@link #MAX_EVENT_BYTES}). A
+     * server on this machine ({@link DirectHere}), as the shared server always is, is talked to directly, never through
+     * the JVM's proxy selector, as discovery's own checks are made. A server elsewhere may need a proxy, and goes
+     * through the selector.
+     */
     RemoteServer(URI server, Secret apiKey, FornaxConfig.Timeouts timeouts, long maxEvent) {
-        if (maxEvent <= 0) throw new IllegalArgumentException("a stream's cap must be positive, not " + maxEvent);
-        this.maxEvent = maxEvent;
-        String s = server.toString().replaceAll("/+$", "");
-        this.base = URI.create(s.endsWith("/v1") ? s : s + "/v1");
-        this.shown = FornaxConfig.shown(base.toString());
-        this.apiKey = apiKey;
-        this.timeouts = Objects.requireNonNull(timeouts, "timeouts");
-        this.http = HttpClient.newBuilder().connectTimeout(timeouts.connect()).build();
+        this(server, apiKey, timeouts, maxEvent, null);
     }
 
-    URI base() { return base; }
+    /** On a shared server, joined again as {@code rejoin} says once it is found gone; null for one never rejoined. */
+    RemoteServer(URI server, Secret apiKey, FornaxConfig.Timeouts timeouts, long maxEvent, Rejoin rejoin) {
+        if (maxEvent <= 0) throw new IllegalArgumentException("a stream's cap must be positive, not " + maxEvent);
+        this.maxEvent = maxEvent;
+        this.endpoint = Endpoint.of(server, apiKey, rejoin == null ? Endpoint.NO_PID : rejoin.first().pid());
+        this.rejoin = rejoin;
+        this.timeouts = Objects.requireNonNull(timeouts, "timeouts");
+        this.http = HttpClient.newBuilder().connectTimeout(timeouts.connect()).proxy(DirectHere.SELECTOR).build();
+    }
+
+    /**
+     * The server requests go to: its API base (ending in {@code /v1}), that base as messages show it (never its user
+     * info, query or fragment: {@link FornaxConfig#shown}), the key sent, the process of the shared server it was
+     * joined as ({@code pid}, from its discovery file; {@link #NO_PID} for a server the config names, whose process
+     * this client doesn't know), and its {@code /health} as it answered ({@code said}: null until it has;
+     * {@link #health(Endpoint)}). On a shared server, the key is the discovery token, fresh at each start, so it is
+     * which run of the server this is: a join that finds the same run again makes a new endpoint with the same key.
+     * The health answer is kept on the endpoint that gave it, not on the {@link RemoteServer}, so that what one server
+     * said can never stand for another's: a shared server joined again is a new endpoint, asked afresh. It is asked
+     * once for each, not before each sized call, as what a server takes, and its idle timeout, are fixed for as long
+     * as it runs. Only an answer is kept, never a failure to ask. Prints as messages show the server, never with the
+     * key.
+     */
+    record Endpoint(URI base, String shown, Secret key, long pid, AtomicReference<Map<String, Object>> said) {
+        /** The {@code pid} of an endpoint whose process isn't known: a server the config names. */
+        static final long NO_PID = 0;
+
+        /** {@code server}'s endpoint, its health not asked yet, its process not known ({@link #NO_PID}). */
+        static Endpoint of(URI server, Secret key) { return of(server, key, NO_PID); }
+
+        /** The endpoint of the shared server {@code s}, as its discovery file names it. */
+        static Endpoint of(RunningServer s) { return of(s.url(), s.token(), s.pid()); }
+
+        /** {@code server}'s endpoint, its health not asked yet: its URL with {@code /v1} added unless it ends in it. */
+        static Endpoint of(URI server, Secret key, long pid) {
+            String s = server.toString().replaceAll("/+$", "");
+            URI base = URI.create(s.endsWith("/v1") ? s : s + "/v1");
+            return new Endpoint(base, FornaxConfig.shown(base.toString()), key, pid, new AtomicReference<>());
+        }
+
+        /** The server's {@code /health}: beside {@link #base}'s {@code /v1}, under the same path. */
+        URI health() {
+            String b = base.toString();
+            return URI.create(b.substring(0, b.length() - "/v1".length()) + "/health");
+        }
+
+        @Override public String toString() { return shown; }
+    }
+
+    /**
+     * How {@link Fornax#shared} is on its shared server: the server it joined first ({@code first}, whose process the
+     * first endpoint keeps); how it joins one again ({@code join}: {@link SharedServer#connect}, with its options); how
+     * it joins one only if one is running ({@code find}: the same, never starting one), for a follow-up's adoption
+     * ({@link #adopt}), which must never start a server the user stopped; what the discovery file names now
+     * ({@code listed}: {@link SharedServer#listed}, unchecked, asking no server), for a follow-up that got no reply
+     * ({@link #gone}); and whom it tells of each server it joins again ({@code told}:
+     * {@link SharedServer.Options.Builder#onRejoin}).
+     */
+    record Rejoin(RunningServer first, Supplier<RunningServer> join, Supplier<RunningServer> find,
+                  Supplier<Optional<RunningServer>> listed, Consumer<RunningServer> told) {
+        Rejoin {
+            Objects.requireNonNull(first, "first");
+            Objects.requireNonNull(join, "join");
+            Objects.requireNonNull(find, "find");
+            Objects.requireNonNull(listed, "listed");
+            Objects.requireNonNull(told, "told");
+        }
+
+        /**
+         * Joined, and found, the same way, and no discovery file: for tests whose join never starts a server, and
+         * whose follow-ups aren't asked after.
+         */
+        Rejoin(RunningServer first, Supplier<RunningServer> join, Consumer<RunningServer> told) {
+            this(first, join, join, Optional::empty, told);
+        }
+    }
+
+    /**
+     * Work a request made on a server, which lives there alone (a download, a video job): the endpoint that answered
+     * the request that made it ({@code home}: the server joined, for a request sent once more after a 401), and its id
+     * there. {@code home} is also who that server is: on a shared server, its discovery token ({@link Endpoint#key})
+     * and its process ({@link Endpoint#pid}), by which {@link #on} tells it from another run of the shared server.
+     * Its follow-ups go to {@code home} alone: another server has none of the work, and its 404 for it would read as
+     * the work stopped.
+     */
+    record Held(Endpoint home, String id) {}
+
+    /**
+     * What {@link #on} throws for work whose server, on a shared server, is gone: a reply that doesn't prove it holds
+     * the work's token (another run of the server, or another program, on its port), and isn't a passing fault; or no
+     * reply, with the work's server's process dead, or the discovery file naming another run ({@link #gone}). Nothing
+     * of it is sent anywhere else. Its follower decides what that means: a download tries adopting it ({@link #adopt}),
+     * a video job is over ({@link #as}). It never reaches an app: {@link #as} makes it the
+     * {@link ServerUnreachableException} it stands for. {@code now} is the endpoint current when it was found, which
+     * its message names; {@code why}, the failure or reply that showed it.
+     */
+    private static final class Lost extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        private final transient Endpoint now;
+
+        Lost(Endpoint now, RuntimeException why) {
+            super(null, why, false, false);
+            this.now = now;
+        }
+
+        /** As the app sees it ({@link #restartedDuring}), with what proved it beside it. */
+        ServerUnreachableException as(String doing, String again) {
+            ServerUnreachableException e = restartedDuring(now, doing, again);
+            if (getCause() != null) e.addSuppressed(getCause());
+            return e;
+        }
+    }
+
+    /** A {@code /health} answer ({@code said}), and the endpoint that gave it, for messages that name it. */
+    private record Health(Endpoint at, Map<String, Object> said) {}
+
+    /** The base of the server requests go to now. */
+    URI base() { return endpoint.base(); }
+
+    /** The endpoint requests go to now: for tests. */
+    Endpoint endpoint() { return endpoint; }
 
     /** The timeouts it waits by, as its config gave them: for tests. */
     FornaxConfig.Timeouts timeouts() { return timeouts; }
@@ -239,13 +385,19 @@ final class RemoteServer {
 
     /**
      * For {@link Fornax#close}: its models refuse calls from now on, the video jobs it still follows are deleted on the
-     * server (best effort, waited for at most {@link #videoDeleteTimeout}), and calls under way are cut off.
+     * server that holds each (best effort, waited for at most {@link #videoDeleteTimeout}), and calls under way are cut
+     * off. A job whose server is no longer the shared server is gone with it: nothing is sent for it, and nothing
+     * joins, so a close never starts a server, nor sends another server a DELETE for a job it never had. Which jobs
+     * those are is told by the token alone, a cheap test that needs no reply: the endpoint now holds the job's token
+     * ({@link Endpoint#key}) only if no other run of the server has been joined since.
      */
     void close() {
         if (closed) return;
         closed = true;
+        Endpoint now = endpoint;
         CompletableFuture<?>[] deletes = videoJobs.stream()
-                .map(id -> http.sendAsync(videoDelete(id), HttpResponse.BodyHandlers.discarding()))
+                .filter(h -> Objects.equals(h.home().key(), now.key()))
+                .map(h -> http.sendAsync(build(videoDelete(h.id()), h.home()), HttpResponse.BodyHandlers.discarding()))
                 .toArray(CompletableFuture<?>[]::new);
         try { CompletableFuture.allOf(deletes).get(videoDeleteTimeout().toMillis(), TimeUnit.MILLISECONDS); }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); }
@@ -257,12 +409,29 @@ final class RemoteServer {
         if (closed) throw new IllegalStateException("this Fornax is closed");
     }
 
-    /** The model by this name on the server, its traits asked for now: a name it doesn't have fails here. */
-    Model open(String id) {
-        Map<String, Object> m = Json.map(json(get(modelPath(id))));
-        if (info(m) == null) throw notA("a model");
-        return new RemoteModel(id, traits(m));
+    /**
+     * The model by this name on the server, its traits asked for now ({@link #listed}): a name it doesn't have fails
+     * here.
+     */
+    Model open(String id) { return new RemoteModel(id, listed(id)); }
+
+    /**
+     * The model's traits as the server lists them now ({@code GET /v1/models/{id}}), with the key of the server that
+     * listed them: a name it doesn't have fails, as {@link UnknownModelException}.
+     */
+    private Traits listed(String id) {
+        Replied r = json(get(modelPath(id)));
+        Map<String, Object> m = Json.map(r.json());
+        if (info(m) == null) throw notA(r.at(), "a model");
+        return new Traits(r.at().key(), Set.copyOf(traits(m)));
     }
+
+    /**
+     * A model's traits ({@code set}), as the server whose key is {@code key} listed them: a shared server restarted
+     * has a new token, and may be another version, with other traits; one joined again as it was has the same token,
+     * and the same traits, so it isn't asked again.
+     */
+    private record Traits(Secret key, Set<Capability> set) {}
 
     /**
      * {@code models/{id}}, the id encoded whole, its slashes too ({@code org%2Fname%3ATAG}): the server decodes the
@@ -277,21 +446,22 @@ final class RemoteServer {
      * {@code action} on the model, through the server's model routes ({@code POST /v1/models/{id}/load}, {@code /unload}
      * and {@code /pin}, and {@code DELETE /v1/models/{id}/pin}), with this server's key: the model as the route's 200
      * gives it, which is as {@code GET /v1/models} lists it. A load or pin with a context size sends it as the body's
-     * {@code context_length}, to a server that says it takes one ({@link #needContextSizes}); without one, no body, as
-     * a server from before sizes takes it.
+     * {@code context_length}, to a server that says it takes one ({@link #needContextSizes}), a shared server joined
+     * again before it is sent once more there included; without one, no body, as a server from before sizes takes it.
      */
     ModelInfo manage(String id, LocalProvider.Action action, int contextLength) {
-        if (contextLength > 0) needContextSizes();
         String path = modelPath(id) + switch (action) {
             case LOAD -> "/load";
             case UNLOAD -> "/unload";
             case PIN, UNPIN -> "/pin";
         };
-        var req = contextLength > 0 ? post(path, Json.obj("context_length", contextLength))
-                : request(path).method(action == LocalProvider.Action.UNPIN ? "DELETE" : "POST",
-                        HttpRequest.BodyPublishers.noBody()).build();
-        ModelInfo m = info(Json.map(json(req)));
-        if (m == null) throw notA("a model");
+        String method = action == LocalProvider.Action.UNPIN ? "DELETE" : "POST";
+        Call c = contextLength > 0
+                ? post(path, Json.obj("context_length", contextLength)).checked(this::needContextSizes)
+                : call(path, b -> b.method(method, HttpRequest.BodyPublishers.noBody()));
+        Replied r = json(c);
+        ModelInfo m = info(Json.map(r.json()));
+        if (m == null) throw notA(r.at(), "a model");
         return m;
     }
 
@@ -302,18 +472,18 @@ final class RemoteServer {
      * pin fit, is the server's fault.
      */
     List<ContextEstimate> estimate(String id, List<Integer> contextLengths) {
-        needContextSizes();
         StringBuilder query = new StringBuilder();
         for (int n : contextLengths) query.append(query.isEmpty() ? "?" : "&").append("context_length=").append(n);
-        List<Object> answer = Json.list(json(get(modelPath(id) + "/estimate" + query)));
+        Replied r = json(get(modelPath(id) + "/estimate" + query).checked(this::needContextSizes));
+        List<Object> answer = Json.list(r.json());
         if (answer == null || answer.size() != contextLengths.size())
-            throw notA("an estimate for each size");
+            throw notA(r.at(), "an estimate for each size");
         List<ContextEstimate> out = new ArrayList<>();
         for (int i = 0; i < answer.size(); i++) {
             Map<String, Object> e = Json.map(answer.get(i));
             if (e == null || !(e.get("context_length") instanceof Number n) || n.intValue() != contextLengths.get(i)
                     || !(e.get("fits") instanceof Boolean fits) || !(e.get("pin_fits") instanceof Boolean pinFits))
-                throw notA("an estimate for each size");
+                throw notA(r.at(), "an estimate for each size");
             // the totals a server may leave out (a caller its policy doesn't let observe it): -1, never 0
             out.add(new ContextEstimate(n.intValue(), size(e.get("memory_bytes")), fits, total(e.get("budget_bytes")),
                     total(e.get("available_bytes")), fits ? null : reason(e.get("reason")), pinFits,
@@ -334,7 +504,7 @@ final class RemoteServer {
      *
      * @throws ServerRefusedException as {@link #health()} throws it, and the rest likewise
      */
-    boolean takesContextSizes() { return Boolean.TRUE.equals(health().get(CONTEXT_SIZES)); }
+    boolean takesContextSizes() { return Boolean.TRUE.equals(health().said().get(CONTEXT_SIZES)); }
 
     /**
      * Whether the server's {@code GET /health} says its idle timeout ({@code idle_minutes}, a number or null): false
@@ -342,7 +512,7 @@ final class RemoteServer {
      *
      * @throws ServerRefusedException as {@link #health()} throws it, and the rest likewise
      */
-    boolean reportsIdleTimeout() { return health().containsKey(IDLE_MINUTES); }
+    boolean reportsIdleTimeout() { return health().said().containsKey(IDLE_MINUTES); }
 
     /**
      * How long the server keeps a model loaded unused, as its {@code /health} says ({@code "idle_minutes": N}); empty
@@ -353,7 +523,9 @@ final class RemoteServer {
      * @throws ServerRefusedException       as {@link #health()} throws it, and the rest likewise
      */
     Optional<Duration> idleTimeout() {
-        Map<String, Object> h = health();
+        Health health = health();
+        Map<String, Object> h = health.said();
+        String shown = health.at().shown();
         if (!h.containsKey(IDLE_MINUTES))
             throw new UnsupportedByServerException(shown + " doesn't say how long it keeps an idle model loaded: its "
                     + "/health has no \"" + IDLE_MINUTES + "\", as a Fornax4j Server from before it hasn't. Upgrade the "
@@ -361,42 +533,67 @@ final class RemoteServer {
         Object minutes = h.get(IDLE_MINUTES);
         if (minutes == null) return Optional.empty();
         if (!(minutes instanceof Number n) || !(n.doubleValue() > 0) || Double.isInfinite(n.doubleValue()))
-            throw notA("an idle timeout in minutes");
+            throw notA(health.at(), "an idle timeout in minutes");
         return Optional.of(Duration.ofMillis(Math.round(n.doubleValue() * 60_000)));
     }
 
     /**
-     * The server's {@code GET /health}, asked with this server's key the first time and its answer kept
-     * ({@link #health}): empty for a server without a health route (a 404), which is older than every field in it.
-     *
-     * @throws ServerRefusedException   for a health refused for the key
-     * @throws UnexpectedReplyException for a health that isn't a JSON object
-     * @throws UncheckedIOException     for a server that can't be reached; nothing is kept, so the next call asks again
+     * The current endpoint's {@code /health} ({@link #health(Endpoint)}), with the endpoint that answered. On a shared
+     * server, a failure that proves no server acted on it ({@link #neverActedOn(RuntimeException)}: the server
+     * restarted) has it asked once more of the server joined again, as any request is sent once more.
      */
-    private Map<String, Object> health() {
-        Map<String, Object> known = health;
-        if (known != null) return known;
-        Answer res = send(request(healthUri()).timeout(shorter(HEALTH_TIMEOUT)).GET().build());
-        Map<String, Object> said = res.statusCode() == 404 ? Map.of() : object(reply(res), "a health");
-        health = said;
-        return said;
-    }
-
-    /** The server's {@code /health}: beside {@link #base}'s {@code /v1}, under the same path. */
-    private URI healthUri() {
-        String b = base.toString();
-        return URI.create(b.substring(0, b.length() - "/v1".length()) + "/health");
+    private Health health() {
+        checkOpen();
+        Endpoint at = endpoint;
+        try { return new Health(at, health(at)); }
+        catch (RuntimeException e) {
+            if (rejoin == null || !neverActedOn(e)) throw e;
+            Endpoint fresh = rejoined(at, e, true);
+            return new Health(fresh, health(fresh));
+        }
     }
 
     /**
-     * Refuses a call with a context size, before anything is sent, on a server that doesn't say it takes one
-     * ({@link #takesContextSizes}): it would drop the size and load the model at its own, and say nothing.
+     * {@code at}'s {@code GET /health}, asked of it with its key the first time and its answer kept on it
+     * ({@link Endpoint#said}): empty for a server without a health route (a 404), which is older than every field in
+     * it. Sent to {@code at} alone, once, with no join and no second sending of its own: a failure is the failure of
+     * the call that asked, whose own one sending more ({@link #open}) is the only one, so a call joins at most once.
+     *
+     * @throws ServerRefusedException     for a health refused for the key
+     * @throws UnexpectedReplyException   for a health that isn't a JSON object
+     * @throws ServerUnreachableException for a server that can't be reached: nothing is kept, so the next call asks
      */
-    private void needContextSizes() {
-        if (!takesContextSizes())
-            throw new UnsupportedByServerException(shown + " takes no context size with a load, pin or estimate: its "
-                    + "/health doesn't say \"" + CONTEXT_SIZES + "\": true, as a Fornax4j Server from before sizes "
-                    + "doesn't. Load or pin without a size, or upgrade the server", shown, CONTEXT_SIZES);
+    private Map<String, Object> health(Endpoint at) {
+        Map<String, Object> known = at.said().get();
+        if (known != null) return known;
+        Duration bound = shorter(HEALTH_TIMEOUT);
+        Call call = call(Endpoint::health, b -> b.timeout(bound).GET());
+        HttpRequest req = build(call, at);
+        HttpResponse<InputStream> res;
+        try { res = http.send(req, idleBound()); }
+        catch (IOException e) { throw unreachable(at, req, e); }
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw interrupted(at);
+        }
+        Opened o = new Opened(at, req, res);
+        Answer answer = new Answer(at, res.statusCode(), res.headers(), whole(o));
+        Map<String, Object> said = answer.statusCode() == 404 ? Map.of() : object(at, reply(answer), "a health");
+        at.said().compareAndSet(null, said);
+        return at.said().get();
+    }
+
+    /**
+     * Refuses a call with a context size, before it is sent to {@code at}, where {@code at} doesn't say it takes one
+     * ({@link #takesContextSizes}): it would drop the size and load the model at its own, and say nothing. Asked of
+     * the endpoint the call is about to be sent to, each time it is, so a call sent once more to a shared server
+     * joined again is checked there.
+     */
+    private void needContextSizes(Endpoint at) {
+        if (!Boolean.TRUE.equals(health(at).get(CONTEXT_SIZES)))
+            throw new UnsupportedByServerException(at.shown() + " takes no context size with a load, pin or estimate: "
+                    + "its /health doesn't say \"" + CONTEXT_SIZES + "\": true, as a Fornax4j Server from before sizes "
+                    + "doesn't. Load or pin without a size, or upgrade the server", at.shown(), CONTEXT_SIZES);
     }
 
     /**
@@ -405,29 +602,37 @@ final class RemoteServer {
      * the server answered), else followed by asking for the model ({@code GET /v1/models/{id}}) every
      * {@link #DOWNLOAD_POLL} on a virtual thread, {@code progress} told what its listing says, until it is no longer
      * downloading: then done, or failed as its {@code state.error} says ({@link DownloadFailures}). A poll that fails
-     * as a passing fault ({@link #passing}) is asked again, up to {@link #DOWNLOAD_POLL_RETRIES} times in a row, the
-     * server's download going on meanwhile; past that, the download's result is that failure. Cancelling it is a
-     * {@code DELETE /v1/models/{id}/download}, which stops the server's download and deletes its partial files. A
-     * {@code progress} that throws is told no more, as in-process: its failure isn't the download's.
+     * as a passing fault ({@link #passing}) is asked again ({@link #poll}), the server's download going on meanwhile.
+     * Cancelling it is a {@code DELETE /v1/models/{id}/download}, which stops the server's download and deletes its
+     * partial files. A {@code progress} that throws is told no more, as in-process: its failure isn't the download's.
+     *
+     * <p>The download is the server's that answered the POST ({@link Held}), and its polls and its cancel go to that
+     * server alone ({@link #on}), never joining: so a 404 there is the download stopped there (by another client), and
+     * none of them starts a shared server the user stopped. Once that server is gone, the download is lost with it,
+     * unless the shared server joined has it ({@link #adopt}). A cancel of a download whose server is gone sends
+     * nothing and throws nothing: the result is cancelled, and nothing is left to stop. Otherwise the DELETE's failure
+     * is thrown to the caller, as from a server the config names, as its partial files may be left there.
      */
     Download download(String id, Consumer<DownloadProgress> listener) {
         Consumer<DownloadProgress> progress = untilItThrows(listener);
-        var req = request(modelPath(id) + "/download").POST(HttpRequest.BodyPublishers.noBody()).build();
-        Map<String, Object> started = Json.map(json(req));
+        Replied r = json(call(modelPath(id) + "/download", b -> b.POST(HttpRequest.BodyPublishers.noBody())));
+        Map<String, Object> started = Json.map(r.json());
         ModelInfo m = info(started);
-        if (m == null) throw notA("a model");
+        if (m == null) throw notA(r.at(), "a model");
         var result = new CompletableFuture<ModelInfo>();
+        var held = new AtomicReference<>(new Held(r.at(), m.id()));   // moved only by an adoption
         RuntimeException failed = failure(started, m.id());   // it failed before the server answered
         if (failed != null) result.completeExceptionally(failed);
         else if (m.state() != ModelInfo.State.DOWNLOADING) return Download.done(m);
         else {
             tell(progress, m.id(), started);
-            Thread.ofVirtual().name("fornax-download-" + m.id()).start(() -> follow(m.id(), progress, result));
+            Thread.ofVirtual().name("fornax-download-" + m.id()).start(() -> follow(held, progress, result));
         }
         return new Download(m.id(), result, () -> {
             // cancelled before the DELETE, so a poll that sees the download stopped by it doesn't take it for done
             result.completeExceptionally(new CancellationException(m.id() + "'s download was cancelled"));
-            json(request(modelPath(m.id()) + "/download").DELETE().build());
+            try { json(on(held.get(), call(modelPath(m.id()) + "/download", HttpRequest.Builder::DELETE))); }
+            catch (Lost gone) { /* gone with its server: nothing there to stop */ }
         });
     }
 
@@ -448,27 +653,30 @@ final class RemoteServer {
                 error.get("message") instanceof String msg ? msg : id + "'s download failed");
     }
 
-    /** Asks after a download under way until it is done, failed or cancelled, or this is closed. */
-    private void follow(String id, Consumer<DownloadProgress> progress, CompletableFuture<ModelInfo> result) {
+    /**
+     * Asks after a download under way on the server that holds it ({@code held}, {@link #on}), until it is done,
+     * failed or cancelled, or this is closed. A 404 there is the download stopped there by another client, with
+     * nothing of it on disk to list: cancelled. That server gone ({@link Lost}), the download is adopted by the shared
+     * server joined, if it has it ({@link #adopt}), and followed there; else it is lost with its server.
+     */
+    private void follow(AtomicReference<Held> held, Consumer<DownloadProgress> progress,
+                        CompletableFuture<ModelInfo> result) {
+        String id = held.get().id();
         try {
-            int failures = 0;
             while (!result.isDone()) {
-                // a retry's longer wait in steps of one poll's, so a cancel or a close ends it as promptly as a poll's
-                for (long n = 1L << failures; n > 0 && !result.isDone() && !closed; n--) Thread.sleep(DOWNLOAD_POLL);
-                if (result.isDone()) return;   // cancelled while waiting
-                Map<String, Object> listed;
-                try { listed = Json.map(json(get(modelPath(id)))); }
-                catch (UnknownModelException gone) {   // stopped by another client, and nothing of it on disk to list
+                Replied r;
+                try {
+                    r = poll(DOWNLOAD_POLL, result, () -> json(on(held.get(), get(modelPath(id)))));
+                    if (r == null) return;   // cancelled, or closed, while waiting
+                } catch (UnknownModelException gone) {
                     result.completeExceptionally(new CancellationException(id + "'s download was cancelled"));
                     return;
-                } catch (RuntimeException e) {
-                    // the server's download goes on: a passing fault is asked again, a little later each time
-                    if (passing(e) && failures < DOWNLOAD_POLL_RETRIES) { failures++; continue; }
-                    throw e;
+                } catch (Lost lost) {
+                    r = adopt(held, lost);
                 }
-                failures = 0;
+                Map<String, Object> listed = Json.map(r.json());
                 ModelInfo m = info(listed);
-                if (m == null) throw notA("a model");
+                if (m == null) throw notA(r.at(), "a model");
                 RuntimeException failed = failure(listed, id);
                 if (failed != null) { result.completeExceptionally(failed); return; }
                 if (m.state() != ModelInfo.State.DOWNLOADING) { result.complete(m); return; }
@@ -478,6 +686,84 @@ final class RemoteServer {
             result.completeExceptionally(new CancellationException("interrupted while following " + id + "'s download"));
         } catch (RuntimeException e) {
             result.completeExceptionally(e);
+        }
+    }
+
+    /**
+     * A download whose server is gone ({@code lost}), asked after once of the shared server as it is now
+     * ({@code GET /v1/models/{id}}), joined by a join that never starts one ({@link Rejoin#find}): the listing of the
+     * server that answered, if it is downloading the model (another client started it there again), its download then
+     * followed there ({@code held} moved to it), or has the model whole on disk, when the download is done. Anything
+     * else (the model not whole there, unknown there, or no server to ask) is the download lost with the server it
+     * ran on ({@link #restartedDuring}), never taken for done or for cancelled, as a 404 from the server joined isn't
+     * the download stopped.
+     *
+     * <p>Where the endpoint is still the gone server's run (it has the download's token: no request has joined
+     * another since), it is joined again first ({@link #refresh}, never starting one), as that server is gone, and one
+     * restarted on its port without keys would take the old token, unproved; the GET is then sent once. Where another
+     * request has joined another run already, the GET goes there, sent once more to the server found if it fails as
+     * no server acted on it ({@link #open(Call, Resend)}), so the follower joins nothing of its own.
+     */
+    private Replied adopt(AtomicReference<Held> held, Lost lost) {
+        String id = held.get().id();
+        String doing = "downloaded " + id + ", and the download", again = "download it again";
+        Answer a;
+        try {
+            Resend resend = new Resend(false);
+            Endpoint now = endpoint;
+            if (Objects.equals(now.key(), held.get().home().key())) {   // the endpoint is still the gone run's
+                resend.spent = true;
+                refresh(now, false);
+            }
+            a = send(get(modelPath(id)), resend);
+        } catch (RuntimeException e) {
+            if (closed) throw e;
+            ServerUnreachableException gone = lost.as(doing, again);
+            gone.addSuppressed(e);
+            throw gone;
+        }
+        if (a.statusCode() == 404 && MODEL_NOT_FOUND.equals(errorCode(a.body())))
+            throw restartedDuring(a.at(), doing, again);
+        Replied r = new Replied(a.at(), reply(a));
+        Map<String, Object> listed = Json.map(r.json());
+        ModelInfo m = info(listed);
+        if (m == null) throw notA(r.at(), "a model");
+        if (m.state() == ModelInfo.State.DOWNLOADING) {
+            held.set(new Held(r.at(), id));
+            return r;
+        }
+        if (m.diskBytes() >= 0 && downloadError(listed, id) == null) return r;
+        throw restartedDuring(r.at(), doing, again);
+    }
+
+    /**
+     * Work lost with the server it ran on, a shared server stopped or restarted: a {@link ServerUnreachableException},
+     * as for a server lost during any call, naming {@code at} (the server requests go to now, or the one that said it
+     * has no such work), rather than the server's word that it has no such work, which reads as cancelled, or unknown,
+     * and an app may take for its own cancel. {@code doing} is what it was doing and the work's name, {@code again} how
+     * to have it done on the server joined.
+     */
+    private static ServerUnreachableException restartedDuring(Endpoint at, String doing, String again) {
+        return new ServerUnreachableException(at.shown(), new IOException("the shared server stopped or restarted "
+                + "while it " + doing + " stopped with it; " + again));
+    }
+
+    /**
+     * The next answer of a poll ({@code ask}) of work a server does, after waiting {@code every}, or, for each
+     * passing fault in a row before it ({@link #passing}), twice as long as the last wait, up to {@link #POLL_RETRIES}
+     * of them, past which the fault stands: so the server lost for a moment, or a proxy's 502, doesn't end work that
+     * goes on there. A wait is slept in steps of {@code every}, so a cancel or a close ends it as promptly as a poll's:
+     * null once {@code until} is done. Shared by a download's follower and a video job's. Anything else {@code ask}
+     * throws, {@link Lost} included, is thrown at once.
+     */
+    private <T> T poll(Duration every, CompletableFuture<?> until, Supplier<T> ask) throws InterruptedException {
+        for (int failures = 0; ; failures++) {
+            for (long n = 1L << failures; n > 0 && !until.isDone() && !closed; n--) Thread.sleep(every);
+            if (until.isDone()) return null;
+            try { return ask.get(); }
+            catch (RuntimeException e) {
+                if (!passing(e) || failures == POLL_RETRIES) throw e;
+            }
         }
     }
 
@@ -520,11 +806,12 @@ final class RemoteServer {
      */
     List<ModelInfo> models() {
         List<ModelInfo> out = new ArrayList<>();
-        List<Object> data = Json.list(Json.get(json(get("models")), "data"));
-        if (data == null) throw notA("a list of models");
+        Replied r = json(get("models"));
+        List<Object> data = Json.list(Json.get(r.json(), "data"));
+        if (data == null) throw notA(r.at(), "a list of models");
         for (Object o : data) {
             ModelInfo m = info(Json.map(o));
-            if (m == null) throw notA("a list of models");
+            if (m == null) throw notA(r.at(), "a list of models");
             out.add(m);
         }
         return out;
@@ -617,25 +904,52 @@ final class RemoteServer {
 
     // ---- requests ----
 
-    private HttpRequest.Builder request(String path) { return request(URI.create(base + "/" + path)); }
+    /**
+     * A request as it is built for whichever endpoint it goes to ({@link #build}): its URI there ({@code where}), and
+     * the rest ({@code how}: its method, its body and headers, and any bound of its own), with the {@link Priority}
+     * asked for on the thread that made it. So a request sent once more, to a shared server joined again
+     * ({@link #open}), is the same request, built again for the new endpoint, whichever thread sends it. Each body is
+     * made from what was made once, as {@link #post} makes it. {@code check} is what the request needs of a server
+     * ({@link #needContextSizes}), asked of the very endpoint it is about to be sent to before each sending, the one
+     * sent once more included, so that a join by another request between the check and the sending can't send it to
+     * a server never asked; null for none.
+     */
+    private record Call(Function<Endpoint, URI> where, UnaryOperator<HttpRequest.Builder> how, Priority priority,
+                        Consumer<Endpoint> check) {
+        /** This call, sent to an endpoint only once {@code check} has passed it. */
+        Call checked(Consumer<Endpoint> check) { return new Call(where, how, priority, check); }
+
+        /** Asks {@link #check} of {@code at}, which the call is about to be sent to: it throws for one it refuses. */
+        void check(Endpoint at) { if (check != null) check.accept(at); }
+    }
+
+    /** A call to {@code path} under the endpoint's {@code /v1}, its method and the rest as {@code how} sets them. */
+    private Call call(String path, UnaryOperator<HttpRequest.Builder> how) {
+        return call(at -> URI.create(at.base() + "/" + path), how);
+    }
+
+    /** A call to where {@code where} says on the endpoint, with the {@link Priority} asked for on this thread. */
+    private static Call call(Function<Endpoint, URI> where, UnaryOperator<HttpRequest.Builder> how) {
+        return new Call(where, how, Priority.requested().orElse(null), null);
+    }
 
     /**
-     * A request to {@code uri} with this server's key, waited for as long as the config says
-     * ({@link FornaxConfig#requestTimeout}): every request is built here, so every route is bounded alike. A key no
-     * header can carry is refused with a message of our own: the JDK's repeats the header's value. The class asked for
-     * on this thread ({@link Priority#where}) goes as {@value Priority#HEADER}, for the server to run the request's work
-     * at, as an in-process call would; a server older than the header ignores it.
+     * {@code call} as it goes to {@code at}, with its key, waited for as long as the config says
+     * ({@link FornaxConfig#requestTimeout}) unless the call bounds itself: every request is built here, so every route
+     * is bounded alike. A key no header can carry is refused with a message of our own: the JDK's repeats the header's
+     * value. The class asked for ({@link Priority#where}) goes as {@value Priority#HEADER}, for the server to run the
+     * request's work at, as an in-process call would; a server older than the header ignores it.
      */
-    private HttpRequest.Builder request(URI uri) {
-        var b = HttpRequest.newBuilder(uri).timeout(timeouts.request());
-        Priority.requested().ifPresent(p -> b.header(Priority.HEADER, p.wire()));
-        if (apiKey != null) {
-            try { b.header("Authorization", "Bearer " + apiKey.reveal()); }
+    private HttpRequest build(Call call, Endpoint at) {
+        var b = HttpRequest.newBuilder(call.where().apply(at)).timeout(timeouts.request());
+        if (call.priority() != null) b.header(Priority.HEADER, call.priority().wire());
+        if (at.key() != null) {
+            try { b.header("Authorization", "Bearer " + at.key().reveal()); }
             catch (IllegalArgumentException e) {   // not as the cause, which would print it too
-                throw new IllegalArgumentException("the API key for " + shown + " can't be sent: it has a character that no HTTP header can carry");
+                throw new IllegalArgumentException("the API key for " + at.shown() + " can't be sent: it has a character that no HTTP header can carry");
             }
         }
-        return b;
+        return call.how().apply(b).build();
     }
 
     /** {@code limit}, or the config's request timeout where that is shorter: a route's own bound never outlasts it. */
@@ -653,91 +967,313 @@ final class RemoteServer {
                 + " mid-reply; FornaxConfig.Builder.readTimeout sets how long to wait");
     }
 
-    /** A reply read whole: its status, its headers and its body, as UTF-8, as JSON is. */
-    private record Answer(int statusCode, HttpHeaders headers, String body) {}
+    /** A reply read whole: the endpoint that gave it, its status, its headers and its body. */
+    private record Answer(Endpoint at, int statusCode, HttpHeaders headers, byte[] bytes) {
+        /** Its body as UTF-8, as JSON is. */
+        String body() { return new String(bytes, StandardCharsets.UTF_8); }
+    }
 
-    private HttpRequest get(String path) { return request(path).GET().build(); }
+    /** A reply's JSON, and the endpoint that gave it, for what its reader says of it. */
+    private record Replied(Endpoint at, Object json) {}
 
-    private HttpRequest post(String path, Object body) {
-        return request(path).header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(Json.write(body))).build();
+    /** A request, as built for the endpoint it went to, and its reply begun: its body still to be read. */
+    private record Opened(Endpoint at, HttpRequest req, HttpResponse<InputStream> res) {}
+
+    private Call get(String path) { return call(path, HttpRequest.Builder::GET); }
+
+    private Call post(String path, Object body) {
+        String json = Json.write(body);
+        return call(path, b -> b.header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json)));
     }
 
     /** The reply's JSON, or the exception its error status stands for. */
-    private Object json(HttpRequest req) { return reply(send(req)); }
+    private Replied json(Call call) { return json(open(call)); }
+
+    /** {@code o}'s JSON, read whole, or the exception its error status stands for. */
+    private Replied json(Opened o) {
+        Answer res = answer(o);
+        return new Replied(res.at(), reply(res));
+    }
 
     /**
      * The reply's bytes for a 2xx, at most {@code max} of them ({@code what} is what was asked for), else the exception
      * its status stands for, its body read up to {@link #MAX_ERROR_BYTES}: a reply that says, or turns out, larger is the
      * server's fault, refused before more of it is read.
      */
-    private byte[] bounded(HttpRequest req, long max, String what) {
-        checkOpen();
-        HttpResponse<InputStream> res = open(req);
+    private Answer bounded(Opened o, long max, String what) {
+        HttpResponse<InputStream> res = o.res();
         try (InputStream in = res.body()) {
             if (res.statusCode() / 100 != 2) {
                 byte[] b = in.readNBytes(MAX_ERROR_BYTES);
-                reply(res.statusCode(), new String(b, StandardCharsets.UTF_8), res.headers().firstValue("Retry-After").orElse(null));
+                reply(o.at(), res.statusCode(), new String(b, StandardCharsets.UTF_8),
+                        res.headers().firstValue("Retry-After").orElse(null));
             }
-            return bounded(res, in, max, what);
-        } catch (IOException e) { throw lost(req, e); }
+            return new Answer(o.at(), res.statusCode(), res.headers(), bounded(o.at(), res, in, max, what));
+        } catch (IOException e) { throw lost(o, e); }
     }
 
     /**
      * A 2xx reply's body, at most {@code max} bytes of it ({@code what} is what was asked for): a reply that says, or
      * turns out, larger is the server's fault, refused before more of it is read.
      */
-    private byte[] bounded(HttpResponse<?> res, InputStream in, long max, String what) throws IOException {
-        if (res.headers().firstValueAsLong("Content-Length").orElse(-1) > max) throw tooLarge(what, max);
+    private byte[] bounded(Endpoint at, HttpResponse<?> res, InputStream in, long max, String what) throws IOException {
+        if (res.headers().firstValueAsLong("Content-Length").orElse(-1) > max) throw tooLarge(at, what, max);
         byte[] b = in.readNBytes((int) Math.min(max + 1, Integer.MAX_VALUE - 8));
-        if (b.length > max) throw tooLarge(what, max);
+        if (b.length > max) throw tooLarge(at, what, max);
         return b;
     }
 
-    /** A video job's reply, read bounded ({@link #MAX_VIDEO_JOB_BYTES}): a job, or the server's fault. */
-    private Map<String, Object> videoJob(HttpRequest req) {
+    /**
+     * A video job's reply, read bounded ({@link #MAX_VIDEO_JOB_BYTES}): a job, with the endpoint that answered, or the
+     * server's fault.
+     */
+    private Replied videoJob(Opened o) {
         String what = "a video job";
-        Map<String, Object> job = object(reply(200, new String(bounded(req, MAX_VIDEO_JOB_BYTES, what), StandardCharsets.UTF_8)), what);
-        if (!(job.get("id") instanceof String id) || id.isEmpty() || !(job.get("status") instanceof String)) throw notA(what);
-        return job;
+        Answer res = bounded(o, MAX_VIDEO_JOB_BYTES, what);
+        Map<String, Object> job = object(res.at(), reply(res.at(), 200, res.body(), null), what);
+        if (!(job.get("id") instanceof String id) || id.isEmpty() || !(job.get("status") instanceof String))
+            throw notA(res.at(), what);
+        return new Replied(res.at(), job);
     }
 
-    private UnexpectedReplyException tooLarge(String what, long max) {
-        return new UnexpectedReplyException(shown, "answered with " + what + " of more than " + max
+    private static UnexpectedReplyException tooLarge(Endpoint at, String what, long max) {
+        return new UnexpectedReplyException(at.shown(), "answered with " + what + " of more than " + max
                 + " bytes, more than this client takes");
     }
 
-    /** {@code req} sent, and its reply begun: its status and headers, its body ({@link #idleBound}) still to be read. */
-    private HttpResponse<InputStream> open(HttpRequest req) {
+    /** {@link #open(Call, Resend)}, for a call of one request, whose join may start the shared server. */
+    private Opened open(Call call) { return open(call, new Resend(true)); }
+
+    /**
+     * {@code call} checked against the current endpoint ({@link Call#check}) and sent there, and its reply begun: its
+     * status and headers, its body ({@link #idleBound}) still to be read. On a shared server ({@link #rejoin}), a
+     * request whose failure, or its check's, proves that no server acted on it ({@link #neverActedOn}) is checked
+     * against the server joined again ({@link #rejoined}) and sent once more, there, if its call hasn't sent once more
+     * already ({@code resend}): whatever that one answers, or however it or its check fails, is the request's. So a
+     * call sends at most once more, and joins at most once, however many requests it makes. Any other failure is the
+     * request's at once.
+     */
+    private Opened open(Call call, Resend resend) {
         checkOpen();
-        try { return http.send(req, idleBound()); }
-        catch (IOException e) { throw unreachable(req, e); }
-        catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw interrupted();
+        Endpoint at = endpoint;
+        for (boolean last = rejoin == null || resend.spent; ; last = true) {
+            RuntimeException failure;
+            try {
+                call.check(at);
+                HttpRequest req = build(call, at);
+                try {
+                    HttpResponse<InputStream> res = http.send(req, idleBound());
+                    if (last || !neverActedOn(res, null)) return new Opened(at, req, res);
+                    quietlyClose(res.body());
+                    failure = refused(at, res);
+                } catch (IOException e) {
+                    throw unreachable(at, req, e);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw interrupted(at);
+                }
+            } catch (RuntimeException e) {
+                if (last || !neverActedOn(e)) throw e;
+                failure = e;
+            }
+            resend.spent = true;
+            at = rejoined(at, failure, resend.mayStart);
         }
     }
 
-    /** The reply, whatever its status, read whole. */
-    private Answer send(HttpRequest req) {
-        HttpResponse<InputStream> res = open(req);
-        return new Answer(res.statusCode(), res.headers(), new String(whole(req, res), StandardCharsets.UTF_8));
+    /**
+     * What a call may still do to reach the shared server joined again ({@link #open(Call, Resend)}): send once more,
+     * once for the whole call, though it makes several requests ({@link RemoteModel#decide(List)}'s runs), so that it
+     * joins at most once; and whether that join may start the server ({@code mayStart}), which a follow-up's adoption
+     * ({@link #adopt}) may not, as it must never start a server the user stopped. Used on the call's own thread only.
+     */
+    private static final class Resend {
+        private final boolean mayStart;
+        private boolean spent;
+
+        Resend(boolean mayStart) { this.mayStart = mayStart; }
     }
 
     /**
-     * {@code res}'s bytes (a WAV, from the speech route) for a 2xx status, else the exception its error status stands
+     * {@code call} sent to the server that holds the work ({@code held}, {@link Held#home}) alone, and its reply
+     * begun: a follow-up of a call of several requests (a download's poll and cancel, a video job's poll, clip and
+     * DELETE). It never joins, so it never starts a server, and never reaches another server, whose 404 for the work
+     * would read as the work stopped.
+     *
+     * <p>On a shared server, each one challenges its server to prove it holds home's token
+     * ({@link ServerDiscovery.Challenge}), which is fresh at each start of the shared server, and which the server
+     * attests on every reply, a refusal or an error included. That is the one test of whether home is still there, as
+     * a shared server without keys takes any token, its last run's included, and a 401 or a refused connection says
+     * nothing a reply can't say better. So, in this one place:
+     * <ul>
+     *   <li>a reply that proves it is home's, whatever its status: a 404 there is the work stopped there</li>
+     *   <li>a reply that doesn't is another server's, and the work {@link Lost}, unless it is a passing fault
+     *       ({@link #passing}: a proxy's, or the server's own, uncoded 502, 503 or 504), which is the request's error,
+     *       asked again by a poll</li>
+     *   <li>no reply at all (a connection refused, timed out or lost, a reply not begun in time) is settled by
+     *       home's process and the discovery file ({@link #gone}): lost if home is gone, else the request's error, a
+     *       passing fault, as home may be alive and busy</li>
+     * </ul>
+     * A server the config names is never lost: its follow-ups carry no challenge, and their errors are their own.
+     */
+    private Opened on(Held held, Call call) {
+        checkOpen();
+        Endpoint home = held.home();
+        HttpRequest req = build(call, home);
+        ServerDiscovery.Challenge challenge = rejoin != null && home.key() != null
+                ? ServerDiscovery.Challenge.of(home.key()) : null;
+        if (challenge != null)
+            req = HttpRequest.newBuilder(req, (name, value) -> true)
+                    .header(ServerDiscovery.CHALLENGE_HEADER, challenge.header()).build();
+        HttpResponse<InputStream> res;
+        try { res = http.send(req, idleBound()); }
+        catch (IOException e) {
+            RuntimeException failure = unreachable(home, req, e);
+            if (challenge != null && !closed && gone(home, rejoin.listed())) throw new Lost(endpoint, failure);
+            throw failure;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw interrupted(home);
+        }
+        Opened o = new Opened(home, req, res);
+        if (challenge == null || challenge.answeredBy(res)) return o;
+        int status = res.statusCode();
+        if (status == 502 || status == 503 || status == 504) {
+            try { bounded(o, 0, "a reply"); }   // an error status: throws what it stands for, its body read bounded
+            catch (RuntimeException e) { if (passing(e)) throw e; }
+        } else {
+            quietlyClose(res.body());
+        }
+        throw new Lost(endpoint, new UnexpectedReplyException(home.shown(), "answered HTTP " + status + " without "
+                + "proving it holds the token it was joined with: another run of the shared server, or another "
+                + "program, on its port"));
+    }
+
+    /**
+     * Whether {@code home}, which gave no reply to a follow-up, is gone, by its process and by what its shared
+     * server's discovery file names now ({@code listed}, read unchecked, and only while the process lives:
+     * {@link Rejoin#listed}): its process dead, whatever the file says, or the file naming another run (another
+     * token). A dead process is proof: home was joined through {@link ServerDiscovery#find}, which saw it alive, so
+     * this client sees its pid (it isn't in another pid namespace), and a file naming a dead pid is one a crash left,
+     * which {@code find} itself takes for stale. A file that names home, or none (a server writing its file again),
+     * while home's process lives may be home alive but busy: not gone, and asked again, up to a poll's retries, as a
+     * live pid may also be another process's that took the number. Neither the reply's absence nor how it failed
+     * says more: a refused connection may be a full backlog, and a timeout a stopped server.
+     */
+    static boolean gone(Endpoint home, Supplier<Optional<RunningServer>> listed) {
+        if (!ServerDiscovery.alive(home.pid())) return true;
+        Optional<RunningServer> named = listed.get();
+        return named.isPresent() && !named.get().token().equals(home.key());
+    }
+
+    /**
+     * Whether a request's reply, {@code res}, or its failure, proves that no server acted on it, so that it may be sent
+     * once more to the shared server joined again: a 401, which a server answers before any work, and a shared server
+     * gives a request sent with the token of the one before it (a restarted server has a new token, and may have the
+     * old one's port); or a connection never made ({@link ServerUnreachableException#neverConnected}: refused, or not
+     * connected in time), when nothing was sent. Nothing else does: a connection lost once made, a reply not begun in
+     * time, or one cut off may have followed work done, which sending it again would do twice (a second load, a second
+     * download, a second song).
+     */
+    private static boolean neverActedOn(HttpResponse<?> res, RuntimeException failure) {
+        if (res != null) return res.statusCode() == 401;
+        return neverActedOn(failure);
+    }
+
+    /**
+     * {@link #neverActedOn(HttpResponse, RuntimeException)} for a failure thrown: a 401 refusal (a check's
+     * {@code /health} refused for the old token, as {@link #reply} throws it), or a connection never made.
+     */
+    private static boolean neverActedOn(RuntimeException failure) {
+        return failure instanceof ServerRefusedException r && r.status() == 401
+                || failure instanceof ServerUnreachableException u && u.neverConnected();
+    }
+
+    /** A 401 or 403 from {@code at}: the status alone, as {@link #reply} says it. */
+    private static ServerRefusedException refused(Endpoint at, HttpResponse<?> res) {
+        return new ServerRefusedException(at.shown(), res.statusCode());
+    }
+
+    /**
+     * The endpoint to send a request once more to, after {@code failure} on {@code used} proved that no server acted on
+     * it ({@link #refresh}), joined by a join that may start the server only if {@code mayStart}. A join that fails
+     * leaves the request's own failure as the one thrown, with the join's added as suppressed; once this is closed,
+     * the closed one's, as a request on a closed {@code Fornax} fails.
+     */
+    private Endpoint rejoined(Endpoint used, RuntimeException failure, boolean mayStart) {
+        try { return refresh(used, mayStart); }
+        catch (RuntimeException e) {
+            if (closed) throw closedException(failure);
+            failure.addSuppressed(e);
+            throw failure;
+        }
+    }
+
+    /**
+     * The endpoint after {@code used}, single-flight: the current one, with no join, if it isn't {@code used} itself
+     * (another request found the server gone, and joined it again, since {@code used} was read); else the shared
+     * server joined again ({@link Rejoin#join}), installed as a new {@link Endpoint}, with no {@code /health} asked of
+     * it yet, even where the join found the same run of the server. A request that finds the server gone while
+     * another joins waits for that join, and takes what it joined: requests that fail at once make one join. The
+     * listener ({@link Rejoin#told}) is told of the server joined once it is installed, holding no lock, on this
+     * thread; what it throws is dropped. Never once this is closed: no join starts, and none that ends after the close
+     * is installed, so nothing starts the shared server for an app that has closed its {@code Fornax}.
+     *
+     * @throws IllegalStateException once this is closed
+     * @throws RuntimeException      as the join fails ({@link SharedServer#connect}'s)
+     */
+    Endpoint refresh(Endpoint used) { return refresh(used, true); }
+
+    /**
+     * {@link #refresh(Endpoint)}, joining by {@link Rejoin#join}, which may start the shared server, if
+     * {@code mayStart}, else by {@link Rejoin#find}, which joins only a server running.
+     */
+    private Endpoint refresh(Endpoint used, boolean mayStart) {
+        RunningServer joined;
+        Endpoint fresh;
+        rejoining.lock();
+        try {
+            checkOpen();
+            Endpoint now = endpoint;
+            if (now != used) return now;   // another request joined since used was read: take what it joined
+            joined = (mayStart ? rejoin.join() : rejoin.find()).get();
+            checkOpen();   // closed while it joined: the server it found stays, but this has done with it
+            fresh = Endpoint.of(joined);
+            endpoint = fresh;
+        } finally {
+            rejoining.unlock();
+        }
+        try { rejoin.told().accept(joined); }
+        catch (RuntimeException e) { /* the app's: the request goes on */ }
+        return fresh;
+    }
+
+    /** The reply, whatever its status, read whole. */
+    private Answer send(Call call) { return answer(open(call)); }
+
+    /** {@link #send(Call)}, sent once more only as {@code resend} still allows. */
+    private Answer send(Call call, Resend resend) { return answer(open(call, resend)); }
+
+    /** {@code o}'s reply, whatever its status, read whole. */
+    private Answer answer(Opened o) {
+        return new Answer(o.at(), o.res().statusCode(), o.res().headers(), whole(o));
+    }
+
+    /**
+     * {@code o}'s bytes (a WAV, from the speech route) for a 2xx status, else the exception its error status stands
      * for.
      */
-    private byte[] bytes(HttpRequest req, HttpResponse<InputStream> res) {
-        byte[] b = whole(req, res);
-        if (res.statusCode() / 100 != 2) reply(res.statusCode(), new String(b, StandardCharsets.UTF_8));
+    private byte[] bytes(Opened o) {
+        byte[] b = whole(o);
+        if (o.res().statusCode() / 100 != 2) reply(o.at(), o.res().statusCode(), new String(b, StandardCharsets.UTF_8));
         return b;
     }
 
     /** A speech reply's WAV as {@link Speech}, with the {@link SpeedMethod} its header says, or its error status's exception. */
-    private Speech speechReply(HttpRequest req) {
-        HttpResponse<InputStream> res = open(req);
-        return wavSpeech(bytes(req, res)).withSpeedMethod(speedMethod(res));
+    private Speech speechReply(Call call) {
+        Opened o = open(call);
+        return wavSpeech(o.at(), bytes(o)).withSpeedMethod(speedMethod(o.res()));
     }
 
     /** The {@link SpeedMethod} a speech reply's header says; null without one (a server from before it said). */
@@ -745,54 +1281,36 @@ final class RemoteServer {
         return res.headers().firstValue(SpeedMethod.HEADER).flatMap(SpeedMethod::fromWire).orElse(null);
     }
 
-    /** {@code res}'s body read whole, and closed. */
-    private byte[] whole(HttpRequest req, HttpResponse<InputStream> res) {
-        try (InputStream in = res.body()) { return in.readAllBytes(); }
-        catch (IOException e) { throw lost(req, e); }
+    /** {@code o}'s body read whole, and closed. */
+    private byte[] whole(Opened o) {
+        try (InputStream in = o.res().body()) { return in.readAllBytes(); }
+        catch (IOException e) { throw lost(o, e); }
     }
 
     /**
      * A reply's body that couldn't be read ({@link #unreachable}), or, where the reading thread was interrupted, which
      * the JDK's body stream says as an {@code IOException}, a {@link CancellationException} as for a reply not begun.
      */
-    private RuntimeException lost(HttpRequest req, IOException e) {
-        if (!Thread.currentThread().isInterrupted()) return unreachable(req, e);
-        RuntimeException c = interrupted();
+    private RuntimeException lost(Opened o, IOException e) {
+        if (!Thread.currentThread().isInterrupted()) return unreachable(o.at(), o.req(), e);
+        RuntimeException c = interrupted(o.at());
         c.initCause(e);
         return c;
     }
 
-    private CancellationException interrupted() { return new CancellationException("interrupted while waiting for " + shown); }
+    private static CancellationException interrupted(Endpoint at) {
+        return new CancellationException("interrupted while waiting for " + at.shown());
+    }
 
     /**
      * {@link #json} off the calling thread, its JSON read by {@code read}, its body on a virtual thread of its own, as a
-     * read blocks. Cancelling the future aborts the exchange and closes the body; a server that writes nothing until it
-     * is done (an image's reply) goes on with the work, as it can't tell.
+     * read blocks ({@link #streamed}). Cancelling the future aborts the exchange and closes the body; a server that
+     * writes nothing until it is done (an image's reply) goes on with the work, as it can't tell.
      */
-    private <R> CompletableFuture<R> jsonAsync(HttpRequest req, Function<Object, R> read) {
-        checkOpen();
-        var out = new CompletableFuture<R>();
-        var body = new AtomicReference<InputStream>();
-        var sent = http.sendAsync(req, idleBound());
-        sent.whenComplete((res, e) -> {
-            Throwable c = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
-            if (c != null) { out.completeExceptionally(c instanceof IOException io ? unreachable(req, io) : c); return; }
-            body.set(res.body());
-            if (out.isDone()) { quietlyClose(res.body()); return; }   // cancelled while the headers came
-            Thread.ofVirtual().name("fornax-reply").start(() -> {
-                try {
-                    String text = new String(whole(req, res), StandardCharsets.UTF_8);
-                    out.complete(read.apply(reply(res.statusCode(), text, res.headers().firstValue("Retry-After").orElse(null))));
-                } catch (RuntimeException | Error x) { out.completeExceptionally(x); }
-            });
-        });
-        out.whenComplete((r, e) -> {
-            if (!(e instanceof CancellationException)) return;
-            sent.cancel(true);
-            InputStream in = body.get();
-            if (in != null) quietlyClose(in);
-        });
-        return out;
+    private <R> CompletableFuture<R> jsonAsync(Call call, Function<Replied, R> read) {
+        return streamed(call, new CompletableFuture<>(), "fornax-reply", () -> {},
+                (o, in) -> read.apply(new Replied(o.at(), reply(o.at(), o.res().statusCode(),
+                        new String(in.readAllBytes(), StandardCharsets.UTF_8), null))));
     }
 
     /**
@@ -804,51 +1322,103 @@ final class RemoteServer {
      * chunk fails to go out and it stops the generation; so does an exception from the caller's callback, which the
      * future fails with.
      */
-    private CompletableFuture<Reply> chatStream(HttpRequest req, ChatAssembly into, UnaryOperator<Reply> finish) {
-        return streamed(req, new CompletableFuture<>(), "fornax-chat-stream", into::cancel,
-                (res, in) -> finish.apply(events(in, into)));
+    private CompletableFuture<Reply> chatStream(Call call, ChatAssembly into, UnaryOperator<Reply> finish) {
+        return streamed(call, new CompletableFuture<>(), "fornax-chat-stream", into::cancel,
+                (o, in) -> finish.apply(events(o.at(), in, into)));
     }
 
     /** How {@link #streamed} reads a 2xx reply's body into its future's value. */
     private interface StreamReader<T> {
-        T read(HttpResponse<InputStream> res, InputStream in) throws IOException;
+        T read(Opened o, InputStream in) throws IOException;
     }
 
     /**
-     * A streamed exchange, a chat's, speech's or images': sent, and its 2xx reply read by {@code read} on a virtual thread
-     * of its own, named {@code thread}, into {@code out}; another status is the exception it stands for (a 429's with its
-     * {@code Retry-After}), its body read up to {@link #MAX_ERROR_BYTES}. Cancelling {@code out} runs {@code onCancel}, aborts the exchange and closes the response's
-     * body, whether the headers have come yet or not, so the server's next write fails and it stops; a body still being
-     * read then fails, which leaves {@code out} cancelled.
+     * A streamed exchange, a chat's, speech's or images', or a reply read whole off the calling thread
+     * ({@link #jsonAsync}): sent ({@link #openAsync}), and its 2xx reply read by {@code read} on a virtual thread of
+     * its own, named {@code thread}, into {@code out}; another status is the exception it stands for (a 429's with its
+     * {@code Retry-After}), its body read up to {@link #MAX_ERROR_BYTES}. Cancelling {@code out} runs
+     * {@code onCancel}, aborts the exchange and closes the response's body, whether the headers have come yet or not,
+     * so the server's next write fails and it stops; a body still being read then fails, which leaves {@code out}
+     * cancelled. A reply cut off once it has begun is lost ({@link #unreachable}), and never sent again.
      */
-    private <T> CompletableFuture<T> streamed(HttpRequest req, CompletableFuture<T> out, String thread, Runnable onCancel,
+    private <T> CompletableFuture<T> streamed(Call call, CompletableFuture<T> out, String thread, Runnable onCancel,
             StreamReader<T> read) {
         checkOpen();
         var body = new AtomicReference<InputStream>();
-        var sent = http.sendAsync(req, idleBound());
-        sent.whenComplete((res, e) -> {
-            Throwable c = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
-            if (c != null) { out.completeExceptionally(c instanceof IOException io ? unreachable(req, io) : c); return; }
+        var sent = new AtomicReference<CompletableFuture<?>>();
+        out.whenComplete((r, e) -> {
+            if (!(e instanceof CancellationException)) return;
+            onCancel.run();
+            CompletableFuture<?> s = sent.get();
+            if (s != null) s.cancel(true);
+            InputStream in = body.get();
+            if (in != null) quietlyClose(in);
+        });
+        openAsync(call, endpoint, rejoin == null, out, sent, o -> {
+            HttpResponse<InputStream> res = o.res();
             body.set(res.body());
             if (out.isDone()) { quietlyClose(res.body()); return; }   // cancelled while the headers came
             Thread.ofVirtual().name(thread).start(() -> {
                 try (InputStream in = res.body()) {
                     if (res.statusCode() / 100 != 2)
-                        reply(res.statusCode(), new String(in.readNBytes(MAX_ERROR_BYTES), StandardCharsets.UTF_8),
+                        reply(o.at(), res.statusCode(), new String(in.readNBytes(MAX_ERROR_BYTES), StandardCharsets.UTF_8),
                                 res.headers().firstValue("Retry-After").orElse(null));
-                    out.complete(read.read(res, in));
-                } catch (IOException x) { out.completeExceptionally(out.isDone() ? x : unreachable(req, x)); }
+                    out.complete(read.read(o, in));
+                } catch (IOException x) { out.completeExceptionally(out.isDone() ? x : lost(o, x)); }
                 catch (RuntimeException | Error x) { out.completeExceptionally(x); }
             });
         });
-        out.whenComplete((r, e) -> {
-            if (!(e instanceof CancellationException)) return;
-            onCancel.run();
-            sent.cancel(true);
-            InputStream in = body.get();
-            if (in != null) quietlyClose(in);
-        });
         return out;
+    }
+
+    /**
+     * {@link #open}, off the calling thread: {@code call} checked against {@code at} ({@link Call#check}) and sent
+     * there, and its reply, once begun, handed to {@code onReply} on the client's thread; or {@code out} failed as the
+     * request did. The exchange under way is kept in {@code sent}, so cancelling {@code out} aborts it, the one sent
+     * once more included. Sent once more as {@link #open} sends it, unless {@code last}: the join it waits for on a
+     * virtual thread of its own ({@link #resendAfter}), so that no client thread waits for a launcher, and nothing is
+     * sent once {@code out} is done. The first request is checked and built on the calling thread, so a key no header
+     * can carry, or a server that refuses the call, is refused there, as {@link #open} refuses it.
+     */
+    private void openAsync(Call call, Endpoint at, boolean last, CompletableFuture<?> out,
+                           AtomicReference<CompletableFuture<?>> sent, Consumer<Opened> onReply) {
+        try { call.check(at); }
+        catch (RuntimeException e) {
+            if (last || !neverActedOn(e)) throw e;
+            resendAfter(call, at, e, out, sent, onReply);
+            return;
+        }
+        HttpRequest req = build(call, at);
+        var exchange = http.sendAsync(req, idleBound());
+        sent.set(exchange);
+        if (out.isDone()) exchange.cancel(true);   // cancelled as it was sent
+        exchange.whenComplete((res, e) -> {
+            Throwable c = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
+            RuntimeException failure = c instanceof IOException io ? unreachable(at, req, io) : null;
+            if (last || !neverActedOn(res, failure)) {
+                if (c == null) onReply.accept(new Opened(at, req, res));
+                else out.completeExceptionally(failure != null ? failure : c);
+                return;
+            }
+            RuntimeException why = res != null ? refused(at, res) : failure;
+            if (res != null) quietlyClose(res.body());
+            resendAfter(call, at, why, out, sent, onReply);
+        });
+    }
+
+    /**
+     * {@link #openAsync}'s one sending more, after {@code why} on {@code used} proved that no server acted on the call:
+     * the server joined again on a virtual thread of its own, and the call checked and sent there, for the last time,
+     * unless {@code out} is done by then. A failure of either is {@code out}'s.
+     */
+    private void resendAfter(Call call, Endpoint used, RuntimeException why, CompletableFuture<?> out,
+                             AtomicReference<CompletableFuture<?>> sent, Consumer<Opened> onReply) {
+        Thread.ofVirtual().name("fornax-rejoin").start(() -> {
+            try {
+                Endpoint fresh = rejoined(used, why, true);
+                if (!out.isDone()) openAsync(call, fresh, true, out, sent, onReply);
+            } catch (RuntimeException | Error x) { out.completeExceptionally(x); }
+        });
     }
 
     /**
@@ -857,9 +1427,9 @@ final class RemoteServer {
      * images are ({@link #images(Object, int)}: the {@code n} asked for, each a PNG). A server too old to stream images
      * answers with JSON, read as a whole reply.
      */
-    private CompletableFuture<List<Image>> imagesStream(HttpRequest req, int n, String type, Consumer<Progress> progress) {
-        return progressStream(req, "fornax-images-stream", type + ".completed", progress, r -> images(r, n),
-                data -> images(Json.obj("data", data), n));
+    private CompletableFuture<List<Image>> imagesStream(Call call, int n, String type, Consumer<Progress> progress) {
+        return progressStream(call, "fornax-images-stream", type + ".completed", progress,
+                r -> images(r.at(), r.json(), n), (at, data) -> images(at, Json.obj("data", data), n));
     }
 
     /**
@@ -871,21 +1441,22 @@ final class RemoteServer {
      * stream ignores {@code stream} and answers with JSON, read by {@code unstreamed}. An exception from
      * {@code progress} fails the future and closes the stream, so the server stops at its next write.
      */
-    private <T> CompletableFuture<T> progressStream(HttpRequest req, String thread, String type,
-            Consumer<Progress> progress, Function<Object, T> unstreamed, Function<List<Object>, T> done) {
-        return streamed(req, new CompletableFuture<>(), thread, () -> {}, (res, in) -> {
+    private <T> CompletableFuture<T> progressStream(Call call, String thread, String type,
+            Consumer<Progress> progress, Function<Replied, T> unstreamed, BiFunction<Endpoint, List<Object>, T> done) {
+        return streamed(call, new CompletableFuture<>(), thread, () -> {}, (o, in) -> {
+            HttpResponse<InputStream> res = o.res();
             if (!res.headers().firstValue("Content-Type").orElse("").startsWith("text/event-stream"))
-                return unstreamed.apply(reply(res.statusCode(), new String(whole(req, res), StandardCharsets.UTF_8),
-                        res.headers().firstValue("Retry-After").orElse(null)));
-            var events = sse(in);
+                return unstreamed.apply(new Replied(o.at(), reply(o.at(), res.statusCode(),
+                        new String(whole(o), StandardCharsets.UTF_8), res.headers().firstValue("Retry-After").orElse(null))));
+            var events = sse(o.at(), in);
             List<Object> kept = new ArrayList<>();
             Consumer<String> comment = c -> {
                 Progress p = ProgressComments.parse(c);
                 if (p != null) progress.accept(p);
             };
             for (String d; (d = events.next(comment)) != null; ) {
-                if (d.equals("[DONE]")) return done.apply(kept);
-                Map<String, Object> event = eventJson(d);
+                if (d.equals("[DONE]")) return done.apply(o.at(), kept);
+                Map<String, Object> event = eventJson(o.at(), d);
                 if (event != null && type.equals(event.get("type"))) kept.add(event);
             }
             throw new IOException("the reply ended before data: [DONE]");
@@ -894,6 +1465,9 @@ final class RemoteServer {
 
     /** {@link #events(InputStream, ChatAssembly)}, as {@link Chat#chatAsync(List)} gives it: text, finish and tokens. */
     Reply events(InputStream in) throws IOException { return plain(events(in, new ChatAssembly(d -> {}))); }
+
+    /** {@link #events(Endpoint, InputStream, ChatAssembly)}, its messages naming the current endpoint: for tests. */
+    Reply events(InputStream in, ChatAssembly into) throws IOException { return events(endpoint, in, into); }
 
     private static Reply plain(Reply r) { return new Reply(r.text(), r.finishReason(), r.promptTokens(), r.completionTokens()); }
 
@@ -908,12 +1482,12 @@ final class RemoteServer {
      * type, as an error status is; data that isn't JSON is the server's fault;
      * and a stream that ends before {@code [DONE]} lost its connection, rather than being an answer.
      */
-    Reply events(InputStream in, ChatAssembly into) throws IOException {
-        var events = sse(in);
+    private Reply events(Endpoint at, InputStream in, ChatAssembly into) throws IOException {
+        var events = sse(at, in);
         // the callback's exception stops it at a load's comment
         for (String data; (data = events.next(c -> { if (into.comment(c)) into.rethrow(); })) != null; ) {
             if (data.equals("[DONE]")) return into.reply();
-            Map<String, Object> chunk = eventJson(data);
+            Map<String, Object> chunk = eventJson(at, data);
             if (chunk == null) continue;
             Object delta = Json.get(chunk, "choices", 0, "delta");
             if (Json.get(delta, "reasoning_content") instanceof String thought) into.reasoning(thought);
@@ -934,19 +1508,19 @@ final class RemoteServer {
      * A stream's server-sent events, a chat's or speech's, each event and line at most {@link #maxEvent} bytes: one
      * larger is the server's fault ({@link #tooLarge}), and the stream is read no further.
      */
-    private ServerSentEvents sse(InputStream in) {
-        return new ServerSentEvents(in, maxEvent, max -> tooLarge("a streamed event", max));
+    private ServerSentEvents sse(Endpoint at, InputStream in) {
+        return new ServerSentEvents(in, maxEvent, max -> tooLarge(at, "a streamed event", max));
     }
 
     /**
      * An event's data as JSON (null for JSON's null), or the exception an error event stands for ({@link #streamError});
      * data that isn't JSON is the server's fault.
      */
-    private Map<String, Object> eventJson(String data) {
+    private static Map<String, Object> eventJson(Endpoint at, String data) {
         Map<String, Object> event;
         try { event = Json.map(Json.parse(data)); }
-        catch (IllegalArgumentException e) { throw new UnexpectedReplyException(shown, "streamed something that isn't JSON: " + e.getMessage()); }
-        if (event != null && event.get("error") instanceof Map<?, ?> error) throw streamError(error);
+        catch (IllegalArgumentException e) { throw new UnexpectedReplyException(at.shown(), "streamed something that isn't JSON: " + e.getMessage()); }
+        if (event != null && event.get("error") instanceof Map<?, ?> error) throw streamError(at, error);
         return event;
     }
 
@@ -954,7 +1528,8 @@ final class RemoteServer {
      * An error event in a stream, a chat's or speech's, as the exception its code stands for ({@code model_failed},
      * {@code context_length_exceeded}), else its type, as an error status is read.
      */
-    private RuntimeException streamError(Map<?, ?> error) {
+    private static RuntimeException streamError(Endpoint at, Map<?, ?> error) {
+        String shown = at.shown();
         String said = error.get("message") instanceof String m ? m : null;
         String message = said != null ? said : "an error mid-stream";
         // by its code first, as an error status is read; then by its type
@@ -974,12 +1549,13 @@ final class RemoteServer {
      * Cancelling the future aborts the exchange and closes the response's body, so the server's next chunk fails to go
      * out and it speaks no more; so does an exception from the caller's callback, which the future fails with.
      */
-    private CompletableFuture<Void> speechStream(HttpRequest req, String text, SpeechStream out) {
-        return streamed(req, out, "fornax-speech-stream", () -> {}, (res, in) -> {
+    private CompletableFuture<Void> speechStream(Call call, String text, SpeechStream out) {
+        return streamed(call, out, "fornax-speech-stream", () -> {}, (o, in) -> {
+            HttpResponse<InputStream> res = o.res();
             if (res.headers().firstValue("Content-Type").orElse("").startsWith("text/event-stream")) {
-                speechEvents(in, sampleRate(res), speedMethod(res), out);
+                speechEvents(o.at(), in, sampleRate(o.at(), res), speedMethod(res), out);
             } else {
-                Speech whole = wavSpeech(bounded(res, in, maxEvent, "speech"));
+                Speech whole = wavSpeech(o.at(), bounded(o.at(), res, in, maxEvent, "speech"));
                 out.give(new SpeechChunk(whole.samples(), whole.sampleRate(), text.strip(), 1, 1, speedMethod(res)));
             }
             return null;
@@ -987,13 +1563,18 @@ final class RemoteServer {
     }
 
     /** The rate a speech stream says its samples are at ({@link SpeechStream#SAMPLE_RATE_HEADER}); without one, it isn't speech. */
-    private int sampleRate(HttpResponse<?> res) {
+    private static int sampleRate(Endpoint at, HttpResponse<?> res) {
         String said = res.headers().firstValue(SpeechStream.SAMPLE_RATE_HEADER).orElse("");
         try {
             int rate = Integer.parseInt(said.strip());
             if (rate > 0) return rate;
         } catch (NumberFormatException ignored) { /* refused below */ }
-        throw new UnexpectedReplyException(shown, "streamed speech without its rate (" + SpeechStream.SAMPLE_RATE_HEADER + ")");
+        throw new UnexpectedReplyException(at.shown(), "streamed speech without its rate (" + SpeechStream.SAMPLE_RATE_HEADER + ")");
+    }
+
+    /** {@link #speechEvents(Endpoint, InputStream, int, SpeedMethod, SpeechStream)}, naming the current endpoint. */
+    void speechEvents(InputStream in, int rate, SpeedMethod method, SpeechStream out) throws IOException {
+        speechEvents(endpoint, in, rate, method, out);
     }
 
     /**
@@ -1008,12 +1589,14 @@ final class RemoteServer {
      * caller's progress bar must never go back. Returns early once the future is done (cancelled, or failed by the
      * callback).
      */
-    void speechEvents(InputStream in, int rate, SpeedMethod method, SpeechStream out) throws IOException {
-        var events = sse(in);
+    private void speechEvents(Endpoint at, InputStream in, int rate, SpeedMethod method, SpeechStream out)
+            throws IOException {
+        String shown = at.shown();
+        var events = sse(at, in);
         int last = 0;
         int count = -1;   // the stream's number of pieces, once its first delta says it
         for (String data; (data = events.next(c -> {})) != null; ) {
-            Map<String, Object> e = eventJson(data);
+            Map<String, Object> e = eventJson(at, data);
             if (e == null) continue;
             if ("speech.audio.done".equals(e.get("type"))) return;
             if (!"speech.audio.delta".equals(e.get("type"))) continue;
@@ -1022,8 +1605,8 @@ final class RemoteServer {
             float[] samples;
             try { samples = Wav.pcm16le(Base64.getDecoder().decode(audio)); }
             catch (IllegalArgumentException x) { throw new UnexpectedReplyException(shown, "streamed audio that isn't 16-bit PCM: " + x.getMessage()); }
-            int piece = pieceNumber(e.get("piece"), "piece");
-            int pieces = pieceNumber(e.get("pieces"), "pieces");
+            int piece = pieceNumber(at, e.get("piece"), "piece");
+            int pieces = pieceNumber(at, e.get("pieces"), "pieces");
             if (count >= 0 && pieces != count)
                 throw new UnexpectedReplyException(shown, "streamed speech whose number of pieces changed part-way");
             if (pieces > 0 && (piece < 1 || piece > pieces) || last > 0 && piece <= last)
@@ -1038,32 +1621,32 @@ final class RemoteServer {
     }
 
     /** A speech event's {@code piece} or {@code pieces}: a whole number, 0 or more, or 0 where it is left out. */
-    private int pieceNumber(Object v, String name) {
+    private static int pieceNumber(Endpoint at, Object v, String name) {
         if (v == null) return 0;
         if (v instanceof Number n && n.doubleValue() >= 0 && n.doubleValue() <= Integer.MAX_VALUE
                 && n.doubleValue() == Math.rint(n.doubleValue())) return n.intValue();
-        throw new UnexpectedReplyException(shown, "streamed speech whose " + name + " isn't a whole number, 0 or more");
+        throw new UnexpectedReplyException(at.shown(), "streamed speech whose " + name + " isn't a whole number, 0 or more");
     }
 
     /**
      * A reply of the wrong shape ({@code what} is what was asked for: {@code "a model"}, say), as every reply's reader
      * says it: {@link UnexpectedReplyException}, in this client's words, never the reply's.
      */
-    private UnexpectedReplyException notA(String what) {
-        return new UnexpectedReplyException(shown, "answered with something that isn't " + what);
+    private static UnexpectedReplyException notA(Endpoint at, String what) {
+        return new UnexpectedReplyException(at.shown(), "answered with something that isn't " + what);
     }
 
-    /** {@code v} as a JSON object, else the reply isn't {@code what} ({@link #notA}). */
-    private Map<String, Object> object(Object v, String what) {
+    /** {@code v} as a JSON object, else {@code at}'s reply isn't {@code what} ({@link #notA}). */
+    private static Map<String, Object> object(Endpoint at, Object v, String what) {
         Map<String, Object> m = Json.map(v);
-        if (m == null) throw notA(what);
+        if (m == null) throw notA(at, what);
         return m;
     }
 
-    /** {@code v} as a JSON array, else the reply isn't {@code what} ({@link #notA}). */
-    private List<Object> list(Object v, String what) {
+    /** {@code v} as a JSON array, else {@code at}'s reply isn't {@code what} ({@link #notA}). */
+    private static List<Object> list(Endpoint at, Object v, String what) {
         List<Object> l = Json.list(v);
-        if (l == null) throw notA(what);
+        if (l == null) throw notA(at, what);
         return l;
     }
 
@@ -1076,9 +1659,14 @@ final class RemoteServer {
      * that ran out is said in this client's words, naming the bound and the setting for it, as the JDK's
      * ({@code HTTP connect timed out}, {@code request timed out}) say neither; the JDK's exception is the cause's cause.
      */
-    private RuntimeException unreachable(HttpRequest req, IOException e) {
-        if (closed) return new IllegalStateException("this Fornax is closed", e);
-        return new ServerUnreachableException(shown, timedOut(req, e));
+    private RuntimeException unreachable(Endpoint at, HttpRequest req, IOException e) {
+        if (closed) return closedException(e);
+        return new ServerUnreachableException(at.shown(), timedOut(req, e));
+    }
+
+    /** What a call cut off by {@link #close}, or made after it, is: as a closed {@code Fornax}'s calls are. */
+    private static IllegalStateException closedException(Throwable cause) {
+        return new IllegalStateException("this Fornax is closed", cause);
     }
 
     /** {@code e}, or, for a bound that ran out, an exception of its type that says which and how to change it. */
@@ -1109,18 +1697,19 @@ final class RemoteServer {
         return bound.equals(timeouts.request()) ? "; FornaxConfig.Builder.requestTimeout sets how long to wait" : "";
     }
 
-    private Object reply(Answer res) {
-        return reply(res.statusCode(), res.body(), res.headers().firstValue("Retry-After").orElse(null));
+    private static Object reply(Answer res) {
+        return reply(res.at(), res.statusCode(), res.body(), res.headers().firstValue("Retry-After").orElse(null));
     }
 
-    /** {@link #reply(int, String, String)}, of a reply whose {@code Retry-After} isn't read. */
-    private Object reply(int status, String body) { return reply(status, body, null); }
+    /** {@link #reply(Endpoint, int, String, String)}, of a reply whose {@code Retry-After} isn't read. */
+    private static Object reply(Endpoint at, int status, String body) { return reply(at, status, body, null); }
 
     /**
      * A reply's JSON for a 2xx status, else the exception its status and error body stand for; a 429's with its
      * {@code Retry-After} ({@code retryAfter}, the header, or null), where it is a number of seconds.
      */
-    private Object reply(int status, String body, String retryAfter) {
+    private static Object reply(Endpoint at, int status, String body, String retryAfter) {
+        String shown = at.shown();
         if (status / 100 == 2) {
             try { return Json.parse(body); }
             catch (IllegalArgumentException e) { throw new UnexpectedReplyException(shown, "answered with something that isn't JSON: " + e.getMessage()); }
@@ -1205,20 +1794,54 @@ final class RemoteServer {
     final class RemoteModel implements Chat, Embedder, Reranker, Transcriber, ImageMaker, ImageEditor, Speaker, SongMaker,
             StemSeparator, VideoMaker, Detector, Decider {
         private final String id;
-        private final Set<Capability> traits;
+        /**
+         * Its traits, as listed by the server they were read on, with its key. Read again ({@link #traits()}) once
+         * another run of a shared server has been joined since: the server joined may be an upgrade or a downgrade,
+         * so the old server's traits would allow what the new one lacks, or refuse what it has. A server the config
+         * names is never joined again, so its model's are read once, at {@link #open}. A call that itself finds the
+         * server gone, and is sent once more to the one joined ({@link RemoteServer#open(Call)}), was checked against
+         * the old traits, not read again: the server joined refuses, in its own words, what its model can't do, so
+         * nothing runs twice.
+         */
+        private volatile Traits traits;
 
-        RemoteModel(String id, Set<Capability> traits) {
+        RemoteModel(String id, Traits traits) {
             this.id = id;
-            this.traits = Set.copyOf(traits);
+            this.traits = traits;
+        }
+
+        /** With {@code traits} as the server requests go to now lists them: for tests. */
+        RemoteModel(String id, Set<Capability> traits) {
+            this(id, new Traits(endpoint.key(), Set.copyOf(traits)));
         }
 
         @Override public String id() { return id; }
 
-        @Override public Set<Capability> capabilities() { return traits; }
+        /** Its traits on the server requests go to now ({@link #traits()}). */
+        @Override public Set<Capability> capabilities() { return traits().set(); }
 
-        /** For a call on a handle cast rather than given by {@link #as}: it implements every interface. */
+        /**
+         * Its traits on the server requests go to now: as read, unless another run of a shared server (another
+         * token) has been joined since they were, when the model is asked for again ({@code GET /v1/models/{id}}) of
+         * the server joined, once for each run, and what that server lists kept. A join that finds the same run again
+         * keeps them. A model the server joined doesn't have is {@link UnknownModelException}, as opening it there
+         * would be.
+         */
+        private Traits traits() {
+            Traits known = traits;
+            if (Objects.equals(known.key(), endpoint.key())) return known;
+            Traits fresh = listed(id);
+            traits = fresh;
+            return fresh;
+        }
+
+        /**
+         * For a call on a handle cast rather than given by {@link #as}: it implements every interface. Asked of the
+         * traits of the server requests go to now ({@link #traits()}).
+         */
         private void need(Capability c) {
-            if (!traits.contains(c)) throw new UnsupportedCapabilityException(id, c, traits);
+            Set<Capability> has = traits().set();
+            if (!has.contains(c)) throw new UnsupportedCapabilityException(id, c, has);
         }
 
         @Override public Reply chat(List<Message> messages) {
@@ -1250,13 +1873,14 @@ final class RemoteServer {
         }
 
         /** A chat completion's reply; one without a choice, or with one that has no message, isn't one. */
-        private Reply reply(Object json) {
+        private Reply reply(Replied got) {
             String what = "a chat completion";
-            Map<String, Object> r = object(json, what);
-            List<Object> choices = list(r.get("choices"), what);
-            if (choices.isEmpty()) throw notA(what);
-            Map<String, Object> choice = object(choices.getFirst(), what);
-            Map<String, Object> message = object(choice.get("message"), what);
+            Endpoint at = got.at();
+            Map<String, Object> r = object(at, got.json(), what);
+            List<Object> choices = list(at, r.get("choices"), what);
+            if (choices.isEmpty()) throw notA(at, what);
+            Map<String, Object> choice = object(at, choices.getFirst(), what);
+            Map<String, Object> message = object(at, choice.get("message"), what);
             Map<String, Object> usage = Json.map(r.get("usage"));
             return new Reply(message.get("content") instanceof String s ? s : "", "", List.of(),
                     choice.get("finish_reason") instanceof String f ? f : null,
@@ -1270,22 +1894,24 @@ final class RemoteServer {
             // one vector of numbers for each text, by its index: anything else (one missing, out of range or twice, or
             // not a vector) isn't the embeddings asked for, as other than the n images isn't
             String what = "an embedding for each text";
-            Map<String, Object> r = object(json(post("embeddings", Map.of("model", id, "input", Requests.texts(texts)))), what);
-            List<Object> data = list(r.get("data"), what);
+            Replied got = json(post("embeddings", Map.of("model", id, "input", Requests.texts(texts))));
+            Endpoint at = got.at();
+            Map<String, Object> r = object(at, got.json(), what);
+            List<Object> data = list(at, r.get("data"), what);
             float[][] vectors = new float[texts.size()][];
             for (Object o : data) {
-                Map<String, Object> d = object(o, what);
-                List<Object> e = list(d.get("embedding"), what);
+                Map<String, Object> d = object(at, o, what);
+                List<Object> e = list(at, d.get("embedding"), what);
                 float[] v = new float[e.size()];
                 for (int i = 0; i < v.length; i++) {
-                    if (!(e.get(i) instanceof Number n)) throw notA(what);
+                    if (!(e.get(i) instanceof Number n)) throw notA(at, what);
                     v[i] = n.floatValue();
                 }
                 int index = Json.whole(d.get("index"));
-                if (index < 0 || index >= vectors.length || vectors[index] != null) throw notA(what);
+                if (index < 0 || index >= vectors.length || vectors[index] != null) throw notA(at, what);
                 vectors[index] = v;
             }
-            for (float[] v : vectors) if (v == null) throw notA(what);
+            for (float[] v : vectors) if (v == null) throw notA(at, what);
             Map<String, Object> usage = Json.map(r.get("usage"));
             return new Embeddings(vectors, usage == null ? 0 : Json.whole(usage.get("prompt_tokens")));
         }
@@ -1308,14 +1934,14 @@ final class RemoteServer {
             Objects.requireNonNull(progress, "progress");
             return progressStream(transcriptionForm(samples, sampleRate, language, true), "fornax-transcription-stream",
                     "transcript.text.done", progress, this::transcription,
-                    done -> transcription(done.size() == 1 ? done.getFirst() : null));
+                    (at, done) -> transcription(new Replied(at, done.size() == 1 ? done.getFirst() : null)));
         }
 
         /**
          * The audio as {@code /v1/audio/transcriptions} takes it, checked first: a WAV, for verbose_json's words;
          * {@code stream} {@code true} where the reply is to be streamed.
          */
-        private HttpRequest transcriptionForm(float[] samples, int sampleRate, String language, boolean stream) {
+        private Call transcriptionForm(float[] samples, int sampleRate, String language, boolean stream) {
             Requests.audio(samples, sampleRate);
             language = Requests.language(language);
             Map<String, String> fields = new LinkedHashMap<>();
@@ -1327,12 +1953,12 @@ final class RemoteServer {
         }
 
         /** A verbose_json reply, or a streamed one's last event, as a {@link Transcription}, else the server's fault. */
-        private Transcription transcription(Object reply) {
-            Map<String, Object> r = object(reply, "a transcription");
-            if (!(r.get("text") instanceof String t)) throw notA("a transcription");
+        private Transcription transcription(Replied got) {
+            Map<String, Object> r = object(got.at(), got.json(), "a transcription");
+            if (!(r.get("text") instanceof String t)) throw notA(got.at(), "a transcription");
             String text = t.strip();
             return new Transcription(text, r.get("language") instanceof String l ? Languages.code(l) : null,
-                    words(r.get("words"), text));
+                    words(got.at(), r.get("words"), text));
         }
 
         /**
@@ -1346,6 +1972,7 @@ final class RemoteServer {
             need(Capability.TRANSCRIPTION);
             Objects.requireNonNull(options, "options");
             Objects.requireNonNull(onEvent, "onEvent");
+            String shown = endpoint.shown();
             throw new UnsupportedByServerException(shown + " has no live transcription: transcribe whole audio with "
                     + "transcribe(), or listen with the model in-process", shown, LISTEN);
         }
@@ -1358,21 +1985,21 @@ final class RemoteServer {
          * transcription, nor is a word that isn't one ({@link Transcription.Word}'s checks: a time negative or not
          * finite, an end before its start, or a probability outside 0 to 1).
          */
-        private List<Transcription.Word> words(Object words, String text) {
+        private List<Transcription.Word> words(Endpoint at, Object words, String text) {
             if (words == null) return List.of();
             String what = "a transcription";
-            List<Object> given = list(words, what);   // read already: what is made from it is sized by the reply itself
-            if (given.size() > text.length()) throw notA(what);
+            List<Object> given = list(at, words, what);   // read already: what is made from it is sized by the reply itself
+            if (given.size() > text.length()) throw notA(at, what);
             List<Transcription.Word> out = new ArrayList<>(given.size());
             for (Object o : given) {
-                Map<String, Object> w = object(o, what);
+                Map<String, Object> w = object(at, o, what);
                 if (!(w.get("word") instanceof String word) || !(w.get("start") instanceof Number start)
-                        || !(w.get("end") instanceof Number end)) throw notA(what);
+                        || !(w.get("end") instanceof Number end)) throw notA(at, what);
                 Object p = w.get("probability");
-                if (p != null && !(p instanceof Number)) throw notA(what);
+                if (p != null && !(p instanceof Number)) throw notA(at, what);
                 Double probability = p == null ? null : ((Number) p).doubleValue();
                 try { out.add(new Transcription.Word(word, start.doubleValue(), end.doubleValue(), probability)); }
-                catch (IllegalArgumentException e) { throw notA(what); }
+                catch (IllegalArgumentException e) { throw notA(at, what); }
             }
             return out;
         }
@@ -1387,17 +2014,19 @@ final class RemoteServer {
             String q = Requests.rerankQuery(query);
             List<String> docs = Requests.documents(documents);
             String what = "a score for each document";
-            Map<String, Object> r = object(json(post("rerank", Map.of("model", id, "query", q, "documents", docs))), what);
-            List<Object> results = list(r.get("results"), what);
+            Replied got = json(post("rerank", Map.of("model", id, "query", q, "documents", docs)));
+            Endpoint at = got.at();
+            Map<String, Object> r = object(at, got.json(), what);
+            List<Object> results = list(at, r.get("results"), what);
             Ranking.Score[] scores = new Ranking.Score[docs.size()];
             for (Object o : results) {
-                Map<String, Object> s = object(o, what);
-                if (!(s.get("relevance_score") instanceof Number score)) throw notA(what);
+                Map<String, Object> s = object(at, o, what);
+                if (!(s.get("relevance_score") instanceof Number score)) throw notA(at, what);
                 int index = Json.whole(s.get("index"));
-                if (index < 0 || index >= scores.length || scores[index] != null) throw notA(what);
+                if (index < 0 || index >= scores.length || scores[index] != null) throw notA(at, what);
                 scores[index] = new Ranking.Score(index, score.floatValue());
             }
-            for (Ranking.Score s : scores) if (s == null) throw notA(what);
+            for (Ranking.Score s : scores) if (s == null) throw notA(at, what);
             Map<String, Object> usage = Json.map(r.get("usage"));
             return new Ranking(Arrays.stream(scores).sorted(Ranking.BEST_FIRST).toList(),
                     usage == null ? 0 : Json.whole(usage.get("prompt_tokens")));
@@ -1408,12 +2037,15 @@ final class RemoteServer {
         /**
          * Each run of requests with one instruction, labels and system prompt ({@link Decisions#runs}) as one
          * {@code POST /v1/decide} with its {@code inputs}, checked first as in-process ({@link Requests#decide}), so
-         * that a request either side refuses never reaches the server.
+         * that a request either side refuses never reaches the server. The runs share one sending more
+         * ({@link Resend}), so the call joins a restarted shared server at most once, as a call of one request does:
+         * a run that finds the server gone again after that fails, with the request's own error.
          */
         @Override public List<Decision> decide(List<DecideRequest> requests) {
             List<DecideRequest> checked = Requests.decide(requests, this::need);
             List<Decision> out = new ArrayList<>(checked.size());
-            for (List<DecideRequest> run : Decisions.runs(checked)) out.addAll(decideRun(run));
+            var resend = new Resend(true);
+            for (List<DecideRequest> run : Decisions.runs(checked)) out.addAll(decideRun(run, resend));
             return out;
         }
 
@@ -1423,7 +2055,7 @@ final class RemoteServer {
          * ({@link Decisions#decision}). One missing, out of range or twice, or a label other than the one asked for in
          * its place, isn't the decisions asked for.
          */
-        private List<Decision> decideRun(List<DecideRequest> run) {
+        private List<Decision> decideRun(List<DecideRequest> run, Resend resend) {
             DecideRequest first = run.getFirst();
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("model", id);
@@ -1432,38 +2064,41 @@ final class RemoteServer {
             if (first.system() != null) body.put("system", first.system());
             body.put("inputs", run.stream().map(r -> r.images().isEmpty() ? (Object) r.input() : Json.obj("text", r.input(),
                     "images", r.images().stream().map(Decisions::dataUrl).toList())).toList());
-            Answer res = send(post("decide", body));
+            Answer res = send(post("decide", body), resend);
+            Endpoint at = res.at();
+            String shown = at.shown();
             if (res.statusCode() == 404 && !MODEL_NOT_FOUND.equals(errorCode(res.body())))
                 throw new UnsupportedByServerException(shown + " has no POST /v1/decide, as a Fornax4j Server from before "
                         + "deciding hasn't: upgrade the server, or decide with the model in-process", shown, DECIDE);
             String what = "a decision for each input";
-            Map<String, Object> r = object(RemoteServer.this.reply(res), what);
-            List<Object> data = list(r.get("data"), what);
+            Map<String, Object> r = object(at, RemoteServer.reply(res), what);
+            List<Object> data = list(at, r.get("data"), what);
             Decision[] decisions = new Decision[run.size()];
             for (Object o : data) {
-                Map<String, Object> d = object(o, what);
+                Map<String, Object> d = object(at, o, what);
                 int index = Json.whole(d.get("index"));
-                if (index < 0 || index >= decisions.length || decisions[index] != null) throw notA(what);
-                List<Object> labels = list(d.get("labels"), what);
-                if (labels.size() != first.labels().size()) throw notA(what);
+                if (index < 0 || index >= decisions.length || decisions[index] != null) throw notA(at, what);
+                List<Object> labels = list(at, d.get("labels"), what);
+                if (labels.size() != first.labels().size()) throw notA(at, what);
                 double[] logprobs = new double[labels.size()];
                 for (int i = 0; i < logprobs.length; i++) {
-                    Map<String, Object> l = object(labels.get(i), what);
+                    Map<String, Object> l = object(at, labels.get(i), what);
                     if (!first.labels().get(i).equals(l.get("label")) || !(l.get("logprob") instanceof Number lp))
-                        throw notA(what);
+                        throw notA(at, what);
                     logprobs[i] = lp.doubleValue();
                 }
                 int tokens = Json.whole(d.get("prompt_tokens"));
                 try { decisions[index] = Decisions.decision(first.labels(), logprobs, tokens); }
-                catch (IllegalStateException e) { throw notA(what); }
+                catch (IllegalStateException e) { throw notA(at, what); }
             }
-            for (Decision d : decisions) if (d == null) throw notA(what);
+            for (Decision d : decisions) if (d == null) throw notA(at, what);
             return List.of(decisions);
         }
 
         @Override public List<Image> edit(ImageEditRequest request) {
             need(Capability.IMAGE_EDIT);
-            return images(json(editForm(Requests.imageEdit(request), false)), request.n());
+            Replied r = json(editForm(Requests.imageEdit(request), false));
+            return images(r.at(), r.json(), request.n());
         }
 
         /** Streamed, told and cancelled as {@link #generateAsync(ImageRequest, Consumer)} is. */
@@ -1478,7 +2113,7 @@ final class RemoteServer {
          * The request as {@code /v1/images/edits} takes it, OpenAI's multipart form: each image a PNG file under
          * {@code image}, and the fields as {@link #imageBody} sends a draw's, the size left out for the first image's.
          */
-        private HttpRequest editForm(ImageEditRequest r, boolean stream) {
+        private Call editForm(ImageEditRequest r, boolean stream) {
             Map<String, String> fields = new LinkedHashMap<>();
             fields.put("model", id);
             fields.put("prompt", r.prompt());
@@ -1521,11 +2156,11 @@ final class RemoteServer {
         }
 
         /** {@code /v1/audio/songs}' reply: its {@code audio}, a base64 WAV, and the {@code seed} it was made with. */
-        private Song song(Object json) {
+        private Song song(Replied got) {
             String what = "a song";
-            Map<String, Object> r = object(json, what);
-            if (!(r.get("seed") instanceof Number seed)) throw notA(what);
-            return new Song(track(r.get("audio"), what), seed.longValue());
+            Map<String, Object> r = object(got.at(), got.json(), what);
+            if (!(r.get("seed") instanceof Number seed)) throw notA(got.at(), what);
+            return new Song(track(got.at(), r.get("audio"), what), seed.longValue());
         }
 
         /**
@@ -1536,16 +2171,17 @@ final class RemoteServer {
         @Override public Stems separate(Track song) {
             need(Capability.STEMS);
             Requests.stems(song);
-            var req = form("audio/stems", Map.of("model", id, "response_format", "wav"),
-                    List.of(FilePart.wav("file", song.wav())));
+            Replied got = json(form("audio/stems", Map.of("model", id, "response_format", "wav"),
+                    List.of(FilePart.wav("file", song.wav()))));
+            Endpoint at = got.at();
             String what = "stems";
-            Map<String, Object> stems = object(object(json(req), what).get("stems"), what);
-            if (stems.isEmpty()) throw notA(what);
+            Map<String, Object> stems = object(at, object(at, got.json(), what).get("stems"), what);
+            if (stems.isEmpty()) throw notA(at, what);
             Map<String, Track> out = new LinkedHashMap<>();
             stems.forEach((name, wav) -> {
-                Track stem = track(wav, what);
+                Track stem = track(at, wav, what);
                 // a stem at another rate or length isn't one of this song's, as other than the n images isn't
-                if (stem.sampleRate() != song.sampleRate() || stem.left().length != song.left().length) throw notA(what);
+                if (stem.sampleRate() != song.sampleRate() || stem.left().length != song.left().length) throw notA(at, what);
                 out.put(name, stem);
             });
             return new Stems(out);
@@ -1576,35 +2212,37 @@ final class RemoteServer {
          * request's detections, as a stem at another rate isn't one of the song's; a request with no labels takes the
          * model's own. A score is null from a model that gives none (Florence-2).
          */
-        private Detections detections(Object json, List<String> labels) {
+        private Detections detections(Replied got, List<String> labels) {
             String what = "detections";
-            Map<String, Object> r = object(json, what);
-            if (!(r.get("width") instanceof Number w) || !(r.get("height") instanceof Number h)) throw notA(what);
+            Endpoint at = got.at();
+            Map<String, Object> r = object(at, got.json(), what);
+            if (!(r.get("width") instanceof Number w) || !(r.get("height") instanceof Number h)) throw notA(at, what);
             List<Detections.Detection> out = new ArrayList<>();
-            for (Object o : list(r.get("detections"), what)) {
-                Map<String, Object> d = object(o, what);
-                if (!(d.get("label") instanceof String label) || !labels.isEmpty() && !labels.contains(label)) throw notA(what);
+            for (Object o : list(at, r.get("detections"), what)) {
+                Map<String, Object> d = object(at, o, what);
+                if (!(d.get("label") instanceof String label) || !labels.isEmpty() && !labels.contains(label)) throw notA(at, what);
                 Object score = d.get("score");
-                if (score != null && !(score instanceof Number)) throw notA(what);
-                List<Object> box = list(d.get("box"), what);
-                if (box.size() != 4) throw notA(what);
+                if (score != null && !(score instanceof Number)) throw notA(at, what);
+                List<Object> box = list(at, d.get("box"), what);
+                if (box.size() != 4) throw notA(at, what);
                 float[] c = new float[4];
                 for (int i = 0; i < 4; i++) {
-                    if (!(box.get(i) instanceof Number n)) throw notA(what);
+                    if (!(box.get(i) instanceof Number n)) throw notA(at, what);
                     c[i] = n.floatValue();
                 }
                 try { out.add(new Detections.Detection(label, score == null ? null : ((Number) score).floatValue(), c[0], c[1], c[2], c[3])); }
-                catch (IllegalArgumentException e) { throw notA(what); }
+                catch (IllegalArgumentException e) { throw notA(at, what); }
             }
             // a size that isn't a whole number of pixels, or none, isn't an image's
-            if (w.doubleValue() != w.intValue() || h.doubleValue() != h.intValue()) throw notA(what);
+            if (w.doubleValue() != w.intValue() || h.doubleValue() != h.intValue()) throw notA(at, what);
             try { return new Detections(w.intValue(), h.intValue(), out); }
-            catch (IllegalArgumentException e) { throw notA(what); }
+            catch (IllegalArgumentException e) { throw notA(at, what); }
         }
 
         @Override public List<Image> generate(ImageRequest request) {
             need(Capability.IMAGE);
-            return images(json(post("images/generations", imageBody(Requests.image(request)))), request.n());
+            Replied r = json(post("images/generations", imageBody(Requests.image(request))));
+            return images(r.at(), r.json(), request.n());
         }
 
         /**
@@ -1695,7 +2333,7 @@ final class RemoteServer {
             catch (InterruptedException e) {
                 clip.cancel(true);
                 Thread.currentThread().interrupt();
-                throw new CancellationException("interrupted while waiting for " + shown);
+                throw interrupted(endpoint);
             } catch (ExecutionException e) {
                 if (e.getCause() instanceof RuntimeException r) throw r;
                 if (e.getCause() instanceof Error err) throw err;
@@ -1713,21 +2351,27 @@ final class RemoteServer {
          * which stops the server's work. Once its mp4 is fetched the job is deleted too: this client has its clip, and
          * the server's job slot and storage are freed now rather than when the job expires, an hour later. A job the
          * server failed, or deleted, is left as it is.
+         *
+         * <p>The job is the server's that answered the POST ({@link Held}: the server joined, for a POST sent once more
+         * after a 401), and its polls, its clip and its DELETE go to that server alone ({@link #on}), never joining, so
+         * none of them starts a shared server the user stopped. A job lives in its server's memory alone, so one whose
+         * server is gone is gone with it: it fails as a {@link ServerUnreachableException} saying so, with nothing
+         * sent to the server joined and no DELETE, rather than as cancelled, which an app may take for its own cancel.
          */
         @Override public CompletableFuture<Video> videoAsync(VideoRequest request, Consumer<VideoProgress> progress) {
             need(Capability.VIDEO);
             Objects.requireNonNull(progress, "progress");
-            Map<String, Object> job = videoJob(post("videos", videoBody(Requests.video(request))));
-            String jobId = (String) job.get("id");
-            videoJobs.add(jobId);
+            Replied job = videoJob(open(post("videos", videoBody(Requests.video(request)))));
+            Held held = new Held(job.at(), (String) Json.map(job.json()).get("id"));
+            videoJobs.add(held);
             var out = new CompletableFuture<Video>();
-            var ended = new AtomicBoolean();   // the server ended the job itself: completed (and fetched), failed, or deleted
+            var ended = new AtomicBoolean();   // it ended on its own: completed (and fetched), failed, deleted or lost
             out.whenComplete((v, e) -> {
                 if (e == null) return;   // its clip fetched: follow lets go of it
-                if (ended.get()) videoJobs.remove(jobId);
-                else Thread.ofVirtual().name("fornax-video-delete").start(() -> letGo(jobId));
+                if (ended.get()) videoJobs.remove(held);
+                else Thread.ofVirtual().name("fornax-video-delete").start(() -> letGo(held));
             });
-            Thread.ofVirtual().name("fornax-video-" + jobId).start(() -> follow(jobId, job, progress, out, ended));
+            Thread.ofVirtual().name("fornax-video-" + held.id()).start(() -> follow(held, job, progress, out, ended));
             return out;
         }
 
@@ -1753,38 +2397,46 @@ final class RemoteServer {
      * Asks after a video job until it is done, failed or gone, or the future is done otherwise (cancelled, or failed by
      * {@code progress}): {@code progress} told each change of what it says ({@link #videoProgress}), the clip fetched
      * once it is completed ({@link #clip}), and its failure thrown as the route's error would be ({@link #videoFailure}).
+     * Each poll goes to the server that holds the job alone ({@link #on}), a passing fault asked again ({@link #poll}),
+     * so a 404 is the job deleted there, by another client, or expired. A job whose server is gone ({@link Lost}) is
+     * over, adopted by no other server, as none has it: lost, with no DELETE, as there is no server to send it to.
      */
-    private void follow(String id, Map<String, Object> job, Consumer<VideoProgress> progress, CompletableFuture<Video> out,
+    private void follow(Held held, Replied got, Consumer<VideoProgress> progress, CompletableFuture<Video> out,
                         AtomicBoolean ended) {
+        String id = held.id();
         try {
             VideoProgress told = null;
             while (!out.isDone()) {
+                Map<String, Object> job = Json.map(got.json());
                 switch (String.valueOf(job.get("status"))) {
                     case "completed" -> {
-                        Video clip = clip(id, job);   // a fetch that fails deletes the job, as a poll that fails does
+                        Video clip = clip(held, job);   // a fetch that fails deletes the job, as a poll that fails does
                         ended.set(true);
                         out.complete(clip);
-                        letGo(id);   // fetched: the server needn't keep it its hour
+                        letGo(held);   // fetched: the server needn't keep it its hour
                         return;
                     }
                     case "failed" -> {
                         ended.set(true);
-                        out.completeExceptionally(videoFailure(job));
+                        out.completeExceptionally(videoFailure(got.at(), job));
                         return;
                     }
                     case "queued", "in_progress" -> {
                         VideoProgress p = videoProgress(job);
                         if (!p.equals(told)) progress.accept(told = p);
                     }
-                    default -> throw notA("a video job");
+                    default -> throw notA(got.at(), "a video job");
                 }
-                Thread.sleep(videoPoll);
-                try { job = videoJob(get("videos/" + pathSegment(id))); }
+                try { got = poll(videoPoll, out, () -> videoJob(on(held, get("videos/" + pathSegment(id))))); }
                 catch (CancellationException gone) {   // deleted on the server, by another client, or expired
                     ended.set(true);
                     throw gone;
                 }
+                if (got == null) return;   // cancelled, or closed, while waiting
             }
+        } catch (Lost lost) {
+            ended.set(true);
+            out.completeExceptionally(lost.as("made video " + id + ", and the job", "ask for it again"));
         } catch (InterruptedException e) {
             out.completeExceptionally(new CancellationException("interrupted while following " + id));
         } catch (RuntimeException | Error e) {
@@ -1793,18 +2445,19 @@ final class RemoteServer {
     }
 
     /**
-     * {@code DELETE /v1/videos/{id}}, for a job no one waits for, then forgets it: whatever it answers, there is no one
-     * to tell.
+     * {@code DELETE /v1/videos/{id}} on the server that holds the job ({@link #on}), for a job no one waits for, then
+     * forgets it: whatever it answers, there is no one to tell. A job whose server is gone is sent nothing.
      */
-    private void letGo(String id) {
-        try { send(videoDelete(id)); }
-        catch (RuntimeException e) { /* gone, closed, or unreachable: the server expires it in an hour */ }
-        finally { videoJobs.remove(id); }
+    private void letGo(Held held) {
+        try { answer(on(held, videoDelete(held.id()))); }
+        catch (RuntimeException e) { /* gone, closed, lost or unreachable: the server expires it in an hour */ }
+        finally { videoJobs.remove(held); }
     }
 
     /** A video job's {@code DELETE}, bounded by {@link #videoDeleteTimeout}. */
-    private HttpRequest videoDelete(String id) {
-        return request("videos/" + pathSegment(id)).timeout(videoDeleteTimeout()).DELETE().build();
+    private Call videoDelete(String id) {
+        Duration bound = videoDeleteTimeout();
+        return call("videos/" + pathSegment(id), b -> b.timeout(bound).DELETE());
     }
 
     /** {@link #VIDEO_DELETE_TIMEOUT}, or the config's request timeout if that is shorter. */
@@ -1848,20 +2501,23 @@ final class RemoteServer {
      * {@code fps}, {@code seconds}, {@code seed} and {@code audio}. A job without them, or an mp4 that isn't one, is the
      * server's fault.
      */
-    private Video clip(String id, Map<String, Object> job) {
+    private Video clip(Held held, Map<String, Object> job) {
+        String id = held.id();
+        Endpoint at = held.home();
         String what = "a video job";
         var wh = job.get("size") instanceof String s ? s.split("x", -1) : new String[0];
         if (wh.length != 2 || !wh[0].matches("[0-9]{1,5}") || !wh[1].matches("[0-9]{1,5}")
                 || !(job.get("frames") instanceof Number frames) || !(job.get("fps") instanceof Number fps)
                 || !(job.get("seconds") instanceof Number seconds) || !(job.get("seed") instanceof Number seed)
-                || !(job.get("audio") instanceof Boolean audio)) throw notA(what);
-        byte[] mp4 = bounded(get("videos/" + pathSegment(id) + "/content"), MAX_VIDEO_BYTES, "a video");
+                || !(job.get("audio") instanceof Boolean audio)) throw notA(at, what);
+        Answer content = bounded(on(held, get("videos/" + pathSegment(id) + "/content")), MAX_VIDEO_BYTES, "a video");
+        byte[] mp4 = content.bytes();
         if (mp4.length < 12 || !new String(mp4, 4, 4, StandardCharsets.ISO_8859_1).equals("ftyp"))
-            throw notA("an mp4");
+            throw notA(content.at(), "an mp4");
         try {
             return new Video(mp4, Integer.parseInt(wh[0]), Integer.parseInt(wh[1]), count(frames), count(fps),
                     seconds.doubleValue(), seed.longValue(), audio);
-        } catch (IllegalArgumentException e) { throw notA(what); }
+        } catch (IllegalArgumentException e) { throw notA(at, what); }
     }
 
     /**
@@ -1871,7 +2527,8 @@ final class RemoteServer {
      * {@code invalid_request} (a first frame that doesn't decode, say) {@link ServerInvalidRequestException}, and any
      * other {@link ServerFailedException}, with the status 500 the server's own failure has.
      */
-    private RuntimeException videoFailure(Map<String, Object> job) {
+    private static RuntimeException videoFailure(Endpoint at, Map<String, Object> job) {
+        String shown = at.shown();
         Map<String, Object> error = Json.map(job.get("error"));
         String code = error != null && error.get("code") instanceof String c ? c : null;
         String said = error != null && error.get("message") instanceof String m ? m : null;
@@ -1893,7 +2550,8 @@ final class RemoteServer {
      * would fail far from the cause), and a surplus isn't what was asked for, so rather than drop images a server should
      * never have sent, both are the server's fault.
      */
-    List<Image> images(Object json, int n) {
+    static List<Image> images(Endpoint at, Object json, int n) {
+        String shown = at.shown();
         Map<String, Object> reply = Json.map(json);
         List<Object> data = reply == null ? null : Json.list(reply.get("data"));
         int count = data == null ? 0 : data.size();
@@ -1907,40 +2565,40 @@ final class RemoteServer {
             Object revised = image.get("revised_prompt");
             if (revised != null && !(revised instanceof String))
                 throw new UnexpectedReplyException(shown, "answered with a revised_prompt that isn't a string");
-            out.add(png(base64(b64, "an image")).withRevisedPrompt((String) revised));
+            out.add(png(at, base64(at, b64, "an image")).withRevisedPrompt((String) revised));
         }
         return out;
     }
 
     /** A speech reply's WAV, a whole one or an older server's answer to a stream, as {@link Speech}, else the server's fault. */
-    private Speech wavSpeech(byte[] wav) {
+    private static Speech wavSpeech(Endpoint at, byte[] wav) {
         try { return Wav.speech(wav); }
         catch (IllegalArgumentException e) {
-            throw new UnexpectedReplyException(shown, "answered with something that isn't speech: " + e.getMessage());
+            throw new UnexpectedReplyException(at.shown(), "answered with something that isn't speech: " + e.getMessage());
         }
     }
 
     /** A base64 WAV of a reply ({@code what} is what was asked for) as a {@link Track}, else the server's fault. */
-    private Track track(Object b64, String what) {
-        try { return Wav.track(base64(b64, what)); }
+    private static Track track(Endpoint at, Object b64, String what) {
+        try { return Wav.track(base64(at, b64, what)); }
         catch (IllegalArgumentException e) {
-            throw new UnexpectedReplyException(shown, "answered with something that isn't " + what + ": " + e.getMessage());
+            throw new UnexpectedReplyException(at.shown(), "answered with something that isn't " + what + ": " + e.getMessage());
         }
     }
 
     /** A reply's base64 string ({@code what} is what was asked for) as its bytes, else the server's fault. */
-    private byte[] base64(Object b64, String what) {
-        if (!(b64 instanceof String s)) throw notA(what);
+    private static byte[] base64(Endpoint at, Object b64, String what) {
+        if (!(b64 instanceof String s)) throw notA(at, what);
         try { return Base64.getDecoder().decode(s); }
         catch (IllegalArgumentException e) {
-            throw new UnexpectedReplyException(shown, "answered with " + what + " that isn't base64: " + e.getMessage());
+            throw new UnexpectedReplyException(at.shown(), "answered with " + what + " that isn't base64: " + e.getMessage());
         }
     }
 
     /** A PNG with its size, from its header ({@link Image#of}): the server sends no size of its own for each image. */
-    private Image png(byte[] png) {
+    private static Image png(Endpoint at, byte[] png) {
         try { return Image.of(png); }
-        catch (IllegalArgumentException e) { throw new UnexpectedReplyException(shown, "answered with an image that isn't a PNG"); }
+        catch (IllegalArgumentException e) { throw new UnexpectedReplyException(at.shown(), "answered with an image that isn't a PNG"); }
     }
 
 
@@ -1954,10 +2612,11 @@ final class RemoteServer {
      * A {@code multipart/form-data} POST to {@code path}, the fields first, then the files, with this server's key: the
      * form OpenAI's upload routes take (transcriptions, image edits) and Fornax4j's stems route takes as they do.
      */
-    private HttpRequest form(String path, Map<String, String> fields, List<FilePart> files) {
+    private Call form(String path, Map<String, String> fields, List<FilePart> files) {
         String boundary = "fornax" + HexFormat.of().formatHex(randomBytes());
-        return request(path).header("Content-Type", "multipart/form-data; boundary=" + boundary)
-                .POST(HttpRequest.BodyPublishers.ofByteArray(multipart(boundary, fields, files))).build();
+        byte[] body = multipart(boundary, fields, files);
+        return call(path, b -> b.header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body)));
     }
 
     private static byte[] randomBytes() {

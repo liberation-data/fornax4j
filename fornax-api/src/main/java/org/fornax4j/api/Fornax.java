@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 import java.util.Set;
@@ -53,6 +54,8 @@ public final class Fornax implements AutoCloseable {
     private volatile boolean closed;   // read unsynchronized by takesContextSizes and reportsIdleTimeout
     /** Over a host's providers ({@link Hosting}), which {@link #close} leaves to the host. */
     private final boolean hosted;
+    /** How {@link #shared} joins its server again once it is found gone; null for every other {@code Fornax}. */
+    private final RemoteServer.Rejoin rejoin;
 
     static {
         Hosting.install(new Hosting.Access() {
@@ -65,10 +68,11 @@ public final class Fornax implements AutoCloseable {
         });
     }
 
-    private Fornax(FornaxConfig config, ClassLoader loader) {
+    private Fornax(FornaxConfig config, ClassLoader loader, RemoteServer.Rejoin rejoin) {
         this.config = Objects.requireNonNull(config, "config");
         this.loader = loader;
         this.hosted = false;
+        this.rejoin = rejoin;
     }
 
     /** In-process, over the providers a host made and closes ({@link Hosting#over}). */
@@ -77,6 +81,7 @@ public final class Fornax implements AutoCloseable {
         this.loader = null;
         this.providers = List.copyOf(providers);
         this.hosted = true;
+        this.rejoin = null;
     }
 
     /** Configured from system properties and the environment ({@link FornaxConfig#fromEnvironment()}). */
@@ -84,7 +89,7 @@ public final class Fornax implements AutoCloseable {
 
     /** Configured by {@code config}: for tests, and for apps that keep their settings elsewhere. */
     public static Fornax open(FornaxConfig config) {
-        return new Fornax(config, Thread.currentThread().getContextClassLoader());
+        return new Fornax(config, Thread.currentThread().getContextClassLoader(), null);
     }
 
     /**
@@ -92,6 +97,40 @@ public final class Fornax implements AutoCloseable {
      * every model on it, given its token. The server outlives this {@code Fornax} and the app: closing this cuts off
      * its calls under way, as on any server, and leaves the server and its models to the next app; models nobody
      * pinned unload once idle.
+     *
+     * <p>Any app may stop or restart the shared server, and a restarted server has a new token, and may have a new
+     * port. So this {@code Fornax} joins it again ({@link SharedServer#connect}, with the same options) when a request
+     * finds it gone, and goes on there: its models, opened before, and a download it follows, included. A request is
+     * sent again, once, to the server joined, only when its failure proves that no server acted on it: a 401 (the
+     * old token refused) or a connection never made ({@link ServerUnreachableException#neverConnected}). One lost once
+     * sent (a connection lost, a reply not begun in time, a stream cut off) may have done its work, so it is never sent
+     * again, whatever it was: it fails as it did, and the next request finds the server gone and joins it again. One
+     * join serves every request that finds the server gone at once, and a call joins at most once, however many
+     * requests it makes. A request whose second sending fails too fails so, with no third. A model opened before asks
+     * the server joined for its traits at its first use there, {@link Model#capabilities}, {@link Model#is} and
+     * {@link Model#as} included, as that server may be another version: so those can fail as a request does, and a
+     * model it doesn't have is {@link UnknownModelException}. {@link SharedServer.Options.Builder#onRejoin} is told of
+     * each server joined so. Once this is closed it never joins again, so nothing starts the shared server for an app
+     * that has closed.
+     *
+     * <p>A download and a video are work on the server that answered their first request, and their follow-ups (a
+     * poll, a clip, a cancel, a DELETE, and those {@link #close} sends) go to that server alone and never join, so
+     * they never start a server someone stopped, nor take another server's "not found" for the work stopped. Each
+     * follow-up challenges that server to prove it holds the token it was joined with, as {@link SharedServer#connect}
+     * does: the token is fresh at each start, and the server proves it on every reply. So the work's server is still
+     * there when it proves it, whatever it answers (a 404 then is the work stopped there); it is gone when a reply
+     * doesn't prove it (another run of the server, or another program, on its port), unless that reply is a proxy's
+     * or the server's own uncoded 502, 503 or 504, which a poll asks again. With no reply at all, the server's process
+     * and the discovery file decide: the server is gone if its process is dead (whatever file a crash left), or the
+     * file names another run; otherwise it may be alive but busy, and a poll asks again. Once that server is gone, a
+     * download is asked after once of the shared server as it is now, joining a running one but never starting one:
+     * followed there if it is downloading the model, done if it has the model whole on disk, else failed as a
+     * {@link ServerUnreachableException} saying so; a cancel then sends nothing and throws nothing. A video's job
+     * lives in its server's memory alone, so it is lost with it, failing as a {@link ServerUnreachableException},
+     * never as cancelled, with nothing sent to the server joined.
+     * Nor is a load made again there: a model loaded, pinned or sized on the server before is the new server's to
+     * load as it does, so an app that needs it loaded so loads it again in
+     * {@link SharedServer.Options.Builder#onRejoin}.
      *
      * @throws SharedServerException         when there is no server to join, as
      *                                       {@link SharedServer#connect(SharedServer.Options)} says
@@ -106,8 +145,33 @@ public final class Fornax implements AutoCloseable {
      * {@code FornaxConfig.builder().server(s.url(), s.token().reveal())}.
      */
     public static Fornax shared(SharedServer.Options options) {
-        ServerDiscovery.RunningServer s = SharedServer.connect(options);
-        return open(FornaxConfig.builder().serverWithToken(s.url(), s.token()).build());
+        Objects.requireNonNull(options, "options");
+        SharedServer.Options found = options.notStarting();
+        return shared(() -> SharedServer.connect(options), () -> SharedServer.connect(found),
+                () -> SharedServer.listed(options), options.onRejoin());
+    }
+
+    /**
+     * {@link #shared(SharedServer.Options)}, joined, at first and again, by {@code join}, its discovery file read by
+     * {@code listed}: for tests.
+     */
+    static Fornax shared(Supplier<ServerDiscovery.RunningServer> join,
+                         Supplier<Optional<ServerDiscovery.RunningServer>> listed,
+                         Consumer<ServerDiscovery.RunningServer> told) {
+        return shared(join, join, listed, told);
+    }
+
+    /**
+     * {@link #shared(SharedServer.Options)}, joined, at first and again, by {@code join}, and, where a join must never
+     * start a server (a download's adoption), by {@code find}, its discovery file read by {@code listed} (where a
+     * follow-up that got no reply looks to tell its server gone from busy): for tests.
+     */
+    static Fornax shared(Supplier<ServerDiscovery.RunningServer> join, Supplier<ServerDiscovery.RunningServer> find,
+                         Supplier<Optional<ServerDiscovery.RunningServer>> listed,
+                         Consumer<ServerDiscovery.RunningServer> told) {
+        ServerDiscovery.RunningServer s = join.get();
+        return new Fornax(FornaxConfig.builder().serverWithToken(s.url(), s.token()).build(),
+                Thread.currentThread().getContextClassLoader(), new RemoteServer.Rejoin(s, join, find, listed, told));
     }
 
     /**
@@ -459,7 +523,8 @@ public final class Fornax implements AutoCloseable {
 
     private synchronized RemoteServer server(FornaxConfig.Target target) {
         checkOpen();
-        return servers.computeIfAbsent(target, t -> new RemoteServer(t.server(), t.key(), config.timeouts(), config.maxStreamEvent()));
+        return servers.computeIfAbsent(target,
+                t -> new RemoteServer(t.server(), t.key(), config.timeouts(), config.maxStreamEvent(), rejoin));
     }
 
     private synchronized List<LocalProvider> providers() {

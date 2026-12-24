@@ -17,6 +17,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.SocketAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -43,6 +47,14 @@ class SharedServerTest {
     int port;
     /** What the stand-in's /v1/info says: a version, or null for a 404, as a server from before #1187. */
     volatile String infoVersion = "0.4.5";
+    /**
+     * How long the stand-in takes over each {@code /health}, and each {@code /v1/info}, before it answers: a server
+     * busy enough to miss discovery's token check ({@link ServerDiscovery#HEALTH_TIMEOUT}), or the version's
+     * ({@link SharedServer#INFO_TIMEOUT}).
+     */
+    volatile long healthDelayMillis, infoDelayMillis;
+    /** How many {@code /v1/models} the stand-in refuses (401) before it answers, as for a token it no longer takes. */
+    final java.util.concurrent.atomic.AtomicInteger refuseModels = new java.util.concurrent.atomic.AtomicInteger();
     /** Each request the stand-in had, as "path Authorization". */
     final List<String> requests = new CopyOnWriteArrayList<>();
 
@@ -54,6 +66,8 @@ class SharedServerTest {
         server.createContext("/", ex -> {
             String path = ex.getRequestURI().getPath();
             requests.add(path + " " + ex.getRequestHeaders().getFirst("Authorization"));
+            long delay = path.equals("/health") ? healthDelayMillis : path.equals("/v1/info") ? infoDelayMillis : 0;
+            if (delay > 0) try { Thread.sleep(delay); } catch (InterruptedException e) { return; }
             String challenge = ex.getRequestHeaders().getFirst("X-Desk-Challenge");
             if (path.equals("/health") && challenge != null && challenge.length() > 23) {
                 String nonce = challenge.substring(0, 22);
@@ -65,6 +79,8 @@ class SharedServerTest {
             if (path.equals("/v1/info")) {
                 if (infoVersion == null) status = 404;
                 else body = "{\"version\": \"" + infoVersion + "\", \"line\": null, \"plugins\": [], \"installed\": \"unknown\"}";
+            } else if (path.equals("/v1/models") && refuseModels.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                status = 401;
             } else if (path.equals("/v1/models")) {
                 body = "{\"object\": \"list\", \"data\": []}";
             } else if (!path.equals("/health")) {
@@ -269,6 +285,65 @@ class SharedServerTest {
         Path lost = launcher(tmp.resolve("lost/fornax"), "exit 3");
         assertThrows(StartTimedOut.class, () -> SharedServer.connect(
                 options().serverCommand(lost).timeout(Duration.ofMillis(500)).build(), env()));
+    }
+
+    // ---- a server running, but too busy to answer in time (#1214) ----
+
+    /**
+     * A server running for the data directory, its process alive and its port open, that is too busy to prove its
+     * token within {@link ServerDiscovery#HEALTH_TIMEOUT}: discovery takes it for none, so connect runs the launcher.
+     * The real {@code fornax server --detach} then starts no second server, as the running one holds the data
+     * directory's lock, and exits 3 (fornax-cli's DetachTest pins that); so does this stand-in. Exit 3 is waited on as
+     * a race lost: the running server is joined once it answers in time, and until then nothing else, so connect ends
+     * in StartTimedOut, saying a server is still starting, though it was there all along.
+     */
+    @Test void aServerTooBusyToProveItselfRunsTheLauncherAndIsWaitedForUntilTheTimeout() throws Exception {
+        running();
+        healthDelayMillis = ServerDiscovery.HEALTH_TIMEOUT.toMillis() + 500;
+        Path l = launcher("echo >&2 'fornax server: the detached server (pid 4242) exited with code 3 before serving'; "
+                + "exit 3");
+        var e = assertThrows(StartTimedOut.class, () -> SharedServer.connect(
+                options().serverCommand(l).timeout(Duration.ofSeconds(3)).build(), env()));
+        assertTrue(ran(l), "taken for none: the launcher is run");
+        assertTrue(e.output().contains("exited with code 3"), e.output());
+        assertTrue(ServerDiscovery.read(ServerDiscovery.file(data())).isPresent(), "its server.json is left as it was");
+    }
+
+    /** The same server, once it answers in time again: exit 3's wait joins it, the one that was running. */
+    @Test void aServerTooBusyToProveItselfIsJoinedOnceItAnswersAgain() throws Exception {
+        running();
+        healthDelayMillis = ServerDiscovery.HEALTH_TIMEOUT.toMillis() + 500;
+        Path l = launcher("exit 3");
+        var busy = Thread.ofVirtual().start(() -> {
+            try { Thread.sleep(ServerDiscovery.HEALTH_TIMEOUT.toMillis() + 1000); }
+            catch (InterruptedException ignored) { return; }
+            healthDelayMillis = 0;
+        });
+        try {
+            var s = SharedServer.connect(options().serverCommand(l).build(), env());
+            assertEquals(port, s.port());
+            assertEquals(ProcessHandle.current().pid(), s.pid());
+            assertTrue(ran(l));
+        } finally {
+            busy.interrupt();
+        }
+    }
+
+    /**
+     * A server that proves its token in time but is too slow to say its version ({@link SharedServer#INFO_TIMEOUT},
+     * or less with less of the timeout left): a SharedServerException that says so, and no launcher run, as one is
+     * running.
+     */
+    @Test void aServerTooBusyToSayItsVersionFailsWithoutStartingOne() throws Exception {
+        running();
+        infoDelayMillis = 2500;
+        Path l = launcher(serves(0));
+        var e = assertThrows(SharedServerException.class, () -> SharedServer.connect(
+                options().clientVersion("0.4.5").serverCommand(l).timeout(Duration.ofSeconds(1)).build(), env()));
+        assertTrue(e.getMessage().startsWith("couldn't ask the Fornax4j server at http://127.0.0.1:" + port),
+                e.getMessage());
+        assertFalse(e.getMessage().contains(TOKEN), e.getMessage());
+        assertFalse(ran(l));
     }
 
     @Test void exit4IsStartTimedOutWithWhatItSaid() throws Exception {
@@ -753,6 +828,123 @@ class SharedServerTest {
             assertFalse(fornax.toString().contains(TOKEN), fornax.toString());
         }
         assertTrue(requests.contains("/v1/models Bearer " + TOKEN), requests.toString());
+    }
+
+    /**
+     * Fornax.shared() joined again through SharedServer itself, with its options (#1214): a request refused for its
+     * token joins by {@link SharedServer#connect}, is sent once more, and {@code onRejoin} is told; a follow-up's
+     * discovery file is the options' data directory's, and an adoption's join never starts a server.
+     */
+    @Test void fornaxSharedJoinsAgainThroughSharedServerWithItsOptions() throws Exception {
+        running();
+        var told = new CopyOnWriteArrayList<ServerDiscovery.RunningServer>();
+        Options o = options().onRejoin(told::add).build();
+        try (Fornax fornax = Fornax.shared(o)) {
+            refuseModels.set(1);
+            assertEquals(List.of(), fornax.models());
+            assertEquals(1, told.size(), "told of the join");
+            assertEquals(port, told.get(0).port());
+        }
+        assertEquals(2, requests.stream().filter(r -> r.equals("/v1/models Bearer " + TOKEN)).count(),
+                "sent once more");
+        assertEquals(port, SharedServer.listed(o).orElseThrow().port());
+        assertTrue(o.start());
+        assertFalse(o.notStarting().start());
+        Files.delete(ServerDiscovery.file(data()));
+        assertTrue(SharedServer.listed(o).isEmpty());
+    }
+
+    /** A proxy selector that records each URI it is asked about, and proxies none of them. */
+    static final class RecordingSelector extends ProxySelector {
+        final List<URI> asked = new CopyOnWriteArrayList<>();
+
+        @Override public List<Proxy> select(URI uri) {
+            asked.add(uri);
+            return List.of(Proxy.NO_PROXY);
+        }
+
+        @Override public void connectFailed(URI uri, SocketAddress sa, IOException e) { }
+
+        boolean askedAbout(int port) { return asked.stream().anyMatch(u -> u.getPort() == port); }
+    }
+
+    /**
+     * Fornax.shared()'s client talks to the shared server directly: the JVM's proxy selector is never asked, as the
+     * shared server is always on this machine.
+     */
+    @Test void fornaxSharedNeverAsksTheProxySelector() throws Exception {
+        running();
+        var selector = new RecordingSelector();
+        var before = ProxySelector.getDefault();
+        try {
+            ProxySelector.setDefault(selector);
+            try (Fornax fornax = Fornax.shared(options().build())) { assertEquals(List.of(), fornax.models()); }
+        } finally {
+            ProxySelector.setDefault(before);
+        }
+        assertTrue(requests.contains("/v1/models Bearer " + TOKEN), requests.toString());
+        assertFalse(selector.askedAbout(port), selector.asked.toString());
+    }
+
+    /** Whether the JVM's proxy selector was asked about {@code port} as {@code config}'s Fornax listed its models. */
+    static boolean selectorAsked(FornaxConfig config, int port) {
+        var selector = new RecordingSelector();
+        var before = ProxySelector.getDefault();
+        try {
+            ProxySelector.setDefault(selector);
+            try (Fornax fornax = Fornax.open(config)) { fornax.models(); }
+            catch (RuntimeException e) { }   // only whether it asked matters, not whether it got through
+        } finally {
+            ProxySelector.setDefault(before);
+        }
+        return selector.askedAbout(port);
+    }
+
+    /** The documented path of a config's own, connect and then name the server, talks to it directly too. */
+    @Test void aServerJoinedThenConfiguredNeverAsksTheProxySelector() throws Exception {
+        running();
+        var s = SharedServer.connect(options().build());
+        assertFalse(selectorAsked(FornaxConfig.builder().server(s.url(), s.token().reveal()).build(), port));
+        assertTrue(requests.contains("/v1/models Bearer " + TOKEN), requests.toString());
+    }
+
+    /** {@code localhost} is this machine too, though a name: it is talked to directly. */
+    @Test void aLocalhostServerNeverAsksTheProxySelector() {
+        assertFalse(selectorAsked(FornaxConfig.builder().server(URI.create("http://localhost:" + port)).build(), port));
+    }
+
+    /** IPv6's loopback, which a URI's host keeps in its brackets, and a name in capitals are this machine as well. */
+    @Test void anIpv6OrCapitalisedLoopbackServerNeverAsksTheProxySelector() {
+        for (String url : List.of("http://[::1]:" + port, "http://LOCALHOST:" + port)) {
+            var config = FornaxConfig.builder().server(URI.create(url)).connectTimeout(Duration.ofMillis(500)).build();
+            assertFalse(selectorAsked(config, port), url);
+        }
+    }
+
+    /** A server elsewhere goes through the JVM's proxy selector, as it may need a proxy. */
+    @Test void aServerElsewhereAsksTheProxySelector() {
+        var config = FornaxConfig.builder().server(URI.create("http://192.0.2.1:9"))
+                .connectTimeout(Duration.ofMillis(200)).build();
+        assertTrue(selectorAsked(config, 9));
+    }
+
+    /**
+     * The JVM's proxy selector is read at each request: one set after the server's client was made (by a first request)
+     * is still followed, not the one there when it was made.
+     */
+    @Test void aServerElsewhereAsksTheProxySelectorSetAfterItsClientWasMade() {
+        var config = FornaxConfig.builder().server(URI.create("http://192.0.2.1:9"))
+                .connectTimeout(Duration.ofMillis(200)).build();
+        var selector = new RecordingSelector();
+        var before = ProxySelector.getDefault();
+        try (Fornax fornax = Fornax.open(config)) {
+            assertThrows(RuntimeException.class, fornax::models);   // makes the client: nothing answers
+            ProxySelector.setDefault(selector);
+            assertThrows(RuntimeException.class, fornax::models);   // only whether it asked matters
+        } finally {
+            ProxySelector.setDefault(before);
+        }
+        assertTrue(selector.askedAbout(9), selector.asked.toString());
     }
 
     @Test void theOptionsDefaultsAndBounds() {

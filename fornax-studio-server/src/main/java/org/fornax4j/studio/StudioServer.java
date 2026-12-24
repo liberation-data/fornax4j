@@ -3,6 +3,7 @@ package org.fornax4j.studio;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.fornax4j.Budget;
+import org.fornax4j.api.internal.DirectHere;
 import org.fornax4j.api.internal.Requests;
 import org.fornax4j.Audio;
 import org.fornax4j.CoreDumps;
@@ -292,10 +293,13 @@ public final class StudioServer {
     ModelAbout about;
     /**
      * What {@code /api/placement/check} asks a server with: redirects not followed, so a key goes nowhere else, and no
-     * longer than {@link Placement#checkTimeout} to connect, so a server that isn't there is said quickly.
+     * longer than {@link Placement#checkTimeout} to connect, so a server that isn't there is said quickly. A server on
+     * this machine is asked directly, never through a proxy the JVM is set to use ({@link DirectHere}); one elsewhere
+     * through the JVM's selector, chosen for each check, as Settings may name either.
      */
     private final HttpClient checks = HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.NEVER)   // the JDK's default, set so that no change of it goes unseen
+            .proxy(DirectHere.SELECTOR)
             .connectTimeout(Placement.checkTimeout).build();
 
     StudioServer(Studio studio, int port) throws IOException {

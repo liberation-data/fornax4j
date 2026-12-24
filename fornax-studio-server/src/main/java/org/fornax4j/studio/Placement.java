@@ -24,6 +24,7 @@ import org.fornax4j.api.Transcriber;
 import org.fornax4j.api.UnexpectedReplyException;
 import org.fornax4j.api.UnknownModelException;
 import org.fornax4j.api.UnsupportedByServerException;
+import org.fornax4j.api.internal.DirectHere;
 import org.fornax4j.hub.GgufFiles;
 import org.fornax4j.hub.ModelRef;
 import org.fornax4j.hub.ModelSet;
@@ -124,9 +125,13 @@ final class Placement implements AutoCloseable {
     private final String key;      // for /health alone (health()); fornax-api's client holds its own
     private final boolean inProcess;   // the server runs in this backend: its Fornax is its own, no HTTP (hosted())
     private final Integer portTaken;   // the port the server in this backend wanted, in use by another program; else null
-    /** What asks the server's {@code /health}: redirects not followed, so the key goes nowhere else. */
+    /**
+     * What asks the server's {@code /health}: redirects not followed, so the key goes nowhere else, and a server on
+     * this machine asked directly, never through a proxy the JVM is set to use ({@link DirectHere}), as fornax-api's
+     * client asks it.
+     */
     private final HttpClient health = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
-            .connectTimeout(Duration.ofSeconds(5)).build();
+            .proxy(DirectHere.SELECTOR).connectTimeout(Duration.ofSeconds(5)).build();
 
     /**
      * @param server   the server's URL, null or {@code local} for none
@@ -1025,7 +1030,8 @@ final class Placement implements AutoCloseable {
      * messages are fixed: never the key, nor anything the server said, which a page would otherwise show as the
      * studio's own words; of the server's answer only its status code and the length of its model list are used.
      *
-     * @param http a client that doesn't follow redirects
+     * @param http a client that doesn't follow redirects, and asks a server on this machine directly
+     *             ({@link DirectHere})
      * @throws IllegalArgumentException for a URL that isn't http(s), or has user info, a query or a fragment, or a key
      *                                  that isn't one, in fixed words
      */

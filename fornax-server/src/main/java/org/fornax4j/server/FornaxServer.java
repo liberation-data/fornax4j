@@ -311,9 +311,10 @@ public final class FornaxServer implements AutoCloseable {
         this.keys = discovery == null ? given : discovery.admitting(given);
         this.origins = Set.copyOf(b.cors);
         // a keyless server answers a challenge with the token too, so a client can prove it before joining; it still
-        // lets every request in (with keys, the token is one of them, which answers as the others do)
+        // lets every request in (with keys, the token is one of them, which answers as the others do, and answers
+        // alone while the keys file can't be read, so a client's work here isn't taken for another server's)
         this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys,
-                discovery != null && given == null ? discovery.attesting() : null);
+                discovery != null ? discovery.attesting() : null);
         this.pluginStopTimeout = b.pluginStopTimeout;
         Map<String, AppRoute> routes = new LinkedHashMap<>(b.appRoutes);
         this.voice = b.voicePlugin != null;
@@ -366,7 +367,9 @@ public final class FornaxServer implements AutoCloseable {
                     throw new IllegalArgumentException("an allowed-models file, or a plugin's rules or records, needs the "
                             + "server's own engines" + (b.standInProvider == null ? "" : ", not stand-ins: a plugin's test can "
                             + "run them on TestEngines, from fornax-server's test fixtures"));
-                provided.gate(access::check);
+                // a listing's models decided on at once where the policy decides them together (a BatchAccessPolicy):
+                // one call to it, not one per model; else each its own call, as ever
+                provided.gate(access::check, access.decidesTogether() ? access::decideAll : null);
                 access.knows(provided::mayKnow);   // a call's errors name only the models its caller may know of
             }
             // the pool's own, which a test's engines set apart from the builder's
