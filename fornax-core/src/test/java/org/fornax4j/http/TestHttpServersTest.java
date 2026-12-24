@@ -45,6 +45,11 @@ class TestHttpServersTest {
         return stopped;
     }
 
+    /**
+     * A characterisation of JDK 25, not of Fornax4j: {@code ServerImpl.stop} joins the dispatcher thread with no
+     * timeout. It shows why {@link TestHttpServers} exists, and is expected to break if a JDK bounds that join; then
+     * this test goes, and the helper's executor is only a nicety.
+     */
     @Test void aServerWithoutAnExecutorWaitsOnABlockedHandlersStop() throws Exception {
         var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         var release = new CountDownLatch(1);

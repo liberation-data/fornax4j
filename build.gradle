@@ -140,6 +140,11 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
         systemProperty 'fornax.library.path', nativeDir.absolutePath
         testLogging { events 'passed', 'skipped', 'failed'; showStandardStreams = true }
         environment 'FORNAX_TEST_SECRET', 'not a secret'   // what WorkerTest shows a worker isn't given
+        // A test that hangs fails after 10 minutes, with every thread's stack, rather than running until CI's step
+        // timeout cancels the job and takes the evidence with it (#1290). Tests that take longer say so with their own
+        // @Timeout. -Pfornax.test.timeout='30 m' moves the default; JUnit 5.13 names the dump's switch "threaddump".
+        systemProperty 'junit.jupiter.execution.timeout.default', providers.gradleProperty('fornax.test.timeout').getOrElse('10 m')
+        systemProperty 'junit.jupiter.execution.timeout.threaddump.enabled', 'true'
         // ITs hold their latency targets (WhisperListenIT, StreamedSpeechIT) only on a free GPU: -Pfornax.gpu=true (or -D)
         def gpu = providers.gradleProperty('fornax.gpu').orElse(providers.systemProperty('fornax.gpu')).orNull
         if (gpu) systemProperty 'fornax.gpu', gpu
