@@ -133,14 +133,21 @@ class MainTest {
     }
 
     @Test
-    void aFileThatCannotBeReadIsAnErrorWithoutWhatATerminalActsOn(@org.junit.jupiter.api.io.TempDir java.nio.file.Path cache) throws Exception {
+    void aFileThatCannotBeReadIsAnErrorWithoutWhatATerminalActsOn(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp) throws Exception {
+        // the shared server's cache, which fornax list reads (#1261): the default one of an account under tmp, by the
+        // tests' stand-in for the account's home, never the real one's
+        org.junit.jupiter.api.Assumptions.assumeFalse(java.nio.file.Files.exists(java.nio.file.Path.of("/etc/fornax4j",
+                org.fornax4j.api.SharedLocations.FILE)), "a machine config here decides");
+        var home = tmp.resolve("home");
+        TestAccountHome.point(home, home);
+        var cache = home.resolve(".cache/huggingface/hub");
         var ref = java.nio.file.Files.createDirectories(cache.resolve("models--a--b\u001b[2J\nc/refs")).resolve("main");
         java.nio.file.Files.createDirectories(ref.resolveSibling("../snapshots").normalize());
         java.nio.file.Files.writeString(ref, "x");
         org.junit.jupiter.api.Assumptions.assumeTrue(ref.toFile().setReadable(false) && !java.nio.file.Files.isReadable(ref));
         var b = new ProcessBuilder(java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp",
-                System.getProperty("java.class.path"), "org.fornax4j.cli.Main", "list").redirectErrorStream(true);
-        b.environment().put("HF_HUB_CACHE", cache.toString());
+                System.getProperty("java.class.path"), "-Duser.home=" + home, "org.fornax4j.cli.Main", "list")
+                .redirectErrorStream(true);
         b.environment().put("LC_ALL", "C.UTF-8");
         Process p = b.start();
         String s = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);

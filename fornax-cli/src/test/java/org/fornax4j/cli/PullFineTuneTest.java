@@ -1,7 +1,7 @@
 package org.fornax4j.cli;
 
 import org.fornax4j.hub.FakeHub;
-import org.fornax4j.hub.FornaxHome;
+import org.fornax4j.hub.TestAccountHome;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelFolders;
@@ -37,7 +37,7 @@ class PullFineTuneTest {
 
     @TempDir Path root;
     FakeHub fake;
-    String home, memoryCheck;
+    String memoryCheck;
     ByteArrayOutputStream out, err;
     boolean offline;
     /** This machine's fit for {@link #pull}, a set's bytes in; null for the check's own (off in these tests). */
@@ -64,20 +64,18 @@ class PullFineTuneTest {
         fake.add(TUNE, "README.md", "# Turbo tune\n".getBytes(StandardCharsets.UTF_8), false);
         memoryCheck = System.getProperty(org.fornax4j.MemoryCheck.PROPERTY);
         System.setProperty(org.fornax4j.MemoryCheck.PROPERTY, "off");   // the offer's fit, the same on every machine
-        home = System.getProperty(FornaxHome.PROPERTY);
-        System.setProperty(FornaxHome.PROPERTY, root.resolve("home").toString());   // ModelCatalog's lookups read it too
     }
 
     @AfterEach
-    void stop() {
+    void stop() throws java.io.IOException {
         fake.close();
-        if (home == null) System.clearProperty(FornaxHome.PROPERTY); else System.setProperty(FornaxHome.PROPERTY, home);
         if (memoryCheck == null) System.clearProperty(org.fornax4j.MemoryCheck.PROPERTY);
         else System.setProperty(org.fornax4j.MemoryCheck.PROPERTY, memoryCheck);
+        TestAccountHome.clearSets();   // the sets a pull kept, in the account's (#1261): the tests' stand-in's
     }
 
     FornaxHub hub() {
-        return FornaxHub.builder().cacheRoot(root.resolve("hub")).home(root.resolve("home")).endpoint(fake.endpoint())
+        return FornaxHub.builder().cacheRoot(root.resolve("hub")).endpoint(fake.endpoint())
                 .token((String) null).modelFolders(new ModelFolders(List.of(root.resolve("models")))).reserveBytes(0)
                 .retryDelay(Duration.ofMillis(10)).offline(offline).build();
     }
@@ -177,7 +175,7 @@ class PullFineTuneTest {
             var e = assertThrows(Main.Failure.class, () -> pull(terminal, "\ny\n", "z-image-turbo+acme/Turbo:bf16"));
             assertTrue(e.getMessage().contains("q8_0"), e.getMessage());
         }
-        assertFalse(Files.exists(root.resolve("home/sets")), "nothing kept");
+        assertFalse(Files.exists(TestAccountHome.sets()), "nothing kept");
     }
 
     /** A variant whose part doesn't load for the set is marked so in the list, and refused when typed. */
@@ -188,7 +186,7 @@ class PullFineTuneTest {
         assertTrue(o.matches("(?s).*\n  x f16 +\\d+ B  its diffusion model doesn't fit this model\n.*"), o);
         assertTrue(o.contains("Enter for q8_0"), o);
         assertThrows(Main.Failure.class, () -> pull("f16\n", "z-image-turbo", "--from", TUNE));
-        assertFalse(Files.exists(root.resolve("home/sets")), "nothing kept");
+        assertFalse(Files.exists(TestAccountHome.sets()), "nothing kept");
     }
 
     /** A set on disk already: listed as downloaded, and pulled again at a terminal without asking to download. */
@@ -220,7 +218,7 @@ class PullFineTuneTest {
         String o = pull("\n", "z-image-turbo", "--from", TUNE);
         assertTrue(o.matches("(?s).*\n  x q8_0 +\\d+ B  more than this machine has for it\n.*"), o);
         assertTrue(o.endsWith("None fits here. Type one to pull it anyway, or Enter to cancel: Nothing was downloaded.\n"), o);
-        assertFalse(Files.exists(root.resolve("home/sets")), "nothing kept");
+        assertFalse(Files.exists(TestAccountHome.sets()), "nothing kept");
 
         o = pull("q4_k_m\ny\n", "z-image-turbo", "--from", TUNE);
         assertTrue(o.contains("\nready as \""), o);
@@ -241,7 +239,7 @@ class PullFineTuneTest {
             assertFalse(e.getMessage().contains("pull it anyway"), e.getMessage());
             assertTrue(e.getMessage().contains("llm"), e.getMessage());
         }
-        assertFalse(Files.exists(root.resolve("home/sets")), "nothing kept");
+        assertFalse(Files.exists(TestAccountHome.sets()), "nothing kept");
     }
 
     /**
@@ -258,7 +256,7 @@ class PullFineTuneTest {
         assertTrue(o.contains("\n  With the base's part, results may differ from the fine-tune as published.\n"), o);
         assertFalse(o.contains("Taking "), o);
         assertTrue(err().contains("→ fornax pull z-image-turbo+acme/Turbo:q4_k_m --keep llm"), err());
-        assertFalse(Files.exists(root.resolve("home/sets")), "nothing kept");
+        assertFalse(Files.exists(TestAccountHome.sets()), "nothing kept");
 
         // the pull offered takes the base's, and is ready
         assertEquals(0, run("pull", "z-image-turbo+acme/Turbo:q8_0", "--keep", "llm"), err());
@@ -385,7 +383,7 @@ class PullFineTuneTest {
      */
     @Test void aPullThatCantNameTheSetEndsReadyByItsReference() throws Exception {
         assertEquals(0, run("pull", REF), err());
-        Path sets = root.resolve("home/sets");
+        Path sets = TestAccountHome.sets();
         Path manifest;
         try (Stream<Path> l = Files.list(sets)) { manifest = l.filter(f -> f.toString().endsWith(".json")).findFirst().orElseThrow(); }
         Files.writeString(manifest, Files.readString(manifest).replace("  \"name\": \"turbo\",\n", ""));
@@ -413,7 +411,7 @@ class PullFineTuneTest {
         assertTrue(o.endsWith("\nready as \"turbo\"\n→ fornax image turbo \"a brick kiln at dusk\"\n"), o);
 
         Path manifest;
-        try (Stream<Path> l = Files.list(root.resolve("home/sets"))) { manifest = l.filter(f -> f.toString().endsWith(".json")).findFirst().orElseThrow(); }
+        try (Stream<Path> l = Files.list(TestAccountHome.sets())) { manifest = l.filter(f -> f.toString().endsWith(".json")).findFirst().orElseThrow(); }
         String json = Files.readString(manifest);
         assertTrue(json.contains("\"kept\": [\"llm\"]"), json);
         assertTrue(json.contains("\"commit\": \"" + FakeHub.commit(TUNE) + "\""), json);
@@ -452,7 +450,7 @@ class PullFineTuneTest {
     @Test void aPullThatCantKeepItsSetFailsSayingWhere() throws Exception {
         org.junit.jupiter.api.Assumptions.assumeTrue(root.getFileSystem().supportedFileAttributeViews().contains("posix"),
                 "permissions apply on POSIX file systems");
-        Path sets = Files.createDirectories(root.resolve("home/sets"));
+        Path sets = Files.createDirectories(TestAccountHome.sets());
         var perms = Files.getPosixFilePermissions(sets);
         Files.setPosixFilePermissions(sets, java.nio.file.attribute.PosixFilePermissions.fromString("r-xr-xr-x"));
         try {

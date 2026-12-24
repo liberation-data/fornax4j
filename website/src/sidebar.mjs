@@ -39,6 +39,7 @@ export const sidebar = [
             { slug: 'docs/guides/openai-server' },
             { slug: 'docs/guides/server-plugins' },
             { slug: 'docs/guides/fornax-api' },
+            { slug: 'docs/guides/shared-server-config', badge: 'Next' },
             { slug: 'docs/guides/model-pool' },
             { slug: 'docs/guides/threading' },
             { slug: 'docs/guides/isolation' },

@@ -5,6 +5,7 @@ import org.fornax4j.HfCache;
 import org.fornax4j.NativeLibrary;
 import org.fornax4j.hub.HubToken;
 import org.fornax4j.hub.FornaxHub;
+import org.fornax4j.hub.ModelFolders;
 import org.fornax4j.llama.Devices;
 
 import java.io.PrintStream;
@@ -38,7 +39,24 @@ final class Info {
             new String[]{"fornax_whisper", "whisper.cpp (fornax transcribe)"},
             new String[]{"fornax_demucs", "stems.cpp (fornax server's /v1/audio/stems)"});
 
-    static int run(FornaxHub hub, PrintStream out) {
+    /**
+     * What {@code fornax info} says, its cache said to come from {@code cacheWhy} ({@link CliCache#why}), and its token
+     * from {@code tokenFile}, the shared model cache's ({@link CliCache#tokenFile}), or null for the environment's.
+     */
+    static int run(FornaxHub hub, String cacheWhy, Path tokenFile, PrintStream out) {
+        return run(hub, cacheWhy, tokenFile, ModelFolders.ENV, out);
+    }
+
+    /** {@link #run(FornaxHub, String, Path, PrintStream)}, its model folders said to come from {@code foldersWhy}. */
+    static int run(FornaxHub hub, String cacheWhy, Path tokenFile, String foldersWhy, PrintStream out) {
+        return run(hub, cacheWhy, tokenFile, foldersWhy, null, out);
+    }
+
+    /**
+     * {@link #run(FornaxHub, String, Path, String, PrintStream)}, and {@code note}, a user's shared-server config that
+     * isn't read ({@link CliCache#note}), on a line of its own after the cache's; null for none.
+     */
+    static int run(FornaxHub hub, String cacheWhy, Path tokenFile, String foldersWhy, String note, PrintStream out) {
         String v = Info.class.getPackage().getImplementationVersion();
         out.println("Fornax      " + (v == null ? "(development build)" : v));
         out.println("Java      " + System.getProperty("java.runtime.version") + " (" + System.getProperty("java.vendor")
@@ -71,15 +89,35 @@ final class Info {
         Path root = hub.cacheRoot();
         List<String> repos = HfCache.repos(root);
         long bytes = repos.stream().flatMap(r -> HfCache.files(root, r).values().stream()).mapToLong(p -> p.toFile().length()).sum();
-        out.println("Cache     " + root + " (" + source() + ")"
+        out.println("Cache     " + root + " (" + cacheWhy + ")"
                 + (Files.isDirectory(root) ? ": " + repos.size() + " repos, " + Fmt.bytes(bytes) : ": doesn't exist yet"));
-        if (!hub.modelFolders().dirs().isEmpty()) out.println("Folders   " + hub.modelFolders().dirs() + " (FORNAX_MODEL_DIRS)");
+        String folders = foldersLine(hub, foldersWhy);
+        if (folders != null) out.println(folders);
+        if (note != null) out.println(configLine(note));
         String endpoint;   // one that isn't usable is said so, never repeated: it may hold a password
         try { endpoint = RepoIndex.endpoint().toString(); }
         catch (IllegalArgumentException e) { endpoint = "unusable: " + e.getMessage() + " (models on disk still work)"; }
-        out.println("Hub       " + endpoint + ", token " + (HubToken.find().isPresent()
-                ? "set (HF_TOKEN or " + HubToken.tokenFile() + ")" : "not set (HF_TOKEN, or `hf auth login`)"));
+        out.println("Hub       " + endpoint + ", token " + tokenWords(hub, tokenFile));
         return 0;
+    }
+
+    /** The Config line: a user's shared-server config that isn't read, and why ({@link CliCache#note}). */
+    static String configLine(String note) { return "Config    " + note; }
+
+    /** The Folders line: the hub's model folders and where they came from ({@code foldersWhy}); null for none. */
+    static String foldersLine(FornaxHub hub, String foldersWhy) {
+        return hub.modelFolders().dirs().isEmpty() ? null : "Folders   " + hub.modelFolders().dirs() + " (" + foldersWhy + ")";
+    }
+
+    /**
+     * What the Hub line says of the token: for the shared model cache ({@code tokenFile} not null), whether its token
+     * file has one, which is all it reads; else whether {@code HF_TOKEN} or {@code hf auth login}'s file does.
+     */
+    static String tokenWords(FornaxHub hub, Path tokenFile) {
+        if (tokenFile != null) return hub.sendsToken() ? "set (" + tokenFile + ")"
+                : "not set (" + tokenFile + ": HF_HOME=" + tokenFile.getParent() + " hf auth login)";
+        return HubToken.find().isPresent() ? "set (HF_TOKEN or " + HubToken.tokenFile() + ")"
+                : "not set (HF_TOKEN, or `hf auth login`)";
     }
 
     /**
@@ -117,14 +155,6 @@ final class Info {
         String name = dir.getFileName().toString();
         String[] parts = name.split("-");
         return parts.length >= 3 ? parts[parts.length - 1] + " (from the folder name " + name + ")" : null;
-    }
-
-    private static String source() {
-        String hub = System.getenv("HF_HUB_CACHE");
-        if (hub != null && !hub.isBlank()) return "HF_HUB_CACHE";
-        String home = System.getenv("HF_HOME");
-        if (home != null && !home.isBlank()) return "HF_HOME/hub";
-        return "default";
     }
 
     static String names() { return LIBRARIES.stream().map(l -> l[0]).collect(Collectors.joining(", ")); }

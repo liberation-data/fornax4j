@@ -121,12 +121,13 @@ public final class Main {
      */
     static Style style = Style.PLAIN;
 
-    static int run(String[] argv, PrintStream out, PrintStream err) { return run(argv, FornaxHub::standard, out, err); }
+    static int run(String[] argv, PrintStream out, PrintStream err) { return run(argv, null, out, err); }
 
     /**
      * {@link #run(String[], PrintStream, PrintStream)} with the Hub's cache and endpoint from {@code hubs}, which is
      * asked only once the arguments are parsed: for a test that runs a command line against an empty cache, offline, so
-     * a command it takes goes as far as the download and no further.
+     * a command it takes goes as far as the download and no further. Null for the command's own: {@link CliCache}'s
+     * cache, or for {@code fornax server} its environment's.
      */
     static int run(String[] argv, java.util.function.Supplier<FornaxHub> hubs, PrintStream out, PrintStream err) {
         argv = withoutNoColor(argv);   // as main has: a test's line may have it
@@ -153,11 +154,20 @@ public final class Main {
                     : Args.parse(rest, valueOptions(cmd), flags(cmd), shortNames(cmd));
             if (a.has("help")) { out.println(help); return 0; }
             if (keys) return Keys.run(a, System.getenv(Keys.ENV), out, err);
-            FornaxHub hub = hubs.get();
+            // the cache: a test's hub as it is; fornax server's, its environment's (the shared one takes the
+            // account's itself); every other command's, the shared server's, as it resolves it (#1261)
+            CliCache cache = hubs != null || cmd.equals("server") ? null
+                    : CliCache.choose(org.fornax4j.api.SharedLocations::resolve, System::getenv, err);
+            FornaxHub hub = hubs != null ? hubs.get()
+                    : cache != null ? cache.hub() : FornaxHub.standard();
+            String cacheWhy = cache != null ? cache.why() : null;
             BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
             return switch (cmd) {
-                case "pull" -> new Pull(hub, RepoIndex.standard(), out, err, in, terminal()).run(a);
-                case "list" -> { noArgs(a); yield Listing.run(hub, out); }
+                // the hub's own index for the command's cache, so a repo's files are read with the token its download
+                // sends (the shared model cache's token file); a test's hub keeps the standard one
+                case "pull" -> new Pull(hub, cacheWhy, cache != null ? hub.index() : RepoIndex.standard(), out, err, in,
+                        terminal()).run(a);
+                case "list" -> { noArgs(a); yield Listing.run(hub, cacheWhy, cache != null ? cache.foldersWhy() : null, out); }
                 case "rm" -> Remove.run(a, hub, out, in, terminal());
                 case "chat" -> Chat.run(a, hub, in, out, err);
                 case "image" -> Image.run(a, hub, out, err);
@@ -168,7 +178,13 @@ public final class Main {
                 case "see" -> See.run(a, hub, out, err);
                 case "server" -> Server.run(a, hub, out, err);
                 case "test" -> SmokeTest.run(a, hub, out, err);
-                case "info" -> { noArgs(a); yield Info.run(hub, out); }
+                case "info" -> {
+                    noArgs(a);
+                    yield Info.run(hub, cacheWhy != null ? cacheWhy : "as given",
+                            cache != null ? cache.tokenFile() : null,
+                            cache != null ? cache.foldersWhy() : org.fornax4j.hub.ModelFolders.ENV,
+                            cache != null ? cache.note() : null, out);
+                }
                 default -> throw new IllegalStateException(cmd);
             };
         } catch (UsageException e) {

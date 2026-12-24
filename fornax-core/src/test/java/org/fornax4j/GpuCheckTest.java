@@ -161,6 +161,33 @@ class GpuCheckTest {
         assertTrue(e.getMessage().contains("-Dfornax.allowCpu=true"), e.getMessage());
     }
 
+    /**
+     * In the shared server (#1261), the refusal names its config's library-path and allow-cpu keys and their file, not
+     * the variables, which no app's environment gives it; and a library that fails to load says the same.
+     */
+    @Test
+    void inTheSharedServerTheRefusalNamesTheConfigsKeys() {
+        var l = new org.fornax4j.api.SharedLocations(Path.of("/d"), "the default", Path.of("/c"), "the default",
+                List.of(), "the default", null, List.of(), "the default", null, null,
+                Path.of("/home/jb/.config/fornax4j/shared-server.properties"));
+        String shared = l.libraryPathAdvice() + "\n\n" + l.allowCpuAdvice();
+        UnsatisfiedLinkError e = assertThrows(UnsatisfiedLinkError.class, () -> GpuCheck.decide(GpuCheck.Gpu.VULKAN,
+                "libfornax_llama.so", OptionalInt.of(0), false, m -> {}, shared));
+        assertTrue(e.getMessage().endsWith(shared), e.getMessage());
+        assertTrue(e.getMessage().contains("library-path in /home/jb/.config/fornax4j/shared-server.properties"), e.getMessage());
+        assertTrue(e.getMessage().contains("allow-cpu = true in /home/jb/.config/fornax4j/shared-server.properties"),
+                e.getMessage());
+        assertTrue(!e.getMessage().contains("FORNAX_ALLOW_CPU"), e.getMessage());
+
+        assertEquals(null, NativeLibrary.sharedLibraryAdvice(), "not the shared server: nothing added");
+        org.fornax4j.internal.SharedWorkers.use(l);
+        try {
+            assertEquals(l.libraryPathAdvice(), NativeLibrary.sharedLibraryAdvice());
+        } finally {
+            org.fornax4j.internal.SharedWorkers.use(null);
+        }
+    }
+
     @Test
     void warnsLoudlyWhenTheCpuIsAllowed() {
         List<String> warnings = new ArrayList<>();

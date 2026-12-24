@@ -51,6 +51,32 @@ class InstallScriptTest {
     String shell = "sh";
     /** The folder install() runs the script in; null for this test's own. */
     Path dir;
+    /**
+     * The account's home as the user database has it, which install.sh installs under whatever HOME says (#1261):
+     * getent and dscl stood in for, first on PATH ({@link #accountDatabase}); null for HOME's own, as on a machine
+     * where the two agree; {@link #NO_ACCOUNT} for a user database with no entry for this user.
+     */
+    Path account;
+    static final Path NO_ACCOUNT = Path.of("/nonexistent-account");
+
+    /**
+     * A folder, outside the home, of stand-ins for getent and dscl that give {@link #account} (else {@link #home}) as
+     * this user's home, as each prints it; none when {@link #NO_ACCOUNT}.
+     */
+    Path accountDatabase() throws Exception {
+        Path at = account == null ? home : account;
+        Path db = tmp.resolve("account-db");
+        if (at.equals(NO_ACCOUNT)) {
+            script(db.resolve("getent"), "exit 2\n");
+            script(db.resolve("dscl"), "echo 'No such key: NFSHomeDirectory' >&2; exit 1\n");
+        } else {
+            script(db.resolve("getent"), "[ \"$1\" = passwd ] && [ \"$2\" = \"$(id -un)\" ] || exit 2\n"
+                    + "echo \"$2:x:1000:1000:A User:" + at + ":/bin/sh\"\n");
+            script(db.resolve("dscl"), "[ \"$1 $2 $4\" = \"/Search -read NFSHomeDirectory\" ] || exit 1\n"
+                    + "echo 'NFSHomeDirectory: " + at + "'\n");
+        }
+        return db;
+    }
 
     record Run(int code, String output) {}
 
@@ -100,13 +126,15 @@ class InstallScriptTest {
         Map<String, String> e = pb.environment();
         for (String v : List.of("FORNAX_JAVA", "FORNAX_HOME", "FORNAX_BIN_DIR", "FORNAX_VERSION", "XDG_DATA_HOME",
                 "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "XDG_CONFIG_HOME", "XDG_DATA_DIRS",
-                "XDG_CONFIG_DIRS", "FORNAX_TEST_ROOT", "FORNAX_TEST_JAVA_HOME", "FORNAX_DATA_DIR")) e.remove(v);
+                "XDG_CONFIG_DIRS", "FORNAX_TEST_ROOT", "FORNAX_TEST_JAVA_HOME", "FORNAX_TEST_JAVA_STUB", "FORNAX_DATA_DIR", "HF_HOME", "HF_HUB_CACHE"))
+            e.remove(v);
         e.put("HOME", home.toString());
         e.put("JAVA_HOME", Path.of(LauncherTest.java()).getParent().getParent().toString());
         e.put("FORNAX_DIST_URL", "file://" + dist);
         // A stand-in for the Mac's java_home that finds nothing, so no test reaches the machine's real Javas
         e.put("FORNAX_TEST_JAVA_HOME", script(tmp.resolve("no-java-home/java_home"), "exit 1\n").toString());
         e.putAll(env);
+        e.put("PATH", accountDatabase() + ":" + e.getOrDefault("PATH", System.getenv("PATH")));
         Process p = pb.start();
         // fed beside the read below, as curl feeds it: a pipe may hold less than the script (16 KiB at first on macOS),
         // and a shell that stops early leaves the rest unread, as curl's
@@ -229,6 +257,8 @@ class InstallScriptTest {
             long minutes = java.time.Duration.between(at, java.time.Instant.now()).toMinutes();
             assertTrue(Math.abs(minutes) < 10, s + ": " + at);
             assertTrue(Files.isExecutable(launcher), s);
+            assertFalse(r.output().contains("Recorded in") || r.output().contains("Removed the record"),
+                    s + ": without FORNAX_HOME the record is where the versions are, as before: " + r.output());
             var read = org.fornax4j.api.internal.InstallRecord.read(data().resolve("install.json")).orElseThrow();
             assertEquals(launcher, read.launcher(), s);
             assertEquals("install.sh", read.installedBy(), s);
@@ -241,7 +271,8 @@ class InstallScriptTest {
 
     /**
      * An update replaces the record with one naming the new version; a refused one leaves the record as it was, along
-     * with the install it names. FORNAX_HOME moves it with the versions.
+     * with the install it names. FORNAX_HOME moves the versions, and the record, still in the account's home, names
+     * them (#1261).
      */
     @Test
     void anUpdateReplacesTheRecordAndARefusedOneKeepsIt() throws Exception {
@@ -263,7 +294,8 @@ class InstallScriptTest {
         Run r = install(Map.of("FORNAX_HOME", where.toString(), "FORNAX_BIN_DIR", tmp.resolve("bin").toString()));
         assertEquals(0, r.code(), r.output());
         assertEquals(where.toRealPath().resolve("fornax-cli-" + VERSION + "/bin/fornax").toString(),
-                record(where).get("launcher"));
+                record(data()).get("launcher"));
+        assertFalse(Files.exists(where.resolve("install.json"), LinkOption.NOFOLLOW_LINKS), r.output());
     }
 
     /**
@@ -280,30 +312,41 @@ class InstallScriptTest {
             assertEquals(0, r.code(), s + ": " + r.output());
             Path launcher = odd.toRealPath().resolve("fornax-cli-" + VERSION + "/bin/fornax");
             assertTrue(r.output().contains("as SHA256SUMS says"), s + ": " + r.output());
-            assertEquals(launcher.toString(), record(odd).get("launcher"), s);
-            assertTrue(Files.readString(odd.resolve("install.json")).contains("back\\\\slash\\\\ dir"),
+            assertEquals(launcher.toString(), record(data()).get("launcher"), s);
+            assertTrue(Files.readString(data().resolve("install.json")).contains("back\\\\slash\\\\ dir"),
                     s + ": a backslash isn't escaped as JSON escapes it");
             assertEquals(launcher,
-                    org.fornax4j.api.internal.InstallRecord.read(odd.resolve("install.json")).orElseThrow().launcher());
+                    org.fornax4j.api.internal.InstallRecord.read(data().resolve("install.json")).orElseThrow().launcher());
+            assertFalse(Files.exists(odd.resolve("install.json"), LinkOption.NOFOLLOW_LINKS), s);
         }
 
         shell = "sh";
         Path control = tmp.resolve("tab\there");
+        // a record an earlier install.sh left there is kept when no new one is written: never removed for none
+        Path earlier = Files.createDirectories(control).resolve("install.json");
+        Files.writeString(earlier, "{}");
         Run r = install(Map.of("FORNAX_HOME", control.toString(), "FORNAX_BIN_DIR", tmp.resolve("bin2").toString()));
         assertEquals(0, r.code(), r.output());
+        assertEquals("{}", Files.readString(earlier), r.output());
+        assertFalse(r.output().contains("Removed the record"), r.output());
+        Files.delete(earlier);
         assertTrue(r.output().contains("wrote no install record, as " + control.toRealPath()), r.output());
         assertFalse(Files.exists(control.resolve("install.json"), LinkOption.NOFOLLOW_LINKS));
+        assertFalse(Files.readString(data().resolve("install.json")).contains("tab"), "no record names it");
+        assertFalse(r.output().contains("Recorded in"), r.output());
         assertTrue(Files.isExecutable(control.resolve("current/bin/fornax")));
     }
 
     /**
-     * install.sh's install_home, where it writes the versions and the record, InstallRecord.home, where an app reads
-     * the record, and FornaxHome.root, where fine-tune sets are kept (#1204), give the same folder for every
+     * install.sh's install_home, where it writes the versions, InstallRecord.home, where an app looks for them, and
+     * where it writes the record, InstallRecord.recordHome, the account's whatever FORNAX_HOME says (#1261), and
+     * FornaxHome.root, Fornax4j's own folder as an app has it (#1204), give the same folder for every
      * FORNAX_HOME and XDG_DATA_HOME, in every shell: unset or empty, relative (taken as unset by all three, as an app
      * can't know the folder install.sh was run in), with a space before or after, ~ (which no shell expands in a
      * variable's value), .. or a trailing slash, and both set. Compared as the folder each would use: made, as
      * install.sh's main makes it, and by its real path, so that a .. one resolves and the other keeps is the same
-     * folder. Run from the script's own functions, without main. {@code @} is the test's folder; null is unset; HOME is
+     * folder (XDG_DATA_HOME moves none of them since #1261). Run from the script's own functions, without main.
+     * {@code @} is the test's folder; null is unset; HOME, and the account's home the user database gives, are
      * {@code @/home}, and the shell runs in {@code @/cwd}.
      */
     @Test
@@ -330,21 +373,26 @@ class InstallScriptTest {
                 String what = s + ": FORNAX_HOME " + (row[0] == null ? "unset" : "\"" + row[0] + "\"")
                         + ", XDG_DATA_HOME " + (row[1] == null ? "unset" : "\"" + row[1] + "\"");
                 List<String> command = new ArrayList<>(List.of(s.split(" ")));
-                command.addAll(List.of("-c", ". \"$0\"; install_home; mkdir -p \"$home\" && cd \"$home\" && pwd -P",
-                        script.toString()));
+                command.addAll(List.of("-c", ". \"$0\"; install_home; mkdir -p \"$home\" && cd \"$home\" && pwd -P"
+                        + " && printf '%s\\n' \"$records\"", script.toString()));
                 var pb = new ProcessBuilder(command).directory(cwd.toFile());
                 Map<String, String> env = pb.environment();
                 env.remove("FORNAX_HOME");
                 env.remove("XDG_DATA_HOME");
                 env.remove("CDPATH");
                 env.put("HOME", home.toString());
+                env.put("PATH", accountDatabase() + ":" + System.getenv("PATH"));
                 if (fornaxHome != null) env.put("FORNAX_HOME", fornaxHome);
                 if (xdg != null) env.put("XDG_DATA_HOME", xdg);
                 Process p = pb.redirectErrorStream(true).start();
                 String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
                 assertEquals(0, p.waitFor(), what + ": " + out);
                 assertTrue(out.endsWith("\n"), what + ": " + out);
-                Path shells = Path.of(out.substring(0, out.length() - 1)).toRealPath();
+                String[] lines = out.substring(0, out.length() - 1).split("\n");
+                assertEquals(2, lines.length, what + ": " + out);
+                Path shells = Path.of(lines[0]).toRealPath();
+                assertEquals(org.fornax4j.api.internal.InstallRecord.recordHome("Linux", home.toString()).orElseThrow(),
+                        Path.of(lines[1]), what + ": install.sh writes the record elsewhere than apps look first");
 
                 Map<String, String> vars = new HashMap<>();
                 if (fornaxHome != null) vars.put("FORNAX_HOME", fornaxHome);
@@ -353,8 +401,8 @@ class InstallScriptTest {
                         .orElseThrow();
                 Path made = Files.createDirectories(javas).toRealPath();
                 assertEquals(shells, made, what + ": install.sh writes in " + shells + ", apps look in " + javas);
-                Path sets = org.fornax4j.hub.FornaxHome.root(null, vars::get, home.toString());
-                assertEquals(javas, sets, what + ": apps look in " + javas + ", fine-tune sets are kept in " + sets);
+                Path root = org.fornax4j.hub.FornaxHome.root(null, vars::get, home.toString());
+                assertEquals(javas, root, what + ": apps look in " + javas + ", FornaxHome.root is " + root);
             }
         }
     }
@@ -536,7 +584,78 @@ class InstallScriptTest {
         assertEquals(0, r.code(), r.output());
         assertEquals(where.toRealPath().resolve("current/bin/fornax"), Files.readSymbolicLink(bin.resolve("fornax")));
         assertFalse(r.output().contains("export PATH"), r.output());
-        assertFalse(Files.exists(home.resolve(".local")));
+        // the record alone is in the account's home (#1261), in folders made its user's alone
+        try (Stream<Path> all = Files.walk(home.resolve(".local"))) {
+            assertEquals(List.of(".local", ".local/share", ".local/share/fornax", ".local/share/fornax/install.json"),
+                    all.map(f -> home.relativize(f).toString()).sorted().toList(), r.output());
+        }
+    }
+
+    /**
+     * With FORNAX_HOME=/x (#1261), the versions and current go in /x, and the record in the account's
+     * ~/.local/share/fornax, naming /x's launcher, so that apps and the shared server, which read only the account's,
+     * find it; the account's folders it makes are its user's alone, whatever the umask, and it says where the record
+     * is.
+     */
+    @Test
+    void withFornaxHomeTheRecordIsInTheAccountsHome() throws Exception {
+        Path x = tmp.resolve("x"), bin = tmp.resolve("bin");
+        Run r = install(Map.of("FORNAX_HOME", x.toString(), "FORNAX_BIN_DIR", bin.toString()));
+        assertEquals(0, r.code(), r.output());
+        Path launcher = x.toRealPath().resolve("fornax-cli-" + VERSION + "/bin/fornax");
+        assertTrue(Files.isExecutable(launcher), r.output());
+        assertEquals(Path.of("fornax-cli-" + VERSION), Files.readSymbolicLink(x.resolve("current")));
+        assertEquals(launcher.toString(), record(data()).get("launcher"));
+        assertEquals(launcher,
+                org.fornax4j.api.internal.InstallRecord.read(data().resolve("install.json")).orElseThrow().launcher());
+        assertEquals(List.of(), leftIn(x).stream().filter(f -> !f.getFileName().toString().matches(
+                "current|fornax-cli-.*")).toList(), "no record, nor a temporary file, in FORNAX_HOME");
+        assertEquals(List.of(data().resolve("install.json")), leftIn(data()), "a temporary file left behind");
+        for (Path made : List.of(home.resolve(".local"), home.resolve(".local/share"), data()))
+            assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(made)), made.toString());
+        assertTrue(r.output().contains("Recorded in " + data().toRealPath().resolve("install.json")), r.output());
+        assertFalse(r.output().contains("Removed the record"), r.output());
+    }
+
+    /**
+     * A record install.sh up to 0.4.8 wrote in FORNAX_HOME is replaced, on the next run, by the account's, which names
+     * the version just installed, and removed, so it is never left as the only record; the run says so. An install
+     * that fails before the account's record is in place leaves it, with the version it names still current.
+     */
+    @Test
+    void anEarlierRecordInFornaxHomeIsReplacedByTheAccounts() throws Exception {
+        Path x = tmp.resolve("x");
+        Map<String, String> env = Map.of("FORNAX_HOME", x.toString(), "FORNAX_BIN_DIR", tmp.resolve("bin").toString());
+        assertEquals(0, install(env).code());
+        // as install.sh up to 0.4.8 left it: the record in FORNAX_HOME, naming an older version there, none in the
+        // account's home
+        Path old = script(x.resolve("fornax-cli-0.0.1/bin/fornax"), "exit 0\n");
+        Files.delete(x.resolve("current"));
+        Files.createSymbolicLink(x.resolve("current"), Path.of("fornax-cli-0.0.1"));
+        String earlier = Files.readString(data().resolve("install.json"))
+                .replace("fornax-cli-" + VERSION + "/", "fornax-cli-0.0.1/").replace(VERSION, "0.0.1");
+        Files.delete(data().resolve("install.json"));
+        Files.writeString(x.resolve("install.json"), earlier);
+
+        // a run whose account record can't be put in place fails, and leaves the earlier record and version as they were
+        Path fake = script(tmp.resolve("failing-mv/mv"), "for a in \"$@\"; do last=$a; done\n"
+                + "case $last in */install.json) exit 1 ;; esac\nexec /bin/mv \"$@\"\n").getParent();
+        Map<String, String> failing = new HashMap<>(env);
+        failing.put("PATH", fake + ":" + System.getenv("PATH"));
+        Run f = install(failing);
+        assertNotEquals(0, f.code(), f.output());
+        assertEquals(earlier, Files.readString(x.resolve("install.json")), f.output());
+        assertEquals(Path.of("fornax-cli-0.0.1"), Files.readSymbolicLink(x.resolve("current")), f.output());
+        assertTrue(Files.isExecutable(old), f.output());
+
+        Run r = install(env);
+        assertEquals(0, r.code(), r.output());
+        assertFalse(Files.exists(x.resolve("install.json"), LinkOption.NOFOLLOW_LINKS), r.output());
+        assertEquals(x.toRealPath().resolve("fornax-cli-" + VERSION + "/bin/fornax").toString(),
+                record(data()).get("launcher"));
+        assertFalse(Files.exists(old), "the earlier version is still there");
+        assertTrue(r.output().contains("Removed the record an earlier install.sh wrote in " + x.toRealPath()
+                + "/install.json: the one above replaces it"), r.output());
     }
 
     @Test
@@ -557,13 +676,236 @@ class InstallScriptTest {
         assertTrue(r.output().contains("Installed fornax " + VERSION), r.output());
     }
 
+    /** XDG_DATA_HOME no longer moves where it installs (#1261): the account's home does, and nothing is made there. */
     @Test
-    void installsUnderXdgDataHome() throws Exception {
+    void installsUnderTheAccountsHomeWhateverXdgDataHomeSays() throws Exception {
         Path xdg = tmp.resolve("xdg");
         Run r = install(Map.of("XDG_DATA_HOME", xdg.toString()));
         assertEquals(0, r.code(), r.output());
-        assertEquals(xdg.toRealPath().resolve("fornax/current/bin/fornax"), Files.readSymbolicLink(link()));
-        assertFalse(Files.exists(data()));
+        assertEquals(data().toRealPath().resolve("current/bin/fornax"), Files.readSymbolicLink(link()));
+        assertFalse(Files.exists(xdg), "nothing under XDG_DATA_HOME");
+        assertFalse(r.output().contains("An earlier fornax"), r.output());
+    }
+
+    /** The account's home is the user database's, not HOME: a HOME of a sandbox's gets nothing. */
+    @Test
+    void installsUnderTheAccountsHomeNotHome() throws Exception {
+        Path sandbox = Files.createDirectories(tmp.resolve("sandbox"));
+        account = home;
+        Run r = install(Map.of("HOME", sandbox.toString()));
+        assertEquals(0, r.code(), r.output());
+        assertEquals(data().toRealPath().resolve("current/bin/fornax"), Files.readSymbolicLink(link()));
+        try (Stream<Path> files = Files.list(sandbox)) {
+            assertEquals(List.of(), files.toList(), "nothing in HOME's folder");
+        }
+    }
+
+    /** With no home in the user database it fails, saying so, before anything is made. */
+    @Test
+    void failsWhenTheUserDatabaseHasNoHome() throws Exception {
+        account = NO_ACCOUNT;
+        Run r = install();
+        assertEquals(1, r.code(), r.output());
+        assertTrue(r.output().contains("can't find the home of the user ") && r.output().contains(
+                " in the user database (getent passwd, or dscl on macOS): fornax installs under it, whatever HOME says"),
+                r.output());
+        assertFalse(Files.exists(home.resolve(".local")), r.output());
+    }
+
+    /**
+     * An install an earlier install.sh made under XDG_DATA_HOME is left as it is and named, with where the new one is
+     * and how to remove the old (and what its server folder is); the old link to it is replaced by the new one's.
+     */
+    @Test
+    void namesAnEarlierInstallUnderXdgDataHome() throws Exception {
+        Path xdg = tmp.resolve("xdg");
+        Run old = install(Map.of("FORNAX_HOME", xdg.resolve("fornax").toString()));   // where 0.4.8 put it
+        assertEquals(0, old.code(), old.output());
+        Path legacy = xdg.resolve("fornax").toRealPath();
+        // and its record with it, as 0.4.8 wrote it
+        Files.move(data().resolve("install.json"), legacy.resolve("install.json"));
+        Files.createDirectories(legacy.resolve("server"));
+        assertEquals(legacy.resolve("current/bin/fornax"), Files.readSymbolicLink(link()));
+
+        Run r = install(Map.of("XDG_DATA_HOME", xdg.toString()));
+        assertEquals(0, r.code(), r.output());
+        assertEquals(data().toRealPath().resolve("current/bin/fornax"), Files.readSymbolicLink(link()),
+                "the old link is replaced");
+        assertTrue(r.output().contains("An earlier fornax is installed in " + legacy + ", under XDG_DATA_HOME, which no "
+                + "longer moves where fornax\ninstalls: this one is in " + data().toRealPath() + ", under your account's "
+                + "home, and apps use it first. Remove the old one:"), r.output());
+        assertTrue(r.output().contains("  rm -rf \"" + legacy + "\"/fornax-cli-* \"" + legacy + "/current\" \"" + legacy
+                + "/install.json\""), r.output());
+        assertTrue(r.output().contains("Its server folder, " + legacy + "/server, holds the shared server's pins"),
+                r.output());
+        assertTrue(Files.exists(legacy.resolve("install.json")), "the old one is left as it is");
+        assertTrue(Files.isSymbolicLink(legacy.resolve("current")));
+
+        // named each time, until it is removed; not named once it is
+        Run again = install(Map.of("XDG_DATA_HOME", xdg.toString()));
+        assertTrue(again.output().contains("An earlier fornax is installed in " + legacy), again.output());
+        try (Stream<Path> versions = Files.list(legacy)) {
+            for (Path v : versions.filter(v -> v.getFileName().toString().startsWith("fornax-cli-")).toList())
+                deleteTree(v);
+        }
+        Files.delete(legacy.resolve("current"));
+        Files.delete(legacy.resolve("install.json"));
+        Run removed = install(Map.of("XDG_DATA_HOME", xdg.toString()));
+        assertFalse(removed.output().contains("An earlier fornax"), removed.output());
+    }
+
+    /**
+     * An earlier install under an XDG_DATA_HOME reached through a link (or given with a trailing slash) is the one its
+     * link points to, by the real path the earlier install.sh wrote in it: that link is replaced, never refused.
+     */
+    @Test
+    void anEarlierInstallThroughALinkedXdgDataHomeIsReplaced() throws Exception {
+        Path real = Files.createDirectories(tmp.resolve("real-xdg")), xdg = tmp.resolve("xdg");
+        Files.createSymbolicLink(xdg, real);
+        assertEquals(0, install(Map.of("FORNAX_HOME", xdg.resolve("fornax").toString())).code());
+        Files.move(data().resolve("install.json"), real.resolve("fornax/install.json"));
+        Run r = install(Map.of("XDG_DATA_HOME", xdg + "/"));
+        assertEquals(0, r.code(), r.output());
+        assertEquals(data().toRealPath().resolve("current/bin/fornax"), Files.readSymbolicLink(link()));
+        assertTrue(r.output().contains("An earlier fornax is installed in " + real.toRealPath().resolve("fornax")),
+                r.output());
+    }
+
+    /** The message that names sets kept elsewhere, which Fornax4j doesn't use, and where to move them. */
+    String setsNamed(Path... candidates) throws IOException {
+        Path sets = data().toRealPath().resolve("sets");
+        StringBuilder m = new StringBuilder("Fornax4j keeps fine-tune sets in " + sets + " now. These earlier"
+                + " ones aren't used:");
+        for (Path c : candidates) m.append("\n  ").append(c);
+        return m.append("\nMove what you want to keep into ").append(sets).append(" (nothing was moved or deleted).")
+                .toString();
+    }
+
+    /**
+     * The shared server keeps fine-tune sets in the account's own folder whatever FORNAX_HOME says (#1261): sets an
+     * install made with FORNAX_HOME=/x kept in /x/sets are moved there, by one rename, when the account has none,
+     * an empty sets folder included; and never again once they are there.
+     */
+    @Test
+    void fornaxHomesSetsAreMovedInWhenTheAccountHasNone() throws Exception {
+        Path x = tmp.resolve("x");
+        Map<String, String> env = Map.of("FORNAX_HOME", x.toString(), "FORNAX_BIN_DIR", tmp.resolve("bin").toString());
+        assertEquals(0, install(env).code());
+        Files.writeString(Files.createDirectories(x.resolve("sets/a-set")).resolve("a.json"), "{}");
+        Files.createDirectories(data().resolve("sets"));   // empty, as a pull that kept nothing may leave it
+        Run r = install(env);
+        assertEquals(0, r.code(), r.output());
+        Path sets = data().toRealPath().resolve("sets");
+        assertEquals("{}", Files.readString(sets.resolve("a-set/a.json")), r.output());
+        assertFalse(Files.exists(x.resolve("sets")), r.output());
+        assertTrue(r.output().contains("Moved the fine-tune sets in " + x.toRealPath().resolve("sets") + " to " + sets
+                + ", where Fornax4j keeps them now."), r.output());
+        Run again = install(env);
+        assertFalse(again.output().contains("fine-tune sets"), again.output());
+    }
+
+    /** Sets kept under XDG_DATA_HOME, where Fornax4j kept them up to 0.4.8, are moved in too. */
+    @Test
+    void anXdgDataHomesSetsAreMovedIn() throws Exception {
+        Path xdg = tmp.resolve("xdg"), old = xdg.resolve("fornax/sets");
+        Files.writeString(Files.createDirectories(old.resolve("a-set")).resolve("a.json"), "{}");
+        Path oldReal = old.toRealPath();
+        Run r = install(Map.of("XDG_DATA_HOME", xdg.toString()));
+        assertEquals(0, r.code(), r.output());
+        Path sets = data().toRealPath().resolve("sets");
+        assertEquals("{}", Files.readString(sets.resolve("a-set/a.json")), r.output());
+        assertFalse(Files.exists(old), r.output());
+        assertTrue(r.output().contains("Moved the fine-tune sets in " + oldReal + " to " + sets), r.output());
+    }
+
+    /**
+     * With sets in both FORNAX_HOME and XDG_DATA_HOME, or in one and the account's own folder, nothing is moved or
+     * deleted: one message names those not used, and where to move what to keep.
+     */
+    @Test
+    void earlierSetsWithNoOneWayToMoveThemAreNamed() throws Exception {
+        Path x = tmp.resolve("x"), xdg = tmp.resolve("xdg");
+        Files.createDirectories(x.resolve("sets/a-set"));
+        Files.createDirectories(xdg.resolve("fornax/sets/b-set"));
+        Run both = install(Map.of("FORNAX_HOME", x.toString(), "XDG_DATA_HOME", xdg.toString()));
+        assertEquals(0, both.code(), both.output());
+        assertTrue(both.output().contains(setsNamed(x.toRealPath().resolve("sets"),
+                xdg.toRealPath().resolve("fornax/sets"))), both.output());
+        assertTrue(Files.isDirectory(x.resolve("sets/a-set")) && Files.isDirectory(xdg.resolve("fornax/sets/b-set")));
+        assertFalse(Files.exists(data().resolve("sets")), both.output());
+
+        Files.createDirectories(data().resolve("sets/c-set"));
+        Run mine = install(Map.of("FORNAX_HOME", x.toString()));
+        assertEquals(0, mine.code(), mine.output());
+        assertTrue(mine.output().contains(setsNamed(x.toRealPath().resolve("sets"))), mine.output());
+        assertTrue(Files.isDirectory(x.resolve("sets/a-set")), mine.output());
+        try (Stream<Path> in = Files.list(data().resolve("sets"))) {
+            assertEquals(List.of(data().resolve("sets/c-set")), in.toList(), mine.output());
+        }
+    }
+
+    /** With no FORNAX_HOME and no XDG_DATA_HOME install, nothing is said of sets, whether the account has any or not. */
+    @Test
+    void saysNothingOfSetsWithNoEarlierPlace() throws Exception {
+        Run r = install();
+        assertEquals(0, r.code(), r.output());
+        assertFalse(r.output().contains("fine-tune sets"), r.output());
+        Files.createDirectories(data().resolve("sets/a-set"));
+        Run again = install();
+        assertFalse(again.output().contains("fine-tune sets"), again.output());
+        assertTrue(Files.isDirectory(data().resolve("sets/a-set")));
+    }
+
+    /**
+     * Run again with another FORNAX_HOME, or none, the account's record names the new install: the install the record
+     * named before is named, with how to remove its versions, both ways. Its sets don't move with the versions, as
+     * Fornax4j keeps them in the account's folder: those in a FORNAX_HOME given are named when the account has
+     * its own.
+     */
+    @Test
+    void switchingFornaxHomeNamesTheInstallTheRecordNamedBefore() throws Exception {
+        Path x = tmp.resolve("x");
+        assertEquals(0, install(Map.of("FORNAX_HOME", x.toString(), "FORNAX_BIN_DIR", tmp.resolve("b1").toString()))
+                .code());
+        Files.createDirectories(x.resolve("sets/a-set"));
+        Run r = install(Map.of("FORNAX_BIN_DIR", tmp.resolve("b2").toString()));
+        assertEquals(0, r.code(), r.output());
+        Path real = x.toRealPath();
+        assertTrue(r.output().contains("The install record named an earlier fornax in " + real + ": it names this one"
+                + " now. Remove the old one:\n\n  rm -rf \"" + real + "\"/fornax-cli-* \"" + real + "/current\""),
+                r.output());
+        assertFalse(r.output().contains("fine-tune sets"), r.output());
+        assertTrue(Files.isDirectory(x.resolve("sets/a-set")), r.output());
+        // and back: the account's own folder is named, never with its record
+        Files.createDirectories(data().resolve("sets/b-set"));
+        Run back = install(Map.of("FORNAX_HOME", x.toString(), "FORNAX_BIN_DIR", tmp.resolve("b3").toString()));
+        assertEquals(0, back.code(), back.output());
+        Path d = data().toRealPath();
+        assertTrue(back.output().contains("  rm -rf \"" + d + "\"/fornax-cli-* \"" + d + "/current\"\n"), back.output());
+        assertTrue(back.output().contains(setsNamed(real.resolve("sets"))), back.output());
+        assertTrue(Files.isDirectory(d.resolve("sets/b-set")) && Files.isDirectory(real.resolve("sets/a-set")));
+        assertTrue(Files.exists(d.resolve("install.json")));
+        // named once: the record names this install now
+        Run again = install(Map.of("FORNAX_HOME", x.toString(), "FORNAX_BIN_DIR", tmp.resolve("b3").toString()));
+        assertFalse(again.output().contains("The install record named an earlier fornax"), again.output());
+    }
+
+    /** A link of the earlier install's that isn't to the XDG_DATA_HOME install is still refused. */
+    @Test
+    void anotherLinkIsStillRefusedWithAnEarlierInstall() throws Exception {
+        Path xdg = tmp.resolve("xdg");
+        assertEquals(0, install(Map.of("FORNAX_HOME", xdg.resolve("fornax").toString())).code());
+        Files.delete(link());
+        Files.createSymbolicLink(link(), tmp.resolve("elsewhere/fornax"));
+        Run r = install(Map.of("XDG_DATA_HOME", xdg.toString()));
+        assertEquals(1, r.code(), r.output());
+        assertTrue(r.output().contains("is already there and isn't this script's link"), r.output());
+    }
+
+    static void deleteTree(Path p) throws IOException {
+        try (Stream<Path> all = Files.walk(p)) {
+            for (Path f : all.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(f);
+        }
     }
 
     @Test
@@ -782,6 +1124,96 @@ class InstallScriptTest {
         assertTrue(path.output().contains("Java:    25, at " + java + " (from PATH)"), path.output());
     }
 
+    /**
+     * It writes the Java it found into the installed launcher, by its full path, quoted for the shell, so the launcher
+     * runs it whatever JAVA_HOME the one who runs it has: an app that starts the shared server through it gives it no
+     * JAVA_HOME at all (#1261). FORNAX_JAVA still picks another.
+     */
+    @Test
+    void theInstalledLauncherRunsTheJavaItFound() throws Exception {
+        Path found = script(tmp.resolve("o'jdk $x/bin/java"),
+                "case \"$1\" in -version) echo 'openjdk version \"25\" 2025-09-16' >&2 ;; *) echo 'ran the found java' ;; esac\n");
+        Path other = script(tmp.resolve("app-jdk/bin/java"), "echo 'ran the app java'\n");
+        Run r = install(Map.of("JAVA_HOME", found.getParent().getParent().toString()));
+        assertEquals(0, r.code(), r.output());
+        assertTrue(r.output().contains("written into the launcher"), r.output());
+
+        Path launcher = data().toRealPath().resolve("fornax-cli-" + VERSION + "/bin/fornax");
+        assertTrue(Files.readString(launcher).contains("FORNAX_DEFAULT_JAVA='" + found.toString().replace("'", "'\\''") + "'"),
+                Files.readString(launcher));
+        assertTrue(Files.isExecutable(launcher));
+        for (Map<String, String> env : List.of(Map.of("JAVA_HOME", other.getParent().getParent().toString()), Map.<String, String>of())) {
+            var pb = new ProcessBuilder(launcher.toString(), "--version").redirectErrorStream(true);
+            pb.environment().remove("FORNAX_JAVA");
+            pb.environment().remove("JAVA_HOME");
+            pb.environment().putAll(env);
+            Process p = pb.start();
+            String out = new String(p.getInputStream().readAllBytes());
+            assertEquals(0, p.waitFor(), out);
+            assertEquals("ran the found java\n", out, "with " + env);
+        }
+        var pb = new ProcessBuilder(launcher.toString(), "--version").redirectErrorStream(true);
+        pb.environment().put("FORNAX_JAVA", other.toString());
+        Process p = pb.start();
+        assertEquals("ran the app java\n", new String(p.getInputStream().readAllBytes()), "FORNAX_JAVA still wins");
+        p.waitFor();
+    }
+
+    /**
+     * On a Mac whose java is /usr/bin/java, the stub SIP protects, which runs another Java with the DYLD_* variables
+     * taken out (the shared server's library-path, #1261), the Java it runs is written in: java_home's.
+     */
+    @Test
+    void onAMacTheJavaStubsJavaIsWrittenIn() throws Exception {
+        Path fake = tmp.resolve("fake");
+        script(fake.resolve("uname"), "case \"$1\" in -s) echo Darwin ;; -m) echo arm64 ;; esac\n");
+        script(fake.resolve("sysctl"), "echo 0\n");
+        Path bin = pathWithout("no-java", "java", "uname", "sysctl");
+        Path stub = script(bin.resolve("java"), "echo 'openjdk version \"25\" 2025-09-16' >&2\n");
+        Path jdk = tmp.resolve("jdk25");
+        script(jdk.resolve("bin/java"), "echo 'openjdk version \"25\" 2025-09-16' >&2\n");
+        Path javaHome = script(tmp.resolve("java_home/java_home"), "echo '" + jdk + "'\n");
+        Run r = install(Map.of("PATH", fake + ":" + bin, "JAVA_HOME", "", "FORNAX_TEST_JAVA_HOME", javaHome.toString(),
+                "FORNAX_TEST_JAVA_STUB", stub.toString()));
+        assertEquals(0, r.code(), r.output());
+        String launcher = Files.readString(data().toRealPath().resolve("fornax-cli-" + VERSION + "/bin/fornax"));
+        assertTrue(launcher.contains("FORNAX_DEFAULT_JAVA='" + jdk.resolve("bin/java") + "'"), launcher);
+        assertTrue(r.output().contains("written into the launcher: " + jdk.resolve("bin/java")), r.output());
+    }
+
+    /**
+     * java_home, finding no Java that -v asks for, may still name one and exit 0 (its default, an older one): that
+     * Java isn't written in unless it runs as 22 or newer, so the stub, which was checked, stays.
+     */
+    @Test
+    void onAMacJavaHomesOlderJavaIsntWrittenIn() throws Exception {
+        Path fake = tmp.resolve("fake");
+        script(fake.resolve("uname"), "case \"$1\" in -s) echo Darwin ;; -m) echo arm64 ;; esac\n");
+        script(fake.resolve("sysctl"), "echo 0\n");
+        Path bin = pathWithout("no-java", "java", "uname", "sysctl");
+        Path stub = script(bin.resolve("java"), "echo 'openjdk version \"25\" 2025-09-16' >&2\n");
+        Path jdk = tmp.resolve("jdk21");
+        script(jdk.resolve("bin/java"), "echo 'openjdk version \"21.0.2\" 2024-01-16' >&2\n");
+        Path javaHome = script(tmp.resolve("java_home/java_home"),
+                "echo 'Unable to find any JVMs matching version \"22+\".' >&2\necho '" + jdk + "'\n");
+        Run r = install(Map.of("PATH", fake + ":" + bin, "JAVA_HOME", "", "FORNAX_TEST_JAVA_HOME", javaHome.toString(),
+                "FORNAX_TEST_JAVA_STUB", stub.toString()));
+        assertEquals(0, r.code(), r.output());
+        String launcher = Files.readString(data().toRealPath().resolve("fornax-cli-" + VERSION + "/bin/fornax"));
+        assertFalse(launcher.contains(jdk.toString()), launcher);
+        assertTrue(launcher.contains("FORNAX_DEFAULT_JAVA='" + stub + "'"), launcher);
+    }
+
+    /** A Java too old to run fornax isn't written in: the launcher finds one as before. */
+    @Test
+    void anOldJavaIsntWrittenIntoTheLauncher() throws Exception {
+        Path java = script(tmp.resolve("java"), "echo 'openjdk version \"17.0.2\" 2022-01-18' >&2\n");
+        Run r = install(Map.of("FORNAX_JAVA", java.toString()));
+        assertEquals(0, r.code(), r.output());
+        assertTrue(Files.readString(data().toRealPath().resolve("fornax-cli-" + VERSION + "/bin/fornax"))
+                .contains("FORNAX_DEFAULT_JAVA='@FORNAX_JAVA@'"));
+    }
+
     @Test
     void saysWhenTheresNoVulkanLoader() throws Exception {
         // On Linux (uname stood in for, so a Mac runs it too), with an ldconfig that lists no libvulkan.so.1, then one
@@ -877,7 +1309,11 @@ class InstallScriptTest {
         // as root, the folders are root's, which the script trusts whoever the user is
         assumeTrue((Integer) Files.getAttribute(tmp, "unix:uid") != 0, "run as root");
         Path count = tmp.resolve("fake/id-calls");
-        Path fake = script(tmp.resolve("fake/id"), "n=$(cat '" + count + "' 2> /dev/null || echo 0)\n"
+        // id -un, for the account's home (account_home), is the real one's and isn't counted
+        Path realId = Stream.of(System.getenv("PATH").split(":")).map(d -> Path.of(d, "id")).filter(Files::isExecutable)
+                .findFirst().orElseThrow();
+        Path fake = script(tmp.resolve("fake/id"), "if [ \"$1\" = -un ]; then exec '" + realId + "' -un; fi\n"
+                + "n=$(cat '" + count + "' 2> /dev/null || echo 0)\n"
                 + "echo $((n + 1)) > '" + count + "'\n"
                 + "if [ \"$n\" -lt " + calls + " ]; then echo " + Files.getAttribute(tmp, "unix:uid")
                 + "; else echo 4242424; fi\n")
@@ -935,9 +1371,9 @@ class InstallScriptTest {
     @Test
     void touchesNothingInAFolderOthersCouldChange() throws Exception {
         // Whoever else may write the folder that holds fornax could put a link in its place before the chmod
-        Path xdg = oldDataDir(tmp.resolve("xdg/fornax")).getParent();
+        Path xdg = oldDataDir(data()).getParent();   // ~/.local/share, the folder that holds it
         chmod("775", xdg);
-        Run r = installOnLinux(Map.of("XDG_DATA_HOME", xdg.toString()));
+        Run r = installOnLinux(Map.of());
         assertEquals(0, r.code(), r.output());
         assertEquals("1775", mode(xdg.resolve("fornax")));
         assertEquals("775", mode(xdg.resolve("fornax/server")));
@@ -948,7 +1384,7 @@ class InstallScriptTest {
 
         // sticky, as /tmp is: others can't move what is the user's in it
         chmod("1777", xdg);
-        Run sticky = installOnLinux(Map.of("XDG_DATA_HOME", xdg.toString()));
+        Run sticky = installOnLinux(Map.of());
         assertEquals(0, sticky.code(), sticky.output());
         assertEquals("755", mode(xdg.resolve("fornax/server")));
     }
@@ -1030,18 +1466,13 @@ class InstallScriptTest {
     }
 
     @Test
-    void fixesTheFoldersUnderAFullXdgDataHomeOnly() throws Exception {
+    void fixesTheFoldersUnderTheHomeWhateverXdgDataHomeSays() throws Exception {
+        // the shared server's data directory is under the home since #1261: XDG_DATA_HOME no longer moves it
         Path xdg = oldDataDir(tmp.resolve("xdg/fornax"));
         oldDataDir(data());
         Run r = installOnLinux(Map.of("XDG_DATA_HOME", xdg.getParent().toString()));
         assertEquals(0, r.code(), r.output());
-        assertEquals("755", mode(xdg.resolve("server")));
-        assertEquals("775", mode(data().resolve("server")));
-
-        // one that isn't a full path the server doesn't take, so the default is fixed
-        Run relative = installOnLinux(Map.of("XDG_DATA_HOME", "share", "FORNAX_HOME", tmp.resolve("versions").toString(),
-                "FORNAX_BIN_DIR", tmp.resolve("bin").toString()));
-        assertEquals(0, relative.code(), relative.output());
+        assertEquals("775", mode(xdg.resolve("server")), "no server's default any more: left alone");
         assertEquals("755", mode(data().resolve("server")));
     }
 
@@ -1294,5 +1725,132 @@ class InstallScriptTest {
         Run none = install(bare, Map.of("PATH", path, "FORNAX_TEST_ROOT", tmp.resolve("empty").toString()));
         assertEquals(0, none.code(), none.output());
         assertFalse(none.output().contains("No Vulkan"), none.output());
+    }
+
+    // ---- the shared server's places, kept on upgrade (#1261) ----
+
+    /** The user's shared-server.properties, under the harness's account home (never the real ~/.config). */
+    Path userConfig() { return home.resolve(".config/fornax4j/shared-server.properties"); }
+
+    /** The locations the shared server resolves from that file, with no machine's config: what install.sh kept. */
+    org.fornax4j.api.SharedLocations resolved() {
+        return org.fornax4j.api.SharedLocations.resolve(tmp.resolve("no-etc"), userConfig().getParent(), "Linux",
+                home.toString());
+    }
+
+    @Test
+    void recordsTheModelCacheHfHomeNames() throws Exception {
+        Path hf = tmp.resolve("hf");
+        Run r = installOnLinux(Map.of("HF_HOME", hf.toString()));
+        assertEquals(0, r.code(), r.output());
+        assertEquals("model-cache = " + hf + "\n", Files.readString(userConfig()));
+        assertEquals("600", mode(userConfig()));
+        assertEquals("700", mode(userConfig().getParent()));
+        assertTrue(r.output().contains("Recorded model-cache = " + hf + " in " + userConfig()), r.output());
+        // and the shared server takes it: HF_HOME's cache, read as before
+        assertEquals(hf, resolved().modelCache());
+        assertEquals(hf.resolve("hub"), resolved().hubCache());
+    }
+
+    @Test
+    void recordsTheModelCacheHfHubCacheNamesOverHfHome() throws Exception {
+        Path models = tmp.resolve("models");
+        Run r = installOnLinux(Map.of("HF_HUB_CACHE", models.resolve("hub") + "/", "HF_HOME", tmp.resolve("hf").toString()));
+        assertEquals(0, r.code(), r.output());
+        assertEquals("model-cache = " + models + "\n", Files.readString(userConfig()), "the Hugging Face home of the hub");
+        assertEquals(models.resolve("hub"), resolved().hubCache());
+    }
+
+    @Test
+    void recordsNoModelCacheForAHubCacheThatIsntAHomesHub() throws Exception {
+        Run r = installOnLinux(Map.of("HF_HUB_CACHE", tmp.resolve("models").toString()));
+        assertEquals(0, r.code(), r.output());
+        assertFalse(Files.exists(userConfig()), r.output());
+        assertTrue(r.output().contains("HF_HUB_CACHE is " + tmp.resolve("models") + ", which the shared server no longer "
+                + "reads"), r.output());
+    }
+
+    @Test
+    void recordsNoModelCacheThatIsTheDefault() throws Exception {
+        Run r = installOnLinux(Map.of("HF_HOME", home.resolve(".cache/huggingface").toString()));
+        assertEquals(0, r.code(), r.output());
+        assertFalse(Files.exists(userConfig()), r.output());
+        assertFalse(r.output().contains("Recorded"), r.output());
+    }
+
+    @Test
+    void recordsNoModelCacheAConfigNamesAlready() throws Exception {
+        Files.createDirectories(userConfig().getParent());
+        Files.writeString(userConfig(), "model-cache: /mine\n");
+        Run r = installOnLinux(Map.of("HF_HOME", tmp.resolve("hf").toString()));
+        assertEquals(0, r.code(), r.output());
+        assertEquals("model-cache: /mine\n", Files.readString(userConfig()), "the user's own, as it was");
+
+        // the machine's names it: it wins, and the user's file isn't made
+        Files.delete(userConfig());
+        Path etc = Files.createDirectories(tmp.resolve("root/etc/fornax4j"));
+        Files.writeString(etc.resolve("shared-server.properties"), "model-cache = /srv/models\nallow-user-config = true\n");
+        Run machine = installOnLinux(Map.of("HF_HOME", tmp.resolve("hf").toString(),
+                "FORNAX_TEST_ROOT", tmp.resolve("root").toString()));
+        assertEquals(0, machine.code(), machine.output());
+        assertFalse(Files.exists(userConfig()), machine.output());
+    }
+
+    @Test
+    void recordsNothingWhereTheMachinesConfigReadsNoUsers() throws Exception {
+        Path etc = Files.createDirectories(tmp.resolve("root/etc/fornax4j"));
+        Files.writeString(etc.resolve("shared-server.properties"), "data-dir = /srv/data\n");
+        Run r = installOnLinux(Map.of("HF_HOME", tmp.resolve("hf").toString(),
+                "FORNAX_TEST_ROOT", tmp.resolve("root").toString()));
+        assertEquals(0, r.code(), r.output());
+        assertFalse(Files.exists(userConfig()), r.output());
+        assertTrue(r.output().contains("doesn't let your own config set it (allow-user-config)"), r.output());
+    }
+
+    @Test
+    void recordsTheDataDirXdgDataHomeHeld() throws Exception {
+        Path xdg = tmp.resolve("xdg");
+        Files.createDirectories(xdg.resolve("fornax/server"));
+        Run r = installOnLinux(Map.of("XDG_DATA_HOME", xdg + "/"));
+        assertEquals(0, r.code(), r.output());
+        assertEquals("data-dir = " + xdg.resolve("fornax/server") + "\n", Files.readString(userConfig()));
+        assertTrue(r.output().contains("Recorded data-dir = " + xdg.resolve("fornax/server")), r.output());
+        assertEquals(xdg.resolve("fornax/server"), resolved().dataDir(), "its pins, where they were");
+        assertTrue(Files.isDirectory(xdg.resolve("fornax/server")), "nothing moved");
+    }
+
+    @Test
+    void recordsNoDataDirXdgDataHomeNeverHeld() throws Exception {
+        Path xdg = Files.createDirectories(tmp.resolve("xdg"));
+        Run r = installOnLinux(Map.of("XDG_DATA_HOME", xdg.toString()));
+        assertEquals(0, r.code(), r.output());
+        assertFalse(Files.exists(userConfig()), r.output());
+        // nor the default itself
+        Files.createDirectories(data().resolve("server"));
+        Run same = installOnLinux(Map.of("XDG_DATA_HOME", home.resolve(".local/share").toString()));
+        assertEquals(0, same.code(), same.output());
+        assertFalse(Files.exists(userConfig()), same.output());
+    }
+
+    @Test
+    void keepsTheUsersKeysAndEscapesABackslash() throws Exception {
+        Files.createDirectories(userConfig().getParent());
+        String mine = "# mine\nmodel-dirs = /comfy";   // no newline at its end
+        Files.writeString(userConfig(), mine);
+        Path hf = tmp.resolve("a\\b");
+        Path xdg = tmp.resolve("xdg");
+        Files.createDirectories(xdg.resolve("fornax/server"));
+        Run r = installOnLinux(Map.of("HF_HOME", hf.toString(), "XDG_DATA_HOME", xdg.toString()));
+        assertEquals(0, r.code(), r.output());
+        assertEquals(mine + "\nmodel-cache = " + hf.toString().replace("\\", "\\\\") + "\ndata-dir = "
+                + xdg.resolve("fornax/server") + "\n", Files.readString(userConfig()));
+        assertEquals(hf, resolved().modelCache(), "read back as written");
+        assertEquals(List.of(Path.of("/comfy")), resolved().modelDirs());
+
+        // run again: both named now, nothing added
+        Run again = installOnLinux(Map.of("HF_HOME", hf.toString(), "XDG_DATA_HOME", xdg.toString()));
+        assertEquals(0, again.code(), again.output());
+        assertFalse(again.output().contains("Recorded"), again.output());
+        assertEquals(3, Files.readString(userConfig()).lines().filter(l -> l.contains(" = ")).count());
     }
 }

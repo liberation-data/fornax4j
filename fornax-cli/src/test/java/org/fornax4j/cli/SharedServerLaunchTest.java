@@ -1,6 +1,8 @@
 package org.fornax4j.cli;
 
 import org.fornax4j.api.ServerDiscovery;
+import org.fornax4j.api.SharedLocations;
+import org.fornax4j.api.internal.InstallRecord;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -21,6 +23,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
  * {@code SharedServer.connect()} (#939) against the real launcher: the installed distribution's bin/fornax
@@ -75,19 +78,21 @@ class SharedServerLaunchTest {
 
     /**
      * An app's JVM, connecting with {@code launcher} as its bundled one. An installed launcher comes before an app's
-     * own, so the app is given a home of its own under tmp, where nothing is installed ({@code user.home}, which the
-     * JVM reads from the user database rather than {@code HOME}, and {@code HOME} for the launcher), and none of the
+     * own, so the app is given an account home of its own under tmp, where nothing is installed: by the tests'
+     * stand-in ({@link TestAccountHome}), as the account's home comes from the passwd entry, never {@code user.home}
+     * or {@code HOME}, for the app and, by {@code JAVA_OPTS} and {@code FORNAX_CLI_LIB}, the launcher; and none of the
      * variables that move install.sh's paths or name a launcher in place of the app's.
      */
     ProcessBuilder app(Path launcher) throws IOException {
         Path home = Files.createDirectories(tmp.resolve("home"));
+        TestAccountHome.point(home, home);
         var pb = ChildJvm.builder(tmp, "-Duser.home=" + home, ConnectMain.class.getName(), launcher.toString(), "120");
         pb.environment().put("HOME", home.toString());
         pb.environment().keySet().removeAll(List.of("XDG_DATA_HOME", "FORNAX_HOME", "FORNAX_BIN_DIR",
                 "FORNAX_SERVER_COMMAND"));
         pb.environment().put("FORNAX_JAVA", java());
-        pb.environment().remove("FORNAX_CLI_LIB");
-        pb.environment().put("JAVA_OPTS", DetachTest.SESSION);
+        pb.environment().put("FORNAX_CLI_LIB", TestAccountHome.lib(tmp, install()).toString());
+        pb.environment().put("JAVA_OPTS", DetachTest.SESSION + " -Duser.home=" + home);
         pb.environment().remove("FORNAX_OPTS");
         return pb;
     }
@@ -194,6 +199,108 @@ class SharedServerLaunchTest {
         assertTrue(cmdline.contains("-Dfornax.launcher=" + bundled.toRealPath()), cmdline);
         assertTrue(cmdline.startsWith(java() + " "), cmdline);
         assertEquals(pid, ServerDiscovery.find(data()).orElseThrow().pid());
+    }
+
+    /**
+     * An app with a home and a Hugging Face cache of its own (#1261) starts the shared server on the account's data
+     * directory and the account's cache, not its own, by the launcher the account's install record names: its
+     * {@code HOME} and {@code user.home} are a sandbox's, its {@code PATH} has no fornax, and the app bundles none
+     * (its {@code serverCommand} names nothing there). Discovery in the account's data directory finds the server, a
+     * model in the account's cache is listed, and an app in another sandbox joins it. The account's home is faked by
+     * the tests' stand-in for the passwd entry ({@link TestAccountHome}, told by a file in the sandbox's home), for the
+     * app and, by the installed launcher's own settings ({@link #installed}), the launcher and the server; nothing else
+     * says where the account is. The app's FORNAX_JAVA, FORNAX_CLI_LIB and JAVA_OPTS name nothing that works, and
+     * reach neither (#1261): the shared server's launcher is given only what the allowlist passes.
+     */
+    @Test
+    @EnabledOnOs(value = OS.LINUX, disabledReason = "the server's environment is read from /proc")
+    void aSandboxedAppStartsTheAccountsServerOnTheAccountsCache() throws Exception {
+        assumeFalse(Files.exists(Path.of("/etc/fornax4j", SharedLocations.FILE)), "a machine config here decides");
+        Path account = Files.createDirectories(tmp.resolve("account"));
+        Path accountData = ServerDiscovery.defaultDataDir("Linux", n -> null, account.toString());
+        Path accountCache = account.resolve(".cache/huggingface");
+        ModelsTest.put(accountCache.resolve("hub"), "Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf");
+        Path launcher = wrapper(tmp.resolve("launcher/fornax"), installed(account));
+        Path versions = Files.createDirectories(account.resolve(".local/share/fornax"));
+        Path record = versions.resolve(InstallRecord.FILE);
+        Files.writeString(record, "{\"format\": 1, \"launcher\": \"" + launcher + "\", \"version\": \"0.4.9\", "
+                + "\"installedBy\": \"install.sh\"}");
+        Files.setPosixFilePermissions(record, PosixFilePermissions.fromString("rw-r--r--"));
+
+        Run first = finish(begin(sandboxed(account, "box1")));
+        assertEquals(0, first.code(), first::toString);
+        long pid = first.pid();
+        started.add(pid);
+        var found = ServerDiscovery.find(accountData).orElseThrow(() -> new AssertionError("none in " + accountData));
+        assertEquals(pid, found.pid(), "found in the account's data directory");
+        assertEquals(1, runs(launcher), "started by the launcher the account's install record names");
+        assertFalse(Files.exists(tmp.resolve("box1/data")), "nothing in the app's own XDG_DATA_HOME");
+        assertFalse(Files.exists(tmp.resolve("box1/.local/share/fornax/server")), "nothing under the app's own HOME");
+
+        List<String> env = List.of(Files.readString(Path.of("/proc", Long.toString(pid), "environ")).split("\0"));
+        assertTrue(env.contains("HF_HOME=" + accountCache), env.toString());
+        for (String v : List.of("HF_HUB_CACHE", "XDG_DATA_HOME", "XDG_CACHE_HOME", "FORNAX_CLI_LIB", "FORNAX_JAVA",
+                "JAVA_OPTS"))
+            assertTrue(env.stream().noneMatch(x -> x.startsWith(v + "=")), v + " " + env);
+        String cmdline = Files.readString(Path.of("/proc", Long.toString(pid), "cmdline")).replace('\0', ' ');
+        assertFalse(cmdline.contains("-Dapp.option"), "the app's JAVA_OPTS: " + cmdline);
+
+        try (var http = java.net.http.HttpClient.newBuilder().proxy(java.net.http.HttpClient.Builder.NO_PROXY).build()) {
+            var models = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(found.openAiBase() + "/models"))
+                    .header("Authorization", "Bearer " + found.token().reveal()).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, models.statusCode(), models.body());
+            assertTrue(models.body().contains("\"qwen3-0.6b\""), "the account's cache's model: " + models.body());
+        }
+
+        Run second = finish(begin(sandboxed(account, "box2")));
+        assertEquals(0, second.code(), second::toString);
+        assertEquals(pid, second.pid(), "another sandbox joins the same server");
+        assertEquals(1, runs(launcher));
+    }
+
+    /**
+     * An app's JVM in the sandbox {@code box} under tmp: its own {@code HOME} and {@code user.home},
+     * {@code HF_HOME}, {@code HF_HUB_CACHE}, {@code XDG_DATA_HOME} and {@code XDG_CACHE_HOME}, a {@code PATH} of the
+     * system's folders alone, no {@code FORNAX_DATA_DIR}, so the data directory is the shared server's, and a
+     * {@code serverCommand} that names nothing, so only an installed launcher can start one; {@code account} is the
+     * account's home, by the tests' stand-in, which a file in the sandbox's home tells.
+     */
+    ProcessBuilder sandboxed(Path account, String box) throws IOException {
+        Path home = Files.createDirectories(tmp.resolve(box));
+        TestAccountHome.point(home, account);
+        var pb = ChildJvm.builder(tmp, "-Duser.home=" + home, ConnectMain.class.getName(),
+                tmp.resolve("no-bundled/fornax").toString(), "120");
+        pb.environment().keySet().removeAll(List.of(ServerDiscovery.DATA_DIR_ENV, "FORNAX_HOME", "FORNAX_BIN_DIR",
+                "FORNAX_SERVER_COMMAND", "FORNAX_OPTS", "XDG_CONFIG_HOME"));
+        // the app's own launcher settings, none of which works: the shared server's launcher is given none of them
+        pb.environment().put("FORNAX_CLI_LIB", tmp.resolve("app-lib").toString());
+        pb.environment().putAll(Map.of("HOME", home.toString(), "HF_HOME", home.resolve("hf").toString(),
+                "HF_HUB_CACHE", home.resolve("hub").toString(), "XDG_DATA_HOME", home.resolve("data").toString(),
+                "XDG_CACHE_HOME", home.resolve("cache").toString(), "FORNAX_JAVA", tmp.resolve("app-java").toString(),
+                "PATH", "/usr/bin:/bin", "JAVA_OPTS", "-Dapp.option=1 -Duser.home=" + home));
+        return pb;
+    }
+
+    /**
+     * The account's installed launcher: bin/fornax with its java and jars filled in, as an app renders it, and its own
+     * JVM options, the session route and the stand-in's {@code user.home}, set in it: an installed launcher carries its
+     * settings itself, as the shared server's is given nothing of the app's that would choose them (#1261). Its jars
+     * are the distribution's and the stand-in's ({@link TestAccountHome#lib}), so the launcher and the server it
+     * starts, through it again, find the account at {@code account}.
+     */
+    Path installed(Path account) throws IOException {
+        TestAccountHome.point(account, account);
+        Path at = account.resolve(".local/share/fornax/fornax-cli-test/bin/fornax");
+        Files.createDirectories(at.getParent());
+        String script = Files.readString(install().resolve("bin/fornax"), StandardCharsets.UTF_8);
+        for (var e : Map.of("@FORNAX_JAVA@", java(), "@FORNAX_CLI_LIB@", TestAccountHome.lib(tmp, install()).toString())
+                .entrySet())
+            script = script.replace("'" + e.getKey() + "'", "'" + e.getValue() + "'");
+        script = script.replaceFirst("\n", "\nJAVA_OPTS='" + DetachTest.SESSION + " -Duser.home=" + account + "'\n");
+        Files.writeString(at, script);
+        Files.setPosixFilePermissions(at, PosixFilePermissions.fromString("rwx------"));
+        return at;
     }
 
     /** The pids of the fornax servers running for this test's data directory: their environment names it. */

@@ -3,6 +3,7 @@ package org.fornax4j.studio;
 import org.fornax4j.hub.FineTunes;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
+import org.fornax4j.hub.TestAccountHome;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -162,41 +163,34 @@ class FineTuneListingTest {
     }
 
     @Test void studiosPullNamesAFineTuneFromItsRepoAndACatalogueSetNotAtAll() throws Exception {
-        Path home = root.resolve("home");
-        Path manifest = keep(home.resolve("sets"), null);
-        String was = System.getProperty(org.fornax4j.hub.FornaxHome.PROPERTY);
-        System.setProperty(org.fornax4j.hub.FornaxHome.PROPERTY, home.toString());   // ModelCatalog's lookups read it too
+        Path manifest = keep(TestAccountHome.sets(), null);   // where every app keeps them (#1261): the tests' stand-in's
         try {
-            FornaxHub hub = FornaxHub.builder().cacheRoot(root.resolve("hub")).home(home).offline(true).build();
+            FornaxHub hub = FornaxHub.builder().cacheRoot(root.resolve("hub")).offline(true).build();
             var tune = hub.named(REF).orElseThrow();
             assertEquals("ink-tune", Pulls.named(tune, hub));
             assertTrue(Files.readString(manifest).contains("\"name\": \"ink-tune\""), "kept in its manifest");
             assertEquals("ink-tune", Pulls.named(tune, hub), "named again, the same name");
             assertNull(Pulls.named(ModelCatalog.require("ltx-2.5-distilled"), hub));
         } finally {
-            if (was == null) System.clearProperty(org.fornax4j.hub.FornaxHome.PROPERTY);
-            else System.setProperty(org.fornax4j.hub.FornaxHome.PROPERTY, was);
+            TestAccountHome.clearSets();
         }
     }
 
     @Test void aHomeThatCantBeWrittenLeavesItsReferenceToNameIt() throws Exception {
-        Path home = root.resolve("home");
-        keep(home.resolve("sets"), null);
-        String was = System.getProperty(org.fornax4j.hub.FornaxHome.PROPERTY);
-        System.setProperty(org.fornax4j.hub.FornaxHome.PROPERTY, home.toString());
+        Path sets = TestAccountHome.sets();
+        keep(sets, null);
         try {
-            FornaxHub hub = FornaxHub.builder().cacheRoot(root.resolve("hub")).home(home).offline(true).build();
+            FornaxHub hub = FornaxHub.builder().cacheRoot(root.resolve("hub")).offline(true).build();
             var tune = hub.named(REF).orElseThrow();
-            assertTrue(home.resolve("sets").toFile().setWritable(false));
+            assertTrue(sets.toFile().setWritable(false));
             try {
                 assertNull(Pulls.named(tune, hub));
             } finally {
-                assertTrue(home.resolve("sets").toFile().setWritable(true));
+                assertTrue(sets.toFile().setWritable(true));
             }
-            assertFalse(Files.readString(home.resolve("sets").resolve(manifestFile())).contains("\"name\""));
+            assertFalse(Files.readString(sets.resolve(manifestFile())).contains("\"name\""));
         } finally {
-            if (was == null) System.clearProperty(org.fornax4j.hub.FornaxHome.PROPERTY);
-            else System.setProperty(org.fornax4j.hub.FornaxHome.PROPERTY, was);
+            TestAccountHome.clearSets();
         }
     }
 }

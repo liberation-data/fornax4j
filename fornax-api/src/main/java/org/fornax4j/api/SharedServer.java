@@ -6,6 +6,7 @@ import org.fornax4j.api.SharedServerException.NotInstalled;
 import org.fornax4j.api.SharedServerException.NotRunning;
 import org.fornax4j.api.SharedServerException.ServerStartFailed;
 import org.fornax4j.api.SharedServerException.StartTimedOut;
+import org.fornax4j.api.internal.AccountHome;
 import org.fornax4j.api.internal.InstallRecord;
 import org.fornax4j.api.internal.Json;
 import org.fornax4j.api.internal.StrictModes;
@@ -19,6 +20,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -32,6 +34,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Joins the Fornax4j Server this user's apps share on this machine, starting it when none is running (#939), so that
@@ -46,18 +49,26 @@ import java.util.function.Consumer;
  * <ol>
  *   <li>The running server for the data directory ({@link ServerDiscovery#find(Path)}: its {@code server.json}, and
  *       its proof that it holds the token), if there is one; its version is then checked
- *       ({@link Options.Builder#versions}).
+ *       ({@link Options.Builder#versions}). The data directory is {@link Options.Builder#dataDir}'s, else
+ *       {@value ServerDiscovery#DATA_DIR_ENV}'s, else the shared server's ({@link SharedLocations}: the machine's
+ *       config, the user's, or the platform's place under the account's home), which no other variable of this app's
+ *       environment moves, so every app finds the same server.
  *   <li>If there is none, and {@link Options.Builder#start} allows, a launcher: {@value #SERVER_COMMAND_ENV} (an
  *       override, for tests and operators), else the one Fornax4j's installer recorded in its install record
- *       ({@code install.json} in the install home), else the one it put in place ({@link #installPaths}), else
+ *       ({@code install.json} under the account's home), else the one it put in place ({@link #installPaths}), else
  *       {@link Options.Builder#serverCommand}, an app's own bundled one, for a machine where Fornax4j isn't installed.
  *       Never one found on {@code PATH}: a {@code fornax} there may be another program of that name, which would be
  *       run with the user's environment. An app that bundles a launcher may have an installed one too old for it
  *       passed over for its own ({@link Options.Builder#olderInstall}).
- *   <li>{@code <launcher> server --detach --wait <seconds left>}, with {@code --data-dir} when
- *       {@link Options.Builder#dataDir} was given. {@code --detach} chooses how the server leaves this process (a
+ *   <li>{@code <launcher> server --detach --wait <seconds left> --data-dir <the data directory>}, the shared
+ *       server's too, so a launcher from before {@link SharedLocations} starts it where this app looks for it.
+ *       {@code --detach} chooses how the server leaves this process (a
  *       systemd user unit, {@code systemd-run --user}, a launchd agent, or a session of its own), waits until it
- *       serves, and says how it went by its exit code. The server it starts is then found again, as in 1, rather than
+ *       serves, and says how it went by its exit code. For the shared server's data directory the launcher is given
+ *       only an allowlist of this app's environment, with the shared server's model cache as {@code HF_HOME}
+ *       ({@link SharedLocations#serverEnvironment}), so the server reads the account's models and runs as the
+ *       account's install says, never as this app's environment would have it; what that environment names that the
+ *       server ignores is logged once, as a warning. The server it starts is then found again, as in 1, rather than
  *       taken from what the command printed, and its version checked.
  * </ol>
  * A server started here is detached: it keeps running after this app quits, so the next app joins it rather than
@@ -142,22 +153,71 @@ public final class SharedServer {
      *                                                  next caller's)
      * @throws UnsupportedOperationException            on Windows, when none runs: starting one isn't available there
      *                                                  yet
+     * @throws IllegalStateException                    for a shared server's config that isn't taken (malformed, or one
+     *                                                  someone else could change), naming it and saying why
+     *                                                  ({@link SharedLocations})
      */
     public static RunningServer connect(Options options) {
         return connect(Objects.requireNonNull(options, "options"), Environment.current());
     }
 
     /**
-     * What {@link #connect} reads of the machine: the environment, the OS's name and the home directory, given apart
-     * so that tests can say what a launcher's lookup sees, and that the launcher is given the same environment.
+     * What {@link #connect} reads of the machine: the environment, the OS's name, the account's home and the machine's
+     * config folder, given apart so that tests can say what a launcher's lookup sees, and that the launcher is given
+     * the same environment. The home and the config folder are looked up when first asked for: an app that names its
+     * data directory and its launcher never asks the OS for them.
      */
-    record Environment(Map<String, String> variables, String osName, String home) {
-        Environment {
-            variables = Map.copyOf(variables);
+    static final class Environment {
+        private final Map<String, String> variables;
+        private final String osName;
+        private final Supplier<String> home;
+        private final Supplier<Path> machineConfig;
+
+        Environment(Map<String, String> variables, String osName, Supplier<String> home, Supplier<Path> machineConfig) {
+            this.variables = Map.copyOf(variables);
+            this.osName = osName;
+            this.home = once(home);
+            this.machineConfig = once(machineConfig);
         }
 
+        Environment(Map<String, String> variables, String osName, String home, Path machineConfig) {
+            this(variables, osName, () -> home, () -> machineConfig);
+        }
+
+        /** The machine's config in its place ({@link SharedLocations#machineConfigDir}): none on Windows. */
+        Environment(Map<String, String> variables, String osName, String home) {
+            this(variables, osName, () -> home, () -> SharedLocations.machineConfigDir(osName));
+        }
+
+        /** This process's: its environment, and the account's home from the OS ({@link AccountHome}), not {@code user.home}. */
         static Environment current() {
-            return new Environment(System.getenv(), System.getProperty("os.name"), System.getProperty("user.home"));
+            String os = System.getProperty("os.name");
+            return new Environment(System.getenv(), os, AccountHome::home, () -> SharedLocations.machineConfigDir(os));
+        }
+
+        Map<String, String> variables() { return variables; }
+
+        String osName() { return osName; }
+
+        /** @throws AccountHome.Unknown when the OS can't give it */
+        String home() { return home.get(); }
+
+        Path machineConfig() { return machineConfig.get(); }
+
+        /** The shared server's locations on this machine, for this account ({@link SharedLocations#resolve}). */
+        SharedLocations locations() {
+            return SharedLocations.resolve(machineConfig(), SharedLocations.userConfigDir(osName, home()), osName, home());
+        }
+
+        /** {@code s}'s value, asked for once, when first wanted. */
+        private static <T> Supplier<T> once(Supplier<T> s) {
+            return new Supplier<>() {
+                private T value;
+                @Override public synchronized T get() {
+                    if (value == null) value = s.get();
+                    return value;
+                }
+            };
         }
 
         /** The variable {@code name}, or null when it is unset or blank. */
@@ -167,10 +227,14 @@ public final class SharedServer {
         }
     }
 
-    /** The data directory {@code o} names, else the default one on the machine {@code env} says, made absolute. */
+    /**
+     * The data directory {@code o} names, else {@value ServerDiscovery#DATA_DIR_ENV}, else the shared server's on the
+     * machine {@code env} says ({@link SharedLocations}), made absolute: as {@link ServerDiscovery#dataDir()} has it.
+     */
     private static Path dataDir(Options o, Environment env) {
-        return (o.dataDir() != null ? o.dataDir()
-                : ServerDiscovery.dataDir(env.variables()::get, env.osName(), env.home())).toAbsolutePath();
+        if (o.dataDir() != null) return o.dataDir().toAbsolutePath();
+        String named = env.get(ServerDiscovery.DATA_DIR_ENV);
+        return (named != null ? Path.of(named) : env.locations().dataDir()).toAbsolutePath();
     }
 
     /**
@@ -343,13 +407,16 @@ public final class SharedServer {
     private static boolean launchable(Path p) { return Files.isRegularFile(p) && Files.isExecutable(p); }
 
     /**
-     * The launcher the install record names ({@link InstallRecord}, {@code <install home>/install.json}, which
-     * install.sh writes), when it is one to run: the record, its folder and the folders above taken only when no one
+     * The launcher the install record names ({@link InstallRecord}, {@code ~/.local/share/fornax/install.json} under
+     * the account's home, which install.sh writes whatever {@code FORNAX_HOME} says), when it is one to run: the record, its folder and the folders above taken only when no one
      * else could change them ({@link InstallRecord#read}), of a format this code reads, naming a launcher by its full
      * path that is an executable file and passes {@link #untrusted} as the installed paths do. A record that isn't
      * taken, for any of those reasons, is passed over for {@link #installPaths}, and why is added to {@code refused}
-     * for the failure should nothing else be found; its path is added to {@code searched} either way. None is read on
-     * Windows, which has no installer yet.
+     * for the failure should nothing else be found; its path is added to {@code searched} either way. Each of
+     * {@link InstallRecord#recordHomes} is looked in, in order, from the account's home ({@link AccountHome}), so that
+     * an app whose {@code HOME} or {@code user.home} is a sandbox's still finds the user's install: the account's
+     * {@code ~/.local/share/fornax}, then the legacy {@code $FORNAX_HOME} (where install.sh up to 0.4.8 wrote it), else
+     * {@code $XDG_DATA_HOME/fornax}; the first record there is the one read. None is read on Windows, which has no installer yet.
      *
      * <p>The record's {@code version} isn't checked against {@link Options.Builder#versions}: a record of a version
      * on another line is still the one run, and the server it starts is refused by its version after, as any
@@ -359,10 +426,17 @@ public final class SharedServer {
      * connect attested, is the one to check, not a file's.
      */
     static Optional<InstallRecord> installRecord(Environment env, List<String> searched, List<String> refused) {
-        Optional<Path> home = InstallRecord.home(env::get, env.osName(), env.home());
-        if (home.isEmpty()) return Optional.empty();
-        Path file = home.get().resolve(InstallRecord.FILE);
-        searched.add(file.toString());
+        for (Path home : InstallRecord.recordHomes(env::get, env.osName(), env.home())) {
+            Path file = home.resolve(InstallRecord.FILE);
+            searched.add(file.toString());
+            if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) continue;
+            return installRecord(file, refused);
+        }
+        return Optional.empty();
+    }
+
+    /** {@link #installRecord(Environment, List, List)} for the record at {@code file}. */
+    private static Optional<InstallRecord> installRecord(Path file, List<String> refused) {
         InstallRecord record;
         try {
             Optional<InstallRecord> read = InstallRecord.read(file);
@@ -390,17 +464,24 @@ public final class SharedServer {
     }
 
     /**
-     * Where install.sh puts the launcher, in the order looked at: {@code $FORNAX_HOME/current/bin/fornax}
-     * ({@code FORNAX_HOME} by default {@code $XDG_DATA_HOME/fornax}, or {@code ~/.local/share/fornax}), the version it
-     * installed; then {@code $FORNAX_BIN_DIR/fornax} ({@code ~/.local/bin/fornax} by default), its link to that, or
-     * a {@code fornax} an app such as Fornax4j Studio put there. A variable that isn't a full path is taken as unset,
-     * as {@link ServerDiscovery#defaultDataDir} takes {@code XDG_DATA_HOME}.
+     * Where install.sh puts the launcher, in the order looked at: {@code current/bin/fornax} in each of
+     * {@link InstallRecord#homes} ({@code $FORNAX_HOME}; else {@code ~/.local/share/fornax}, then
+     * {@code $XDG_DATA_HOME/fornax}, where install.sh installed up to 0.4.8), the version it installed; then {@code $FORNAX_BIN_DIR/fornax}
+     * ({@code ~/.local/bin/fornax} by default), its link to that, or a {@code fornax} an app such as Fornax4j Studio
+     * put there. {@code ~} is the account's home from the OS ({@link AccountHome}), never {@code HOME} or
+     * {@code user.home}; {@code FORNAX_HOME} and {@code FORNAX_BIN_DIR} are the caller's choices, and taken. A variable
+     * that isn't a full path is taken as unset, as {@link ServerDiscovery#defaultDataDir} takes {@code XDG_DATA_HOME}.
      */
     static List<Path> installPaths(Environment env) {
-        Path versions = InstallRecord.installHome(env::get, env.home());
+        List<Path> paths = new ArrayList<>();
+        List<Path> homes = InstallRecord.homes(env::get, env.osName(), env.home());
+        // Windows has no install home yet, so no record; its launcher is looked for where install.sh's rule puts it
+        for (Path h : homes.isEmpty() ? List.of(InstallRecord.installHome(env::get, env.home())) : homes)
+            paths.add(h.resolve("current").resolve("bin").resolve("fornax"));
         Path bin = InstallRecord.absolute(env.get("FORNAX_BIN_DIR"));
         if (bin == null) bin = Path.of(env.home()).resolve(".local").resolve("bin");
-        return List.of(versions.resolve("current").resolve("bin").resolve("fornax"), bin.resolve("fornax"));
+        paths.add(bin.resolve("fornax"));
+        return List.copyOf(paths);
     }
 
     // ---- starting one ----
@@ -414,10 +495,11 @@ public final class SharedServer {
         if (left <= 0) throw new StartTimedOut(o.timeout(), "");
         long waitSeconds = Math.max(1, (left + 999_999_999L) / 1_000_000_000L);
         List<String> cmd = new ArrayList<>(List.of(launcher.toString()));
-        cmd.addAll(arguments(waitSeconds, o.dataDir() != null ? data : null));
+        cmd.addAll(arguments(waitSeconds, data));
+        SharedLocations shared = sharedFor(o, env, data);
         var pb = new ProcessBuilder(cmd);
         pb.environment().clear();
-        pb.environment().putAll(childEnvironment(env.variables()));
+        pb.environment().putAll(childEnvironment(env, shared, launcher));
         Process p;
         try {
             p = pb.start();
@@ -470,11 +552,62 @@ public final class SharedServer {
         };
     }
 
-    /** The launcher's environment: this process's, but {@link #CLEARED}. */
-    static Map<String, String> childEnvironment(Map<String, String> env) {
+    /** Whether a shared server's config that isn't taken has been said, so it is said once in this JVM. */
+    private static final java.util.concurrent.atomic.AtomicBoolean CONFIG_WARNED = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /**
+     * The shared server's locations when {@code data} is its data directory, else null. A config that isn't taken
+     * fails only where {@code data} could be the shared one: for a data directory named ({@link Options#dataDir},
+     * {@value ServerDiscovery#DATA_DIR_ENV}) it is logged once, as a warning, and the server started as the app's own;
+     * an unnamed one has failed already, finding its data directory.
+     */
+    static SharedLocations sharedFor(Options o, Environment env, Path data) {
+        try {
+            SharedLocations l = env.locations();
+            return l.isShared(data) ? l : null;
+        } catch (IllegalStateException e) {
+            if (o.dataDir() == null && env.get(ServerDiscovery.DATA_DIR_ENV) == null) throw e;
+            if (CONFIG_WARNED.compareAndSet(false, true))
+                System.getLogger(SharedServer.class.getName()).log(System.Logger.Level.WARNING, e.getMessage()
+                        + "; the data directory " + data + " is named, so its server is started as one of its own");
+            return null;
+        }
+    }
+
+    /** Whether the variables the shared server ignores have been said, so they are said once in this JVM. */
+    private static final java.util.concurrent.atomic.AtomicBoolean IGNORED_WARNED =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    /**
+     * The launcher's environment: this process's, but {@link #CLEARED}; and for the shared server, only what
+     * {@link SharedLocations#SERVER_ENVIRONMENT} passes, with {@code shared}'s model cache and model folders in place
+     * of this app's ({@link SharedLocations#serverEnvironment}), so that the server's locations, and what it runs, are
+     * the account's whatever this app's environment says, a launcher of a version from before {@link SharedLocations}
+     * included; {@code JAVA_HOME} too when {@code launcher} has no Java written in
+     * ({@link SharedLocations#serverEnvironment(Map, Path)}). Before that, what this app's environment says that the
+     * shared server ignores ({@link SharedLocations#ignoredVariables}, its fine-tune sets {@code sets}) is said on
+     * {@code warn}. Null {@code shared} for a server of the app's own data directory, whose locations are the app's
+     * environment's.
+     */
+    static Map<String, String> childEnvironment(Map<String, String> env, SharedLocations shared, Path sets,
+            Path launcher, Consumer<String> warn) {
         Map<String, String> child = new HashMap<>(env);
         child.keySet().removeAll(CLEARED);
+        if (shared != null) {
+            String ignored = shared.ignoredVariables(env::get, sets);
+            if (ignored != null) warn.accept(ignored);
+            shared.serverEnvironment(child, launcher);
+        }
         return child;
+    }
+
+    /** {@link #childEnvironment(Map, SharedLocations, Path, Path, Consumer)}, said once in this JVM, as a warning. */
+    static Map<String, String> childEnvironment(Environment env, SharedLocations shared, Path launcher) {
+        return childEnvironment(env.variables(), shared, shared == null ? null : SharedLocations.accountSets(env.home()),
+                launcher, m -> {
+                    if (IGNORED_WARNED.compareAndSet(false, true))
+                        System.getLogger(SharedServer.class.getName()).log(System.Logger.Level.WARNING, m);
+                });
     }
 
     /**
@@ -545,14 +678,13 @@ public final class SharedServer {
     }
 
     /**
-     * What the launcher is run with after its path: {@code server --detach --wait N}, and {@code --data-dir} only for
-     * a data directory the app named, so that a plain start can take the installed user unit ({@code --detach}'s
-     * first route), which serves the default one.
+     * What the launcher is run with after its path: {@code server --detach --wait N --data-dir DIR}, the data
+     * directory always, the shared server's too: a launcher from before #1261 would otherwise resolve the old place,
+     * under {@code XDG_DATA_HOME} or {@code LOCALAPPDATA}. A {@code --detach} given the shared server's data
+     * directory is still a plain one, which the installed user unit or launchd agent serves.
      */
     static List<String> arguments(long waitSeconds, Path dataDir) {
-        List<String> a = new ArrayList<>(List.of("server", "--detach", "--wait", Long.toString(waitSeconds)));
-        if (dataDir != null) a.addAll(List.of("--data-dir", dataDir.toString()));
-        return a;
+        return List.of("server", "--detach", "--wait", Long.toString(waitSeconds), "--data-dir", dataDir.toString());
     }
 
     // ---- the version ----
@@ -759,8 +891,9 @@ public final class SharedServer {
 
             /**
              * The data directory whose server to join, and to start one for ({@code --data-dir}); null for the
-             * default, {@value ServerDiscovery#DATA_DIR_ENV} or the platform's place
-             * ({@link ServerDiscovery#dataDir()}), the one every app shares. Another one is another server.
+             * default, {@value ServerDiscovery#DATA_DIR_ENV} or the shared server's ({@link SharedLocations},
+             * {@link ServerDiscovery#dataDir()}), the one every app shares. Another one is another server, of the
+             * app's own, whose model cache is the one the app's environment names.
              */
             public Builder dataDir(Path dataDir) {
                 this.dataDir = dataDir;
@@ -772,7 +905,7 @@ public final class SharedServer {
              * its own bundled {@code fornax} here, so the server starts on a machine without it. The fallback, used
              * only when neither {@value SharedServer#SERVER_COMMAND_ENV} nor an installed launcher is found: the
              * user's install, which they keep up to date, serves every app, rather than whichever app's bundled
-             * version started first. It is run as {@code <launcher> server --detach --wait N [--data-dir DIR]}, so it
+             * version started first. It is run as {@code <launcher> server --detach --wait N --data-dir DIR}, so it
              * must take {@code fornax}'s command line. One that isn't an executable file is a {@code NotInstalled}
              * once it is reached. Null for none.
              */

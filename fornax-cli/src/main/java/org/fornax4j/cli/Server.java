@@ -3,9 +3,12 @@ package org.fornax4j.cli;
 import org.fornax4j.Budget;
 import org.fornax4j.LocalRuntime;
 import org.fornax4j.api.ServerDiscovery;
+import org.fornax4j.api.SharedLocations;
+import org.fornax4j.api.internal.AccountHome;
 import org.fornax4j.cli.Args.UsageException;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
+import org.fornax4j.hub.ModelFolders;
 import org.fornax4j.hub.ModelSet.Kind;
 import org.fornax4j.internal.StdinEnd;
 import org.fornax4j.server.AlreadyRunningException;
@@ -21,6 +24,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -106,9 +110,13 @@ final class Server {
                                    it is refused (409) and only POST /v1/models/ID/load or /pin load a model, so no
                                    client quietly loads a large one (the -m models still load at start)
               --data-dir DIR       where the pinned models, and those downloaded or loaded by reference, are saved,
-                                   to come back at the next start (default FORNAX_DATA_DIR, if set, else %s);
+                                   to come back at the next start (default FORNAX_DATA_DIR, if set, else the
+                                   shared server's: data-dir in the machine's or the user's
+                                   shared-server.properties, else %s);
                                    its videos folder keeps the video jobs' mp4s, a folder per server, deleted
-                                   when it stops (or at a later start, if it didn't stop cleanly)
+                                   when it stops (or at a later start, if it didn't stop cleanly). The shared
+                                   server's models are in its config's model-cache (default
+                                   ~/.cache/huggingface), never this command's HF_HOME or HF_HUB_CACHE
               --idle-minutes N     unload a model unused this long (default 15; 0 = never)
               --ctx N              context size for language and embedding models (default 8192; 0 = the model's own;
                                    jitllm's embedding models: at most 2048)
@@ -190,15 +198,72 @@ final class Server {
         String dir = a.option("data-dir", null);
         if (dir != null && dir.isBlank()) throw new UsageException("--data-dir needs a directory");
         return dir != null ? Path.of(dir)
-                : ServerDiscovery.dataDir(env, System.getProperty("os.name"), System.getProperty("user.home"));
+                : ServerDiscovery.dataDir(env, System.getProperty("os.name"), AccountHome::home);
+    }
+
+    /**
+     * The shared server's locations ({@link SharedLocations}) when this server is the shared one: discovery on
+     * ({@code noDiscovery} false: a server run privately is never it) and its data directory the shared server's,
+     * named or not (a link to it counts); else null, for a server of its own, whose cache is this command's
+     * environment's. A config that isn't taken fails the start only where the data directory could be the shared
+     * one, so here only for a {@code named} one ({@code --data-dir}, {@value #DATA_DIR_ENV}): that server isn't the
+     * shared one, as far as can be told, so it is said once on {@code err} and the server starts as one of its own. An
+     * unnamed one has failed already, in {@link #dataDir}.
+     */
+    static SharedLocations shared(boolean noDiscovery, boolean named, Path dataDir,
+            java.util.function.Supplier<SharedLocations> resolve, PrintStream err) {
+        if (noDiscovery) return null;
+        SharedLocations l;
+        try {
+            l = resolve.get();
+        } catch (IllegalStateException e) {
+            if (!named) throw e;
+            err.println("[fornax] warning: " + e.getMessage() + "; this server's data directory, " + dataDir
+                    + ", is named, so it starts as a server of its own");
+            return null;
+        }
+        return l.isShared(dataDir) ? l : null;
+    }
+
+    /**
+     * What to say when the shared server's data directory, the default under the account's home, isn't there yet, but
+     * one where the rule before #1261 put it (under {@code XDG_DATA_HOME}, or on Windows {@code LOCALAPPDATA}, which no
+     * longer move it) is: its pins would otherwise seem lost. Null when {@code shared}'s comes from a config, the two
+     * are one, the old one isn't there, or the new one is. Nothing is moved.
+     */
+    static String formerDataDir(SharedLocations shared, java.util.function.UnaryOperator<String> env, String os,
+            String home) {
+        if (!SharedLocations.DEFAULT.equals(shared.dataDirFrom())) return null;
+        Path former = ServerDiscovery.defaultDataDir(os, env, home);
+        if (SharedLocations.same(former, shared.dataDir()) || !Files.isDirectory(former)
+                || Files.exists(shared.dataDir(), LinkOption.NOFOLLOW_LINKS)) return null;
+        boolean windows = os != null && os.toLowerCase(Locale.ROOT).startsWith("windows");
+        return "the shared server's data directory is " + shared.dataDir() + " now, under the account's home, which "
+                + (windows ? "LOCALAPPDATA" : "XDG_DATA_HOME") + " no longer moves; the one it used before, " + former
+                + ", is left as it is: to keep using it, set " + SharedLocations.DATA_DIR + " = " + former + " in "
+                + SharedLocations.userConfigDir(os, home).resolve(SharedLocations.FILE) + ", or move it to "
+                + shared.dataDir();
+    }
+
+    /**
+     * What the shared server says at start of its locations, besides an older data directory ({@link #formerDataDir}):
+     * a user's config the machine's passes over ({@link SharedLocations#userConfigSkipped}), which would otherwise be
+     * ignored unsaid, and what {@code env} says that it ignores ({@link SharedLocations#ignoredVariables}, its fine-tune
+     * sets {@code sets}). Each once, as the server starts once.
+     */
+    static List<String> sharedNotes(SharedLocations shared, java.util.function.UnaryOperator<String> env, Path sets) {
+        List<String> notes = new java.util.ArrayList<>();
+        if (shared.userConfigSkipped() != null) notes.add(shared.userConfigSkipped());
+        String ignored = shared.ignoredVariables(env, sets);
+        if (ignored != null) notes.add(ignored);
+        return notes;
     }
 
     /** The default data directory, as the usage says it for this platform. */
     private static String defaultDataDirWords() {
         String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         return os.startsWith("mac") ? "~/Library/Application Support/fornax/server"
-                : os.startsWith("windows") ? "%LOCALAPPDATA%\\fornax\\server" : "$XDG_DATA_HOME/fornax/server or\n"
-                + "                                   ~/.local/share/fornax/server";
+                : os.startsWith("windows") ? "~\\AppData\\Local\\fornax\\server" : "~/.local/share/fornax/server";
     }
 
     /** Where the plugins file is unless {@code --plugins} says: in the data directory ({@link #pluginsFile}). */
@@ -291,6 +356,24 @@ final class Server {
                     ? a.option("budget-gb", null) : chosen.describe()) + "): pinned models are kept within the budget");
         var loading = loading(a);
         Path dataDir = dataDir(a, System::getenv);
+        boolean named = a.option("data-dir", null) != null || blankAsNone(System.getenv(DATA_DIR_ENV)) != null;
+        SharedLocations shared = shared(a.has("no-discovery"), named, dataDir, SharedLocations::resolve, err);
+        String formerDataDir = null;
+        if (shared != null) {
+            String os = System.getProperty("os.name"), home = AccountHome.home();
+            formerDataDir = formerDataDir(shared, System::getenv, os, home);
+            if (formerDataDir != null) err.println("[fornax] " + formerDataDir);
+            for (String line : sharedNotes(shared, System::getenv, org.fornax4j.hub.FornaxHome.accountSets()))
+                err.println("[fornax] " + line);
+            // the account's cache, its token file, fine-tune sets and model folders, and the one Hub, online, whatever
+            // this command's environment says (HF_ENDPOINT, HF_HUB_OFFLINE, FORNAX_MODEL_DIRS)
+            hub = hub.forShared(shared.hubCache(), shared.tokenFile(), org.fornax4j.hub.FornaxHome.accountSets(),
+                    new ModelFolders(shared.modelDirs()));
+            // and its workers the environment a detached shared server's are given, whatever this command's is
+            org.fornax4j.internal.SharedWorkers.use(shared);
+            // and runs on the backend its config names, whatever this command's environment says
+            org.fornax4j.internal.SharedWorkers.useBackend(shared);
+        }
         int idle = a.intOption("idle-minutes", 15);
         if (idle < 0) throw new UsageException("--idle-minutes must be 0 or more");
         int shutdown = a.intOption("shutdown-seconds", 10);
@@ -316,8 +399,7 @@ final class Server {
                 .allowDownloads(a.has("allow-downloads")).warmUp(a.has("warm-up"))
                 .downloadRoute(!a.has("no-download-route")).discovery(!a.has("no-discovery"))
                 .requireDiscovery(Detach.child())   // its starter waits for server.json; nobody else is told its URL
-                .installed(Detach.installedBy(System::getenv, System.getProperty("os.name"),
-                        System.getProperty("user.home")))
+                .installed(Detach.installedBy(System::getenv, System.getProperty("os.name"), AccountHome::home))
                 .pullListener(new PullLine(err, terminal)).log(s -> err.println("[fornax] " + Fmt.name(s)));
         for (String origin : a.all("cors")) b.corsOrigin(origin);
         requirePlugins(a, b);
@@ -344,7 +426,7 @@ final class Server {
         String stdinRefused = exitOnEof ? StdinCheck.refusal() : null;
         if (stdinRefused != null) throw new Main.Failure(stdinRefused);
         // every check above made here, so a mistake is said by this command rather than in the detached server's log
-        if (detach) return Detach.start(a, dataDir, wait, out, err);
+        if (detach) return Detach.start(a, dataDir, shared, formerDataDir, wait, out, err);
 
         // every mistake above, a bad keys file and a port in use, are said before any model is downloaded
         StartupProgress progress = progressPath == null ? null

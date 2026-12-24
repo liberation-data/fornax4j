@@ -9,6 +9,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -17,7 +18,8 @@ import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
- * An install record (#1189): {@value #FILE} in the install home, which the installer that put Fornax4j there writes, so
+ * An install record (#1189): {@value #FILE} in the account's {@code ~/.local/share/fornax} ({@link #recordHome}), which
+ * the installer that put Fornax4j there writes, wherever {@code FORNAX_HOME} put the versions (#1261), so
  * that an app starting the shared server ({@code SharedServer}) finds the launcher from what the install says rather
  * than from a list of paths it guesses, and a server can tell it runs from that install. install.sh writes it now; the
  * OS packages (#1060) will too. One JSON object:
@@ -45,7 +47,7 @@ public record InstallRecord(Path launcher, String version, String installedBy) {
         Objects.requireNonNull(launcher, "launcher");
     }
 
-    /** The record's name in the install home. */
+    /** The record's name in {@link #recordHome}. */
     public static final String FILE = "install.json";
 
     /** The one format this code reads. */
@@ -58,25 +60,82 @@ public record InstallRecord(Path launcher, String version, String installedBy) {
     public static final String RECORD_FILE = "the Fornax4j install record";
 
     /**
-     * The install home on {@code osName}, where install.sh puts the versions and the record, as it resolves it:
-     * {@code FORNAX_HOME}, else {@code $XDG_DATA_HOME/fornax}, else {@code ~/.local/share/fornax}, on Linux and macOS
-     * alike, as install.sh is one script for both. A variable that isn't a full path is taken as unset, as install.sh
-     * takes it and {@code ServerDiscovery} takes {@code XDG_DATA_HOME}: InstallScriptTest checks the two agree. Empty
-     * on Windows, which has no installer yet, so no record.
+     * The install home on {@code osName}, where install.sh puts the versions (the record is in {@link #recordHome}), as
+     * it resolves it:
+     * {@code FORNAX_HOME}, else {@code ~/.local/share/fornax} under the account's home {@code userHome} (from the user
+     * database, never {@code HOME}), on Linux and macOS alike, as install.sh is one script for both. {@code XDG_DATA_HOME}
+     * no longer moves it (#1261): see {@link #homes} for an install made where it did. A {@code FORNAX_HOME} that isn't
+     * a full path is taken as unset, as install.sh takes it: InstallScriptTest checks the two agree. Empty on Windows,
+     * which has no installer yet, so no record.
      *
-     * @param env the environment, by name; null for unset
+     * @param env      the environment, by name; null for unset
+     * @param userHome the account's home ({@link AccountHome#home}), not {@code user.home}
      */
     public static Optional<Path> home(Function<String, String> env, String osName, String userHome) {
         if (osName != null && osName.toLowerCase(Locale.ROOT).startsWith("windows")) return Optional.empty();
         return Optional.of(installHome(env, userHome));
     }
 
+    /**
+     * Where an app looks for an install's versions ({@code current/bin/fornax}), in order: {@link #home}, then,
+     * without {@code FORNAX_HOME}, {@code $XDG_DATA_HOME/fornax} as a legacy place, where install.sh up to 0.4.8
+     * installed when {@code XDG_DATA_HOME} was set, so an install made then is still found until install.sh is run
+     * again (which installs under the account's home and names the old one). {@code FORNAX_HOME} names the one place
+     * to look, as the caller's choice. Empty on Windows, as {@link #home} is. The record is looked for in
+     * {@link #recordHomes}.
+     *
+     * @param userHome the account's home ({@link AccountHome#home}), not {@code user.home}
+     */
+    public static List<Path> homes(Function<String, String> env, String osName, String userHome) {
+        Optional<Path> first = home(env, osName, userHome);
+        if (first.isEmpty()) return List.of();
+        Path legacy = legacyHome(env);
+        return legacy == null || legacy.equals(first.get()) ? List.of(first.get()) : List.of(first.get(), legacy);
+    }
+
+    /**
+     * Where install.sh writes the record: {@code ~/.local/share/fornax} under the account's home {@code userHome},
+     * whatever {@code FORNAX_HOME} says, which only says where the versions go (#1261). So every app that starts the
+     * shared server finds the one record of the account's install, and the launcher it names. Empty on Windows, as
+     * {@link #home} is.
+     *
+     * @param userHome the account's home ({@link AccountHome#home}), not {@code user.home}
+     */
+    public static Optional<Path> recordHome(String osName, String userHome) {
+        return home(n -> null, osName, userHome);
+    }
+
+    /**
+     * Where an app looks for the record, in order, the first one there being the one read: {@link #recordHome}, then
+     * one legacy place, read only when the account's home has none: {@code $FORNAX_HOME}, where install.sh up to 0.4.8
+     * wrote the record of an install made with {@code FORNAX_HOME}, else {@code $XDG_DATA_HOME/fornax}
+     * ({@link #legacyHome}). Both legacy places are deprecated, to be removed in 0.5.0 (#1272): running install.sh
+     * again writes the record in {@link #recordHome} and removes {@code $FORNAX_HOME}'s. Empty on Windows.
+     *
+     * @param userHome the account's home ({@link AccountHome#home}), not {@code user.home}
+     */
+    public static List<Path> recordHomes(Function<String, String> env, String osName, String userHome) {
+        Optional<Path> first = recordHome(osName, userHome);
+        if (first.isEmpty()) return List.of();
+        Path versions = absolute(env.apply("FORNAX_HOME"));
+        Path legacy = versions != null ? versions : legacyHome(env);
+        return legacy == null || legacy.equals(first.get()) ? List.of(first.get()) : List.of(first.get(), legacy);
+    }
+
+    /**
+     * {@code $XDG_DATA_HOME/fornax}, where install.sh up to 0.4.8 installed when {@code XDG_DATA_HOME} was a full path
+     * and {@code FORNAX_HOME} wasn't set; else null.
+     */
+    public static Path legacyHome(Function<String, String> env) {
+        if (absolute(env.apply("FORNAX_HOME")) != null) return null;
+        Path xdg = absolute(env.apply("XDG_DATA_HOME"));
+        return xdg == null ? null : xdg.resolve("fornax");
+    }
+
     /** {@link #home} without the OS: install.sh's resolution alone, for its other paths. */
     public static Path installHome(Function<String, String> env, String userHome) {
         Path versions = absolute(env.apply("FORNAX_HOME"));
-        if (versions != null) return versions;
-        Path xdg = absolute(env.apply("XDG_DATA_HOME"));
-        return (xdg != null ? xdg : Path.of(userHome).resolve(".local").resolve("share")).resolve("fornax");
+        return versions != null ? versions : Path.of(userHome).resolve(".local").resolve("share").resolve("fornax");
     }
 
     /**

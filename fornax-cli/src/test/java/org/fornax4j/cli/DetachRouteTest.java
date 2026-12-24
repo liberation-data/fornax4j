@@ -244,6 +244,12 @@ class DetachRouteTest {
         assertTrue(DetachRoute.plain(args.apply(List.of("--detach")), def, def, none::get));
         assertTrue(DetachRoute.plain(args.apply(List.of("--detach", "--wait", "30", "--data-dir", def + "/")), def,
                 def, none::get));
+        // what SharedServer runs the launcher with, its data directory always passed (#1261): still plain for the
+        // shared one, so an installed unit or agent serves it; another one isn't
+        assertTrue(DetachRoute.plain(args.apply(List.of("--detach", "--wait", "9", "--data-dir", def.toString())), def,
+                def, none::get));
+        assertFalse(DetachRoute.plain(args.apply(List.of("--detach", "--wait", "9", "--data-dir", "/srv/mine")),
+                Path.of("/srv/mine"), def, none::get));
         assertFalse(DetachRoute.plain(args.apply(List.of("--detach", "--port", "0")), def, def, none::get));
         assertFalse(DetachRoute.plain(args.apply(List.of("--detach", "-m", "qwen3-4b")), def, def, none::get));
         assertFalse(DetachRoute.plain(args.apply(List.of("--detach", "--warm-up")), def, def, none::get));

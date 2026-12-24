@@ -760,14 +760,17 @@ class CommandsTest {
                 Map.of(Server.DATA_DIR_ENV, tmp.resolve("e").toString())::get));
     }
 
-    /** {@code --data-dir}'s default is {@code FORNAX_DATA_DIR}, unless blank, and else the platform's place. */
+    /**
+     * {@code --data-dir}'s default is {@code FORNAX_DATA_DIR}, unless blank, and else the shared server's (#1261), which
+     * neither {@code XDG_DATA_HOME} nor {@code LOCALAPPDATA} moves.
+     */
     @Test
     void theDataDirDefaultsToFornaxDataDir() {
         assertEquals(tmp.resolve("e"), Server.dataDir(args(Set.of("data-dir")), Map.of(Server.DATA_DIR_ENV, tmp.resolve("e").toString())::get));
         Map<String, String> env = Map.of(Server.DATA_DIR_ENV, " ", "XDG_DATA_HOME", tmp.resolve("x").toString(),
                 "LOCALAPPDATA", tmp.resolve("x").toString());
-        assertEquals(ServerDiscovery.defaultDataDir(System.getProperty("os.name"), env::get, System.getProperty("user.home")),
-                Server.dataDir(args(Set.of("data-dir")), env::get), "blank: none; the platform's place from the env given");
+        assertEquals(org.fornax4j.api.SharedLocations.resolve().dataDir(), Server.dataDir(args(Set.of("data-dir")), env::get),
+                "blank: none; the shared server's, whatever the env given says");
     }
 
     /**

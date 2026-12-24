@@ -67,10 +67,22 @@ class ServerDiscoveryTest {
 
     /** FORNAX_DATA_DIR moves the whole folder, the file with it, as --data-dir does for the server; blank is unset. */
     @Test void fornaxDataDirMovesTheFile() {
-        assertEquals(Path.of("/srv/fornax"), ServerDiscovery.dataDir(Map.of("FORNAX_DATA_DIR", "/srv/fornax")::get, "Linux", "/home/jb"));
+        assertEquals(Path.of("/srv/fornax"), ServerDiscovery.dataDir(Map.of("FORNAX_DATA_DIR", "/srv/fornax")::get, "Linux", () -> "/home/jb"));
         assertEquals(Path.of("/srv/fornax", "hosts", ServerDiscovery.hostName(), "server.json"), ServerDiscovery.file(Path.of("/srv/fornax")));
         assertEquals(Path.of("/home/jb/.local/share/fornax/server"),
-                ServerDiscovery.dataDir(Map.of("FORNAX_DATA_DIR", " ")::get, "Linux", "/home/jb"));
+                ServerDiscovery.dataDir(Map.of("FORNAX_DATA_DIR", " ")::get, "Linux", () -> "/home/jb"));
+        assertEquals(Path.of("/Users/jb/Library/Application Support/fornax/server"),
+                ServerDiscovery.dataDir(Map.<String, String>of()::get, "Mac OS X", () -> "/Users/jb"));
+    }
+
+    /** 0.4.8's dataDir, with the home as a String, still works: it is the Supplier one's, the home given as it is. */
+    @SuppressWarnings("removal")
+    @Test void theDeprecatedDataDirIsTheSuppliersOne() {
+        assertEquals(Path.of("/srv/fornax"), ServerDiscovery.dataDir(Map.of("FORNAX_DATA_DIR", "/srv/fornax")::get, "Linux", "/home/jb"));
+        for (String os : new String[] {"Linux", "Mac OS X"}) {
+            Map<String, String> env = Map.of("FORNAX_DATA_DIR", " ", "XDG_DATA_HOME", "/data");
+            assertEquals(ServerDiscovery.dataDir(env::get, os, () -> "/home/jb"), ServerDiscovery.dataDir(env::get, os, "/home/jb"), os);
+        }
         assertEquals(Path.of("/Users/jb/Library/Application Support/fornax/server"),
                 ServerDiscovery.dataDir(Map.<String, String>of()::get, "Mac OS X", "/Users/jb"));
     }

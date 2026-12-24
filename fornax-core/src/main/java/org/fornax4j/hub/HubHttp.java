@@ -238,17 +238,18 @@ final class HubHttp {
         String page = endpoint + "/" + repo;
         if ((code == 401 || code == 404) && errorCode.equals("RepoNotFound"))
             return new HubException(Reason.NOT_FOUND, repo, repo + ": no such repo on " + endpoint
-                    + (token == null ? ", or it is private (set HF_TOKEN to a token that can read it)." : " that your token can read."));
+                    + (token == null ? ", or it is private (" + HubToken.advice(this.token) + ", with a token that can read it)."
+                       : " that your token can read."));
         return switch (code) {
             case 401, 403 -> new HubException(Reason.ACCESS_DENIED, repo, what + ": access denied (HTTP " + code + "). "
                     + (token == null
-                       ? repo + " is gated or private. Accept its terms on " + page + ", then set HF_TOKEN to a token from "
-                         + endpoint + "/settings/tokens (or run `hf auth login`)."
+                       ? repo + " is gated or private. Accept its terms on " + page + ", then " + HubToken.advice(this.token)
+                         + ", with a token from " + endpoint + "/settings/tokens."
                        : theToken(token.from()) + " was sent. Check that you accepted " + repo + "'s terms on " + page + " and that the token can read it."));
             case 404 -> new HubException(Reason.NOT_FOUND, repo, what + ": not found on " + endpoint
                     + " (" + (errorCode.equals("RevisionNotFound") ? "no such revision" : "no such file at that revision") + ").");
             case 429 -> new HubException(Reason.RATE_LIMITED, repo, what + ": rate limited (HTTP 429). Try again later"
-                    + (token == null ? ", or set HF_TOKEN." : "."));
+                    + (token == null ? ", or " + HubToken.advice(this.token) + "." : "."));
             default -> new HubException(Reason.PROTOCOL, repo, what + ": HTTP " + code
                     + h.firstValue("X-Error-Message").map(m -> ": " + m).orElse(""));
         };

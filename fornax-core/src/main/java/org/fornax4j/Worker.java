@@ -611,6 +611,7 @@ public final class Worker implements AutoCloseable {
                     server.bind(UnixDomainSocketAddress.of(sock));
                     ProcessBuilder b = new ProcessBuilder(command(sock, shared)).redirectErrorStream(true);
                     b.environment().keySet().removeIf(v -> !WorkerEnvironment.passes(v));
+                    org.fornax4j.internal.SharedWorkers.apply(b.environment());   // a shared server's: its cache's (#1261)
                     b.environment().putAll(options.environment);
                     WorkerEnvironment.warn(System.getenv().keySet(), options.environment.keySet());
                     p = b.start();

@@ -646,19 +646,39 @@ public final class ServerDiscovery {
 
     /**
      * The data directory a server uses unless told otherwise, and so where its discovery file is: {@value #DATA_DIR_ENV}
-     * if it is set and not blank, else the platform's place ({@link #defaultDataDir}).
+     * if it is set and not blank, for a server of an app's own; else the shared server's ({@link SharedLocations}: the
+     * machine's config, the user's, or the platform's place under the account's home), which no other variable of the
+     * caller's moves. The account's home is asked of the OS ({@link org.fornax4j.api.internal.AccountHome}) only in
+     * that last case.
+     *
+     * @throws IllegalStateException for a shared server's config that isn't taken ({@link SharedLocations#resolve()})
+     * @throws org.fornax4j.api.internal.AccountHome.Unknown when the OS can't give the account's home
      */
     public static Path dataDir() {
-        return dataDir(System::getenv, System.getProperty("os.name"), System.getProperty("user.home"));
+        return dataDir(System::getenv, System.getProperty("os.name"), org.fornax4j.api.internal.AccountHome::home);
     }
 
     /**
-     * {@link #dataDir()} with the environment, the OS's name and the home directory given: for {@code fornax server}'s
-     * default {@code --data-dir}, which has its own environment, and tests.
+     * {@link #dataDir()} with the environment, the OS's name and the account's home given: for {@code fornax server}'s
+     * default {@code --data-dir}, which has its own environment, and tests. {@code env} is read for
+     * {@value #DATA_DIR_ENV} alone; {@code home} is asked for only without it.
      */
-    public static Path dataDir(UnaryOperator<String> env, String osName, String home) {
+    public static Path dataDir(UnaryOperator<String> env, String osName, Supplier<String> home) {
         String dir = env.apply(DATA_DIR_ENV);
-        return dir != null && !dir.isBlank() ? Path.of(dir) : defaultDataDir(osName, env, home);
+        return dir != null && !dir.isBlank() ? Path.of(dir) : SharedLocations.resolve(osName, home.get()).dataDir();
+    }
+
+    /**
+     * {@link #dataDir(UnaryOperator, String, Supplier)} with the home {@code home} given as it is. As that, without
+     * {@value #DATA_DIR_ENV} this is the shared server's data directory (#1261), under {@code home} only where no
+     * {@code shared-server.properties} names one: it no longer reads {@code XDG_DATA_HOME} or {@code LOCALAPPDATA}.
+     *
+     * @deprecated use {@link #dataDir(UnaryOperator, String, Supplier)}, which asks for the account's home only when
+     *             it is needed
+     */
+    @Deprecated(since = "0.4.9", forRemoval = true)
+    public static Path dataDir(UnaryOperator<String> env, String osName, String home) {
+        return dataDir(env, osName, () -> home);
     }
 
     /**
@@ -667,11 +687,13 @@ public final class ServerDiscovery {
      * {@code %LOCALAPPDATA%} on Windows (beside the natives' {@code fornax\cache}; pins name models on this machine's
      * disk, so they don't roam), and in {@code $XDG_DATA_HOME} ({@code ~/.local/share} when it is unset or not a full
      * path) elsewhere, inside the {@code fornax} folder install.sh installs into, so deleting that folder to uninstall
-     * takes it too. Here, in the API, because a client finds the server by it as well as the server uses it.
+     * takes it too. Here, in the API, because a client finds the server by it as well as the server uses it. The
+     * shared server's default ({@link SharedLocations}) is this with no environment, {@code env} always null, so that
+     * neither {@code XDG_DATA_HOME} nor {@code LOCALAPPDATA} of whichever app starts it moves it.
      *
      * @param osName the {@code os.name} system property
      * @param env    the environment ({@code System::getenv})
-     * @param home   the {@code user.home} system property
+     * @param home   the account's home
      */
     public static Path defaultDataDir(String osName, UnaryOperator<String> env, String home) {
         String os = osName == null ? "" : osName.toLowerCase(Locale.ROOT);

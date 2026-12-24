@@ -52,6 +52,79 @@ class FornaxHubTest {
 
     static ModelSet set(String id, Part... parts) { return ModelSet.of(id, Kind.IMAGE, id, "test", parts); }
 
+    /**
+     * The usual hub's fine-tune sets, and so {@code Fornax.open}'s and a server of an app's own, are the account's,
+     * where the shared server's are, whatever -Dfornax.home or FORNAX_HOME (which the build sets) say (#1261); a
+     * builder's {@code sets} or {@code home} still names another, {@code sets} first.
+     */
+    @Test void theUsualHubsSetsAreTheAccountsUnlessTheBuilderNamesOthers() {
+        Path account = TestAccountHome.HOME.resolve(".local/share/fornax/sets");
+        String before = System.getProperty(FornaxHome.PROPERTY);
+        System.setProperty(FornaxHome.PROPERTY, dir.resolve("app").toString());
+        try {
+            assertEquals(account, FornaxHub.standard().setsFolder(), "FornaxHub.standard()");
+            assertEquals(account, org.fornax4j.LocalRuntime.Settings.defaults().hub().setsFolder(),
+                    "Fornax.open()'s");
+            assertEquals(account, FornaxHub.builder().cacheRoot(cache).build().setsFolder(), "a server's own, built");
+            assertEquals(dir.resolve("mine"), FornaxHub.builder().sets(dir.resolve("mine")).build().setsFolder());
+            assertEquals(dir.resolve("own/sets"), FornaxHub.builder().home(dir.resolve("own")).build().setsFolder());
+            assertEquals(dir.resolve("mine"), FornaxHub.builder().home(dir.resolve("own")).sets(dir.resolve("mine"))
+                    .build().setsFolder(), "sets wins over home");
+        } finally {
+            if (before == null) System.clearProperty(FornaxHome.PROPERTY); else System.setProperty(FornaxHome.PROPERTY, before);
+        }
+    }
+
+    /**
+     * The shared server's view of a hub (#1261): another cache, the token from the model cache's token file alone
+     * (never the one the hub was given, nor HF_TOKEN), the account's sets and the config's model folders (never the
+     * hub's); its other settings kept, and the Hub and offline setting the hub's builder was given.
+     */
+    @Test void forSharedTakesTheCacheTokenFileSetsAndFolders() throws Exception {
+        var folders = new ModelFolders(List.of(dir.resolve("folder")));
+        var configured = new ModelFolders(List.of(dir.resolve("comfy/models")));
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("a")).modelFolders(folders).offline(true)
+                .endpoint(java.net.URI.create("http://127.0.0.1:9")).token("the-apps-token", "the app").build();
+        Path models = java.nio.file.Files.createDirectories(dir.resolve("models"));
+        var shared = hub.forShared(models.resolve("hub"), models.resolve("token"), dir.resolve("account/sets"),
+                configured);
+        assertEquals(models.resolve("hub"), shared.cacheRoot());
+        assertEquals(dir.resolve("a"), hub.cacheRoot(), "the first is as it was");
+        assertEquals(folders.dirs(), hub.modelFolders().dirs(), "the first is as it was");
+        assertEquals(configured.dirs(), shared.modelFolders().dirs(), "the config's folders, not the hub's");
+        assertEquals(dir.resolve("account/sets"), shared.setsFolder());
+        assertTrue(shared.offline(), "an offline setting the builder was given is kept");
+        assertTrue(shared.toString().endsWith(", http://127.0.0.1:9]"), "so is an endpoint: " + shared);
+        assertTrue(hub.sendsToken());
+        assertFalse(shared.sendsToken(), "no token file: no token, not the app's");
+        java.nio.file.Files.writeString(models.resolve("token"), "hf_shared\n");
+        assertTrue(hub.forShared(models.resolve("hub"), models.resolve("token"), dir.resolve("account/sets"),
+                configured).sendsToken());
+        assertTrue(HubToken.file(models.resolve("token")).get().from().contains(models.resolve("token").toString()));
+        assertEquals("hf_shared", HubToken.file(models.resolve("token")).get().token().reveal());
+    }
+
+    /** With neither given, the shared hub asks the default Hub, online: never HF_ENDPOINT or HF_HUB_OFFLINE. */
+    @Test void forSharedIsOnTheDefaultHubOnlineUnlessGivenOthers() {
+        var shared = FornaxHub.builder().cacheRoot(dir.resolve("a")).build()
+                .forShared(dir.resolve("hub"), dir.resolve("token"), dir.resolve("sets"), ModelFolders.none());
+        assertFalse(shared.offline());
+        assertTrue(shared.toString().endsWith(", " + FornaxHub.DEFAULT_ENDPOINT + "]"), shared.toString());
+        assertEquals(List.of(), shared.modelFolders().dirs());
+    }
+
+    /**
+     * Its index asks the Hub with the token its pulls send: for the shared cache, the token file's alone, so that
+     * {@code fornax pull} reads a gated repo's files with the token it downloads them with (#1261).
+     */
+    @Test void itsIndexSendsTheTokenItsPullsDo() throws Exception {
+        fake.add(REPO, "model-Q8_0.gguf", 1_000, true);
+        fake.gate(REPO);
+        Path file = java.nio.file.Files.writeString(dir.resolve("token"), fake.token + "\n");
+        var hub = hub("hf_not_this_one").tokenFile(file).build();
+        assertEquals(REPO, hub.index().info(REPO, "main").repo());
+    }
+
     @Test void pullsIntoTheHuggingFaceCacheLayout() throws Exception {
         var model = fake.add(REPO, "model-Q8_0.gguf", 300_000, true);
         var readme = fake.add(OTHER, "sub/config.json", 1_234, false);   // a git file: its etag is the git blob sha1
@@ -272,6 +345,28 @@ class FornaxHubTest {
         var e = assertThrows(HubException.class, () -> hub().pull(set("one", Part.of("c", REPO, "config.json")), PullListener.NONE));
         assertEquals(Reason.CHECKSUM_MISMATCH, e.reason());
         assertTrue(e.getMessage().contains("git blob sha1"), e.getMessage());
+    }
+
+    /**
+     * A hub that reads one token file alone (the shared server's and {@code fornax}'s, #1261), with none in it, says to
+     * put one in that file, not to set HF_TOKEN, which it never reads: its pulls and its index alike.
+     */
+    @Test void aHubOnATokenFileSaysToPutATokenInIt() throws Exception {
+        fake.add("gated/LTX", "vae.safetensors", 10_000, true);
+        fake.gate("gated/LTX");
+        Path file = dir.resolve("hf/token");
+        var set = set("ltx", Part.of("vae", "gated/LTX", "vae.safetensors"));
+        var hub = hub(null).tokenFile(file).build();
+
+        var e = assertThrows(HubException.class, () -> hub.pull(set, PullListener.NONE));
+        assertEquals(Reason.ACCESS_DENIED, e.reason());
+        assertTrue(e.getMessage().contains("then put a token in " + file + " (or run HF_HOME=" + file.getParent()
+                + " hf auth login), with a token from "), e.getMessage());
+        assertFalse(e.getMessage().contains("HF_TOKEN"), e.getMessage());
+
+        var index = assertThrows(HubException.class, () -> hub.index().info("gated/LTX", "main"));
+        assertTrue(index.getMessage().contains("put a token in " + file), index.getMessage());
+        assertFalse(index.getMessage().contains("HF_TOKEN"), index.getMessage());
     }
 
     @Test void aGatedRepoWithoutATokenSaysToAcceptItsTerms() throws Exception {

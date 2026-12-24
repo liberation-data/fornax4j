@@ -524,39 +524,111 @@ String key = server.token().reveal();    // ...with this as its API key
 How it goes:
 
 1. **The running server**, found by its [`server.json`](/docs/guides/openai-server/#find-the-running-server-serverjson)
-   in the data directory (`FORNAX_DATA_DIR`, or the platform's place; `dataDir(path)` for another), which proves it
+   in the data directory (the shared server's, [below](#where-the-shared-server-keeps-its-data-and-models);
+   `FORNAX_DATA_DIR` or `dataDir(path)` for another), which proves it
    holds its token before the token is sent. Its version is then asked of the server itself, `GET /v1/info`, with the
    token; a server from before that route answers 404, and the version in its `server.json` is taken.
 2. **If none runs**, a launcher, the first of:
    - `FORNAX_SERVER_COMMAND`, a full path: an override, for tests and operators;
-   - the launcher the install record names: `$FORNAX_HOME/install.json` (`FORNAX_HOME` is `$XDG_DATA_HOME/fornax`,
-     or `~/.local/share/fornax`, by default, on Linux and macOS alike; Windows has no installer, so no record, yet),
-     which install.sh writes at each install and update. The record, the folders above it and the launcher it names
-     are taken only as an installed launcher is (below). A record of a format this version doesn't read, or one that
+   - the launcher the install record names: `~/.local/share/fornax/install.json`, which install.sh writes at each
+     install and update, even when `FORNAX_HOME` puts the versions elsewhere. When the account's home has none, it
+     is looked for in one legacy place: `$FORNAX_HOME`, where install.sh up to 0.4.8 wrote it, else
+     `$XDG_DATA_HOME/fornax` (when set), where it installed up to 0.4.8 (both deprecated; to be removed in 0.5.0,
+     [#1272](https://github.com/liberation-data/fornax4j/issues/1272)), on Linux and macOS alike; Windows has no installer, so no record, yet. `~` is the
+     account's home from the OS ([below](#where-the-shared-server-keeps-its-data-and-models)), not `HOME` or
+     `user.home`, so an app whose `HOME` is a sandbox's still finds the user's install, `PATH` or not. The record,
+     the folders above it and the launcher it names are taken only as an installed launcher is (below). A record of
+     a format this version doesn't read, or one that
      isn't valid JSON, is passed over, as is one naming a launcher that is missing or not executable. A record whose
      version is on another line than the app wants is still the one run: the server it starts is then refused by its
      own version, as an `IncompatibleServer`, rather than the app's bundled launcher starting a shared server of
      another version for every app;
-   - where the installer puts it, for an install from before the record: `$FORNAX_HOME/current/bin/fornax`, then
-     `$FORNAX_BIN_DIR/fornax` (`~/.local/bin/fornax`). One that someone else could change is refused, as sshd's
+   - where the installer puts it, for an install from before the record: `current/bin/fornax` in those same folders,
+     then `$FORNAX_BIN_DIR/fornax` (`~/.local/bin/fornax`, under the account's home). `FORNAX_HOME` and
+     `FORNAX_BIN_DIR` are the caller's choices, and still taken to find the launcher, but not the sets the shared
+     server keeps. One that someone else could change is refused, as sshd's
      StrictModes would: every folder on its path, every link to it and the file itself must be root's or the user's,
      and written by no one else;
    - `serverCommand(path)`, the fallback: an app that bundles Fornax4j names its own bundled `fornax` here, so the
      server starts on a machine where Fornax4j isn't installed. An installed one comes first, so that the user's
      install, which they keep up to date, serves every app, rather than whichever app's bundled version started first.
+     Whichever launcher starts it, the server keeps its data and finds its models where the machine and the account
+     say ([below](#where-the-shared-server-keeps-its-data-and-models)), never where the app's own environment does.
 
    Never one on `PATH`: a `fornax` there may be another program by that name, which would be run with the app's
    environment. A launcher named by `FORNAX_SERVER_COMMAND` that isn't an executable file is a failure at once, not
    passed over for an installed one; one named by `serverCommand` is a failure once it is reached, with nothing
    installed.
-3. **It starts one:** `<launcher> server --detach --wait <seconds left>`, plus `--data-dir` when `dataDir` was given.
+3. **It starts one:** `<launcher> server --detach --wait <seconds left> --data-dir <data directory>`, the shared
+   server's too, so an installed launcher from an earlier release starts it where apps look for it.
    [`--detach`](/docs/guides/openai-server/#keep-it-running-on-its-own---detach) chooses how the server leaves the app
    (the systemd user unit, `systemd-run --user`, the launchd agent, or a session of its own), the same on Linux and
-   macOS. The launcher gets the app's environment, but `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`,
-   `FORNAX_API_KEY` and `FORNAX_KEYS_FILE`: the shared server is every app's, each reaching it with the discovery
-   file's token, so it is started with no one app's key. Once the launcher says it serves, the server is found again
+   macOS. For the shared server's data directory the launcher gets only an allowlist of the app's environment (the
+   system's basics, the GPU drivers' settings and `FORNAX_VERBOSE`; the
+   [shared server config](/docs/guides/shared-server-config/#which-one-wins) page lists it), with `HF_HOME` the shared
+   server's model cache and `FORNAX_MODEL_DIRS` the configured `model-dirs`, or unset, and `library-path`, `backend`
+   and `allow-cpu` from the config; never the app's key, token, Java options or other settings. For a data directory
+   the app named, the launcher gets the app's environment, but `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`,
+   `JDK_JAVA_OPTIONS`, `FORNAX_API_KEY` and `FORNAX_KEYS_FILE`. Once the launcher says it serves, the server is found again
    in the data directory, rather than taken from what the launcher printed, and its version is checked as in 1. When
    another app started one at the same moment, its server wins and this app joins it.
+
+### Where the shared server keeps its data and models
+
+The shared server is one per account on a machine, so where it keeps its data (its pins, its `server.json`) and finds
+its models are settings of the machine and the account, never of the app that happens to start it. An app with a home of
+its own (a sandbox, a per-app `HOME`) starts, and finds, the same server as every other. The launcher (`fornax server
+--detach`, however it was reached), the server and `ServerDiscovery` all take each of them from the first of: the
+machine's `shared-server.properties` (`/etc/fornax4j`), the account's (`~/.config/fornax4j`, `~/Library/Application
+Support/fornax4j` on macOS, `~\AppData\Local\fornax4j` on Windows), else the default under the account's home:
+`~/.local/share/fornax/server` (or the platform's place) and `~/.cache/huggingface`. The machine-wide file is supported
+on Linux and macOS; on Windows from a later release. The account's home comes from the OS's record of the account, never
+from `HOME` or the `user.home` property: the passwd entry (`getpwuid_r`) on Linux and macOS, and the profile folder
+(`SHGetKnownFolderPath`) on Windows. It is looked up once, the first time
+a shared place is needed; an account the OS gives no home for is an error that says so, with no fallback. Its keys are
+`data-dir`, `model-cache` and `model-dirs` (the model folders, which the shared server takes in place of
+`FORNAX_MODEL_DIRS`); the [shared server config](/docs/guides/shared-server-config/) page has the rest: precedence, how
+strict the file is, and examples.
+
+Fornax4j keeps fine-tune sets in your account's data folder (`~/.local/share/fornax/sets`), for every app: the shared
+server, `Fornax.open` and a server of an app's own alike. install.sh moves them there from an earlier `FORNAX_HOME` or
+`XDG_DATA_HOME` install.
+No variable of the app's moves these places, nor those sets
+([the account's home](/docs/guides/shared-server-config/#the-accounts-home-on-each-os); `XDG_DATA_HOME`
+still finds an install made before 0.4.9): not `HOME`, `HF_HOME`, `HF_HUB_CACHE`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`,
+`LOCALAPPDATA`, `FORNAX_HOME`, `-Dfornax.home` or `FORNAX_MODEL_DIRS`; nor do the app's `HF_ENDPOINT` and `HF_HUB_OFFLINE` reach it: it
+asks `https://huggingface.co`, online. The shared server reads its models from that cache itself, however it was started
+(by an app, in a shell, by an installed unit), and says once at start which of those variables it ignored. The launcher
+passes the cache on as `HF_HOME` too.
+
+**If you set `HF_HOME` for your models today**, name that folder as `model-cache` in your `shared-server.properties`
+(for `HF_HUB_CACHE=/x/hub`, the folder `/x`): the shared server no longer reads it, and `fornax pull`, `list` and
+`info` then use it too. A data directory under a custom `XDG_DATA_HOME` (or `LOCALAPPDATA`) is left where it is: the
+server names it at start when it finds no new one; set `data-dir` to it, or move it. **If you set
+`FORNAX_MODEL_DIRS`** for the shared server, list those folders as `model-dirs` there instead.
+
+**Native access.** That lookup is a native call (Java's FFM API), so run the app with
+`--enable-native-access=ALL-UNNAMED` (fornax-api on the class path) or `--enable-native-access=fornax.api` (on the
+module path, the jar's automatic module name), as an app with an in-process engine already does; the `fornax`
+launchers pass it. A library jar's `Enable-Native-Access` manifest entry counts only for the jar run with `java -jar`,
+so an app that bundles fornax-api adds the flag to its own launcher (or to its `java -jar` jar's manifest). Without
+it, Java 22 to 25 print a warning the first time and go on:
+
+```
+WARNING: A restricted method in java.lang.foreign.Linker has been called
+WARNING: java.lang.foreign.Linker::downcallHandle has been called by org.fornax4j.api.internal.AccountHome$Posix in an unnamed module (file:...)
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+```
+
+With `--illegal-native-access=deny` the shared places can't be found, and the error says so. `Fornax.open` never
+makes the call, nor does joining a running server of an app's own (`dataDir(path)` or `FORNAX_DATA_DIR`); starting
+one does, to look for the user's install.
+
+**A server of an app's own** keeps its own options: `dataDir(path)` here, or `FORNAX_DATA_DIR`, names a server of its
+own for that app or environment, whose cache is the one its own environment names; so does `fornax server --data-dir
+DIR` started by hand. `Fornax.open` with a config of its own runs no server at all. `SharedLocations.resolve()` gives
+the shared server's places, and where each came from, to an app that wants to show them.
 
 A server started this way keeps running after the app quits, so the next app joins it rather than start another.
 There is no idle exit: its idle models unload as any server's do (after 15 minutes, unless pinned), and Fornax4j

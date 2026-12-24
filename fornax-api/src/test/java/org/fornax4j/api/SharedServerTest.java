@@ -2,6 +2,7 @@ package org.fornax4j.api;
 
 import com.sun.net.httpserver.HttpServer;
 import org.fornax4j.api.SharedServer.Environment;
+import org.fornax4j.api.internal.AccountHome;
 import org.fornax4j.api.SharedServer.Options;
 import org.fornax4j.api.SharedServerException.IncompatibleServer;
 import org.fornax4j.api.SharedServerException.NotInstalled;
@@ -26,6 +27,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -117,7 +119,30 @@ class SharedServerTest {
     Environment env(Map<String, String> vars) {
         Map<String, String> all = new HashMap<>(Map.of("PATH", "/usr/bin:/bin"));
         all.putAll(vars);
-        return new Environment(all, System.getProperty("os.name"), home().toString());
+        return new Environment(all, System.getProperty("os.name"), home().toString(), machineConfig());
+    }
+
+    /** The machine's config folder, under tmp: never /etc/fornax4j. */
+    Path machineConfig() { return tmp.resolve("etc/fornax4j"); }
+
+    /** The shared server's data directory for the account whose home is {@link #home}, with no config. */
+    Path sharedData() { return ServerDiscovery.defaultDataDir(System.getProperty("os.name"), n -> null, home().toString()); }
+
+    /**
+     * An app with a home and a Hugging Face cache of its own (a sandbox, a per-app {@code HOME}), and the other
+     * variables that once moved the shared server's places: none of them is the account's.
+     */
+    Map<String, String> sandboxed() {
+        Path box = tmp.resolve("sandbox");
+        return Map.of("HOME", box.toString(), "HF_HOME", box.resolve("hf").toString(), "HF_HUB_CACHE",
+                box.resolve("hub").toString(), "XDG_DATA_HOME", box.resolve("data").toString(), "XDG_CACHE_HOME",
+                box.resolve("cache").toString(), "LOCALAPPDATA", box.resolve("local").toString(),
+                "HF_ENDPOINT", "https://mirror.example", "HF_HUB_OFFLINE", "1", "FORNAX_MODEL_DIRS",
+                box.resolve("comfy").toString());
+    }
+
+    static List<String> launcherEnv(Path launcher) throws IOException {
+        return Files.readAllLines(Path.of(launcher + ".env"));
     }
 
     Environment env() { return env(Map.of()); }
@@ -256,14 +281,195 @@ class SharedServerTest {
             assertTrue(childEnv.stream().noneMatch(v -> v.startsWith(cleared + "=")), cleared + " " + childEnv);
     }
 
-    /** No --data-dir unless one was named: the launcher's own default then, which a plain --detach takes a unit for. */
-    @Test void theDefaultDataDirIsNotPassed() throws Exception {
+    /**
+     * The data directory is always passed as --data-dir, one the app didn't name too: a launcher from before #1261
+     * would otherwise resolve the old XDG location (XDG_DATA_HOME, or on Windows LOCALAPPDATA) for the shared server.
+     * A --detach given the shared one is still plain, which an installed unit serves (DetachRouteTest).
+     */
+    @Test void theDataDirIsAlwaysPassed() throws Exception {
         Path l = launcher("exit 1");
         var e = env(Map.of(ServerDiscovery.DATA_DIR_ENV, data().toString()));
         assertThrows(ServerStartFailed.class, () -> SharedServer.connect(
                 Options.builder().clientVersion(null).serverCommand(l).build(), e));
-        assertTrue(args(l).matches("server --detach --wait (29|30)"), args(l));
+        assertTrue(args(l).matches("server --detach --wait (29|30) --data-dir "
+                + java.util.regex.Pattern.quote(data().toAbsolutePath().toString())), args(l));
         assertTrue(Files.readAllLines(Path.of(l + ".env")).contains(ServerDiscovery.DATA_DIR_ENV + "=" + data()));
+    }
+
+    // ---- the shared server's places are the account's (#1261) ----
+
+    /**
+     * An app with a home and a cache of its own starts the shared server for the account's data directory, and gives
+     * the launcher the account's cache, as HF_HOME, with nothing of the app's that would win over it.
+     */
+    @Test void aSandboxedAppStartsTheServerOnTheAccountsDataDirAndCache() throws Exception {
+        Path l = launcher("exit 1");
+        var e = env(sandboxed());
+        var refused = assertThrows(NotRunning.class, () -> SharedServer.connect(
+                Options.builder().clientVersion(null).serverCommand(l).start(false).build(), e));
+        assertEquals(sharedData().toAbsolutePath().toString(), refused.dataDir(), "looked for in the account's");
+        assertThrows(ServerStartFailed.class, () -> SharedServer.connect(
+                Options.builder().clientVersion(null).serverCommand(l).build(), e));
+        assertTrue(args(l).matches("server --detach --wait (29|30) --data-dir "
+                + java.util.regex.Pattern.quote(sharedData().toAbsolutePath().toString())), args(l));
+        List<String> childEnv = launcherEnv(l);
+        assertTrue(childEnv.contains("HF_HOME=" + home().resolve(".cache/huggingface")), childEnv.toString());
+        // nothing of the app's that would move its cache, its Hub or its model folders
+        for (String v : List.of("HF_HUB_CACHE", "HF_ENDPOINT", "HF_HUB_OFFLINE", "FORNAX_MODEL_DIRS"))
+            assertTrue(childEnv.stream().noneMatch(x -> x.startsWith(v + "=")), v + " " + childEnv);
+        assertTrue(childEnv.contains("HOME=" + tmp.resolve("sandbox")), "the rest as the app has it: " + childEnv);
+    }
+
+    /**
+     * The shared server's launcher is given only what the allowlist passes (#1261): nothing of the app's that picks
+     * what it runs (FORNAX_JAVA, FORNAX_CLI_LIB, JAVA_OPTS, FORNAX_OPTS, FORNAX_SERVER_COMMAND) or moves its places;
+     * what the app's environment says that the server ignores is said first, from the app's environment, once.
+     */
+    @Test void theSharedServersLauncherIsGivenTheAllowlistAndTheIgnoredAreSaid() throws Exception {
+        Map<String, String> vars = new HashMap<>(sandboxed());
+        Path appHome = tmp.resolve("app/fornax");   // with sets 0.4.8 kept there, which the server doesn't read
+        Files.createDirectories(appHome.resolve("sets"));
+        Files.writeString(appHome.resolve("sets/a.json"), "{}");
+        vars.putAll(Map.of("FORNAX_JAVA", "/app/java", "FORNAX_CLI_LIB", "/app/lib", "JAVA_OPTS", "-Dapp=1",
+                "FORNAX_OPTS", "-Dapp=2", "FORNAX_HOME", appHome.toString(), "PATH", "/usr/bin:/bin", "APP_SETTING", "1"));
+        Path l = launcher("exit 1");
+        assertThrows(ServerStartFailed.class, () -> SharedServer.connect(
+                Options.builder().clientVersion(null).serverCommand(l).build(), env(vars)));
+        List<String> childEnv = launcherEnv(l);
+        for (String v : List.of("FORNAX_JAVA", "FORNAX_CLI_LIB", "JAVA_OPTS", "FORNAX_OPTS", "FORNAX_HOME",
+                "XDG_DATA_HOME", "XDG_CACHE_HOME", "HF_HUB_CACHE", "APP_SETTING"))
+            assertTrue(childEnv.stream().noneMatch(x -> x.startsWith(v + "=")), v + " " + childEnv);
+        assertTrue(childEnv.contains("PATH=/usr/bin:/bin"), childEnv.toString());
+
+        var shared = env(vars).locations();
+        List<String> said = new ArrayList<>();
+        var child = SharedServer.childEnvironment(vars, shared, SharedLocations.accountSets(home().toString()),
+                null, said::add);
+        assertEquals(List.of(shared.ignoredVariables(vars::get, SharedLocations.accountSets(home().toString()))), said);
+        assertTrue(said.getFirst().contains("HF_HOME=" + tmp.resolve("sandbox/hf"))
+                && said.getFirst().contains("FORNAX_HOME=" + appHome), said.toString());
+        assertEquals(shared.modelCache().toString(), child.get("HF_HOME"));
+        said.clear();
+        SharedServer.childEnvironment(vars, null, null, null, said::add);
+        assertEquals(List.of(), said, "an app's own server ignores nothing of its environment");
+    }
+
+    /**
+     * A launcher whose Java no installer wrote in (from before 0.4.9) is given the app's JAVA_HOME, where it finds its
+     * Java; one with its Java written in isn't (#1261).
+     */
+    @Test void onlyALauncherWithNoJavaWrittenInIsGivenTheAppsJavaHome() throws Exception {
+        Map<String, String> vars = new HashMap<>(sandboxed());
+        vars.put("JAVA_HOME", "/app/jdk");
+        Path old = launcher("FORNAX_DEFAULT_JAVA='@FORNAX_JAVA@'\nexit 1");
+        assertThrows(ServerStartFailed.class, () -> SharedServer.connect(
+                Options.builder().clientVersion(null).serverCommand(old).build(), env(vars)));
+        assertTrue(launcherEnv(old).contains("JAVA_HOME=/app/jdk"), launcherEnv(old).toString());
+        Path rendered = launcher(tmp.resolve("rendered/fornax"), "FORNAX_DEFAULT_JAVA='/opt/jdk/bin/java'\nexit 1");
+        assertThrows(ServerStartFailed.class, () -> SharedServer.connect(
+                Options.builder().clientVersion(null).serverCommand(rendered).build(), env(vars)));
+        assertTrue(launcherEnv(rendered).stream().noneMatch(x -> x.startsWith("JAVA_HOME=")),
+                launcherEnv(rendered).toString());
+    }
+
+    /** The server running for the account's data directory is the one an app joins, whatever its own home says. */
+    @Test void aSandboxedAppJoinsTheAccountsServer() throws Exception {
+        Files.createDirectories(ServerDiscovery.hostDir(sharedData()),
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        ServerDiscoveryTest.ownerOnly(ServerDiscovery.file(sharedData()), discoveryFile());
+        Path l = launcher("exit 1");
+        var s = SharedServer.connect(Options.builder().clientVersion(null).serverCommand(l).build(), env(sandboxed()));
+        assertEquals(port, s.port());
+        assertFalse(ran(l), "nothing started");
+    }
+
+    /** The machine's config moves both, for every app; the launcher is given its cache. */
+    @Test void theMachinesConfigNamesThePlaces() throws Exception {
+        Files.createDirectories(machineConfig());
+        Path data = tmp.resolve("srv/data"), cache = tmp.resolve("srv/models");
+        Files.writeString(machineConfig().resolve(SharedLocations.FILE), "data-dir = " + data + "\nmodel-cache = " + cache + "\n");
+        Path l = launcher("exit 1");
+        var e = env(sandboxed());
+        var refused = assertThrows(NotRunning.class, () -> SharedServer.connect(
+                Options.builder().clientVersion(null).serverCommand(l).start(false).build(), e));
+        assertEquals(data.toString(), refused.dataDir());
+        assertThrows(ServerStartFailed.class, () -> SharedServer.connect(
+                Options.builder().clientVersion(null).serverCommand(l).build(), e));
+        assertTrue(launcherEnv(l).contains("HF_HOME=" + cache), launcherEnv(l).toString());
+    }
+
+    /**
+     * The configured model-dirs reach the launcher as FORNAX_MODEL_DIRS, in place of the app's: an installed launcher
+     * from before model-dirs, which reads only that, still starts the shared server with the configured folders.
+     */
+    @Test void theConfiguredModelDirsReachTheLauncherAsFornaxModelDirs() throws Exception {
+        Files.createDirectories(machineConfig());
+        Path comfy = tmp.resolve("srv/comfy"), more = tmp.resolve("srv/more");
+        Files.writeString(machineConfig().resolve(SharedLocations.FILE), "model-dirs = " + comfy + ":" + more + "\n");
+        Path l = launcher("exit 1");
+        assertThrows(ServerStartFailed.class, () -> SharedServer.connect(
+                Options.builder().clientVersion(null).serverCommand(l).build(), env(sandboxed())));
+        List<String> childEnv = launcherEnv(l);
+        assertTrue(childEnv.contains("FORNAX_MODEL_DIRS=" + comfy + ":" + more), childEnv.toString());
+        assertEquals(1, childEnv.stream().filter(x -> x.startsWith("FORNAX_MODEL_DIRS=")).count(), childEnv.toString());
+    }
+
+    /** A malformed config is a failure that names it, never a quiet fall back to the default. */
+    @Test void aMalformedConfigFailsTheConnect() throws Exception {
+        Files.createDirectories(machineConfig());
+        Files.writeString(machineConfig().resolve(SharedLocations.FILE), "model_cache = /x\n");
+        Path l = launcher("exit 1");
+        var x = assertThrows(IllegalStateException.class, () -> SharedServer.connect(
+                Options.builder().clientVersion(null).serverCommand(l).build(), env()));
+        assertTrue(x.getMessage().contains(machineConfig().resolve(SharedLocations.FILE) + " has the key model_cache"),
+                x.getMessage());
+        assertFalse(ran(l));
+    }
+
+    /**
+     * A config that isn't taken fails only where the data directory could be the shared one: an app's own, named,
+     * starts as its own, its cache the app's, with a warning logged.
+     */
+    @Test void aMalformedConfigDoesntStopAnAppsOwnServer() throws Exception {
+        Files.createDirectories(machineConfig());
+        Files.writeString(machineConfig().resolve(SharedLocations.FILE), "model_cache = /x\n");
+        Path l = launcher("exit 1");
+        assertThrows(ServerStartFailed.class, () -> SharedServer.connect(options().serverCommand(l).build(),
+                env(sandboxed())));
+        assertTrue(launcherEnv(l).contains("HF_HOME=" + tmp.resolve("sandbox/hf")), launcherEnv(l).toString());
+        // and FORNAX_DATA_DIR, a server of its own for that environment, the same
+        Map<String, String> vars = new HashMap<>(sandboxed());
+        vars.put(ServerDiscovery.DATA_DIR_ENV, data().toString());
+        assertThrows(ServerStartFailed.class, () -> SharedServer.connect(
+                Options.builder().clientVersion(null).serverCommand(l).build(), env(vars)));
+        assertTrue(launcherEnv(l).contains("HF_HUB_CACHE=" + tmp.resolve("sandbox/hub")), launcherEnv(l).toString());
+    }
+
+    /**
+     * So does an account whose home the OS can't give (a container's uid with no passwd entry): an app's own data
+     * directory, named, starts as its own.
+     */
+    @Test void anUnknownAccountHomeDoesntStopAnAppsOwnServer() {
+        var unknown = new Environment(Map.of(), System.getProperty("os.name"), () -> {
+            throw new AccountHome.Unknown("can't find this account's home directory from the OS's record of this "
+                    + "account: there is no passwd entry for uid 1234", null);
+        }, this::machineConfig);
+        assertNull(SharedServer.sharedFor(options().build(), unknown, data()), "named: the app's own");
+        assertThrows(IllegalStateException.class, () -> SharedServer.sharedFor(
+                Options.builder().clientVersion(null).build(), unknown, data()), "unnamed: could be the shared one");
+    }
+
+    /** An app's own data directory is another server, of the app's own: its cache is the app's environment's. */
+    @Test void anAppsOwnDataDirKeepsItsOwnCache() throws Exception {
+        Path l = launcher("exit 1");
+        assertThrows(ServerStartFailed.class, () -> SharedServer.connect(options().serverCommand(l).build(),
+                env(sandboxed())));
+        List<String> childEnv = launcherEnv(l);
+        assertTrue(childEnv.contains("HF_HOME=" + tmp.resolve("sandbox/hf")), childEnv.toString());
+        assertTrue(childEnv.contains("HF_HUB_CACHE=" + tmp.resolve("sandbox/hub")), childEnv.toString());
+        // and its Hub, offline setting and model folders
+        assertTrue(childEnv.containsAll(List.of("HF_ENDPOINT=https://mirror.example", "HF_HUB_OFFLINE=1",
+                "FORNAX_MODEL_DIRS=" + tmp.resolve("sandbox/comfy"))), childEnv.toString());
     }
 
     /** What the launcher printed isn't trusted: exit 0 with nothing in the data directory is a failure. */
@@ -462,14 +668,17 @@ class SharedServerTest {
         assertEquals(List.of(home() + "/.local/share/fornax/install.json",
                 home() + "/.local/share/fornax/current/bin/fornax", home() + "/.local/bin/fornax"), e.searched());
         for (String p : e.searched()) assertTrue(e.getMessage().contains(p), e.getMessage());
-        // FORNAX_HOME, XDG_DATA_HOME and FORNAX_BIN_DIR move them, as they move install.sh's
+        // FORNAX_HOME and FORNAX_BIN_DIR move the paths, as they move install.sh's; the record stays in the account's
+        // home, where install.sh writes it (#1261), with FORNAX_HOME's, where it wrote it up to 0.4.8, after it.
+        // XDG_DATA_HOME adds its place after the account's, where install.sh installed up to 0.4.8
         var moved = assertThrows(NotInstalled.class, () -> SharedServer.connect(options().build(),
                 env(Map.of("FORNAX_HOME", "/opt/fx", "FORNAX_BIN_DIR", "/opt/bin"))));
-        assertEquals(List.of("/opt/fx/install.json", "/opt/fx/current/bin/fornax", "/opt/bin/fornax"),
-                moved.searched());
+        assertEquals(List.of(home() + "/.local/share/fornax/install.json", "/opt/fx/install.json",
+                "/opt/fx/current/bin/fornax", "/opt/bin/fornax"), moved.searched());
         var xdg = assertThrows(NotInstalled.class, () -> SharedServer.connect(options().build(),
                 env(Map.of("XDG_DATA_HOME", "/xdg", "FORNAX_BIN_DIR", "relative"))));
-        assertEquals(List.of("/xdg/fornax/install.json", "/xdg/fornax/current/bin/fornax",
+        assertEquals(List.of(home() + "/.local/share/fornax/install.json", "/xdg/fornax/install.json",
+                home() + "/.local/share/fornax/current/bin/fornax", "/xdg/fornax/current/bin/fornax",
                 home() + "/.local/bin/fornax"), xdg.searched(), "one that isn't a full path is unset");
     }
 
@@ -651,11 +860,42 @@ class SharedServerTest {
         SharedServer.connect(options().serverCommand(option).build(), env());
         assertTrue(ran(recorded));
         assertFalse(ran(current) || ran(link) || ran(option));
-        // FORNAX_HOME moves the record as it moves the versions
+        // With FORNAX_HOME the record is still the account's, as install.sh writes it there (#1261), and wins over
+        // FORNAX_HOME's current; one where install.sh up to 0.4.8 wrote it, in FORNAX_HOME, is read when the account's
+        // home has none
         Path moved = Files.createDirectories(tmp.resolve("fx"));
+        Path movedCurrent = launcher(moved.resolve("current/bin/fornax"), serves(0));
+        assertEquals(recorded, SharedServer.launcher(option, env(Map.of("FORNAX_HOME", moved.toString()))));
         Files.move(installHome().resolve("install.json"), moved.resolve("install.json"));
         assertEquals(current, SharedServer.launcher(option, env()));
         assertEquals(recorded, SharedServer.launcher(option, env(Map.of("FORNAX_HOME", moved.toString()))));
+        Files.delete(moved.resolve("install.json"));
+        assertEquals(movedCurrent, SharedServer.launcher(option, env(Map.of("FORNAX_HOME", moved.toString()))));
+    }
+
+    /**
+     * An install under a custom XDG_DATA_HOME, where install.sh put it up to 0.4.8, is still found, its record and its
+     * current both; the account's install home wins when both have one (#1261).
+     */
+    @Test void aLegacyXdgInstallIsFoundAndTheAccountsWins() throws Exception {
+        Path xdg = tmp.resolve("xdg"), legacyHome = xdg.resolve("fornax");
+        Path legacy = launcher(legacyHome.resolve("fornax-cli-0.4.7/bin/fornax"), serves(0));
+        Files.writeString(legacyHome.resolve("install.json"), "{\"format\": 1, \"launcher\": \"" + legacy
+                + "\", \"version\": \"0.4.7\"}");
+        Path legacyCurrent = launcher(legacyHome.resolve("current/bin/fornax"), serves(0));
+        Path option = launcher(tmp.resolve("app/fornax"), serves(0));
+        var withXdg = env(Map.of("XDG_DATA_HOME", xdg.toString()));
+        assertEquals(legacy, SharedServer.launcher(option, withXdg), "the legacy record, with none of the account's");
+        Files.delete(legacyHome.resolve("install.json"));
+        assertEquals(legacyCurrent, SharedServer.launcher(option, withXdg), "the legacy current, with no record");
+
+        Path recorded = installed("0.4.9");
+        record(recorded, "0.4.9");
+        assertEquals(recorded, SharedServer.launcher(option, withXdg), "the account's record before the legacy current");
+        Files.delete(installHome().resolve("install.json"));
+        Path current = launcher(installHome().resolve("current/bin/fornax"), serves(0));
+        assertEquals(current, SharedServer.launcher(option, withXdg), "the account's current before the legacy one");
+        assertEquals(current, SharedServer.launcher(option, env()), "without XDG_DATA_HOME: only the account's");
     }
 
     /**
@@ -722,6 +962,14 @@ class SharedServerTest {
 
         Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-rw-r--"));
         assertEquals(link, SharedServer.launcher(null, env()), "group may write it");
+        // nor is a legacy record, in FORNAX_HOME, read in place of the account's refused one (#1261)
+        Path fx = Files.createDirectories(tmp.resolve("fx-legacy"));
+        Path theirs = launcher(fx.resolve("fornax-cli-0.4.6/bin/fornax"), serves(0));
+        Path legacyRecord = fx.resolve("install.json");
+        Files.writeString(legacyRecord, "{\"format\": 1, \"launcher\": \"" + theirs + "\"}");
+        Files.setPosixFilePermissions(legacyRecord, PosixFilePermissions.fromString("rw-r--r--"));
+        assertEquals(link, SharedServer.launcher(null, env(Map.of("FORNAX_HOME", fx.toString()))),
+                "the account's record refused, the legacy one isn't read");
         Files.delete(link);
         var e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env()));
         assertTrue(e.getMessage().contains("refused the install record " + file + " as it can be written by group"),
