@@ -134,6 +134,14 @@ public final class ModelCatalog {
     public static final String UPSAMPLER = "pup";
     public static final String UPSAMPLER_MODEL = "pup", UPSAMPLER_MMPROJ = "pup-mmproj", UPSAMPLER_PROMPTS = "pup-prompts";
 
+    /**
+     * The command that pulls the set {@code set} with its optional groups {@code groups}, for a message or a page to
+     * show: {@code fornax pull flux3-klein --with pup}.
+     */
+    public static String pullCommand(String set, List<String> groups) {
+        return "fornax pull " + set + " --with " + String.join(",", groups);
+    }
+
     // The upsampler's quantisation, from unsloth's GGUF repo: Q8_0 (9,527,501,824 bytes), close to the bf16 original, or
     // Q4_K_M (5,629,109,248 bytes) for less memory. UPSAMPLER_QUANT picks one; the mmproj (F16, 918,165,984 bytes) is
     // the same for both.
