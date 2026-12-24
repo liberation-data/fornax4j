@@ -298,6 +298,10 @@ class PlacementRoutesTest {
         assertEquals(400, call("POST", "/api/models/load", "{\"id\": \"" + OTHER + "\"}").statusCode());
         String image = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1}").body();
         assertTrue(event(image, "error").get("message").toString().contains("FORNAX_LOCAL=off"), image);
+        // with upsample it is refused before the stream, and ahead of the upsampler's files (flux2-klein has none)
+        var upsampled = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"upsample\": true}");
+        assertEquals(400, upsampled.statusCode(), upsampled.body());
+        assertTrue(String.valueOf(Json.object(upsampled.body()).get("error")).contains("FORNAX_LOCAL=off"), upsampled.body());
         assertFalse(studio.isLoaded(OTHER));
         assertEquals(0, remote.requests.get(), "no server was asked");
     }
@@ -564,6 +568,31 @@ class PlacementRoutesTest {
         assertNotNull(plain.get("warning"), plain.toString());
         assertEquals(400, call("POST", "/api/placement/check", "{\"url\": 7}").statusCode());
         assertEquals(400, call("POST", "/api/placement/check", "{\"url\": \"ftp://x\", \"key\": \"fxk_k\"}").statusCode());
+    }
+
+    /**
+     * The check asks a server on this machine directly, the JVM's proxy selector never asked about it, as fornax-api's
+     * client never asks it of such a server; a server elsewhere it asks through the selector as it is at each check,
+     * as Settings may name either to the one client. The first selector is set before the route's client is made, as
+     * that client would otherwise take it as its own.
+     */
+    @Test void theCheckRouteAsksAServerOnThisMachineDirectlyAndOneElsewhereThroughTheProxySelector() throws Exception {
+        Duration before = Placement.checkTimeout;
+        Placement.checkTimeout = Duration.ofMillis(300);   // the route's client connects within it: made by serve
+        try {
+            var said = new String[1];
+            var here = RecordingProxySelector.during(() -> {
+                serveSettings();
+                return said[0] = call("POST", "/api/placement/check", "{\"url\": \"" + remote.url() + "\"}").body();
+            });
+            assertEquals("ok", Json.object(said[0]).get("status"), said[0]);
+            assertFalse(here.askedAbout(URI.create(remote.url()).getPort()), here.asked.toString());
+            var elsewhere = RecordingProxySelector.during(() -> call("POST", "/api/placement/check",
+                    "{\"url\": \"http://192.0.2.1:9\"}"));   // TEST-NET: nothing answers
+            assertTrue(elsewhere.askedAbout(9), elsewhere.asked.toString());
+        } finally {
+            Placement.checkTimeout = before;
+        }
     }
 
     /** Of a server's answer that isn't a list of models, only its status is said: never its body, error or not. */

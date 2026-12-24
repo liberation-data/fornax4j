@@ -1142,7 +1142,11 @@ there, so a client needn't read them from the message: `needed_bytes`, `budget_b
 cap for a pin refused by that) and the `holders`, largest first, each with its `id`, `resident_bytes`, `pinned` and
 `in_use`. A pin refused for the pin cap has `pin_cap_bytes` too, the cap, which no other refusal has: its code is
 still `insufficient_memory`, and that field is how a client tells it apart (unpinning a model makes room for it,
-unloading one doesn't):
+unloading one doesn't). On a server with an [allowed-models file](#allowed-models) or a plugin's
+[rules](/docs/guides/server-plugins/#rules-and-records), the memory error names only models the caller may see: a
+holder its `GET /v1/models` leaves out isn't in `holders` or named in the message. The message is otherwise the
+pool's, its reason and figures as they are, and every field beside it stays; server-wide totals are handled
+separately. With nothing hidden, the 409 is as below:
 
 ```json
 {"error": {"message": "flux2-klein can't be pinned: it needs 7.6 GB, and 3.5 GB of the 12 GB pin cap is free: qwen3-4b (pinned, 8.5 GB) holds it. Unpin a model first, or raise the pin cap",
@@ -1721,7 +1725,7 @@ fornax-api's `ServerDiscoveryTest`.
   "url": "http://127.0.0.1:54154",
   "port": 54154,
   "pid": 41237,
-  "version": "0.4.7",
+  "version": "0.4.8",
   "token": "kM3v...43 characters, base64url, no padding",
   "started": "2026-12-18T05:12:09Z",
   "pidStarted": "2026-12-18T05:12:07.412Z"
@@ -1835,7 +1839,7 @@ it:
 ```
 
 `version` is the server's own, as `server.json` says it (`dev` for a build run from source outside its jar). `line` is
-the versions it can be mixed with: `0.y` before 1.0, as a minor release may break what the one before did (`0.4.7` is
+the versions it can be mixed with: `0.y` before 1.0, as a minor release may break what the one before did (`0.4.8` is
 on `0.4`, `0.10.0` on `0.10`), the major version from 1.0 (`1.2.3` is on `1`); a `-SNAPSHOT` or other suffix doesn't
 change it, and it is `null` for `dev`. In Java, fornax-api's `CompatibilityLine.of(version)` gives it by the same rule.
 `plugins` is each [plugin](/docs/guides/server-plugins/)'s `name` and `version` (`null` where its jar doesn't say), `[]`
@@ -2046,7 +2050,8 @@ ltx-2.5-distilled
 
 - **Any other model is refused** (403, `permission_error`), whatever name it is asked by, before any of it is
   downloaded, loaded or read: a chat, a load or pin, a download, an estimate, a video. `GET /v1/models` leaves it out,
-  and `GET /v1/models/{id}` is a 404, as for a model not here. The server's own work is held to the list too: the
+  and `GET /v1/models/{id}` is a 404, as for a model not here; an `insufficient_memory` 409 doesn't name it as holding
+  memory ([its fields](#load-unload-and-pin)). The server's own work is held to the list too: the
   models it starts with (`-m`), its saved pins, and what its plugins ask for, at start or later. A model it starts
   with that the list doesn't have stops it starting; a saved pin of one is logged and kept, as a pin that can't load is.
 - **Files the catalogue runs beside a listed model run with it**, unlisted: a live transcription's VAD

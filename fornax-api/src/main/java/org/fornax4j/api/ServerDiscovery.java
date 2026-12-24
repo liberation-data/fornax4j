@@ -386,20 +386,41 @@ public final class ServerDiscovery {
      */
     static boolean answers(RunningServer s, Predicate<RunningServer> alive, Duration timeout) {
         if (!alive.test(s)) return false;
-        byte[] key = sha256(s.token().reveal());
-        byte[] raw = new byte[16];
-        RANDOM.nextBytes(raw);
-        String nonce = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
-        String challenge = nonce + "." + new String(mac(key, CHALLENGE_LABEL, nonce), StandardCharsets.US_ASCII);
+        Challenge challenge = Challenge.of(s.token());
         try (HttpClient http = HttpClient.newBuilder().connectTimeout(timeout).proxy(HttpClient.Builder.NO_PROXY).build()) {
             var request = HttpRequest.newBuilder(URI.create(s.url() + "/health")).timeout(timeout)
-                    .header(CHALLENGE_HEADER, challenge).GET().build();
+                    .header(CHALLENGE_HEADER, challenge.header()).GET().build();
             var reply = http.sendAsync(request, HttpResponse.BodyHandlers.discarding());
-            List<String> answer;
-            try { answer = reply.get(timeout.toNanos(), TimeUnit.NANOSECONDS).headers().allValues(ANSWER_HEADER); }
+            HttpResponse<Void> answered;
+            try { answered = reply.get(timeout.toNanos(), TimeUnit.NANOSECONDS); }
             catch (TimeoutException | ExecutionException e) { reply.cancel(true); return false; }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
-            // one answer, as the server sends: more could each name a different nonce
+            return challenge.answeredBy(answered);
+        }
+    }
+
+    /**
+     * A challenge to a server to prove it holds {@code token} ({@link #answers}), made afresh for each request: the
+     * token's SHA-256 ({@code key}), the nonce, and {@link #CHALLENGE_HEADER}'s value. fornax-api's shared
+     * {@link Fornax} sends one with each follow-up of work on a server too, as a server without keys takes any token,
+     * the old one included, so only the answer tells the server it was made on from one restarted on its port.
+     */
+    record Challenge(byte[] key, String nonce, String header) {
+        static Challenge of(Secret token) {
+            byte[] key = sha256(token.reveal());
+            byte[] raw = new byte[16];
+            RANDOM.nextBytes(raw);
+            String nonce = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
+            return new Challenge(key, nonce, nonce + "." + new String(mac(key, CHALLENGE_LABEL, nonce),
+                    StandardCharsets.US_ASCII));
+        }
+
+        /**
+         * Whether {@code reply}, of any status, carries one {@link #ANSWER_HEADER} equal to this nonce's MAC, compared
+         * in constant time: one answer, as the server sends, as more could each name a different nonce.
+         */
+        boolean answeredBy(HttpResponse<?> reply) {
+            List<String> answer = reply.headers().allValues(ANSWER_HEADER);
             return answer.size() == 1 && MessageDigest.isEqual(mac(key, ANSWER_LABEL, nonce),
                     answer.get(0).strip().getBytes(StandardCharsets.US_ASCII));
         }
@@ -427,9 +448,13 @@ public final class ServerDiscovery {
      * Whether the server's process is alive: a file whose pid no process has is stale, and nothing is asked. A live
      * pid may still be another process's, which {@link #answers} finds out.
      */
-    static boolean alive(RunningServer s) {
-        return ProcessHandle.of(s.pid()).filter(ProcessHandle::isAlive).isPresent();
-    }
+    static boolean alive(RunningServer s) { return alive(s.pid()); }
+
+    /**
+     * Whether a process {@code pid} is alive, as this process can see it: one in another pid namespace (a Flatpak or
+     * Snap client looking out) may be alive and unseen, which {@link #find} then takes for stale as it does a dead one.
+     */
+    static boolean alive(long pid) { return ProcessHandle.of(pid).filter(ProcessHandle::isAlive).isPresent(); }
 
     /**
      * The discovery file of the data directory {@code dataDir}, for this machine:

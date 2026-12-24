@@ -464,7 +464,11 @@ final class VideoJobs implements AutoCloseable {
             Runnable run = () -> made[0] = job.priority == null ? engines.video(plan, p -> progress(job, p), job.stop)
                     : Priority.where(job.priority, () -> engines.video(plan, p -> progress(job, p), job.stop));
             if (job.call == null) run.run();
-            else access.runAs(job.call.caller, job.call.id, run);   // its own record: its request has ended
+            else access.runAs(job.call.caller, job.call.id, () -> {   // its own record: its request has ended
+                // told while its call is bound, as a route's is: a 409 names only the models its caller may know of
+                try { run.run(); }
+                catch (org.fornax4j.NoRoomException e) { throw ApiError.insufficientMemory(e); }
+            });
             clip = made[0];
             synchronized (folder) {
                 file = dir().resolve(job.id + ".mp4");

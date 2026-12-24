@@ -31,6 +31,7 @@ import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 
 /**
  * Joins the Fornax4j Server this user's apps share on this machine, starting it when none is running (#939), so that
@@ -65,6 +66,12 @@ import java.util.concurrent.TimeoutException;
  * running, and its app joins the first. So do two threads of one app: {@link #connect} may be called from any thread,
  * and calls at once each run a launcher, with no lock in this process, as the server's own lock on the data directory
  * already settles which one serves, across apps as within one; each such call costs a launcher's start.
+ *
+ * <p>Any app may stop or restart the shared server, and a restarted one has a new token, and may have a new port: a
+ * {@link RunningServer} from {@link #connect} names the server as it was, and is refused (a 401) or can't connect once
+ * it has gone, so an app on its own client calls {@link #connect} again then. {@link Fornax#shared()} does that
+ * itself: it joins again, with the same options, when a request finds the server gone, sends again only a request
+ * that no server acted on, and tells {@link Options.Builder#onRejoin} of each server joined so.
  *
  * <p>An app that has to keep its own server (its own data directory, models or keys) starts one itself, with
  * {@code --no-discovery}, and doesn't call this. Starting one isn't available on Windows yet: there, a server already
@@ -158,12 +165,27 @@ public final class SharedServer {
         }
     }
 
+    /** The data directory {@code o} names, else the default one on the machine {@code env} says, made absolute. */
+    private static Path dataDir(Options o, Environment env) {
+        return (o.dataDir() != null ? o.dataDir()
+                : ServerDiscovery.dataDir(env.variables()::get, env.osName(), env.home())).toAbsolutePath();
+    }
+
+    /**
+     * The server the discovery file of {@code o}'s data directory names now, without the stale check
+     * ({@link ServerDiscovery#read}: bounded at 2 seconds, and empty for no file or one it refuses): how
+     * {@link Fornax#shared} tells a server that holds work, doesn't answer, and whose process lives, gone (the file
+     * names another run) from busy. Never asks a server anything, and never starts one.
+     */
+    static Optional<RunningServer> listed(Options o) {
+        return ServerDiscovery.read(ServerDiscovery.file(dataDir(o, Environment.current())));
+    }
+
     /** {@link #connect(Options)} on the machine {@code env} says. */
     static RunningServer connect(Options o, Environment env) {
         long deadline = System.nanoTime() + o.timeout().toNanos();
         VersionRange wanted = o.range();
-        Path data = (o.dataDir() != null ? o.dataDir()
-                : ServerDiscovery.dataDir(env.variables()::get, env.osName(), env.home())).toAbsolutePath();
+        Path data = dataDir(o, env);
         Optional<RunningServer> found = ServerDiscovery.find(data);
         if (found.isPresent()) return checked(found.get(), wanted, deadline);
         if (!o.start()) throw new NotRunning(data.toString());
@@ -596,6 +618,7 @@ public final class SharedServer {
         private final VersionRange range;
         private final Duration grace;
         private final java.util.function.Consumer<OlderInstall> olderInstall;
+        private final Consumer<RunningServer> onRejoin;
 
         private Options(Builder b) {
             this.versions = b.versions;
@@ -607,7 +630,27 @@ public final class SharedServer {
                     : VersionRange.forClient(b.clientVersionSet ? b.clientVersion : clientVersion());
             this.grace = b.grace;
             this.olderInstall = b.olderInstall;
+            this.onRejoin = b.onRejoin;
         }
+
+        /** {@code o} as it is, but for {@link #start}. */
+        private Options(Options o, boolean start) {
+            this.versions = o.versions;
+            this.timeout = o.timeout;
+            this.dataDir = o.dataDir;
+            this.serverCommand = o.serverCommand;
+            this.start = start;
+            this.range = o.range;
+            this.grace = o.grace;
+            this.olderInstall = o.olderInstall;
+            this.onRejoin = o.onRejoin;
+        }
+
+        /**
+         * These options, but never starting a server ({@link #start} false): how {@link Fornax#shared} joins again
+         * for a download's follower, which must never start a server the user stopped.
+         */
+        Options notStarting() { return start ? new Options(this, false) : this; }
 
         /** Every default: this client's versions, 30 s, the default data directory, no launcher of the app's, start. */
         public static Options defaults() { return builder().build(); }
@@ -628,6 +671,9 @@ public final class SharedServer {
 
         /** Whether to start a server when none runs. */
         public boolean start() { return start; }
+
+        /** What {@link Fornax#shared} tells of each server it joins again ({@link Builder#onRejoin}); never null. */
+        public Consumer<RunningServer> onRejoin() { return onRejoin; }
 
         /** The range checked: {@link #versions}, or the default for this client. */
         VersionRange range() { return range; }
@@ -661,6 +707,7 @@ public final class SharedServer {
             private boolean clientVersionSet;
             private Duration grace = EXIT_GRACE;
             private java.util.function.Consumer<OlderInstall> olderInstall;
+            private Consumer<RunningServer> onRejoin = s -> {};
 
             private Builder() {}
 
@@ -742,6 +789,20 @@ public final class SharedServer {
             /** Whether to start a server when none runs: true unless set; false to join one only. */
             public Builder start(boolean start) {
                 this.start = start;
+                return this;
+            }
+
+            /**
+             * Told of each server a {@link Fornax#shared(Options)} joins again, after the shared server it was on
+             * stopped or restarted (a request found it gone, or refused its token), and never of the first join: so an
+             * app can say so, in a log line, say. It is told once the {@code Fornax} sends to that server, on the
+             * thread of the request that found the old one gone (an async or streamed request's: a virtual thread of
+             * its own), holding no lock, so it may call that {@code Fornax} itself; a server that comes back as the
+             * same one (a request that couldn't connect for a moment) is told too. What it throws is dropped: the
+             * request goes on. {@link #connect} itself joins once, and tells it nothing. Nothing unless set.
+             */
+            public Builder onRejoin(Consumer<RunningServer> listener) {
+                this.onRejoin = Objects.requireNonNull(listener, "listener");
                 return this;
             }
 

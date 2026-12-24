@@ -207,7 +207,8 @@ its secrets. This is a release-reliability check, not a CI sandbox.
 of the repository kept one before (`central.sh state-fetch` asks GitHub for that name across every run but a fork's pull
 request's). After the upload it keeps the deployment's id as `central-deployment-<version>-id`, and every later
 attempt or run waits on that deployment rather than upload, once the Portal names it `fornax4j-<version>` (an id of
-any other deployment is couldn't tell). So:
+any other deployment is couldn't tell). A release from before #1126 kept its id under the intent's name, as the one
+file `id`: state-fetch takes that for a kept id (#1251). So:
 
 - the Portal says the version is published: nothing is uploaded;
 - an id kept: the job waits on that deployment;
@@ -223,11 +224,12 @@ The Portal's published:false alone is never "not there" for the upload: a deploy
 Nor would repo1's 404 help, as repo1 has nothing of a deployment until it is published. A deployment that FAILED is
 not uploaded again: its errors are on the Portal's Deployments page, and the fix is the next patch version.
 
-**`verify-central`** waits for repo1 to answer 200 for every file (`served`), then builds the sample, whose builds
-resolve from repo1, run again for up to 20 minutes when they fail on a 429, a 5xx or an `org.fornax4j` file not found
-yet. A file still a plain 404 at the end fails it; repo1 throttling to the end is couldn't tell: re-run it. A
-deployment the Portal fails while validating it fails the publish job, which waits until it is validated; one that
-fails after that (while PUBLISHING) never reaches repo1, so this job fails on its files, still 404s.
+**`verify-central`** waits for repo1 to answer 200 for every file (`served`; `.github/scripts/central-files.sh` lists
+them, the BOM first and each natives family's jars at its own `artifact.version`, #1257), then builds the sample, whose
+builds resolve from repo1, run again for up to 20 minutes when they fail on a 429, a 5xx or an `org.fornax4j` file not
+found yet. A file still a plain 404 at the end fails it; repo1 throttling to the end is couldn't tell: re-run it. A
+deployment the Portal fails while validating it fails the publish job, which waits until it is validated; one that fails
+after that (while PUBLISHING) never reaches repo1, so this job fails on its files, still 404s.
 
 **The natives jars ride in the same bundle.** The engines', ONNX Runtime's and ffmpeg's jars at their own
 `artifact.version` reach Central only inside a release's one deployment, so their "not there" follows the same rule:
@@ -244,9 +246,10 @@ run). A release, started by its tag, can't: on GitHub Actions, central.sh refuse
 host must be https, but `http://127.0.0.1:<port>` in such a dry run: the fake Portal (below), a stub in the same job.
 (Not a self-signed certificate for 127.0.0.1: curl would trust it only through a CA setting, which central.sh's clean
 re-exec drops on purpose, or a CA put into the runner's trust store for the whole job. The loopback exception is one
-check a release can't reach, since a release can't set a host at all, and it adds no setting.) In a dry run the intent
-and id artifacts are `dryrun-<run id>-central-deployment-<version>[-id]`, and state-fetch looks for those alone: a dry
-run's marker never blocks a release, nor a release's a dry run. And a dry run uploads to `http://127.0.0.1[:<port>]` alone.
+check a release can't reach, since a release can't set a host at all, and it adds no setting.) In such a dry run
+the intent and id artifacts are `dryrun-<run id>-central-deployment-<version>[-id]`, and state-fetch looks for those
+alone: a dry run's marker never blocks a release, nor a release's a dry run. And a dry run uploads to
+`http://127.0.0.1[:<port>]` alone.
 
 **The fake-Portal harness** ([#1126](https://github.com/liberation-data/fornax4j/issues/1126)) lives on the branch
 `central-dryrun-harness`, kept for good: never delete it. Main's `release.yml` has no fake-Portal steps, so the file

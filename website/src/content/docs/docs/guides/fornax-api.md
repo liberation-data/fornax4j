@@ -474,6 +474,7 @@ import java.time.Duration;
 var options = SharedServer.Options.builder()
         .serverCommand(Path.of("/opt/my-app/fornax/bin/fornax"))   // the app's bundled one, if none is installed
         .timeout(Duration.ofSeconds(60))                           // to start one (30 s by default)
+        .onRejoin(s -> System.out.println("joined it again, pid " + s.pid()))   // after a restart
         .build();
 try (Fornax fornax = Fornax.shared(options)) {                     // found, or started and waited for
     System.out.println(fornax.models().size() + " models");
@@ -540,20 +541,76 @@ A server started this way keeps running after the app quits, so the next app joi
 There is no idle exit: its idle models unload as any server's do (after 15 minutes, unless pinned), and Fornax4j
 Studio's Stop server, or `kill PID`, ends it. Closing the `Fornax` cuts off its calls and leaves the server running.
 
-**Versions.** By default, a server on the app's own compatibility line at its version or later: `[0.4.7,0.5)` for an
-app on fornax-api 0.4.7. The app's version is fornax-api's own, from its jar's manifest (`Implementation-Version`);
+**When the shared server restarts.** Any app may stop or restart the shared server, and a restarted server has a new
+token, and may have a new port. A `Fornax` from `Fornax.shared()` joins it again, with the same options, when a
+request finds it gone, and goes on there: the models opened from it before go on too.
+Whether a request is sent again depends on whether a server could have acted on it:
+
+- **Sent again, once:** a request the old token was refused for (a 401), or one whose connection was never made (the
+  server not there). No server did anything with it, so it goes once more to the server joined. If that fails too, it
+  is the request's error, with no third try.
+- **Never sent again:** a request lost once it was sent: the server died mid-load, a reply didn't begin in time, a
+  streamed chat was cut off. It may have done its work, and doing it twice (a second load, download or song) is
+  worse than an error, so it fails with a `ServerUnreachableException` ("lost the connection to ..."), and the next
+  request finds the server gone and joins it again. That holds for every route, loads, pins and downloads included.
+  `neverConnected()` on the exception tells the two apart, for an app that retries for itself.
+
+The server joined may be another version, so what it takes is asked of it afresh: whether it takes a context size,
+its idle timeout, and the traits of a model opened before (a trait it lacks is refused, one it adds is allowed). A
+model opened before asks for its traits at its first use there, `capabilities()`, `is()` and `as()` included, so a
+model the server joined doesn't have fails then with `UnknownModelException`.
+
+Requests that find the server gone at once make one join between them, and a call joins at most once, even one
+of several requests (`decide` of a list, in several runs).
+
+**Work on the server.** A download and a video are jobs on the server that answered their first request. Their
+follow-ups (polls, a video's clip, a cancel or a DELETE, and those `close()` sends) go to that server only: never to
+another, whose "not found" would look like the work was stopped, and never through a join, so they never start a
+shared server that someone stopped. Each follow-up asks that server to prove it holds the token it was joined with.
+The token is new at each start, and the server proves it on every reply, refusals and errors included. So:
+
+- **A reply that proves the token** is the work's own server, whatever it says. A "not found" there means the work
+  really was stopped there.
+- **A reply that doesn't** is some other server on its port: the work is lost. The exception is a passing fault, a
+  502, 503 or 504 with no error code (a proxy's, or the server's own while its keys file can't be read): it is
+  asked again.
+- **No reply at all** (a connection refused, timed out or cut off) is settled by the server's process and the shared
+  server's discovery file: the server is gone if its process has exited (even if a crash left its file behind), or
+  if the file names another run of it. Otherwise it may be alive but busy, and a poll asks again.
+
+Once that server is gone:
+
+- **A download** is asked after once on the shared server as it is now (joining a running one, never starting one).
+  If that server is downloading the model too, the download is followed there. If it has the model whole on disk,
+  the download is done. Otherwise it fails with a `ServerUnreachableException` saying the server stopped or
+  restarted; download it again. Cancelling it then sends nothing and throws nothing: the result is cancelled.
+- **A video** job lives in its server's memory only, so it is gone: it fails with a `ServerUnreachableException`
+  saying the server stopped or restarted, never as cancelled, which an app may take for its own cancel. Nothing is
+  sent to the new server; ask for the video again.
+
+**What the server joined doesn't have.** A load, a pin, or a size it was loaded with were made on the server that
+stopped. They aren't made again on the new one: a model loaded with `load(id, contextLength)` comes back as that
+server loads it, or not at all. An app that needs a model loaded a certain way loads it again in `onRejoin`.
+
+`onRejoin(listener)` is told of each server joined again (never the first), for a log line, on the thread of the
+request that found the old one gone (an async request's own thread); what it throws is dropped. Once the `Fornax` is
+closed it never joins again, so nothing starts the shared server for an app that has closed: a call then fails as on
+any closed `Fornax`.
+
+**Versions.** By default, a server on the app's own compatibility line at its version or later: `[0.4.8,0.5)` for an
+app on fornax-api 0.4.8. The app's version is fornax-api's own, from its jar's manifest (`Implementation-Version`);
 classes run outside a jar, a build from source or a test, have none, and then no version is checked. `versions(range)`
 takes another:
 
 - `*`: any version, unchecked (a server built from source says `dev`, which only `*` takes);
 - a [compatibility line](/docs/guides/openai-server/#its-version-get-v1info): `0.4` (any 0.4.x, snapshots included)
   or `1`;
-- an interval, as Maven writes them: `[0.4.7,0.5)` (0.4.7 or later before 0.5), `[0.4.7,)` (0.4.7 or later); `[`
+- an interval, as Maven writes them: `[0.4.8,0.5)` (0.4.8 or later before 0.5), `[0.4.8,)` (0.4.8 or later); `[`
   and `]` take their bound, `(` and `)` leave it out. A pre-release is just below its release (`0.4.8-SNAPSHOT` is
   below `0.4.8`), and an upper bound left out leaves out its pre-releases too, so `[0.4,0.5)` never takes a
   `0.5.0-SNAPSHOT`.
 
-A bare version (`0.4.7`) is refused, as it could mean "exactly" or "or later". A server of another version is left
+A bare version (`0.4.8`) is refused, as it could mean "exactly" or "or later". A server of another version is left
 running, as it is other apps' too.
 
 An app whose jar's manifest doesn't say its version, because the app ships one jar of every module with a manifest of
@@ -628,6 +685,10 @@ A bound that runs out is a `ServerUnreachableException` that names it and the se
 silent is hung up, which stops the generation on the server. A reply not begun in time is dropped, but the server may
 still be at the work (an image, say), as with an async call cancelled. `/health` is waited for a minute at most, and a
 video job's delete 2 seconds, or the request timeout where that is shorter.
+
+A server on this machine (`localhost`, `127.x.y.z` or `[::1]`, the shared server always) is talked to directly, never
+through a proxy the JVM is set to use, a debugging proxy's included; a server elsewhere goes through the JVM's proxy
+selector.
 
 ## When it fails
 

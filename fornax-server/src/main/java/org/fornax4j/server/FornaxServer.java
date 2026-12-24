@@ -311,9 +311,10 @@ public final class FornaxServer implements AutoCloseable {
         this.keys = discovery == null ? given : discovery.admitting(given);
         this.origins = Set.copyOf(b.cors);
         // a keyless server answers a challenge with the token too, so a client can prove it before joining; it still
-        // lets every request in (with keys, the token is one of them, which answers as the others do)
+        // lets every request in (with keys, the token is one of them, which answers as the others do, and answers
+        // alone while the keys file can't be read, so a client's work here isn't taken for another server's)
         this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys,
-                discovery != null && given == null ? discovery.attesting() : null);
+                discovery != null ? discovery.attesting() : null);
         this.pluginStopTimeout = b.pluginStopTimeout;
         Map<String, AppRoute> routes = new LinkedHashMap<>(b.appRoutes);
         this.voice = b.voicePlugin != null;
@@ -366,7 +367,10 @@ public final class FornaxServer implements AutoCloseable {
                     throw new IllegalArgumentException("an allowed-models file, or a plugin's rules or records, needs the "
                             + "server's own engines" + (b.standInProvider == null ? "" : ", not stand-ins: a plugin's test can "
                             + "run them on TestEngines, from fornax-server's test fixtures"));
-                provided.gate(access::check);
+                // a listing's models decided on at once where the policy decides them together (a BatchAccessPolicy):
+                // one call to it, not one per model; else each its own call, as ever
+                provided.gate(access::check, access.decidesTogether() ? access::decideAll : null);
+                access.knows(provided::mayKnow);   // a call's errors name only the models its caller may know of
             }
             // the pool's own, which a test's engines set apart from the builder's
             this.idleTimeout = own != null ? own.idleTimeout() : b.idleTimeout;
@@ -812,6 +816,7 @@ public final class FornaxServer implements AutoCloseable {
         String key = null;
         Base64Json.Cut cut = null;
         Access.Call call = null, refusedCall = null;   // with access rules: who it is for, and what it decided
+        CallScope.Bound[] bound = {null};   // what binds its work: bound again to tell a failure that escaped it
         Priority asked = null;
         CallTally tally = new CallTally();   // its engine calls' class and GPU parks, for its line
         try {
@@ -861,9 +866,9 @@ public final class FornaxServer implements AutoCloseable {
             // rules' call, named after the key's name, as its context; else the rules' caller, the one a plugin
             // identifies; without either, none: every request is one caller. What an engine keeps for a caller (a
             // chat's kept prompt start, #1130) is kept for that one alone, so a name given a new key is a new caller
-            CallScope.Bound bound = verdict.caller() != null ? new CallScope.Bound(verdict.caller(), call)
+            bound[0] = verdict.caller() != null ? new CallScope.Bound(verdict.caller(), call)
                     : call != null ? call.bound() : null;
-            CallScope.call(bound, () -> CallTally.call(tally, () -> {
+            CallScope.call(bound[0], () -> CallTally.call(tally, () -> {
                 try {
                     if (classAsked == null) r.handle(ex);
                     else Priority.where(classAsked, () -> {
@@ -889,7 +894,9 @@ public final class FornaxServer implements AutoCloseable {
             status[0] = 499;   // the client went away mid-stream: there is no one to tell
         } catch (RuntimeException | IOException | Error e) {
             if (!(e instanceof IOException)) log.accept("error in " + method + " " + path + ": " + e);   // before the reply, as above
-            status[0] = error(ex, ApiError.server(e));
+            // told as its call, which hasn't ended yet: a 409 names only the models its caller may know of
+            // (Access#knowing), as it does when its route tells it
+            status[0] = error(ex, CallScope.call(bound[0], () -> ApiError.server(e)));
         } finally {
             release(ex);
             // ended first, recorded or not: work it left running (a client that went) decides no more on it

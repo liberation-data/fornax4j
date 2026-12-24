@@ -86,12 +86,15 @@ jobs:
       # (.github/scripts/central.sh, #823, #923, #1126), against a local server that throttles, errs, stalls, talks
       # garbage and puts workflow commands in its bodies: a definite answer or couldn't tell, never a guess; one upload
       # whatever is re-run; every wait bounded; no token or body in the log or on a command line. Then the lint that holds
-      # central.sh to its parse layer: nothing from outside read, and nothing raw logged, anywhere else.
+      # central.sh to its parse layer: nothing from outside read, and nothing raw logged, anywhere else. And the list of
+      # files the release waits for on repo1, each natives family at its own version (#1257).
       - name: Test the release's Maven Central checks
         run: |
-          shellcheck -S warning -x .github/scripts/central.sh .github/scripts/central-test.sh .github/scripts/central-lint-test.sh
+          shellcheck -S warning -x .github/scripts/central.sh .github/scripts/central-test.sh .github/scripts/central-lint-test.sh \
+            .github/scripts/central-files.sh .github/scripts/central-files-test.sh
           .github/scripts/central-test.sh
           .github/scripts/central-lint-test.sh
+          .github/scripts/central-files-test.sh
 
       # The release's own repository (#923): the signed bundle onto a stand-in for maven.liberation-data.com (published
       # once, pruned to the latest release, Drivine's files left alone).
@@ -232,12 +235,20 @@ jobs:
         if: always()
         run: rm -rf "$RUNNER_TEMP/m2/org/fornax4j"
 
-  # The same tests on Java 22, what the jars are compiled for, in a job of its own beside the one above: in it, after
-  # the build, the two together ran 27–28.5 minutes of its 30, and a slower runner went past (#839).
+  # The same tests on Java 22, what the jars are compiled for, in jobs of their own beside the one above: in it, after
+  # the build, the two together ran 27–28.5 minutes of its 30, and a slower runner went past (#839). In one job of
+  # their own they grew to 28.5 minutes of its 30 in turn (#1230), so they run as two, each well inside its limit:
+  # fornax-server's tests (about 15 minutes) and every other module's (about 13).
   java22:
-    name: Test on Java 22
+    name: Test on Java 22 (${{ matrix.shard.name }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - { name: fornax-server, tasks: ":fornax-server:test" }
+          - { name: other modules, tasks: "test -x :fornax-server:test" }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -253,7 +264,7 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
         with:
-          # the build job's cache serves both; this one only reads it
+          # the build job's cache serves these jobs too; they only read it
           cache-read-only: true
 
       # The shells InstallScriptTest runs install.sh with besides bash, which FORNAX_TEST_ALL_SHELLS makes it fail on
@@ -264,4 +275,7 @@ jobs:
           echo FORNAX_TEST_ALL_SHELLS=1 >> "$GITHUB_ENV"
 
       - name: Test on Java 22
-        run: ./gradlew --no-daemon test -Pfornax.testJdk=22 -Porg.gradle.java.installations.fromEnv=JAVA_HOME_22_X64
+        env:
+          TASKS: ${{ matrix.shard.tasks }}
+        # TASKS unquoted, to split into words: one task, or a task, -x and the task it leaves out
+        run: ./gradlew --no-daemon $TASKS -Pfornax.testJdk=22 -Porg.gradle.java.installations.fromEnv=JAVA_HOME_22_X64

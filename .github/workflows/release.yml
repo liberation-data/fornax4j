@@ -976,8 +976,9 @@ jobs:
       # between the two) is can't tell, and only a person clears it (the step's error says how). The artifacts are looked
       # up across every run, not only this one's attempts, as a run started again by hand on the same tag shares none of
       # this run's artifacts, and asking repo1.maven.org instead would not help: a deployment in flight isn't on repo1.
+      # A dry run lists them too (it only reads, and finds a release's markers, or none, never writes one), so it meets
+      # this check as the release will: a GitHub token it can't use fails the dry run, not the release (#1248).
       - name: What any run kept of this version's upload
-        if: env.DRY_RUN != 'true'
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1099,25 +1100,8 @@ jobs:
           CENTRAL_BUDGET: 1800
         run: |
           set -euo pipefail
-          {
-            # the BOM first: what the sample resolves from
-            echo "org.fornax4j fornax-bom $VERSION pom"
-            for a in fornax fornax-api fornax-gpu-arbiter fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-onnx fornax-av fornax-server fornax-cli \
-                     fornax-natives-linux-x86_64-vulkan fornax-natives-macos-aarch64-metal; do
-              echo "org.fornax4j $a $VERSION pom"; echo "org.fornax4j $a $VERSION jar"
-            done
-            echo "org.fornax4j fornax-natives $VERSION pom"; echo "org.fornax4j fornax-onnxruntime $VERSION pom"; echo "org.fornax4j fornax-ffmpeg $VERSION pom"
-            # ffmpeg's jars at their own version, likewise
-            ff=$(sed -n 's/^artifact\.version=//p' native/ffmpeg/ffmpeg.properties)
-            for p in $(sed -n 's/^platforms=//p' native/ffmpeg/ffmpeg.properties | tr ',' ' '); do
-              echo "org.fornax4j fornax-ffmpeg-$p $ff pom"; echo "org.fornax4j fornax-ffmpeg-$p $ff jar"
-            done
-            # ONNX Runtime's jars at their own version, which the selector POM and the BOM name: this release's, or an earlier one's
-            ort=$(sed -n 's/^artifact\.version=//p' native/onnxruntime/onnxruntime.properties)
-            for p in $(sed -n 's/^platforms=//p' native/onnxruntime/onnxruntime.properties | tr ',' ' '); do
-              echo "org.fornax4j fornax-onnxruntime-$p $ort pom"; echo "org.fornax4j fornax-onnxruntime-$p $ort jar"
-            done
-          } > "$RUNNER_TEMP/files"
+          # each natives family at its own artifact.version, as the BOM names it (#1257)
+          /usr/bin/bash .github/scripts/central-files.sh "$VERSION" > "$RUNNER_TEMP/files"
           /usr/bin/bash .github/scripts/central.sh await-served < "$RUNNER_TEMP/files"
 
       # served. Anything else fails: a file still a 404 (missing), or repo1 unable to tell.

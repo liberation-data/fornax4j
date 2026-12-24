@@ -31,10 +31,14 @@ import java.util.regex.Pattern;
  * The reasons are generic, and never repeat what was sent.
  *
  * <p>A request that passes the Host and Origin checks, to a server with keys it can read (or, without keys, one
- * that wrote a discovery file, with its token), also has its challenge answered ({@link Attestation}), whatever its bearer token: the answer lets no one in, and a client that holds a key
- * can then check this is its server before it sends the key, with a first request that carries the challenge alone
- * (refused, 401, and answered). A revoked key's challenge gets no answer, its hash being gone. One refused for its
- * Host or Origin gets no answer, as Desk's rule has it: it was meant for some other server, or sent by a page.
+ * that wrote a discovery file, with its token), also has its challenge answered ({@link Attestation}), whatever its
+ * bearer token: the answer lets no one in, and a client that holds a key can then check this is its server before it
+ * sends the key, with a first request that carries the challenge alone (refused, 401, and answered). A revoked key's
+ * challenge gets no answer, its hash being gone. While the keys file can't be read, a server that wrote a discovery
+ * file still answers with its token, on the 503 too: so a shared server's client, whose work there it checks by the
+ * token on each reply, sees its own server refusing for a moment, not another server, and keeps the work. One
+ * refused for its Host or Origin gets no answer, as Desk's rule has it: it was meant for some other server, or sent
+ * by a page.
  */
 final class Guard {
     private static final Pattern HEADER_LIST = Pattern.compile("[A-Za-z0-9-]+(\\s*,\\s*[A-Za-z0-9-]+)*");
@@ -42,7 +46,10 @@ final class Guard {
     private final boolean checkHost;
     private final Set<String> origins;   // "*" allows any
     private final Supplier<KeySet> keys;   // null for none; gives null while the keys file can't be read
-    /** Without keys: what answers a challenge though it admits nothing (the discovery token's); null for nothing. */
+    /**
+     * The discovery token's key, which answers a challenge though it admits nothing: without keys, always; with keys,
+     * while they can't be read. Null for a server that wrote no discovery file.
+     */
     private final KeySet attesting;
 
     /** Mixed into each caller's key, so that what stands for a key in memory is this process's alone. */
@@ -73,10 +80,12 @@ final class Guard {
     Guard(boolean checkHost, Set<String> origins, Supplier<KeySet> keys) { this(checkHost, origins, keys, null); }
 
     /**
-     * {@link #Guard(boolean, Set, Supplier)}, and with no {@code keys}, {@code attesting}'s keys to answer a challenge
-     * with (null for none): a server without keys lets every request in, but one that wrote a discovery file still
-     * proves to a client that it holds the file's token ({@link Discovery#attesting}). Admission and attestation are
-     * kept apart, so answering a challenge never makes the token required. With keys, they answer, as before.
+     * {@link #Guard(boolean, Set, Supplier)}, and {@code attesting}'s keys to answer a challenge with where
+     * {@code keys} can't (null for none): a server without keys lets every request in, but one that wrote a discovery
+     * file still proves to a client that it holds the file's token ({@link Discovery#attesting}); and one with keys
+     * proves it while its keys file can't be read, its refusals included. Admission and attestation are kept apart, so
+     * answering a challenge never makes the token required, nor lets anyone in. With keys it can read, they answer
+     * (the token among them, on a server that wrote a discovery file).
      */
     Guard(boolean checkHost, Set<String> origins, Supplier<KeySet> keys, KeySet attesting) {
         this.checkHost = checkHost;
@@ -95,11 +104,13 @@ final class Guard {
         if (where != null) return where;
         if (keys == null) return attesting == null ? Verdict.IN : new Verdict(null, null, Attestation.answer(h, attesting));
         KeySet set = keys.get();
-        // keys it can't read: no answer (there is nothing to answer with), and every request but a preflight refused
+        // keys it can't read: every request but a preflight refused, answered with the discovery token alone, if any,
+        // so a client of the shared server takes the 503 for its own server's, a passing fault, not another server's
         if (set == null) {
-            if (preflight) return Verdict.IN;
+            String answer = attesting == null ? null : Attestation.answer(h, attesting);
+            if (preflight) return answer == null ? Verdict.IN : new Verdict(null, null, answer);
             return new Verdict(new ApiError(503, "server_error", "the server's API keys couldn't be read", null, null),
-                    null, null);
+                    null, answer);
         }
         String answer = Attestation.answer(h, set);
         if (preflight) return new Verdict(null, null, answer);   // a preflight carries no credentials, so needs none
@@ -134,7 +145,7 @@ final class Guard {
     Verdict checkUnkeyed(Headers h, int port) {
         Verdict where = hostAndOrigin(h, port);
         if (where != null) return where;
-        KeySet set = keys != null ? keys.get() : attesting;
+        KeySet read = keys != null ? keys.get() : null, set = read != null ? read : attesting;
         return set == null ? Verdict.IN : new Verdict(null, null, Attestation.answer(h, set));
     }
 
