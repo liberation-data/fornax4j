@@ -2559,10 +2559,19 @@ class AccessTest {
 
     /**
      * A stream refused for want of memory once its 200 has gone out ends in an error event told as its caller may see
-     * it: without the totals for a caller refused {@code observe}, whole for one allowed it.
+     * it: without the totals for a caller refused {@code observe}, whole for one allowed it. Of its two holders, the one
+     * the caller may know of ({@link #CHAT}, decided on in the call) is listed and summed; the other ({@code CHAT:a}, no
+     * model the server keeps) is in neither.
      */
     @Test void aStreamsErrorEventForWantOfMemoryIsToldWithoutTheTotals() throws Exception {
-        var refused = noRoom();
+        org.fornax4j.NoRoomException refused;
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {   // CHAT, decided on in the call; a, no model kept
+            pool.acquire("CHAT:" + CHAT, 30, () -> (AutoCloseable) () -> {}).close();
+            pool.acquire("CHAT:a", 20, () -> (AutoCloseable) () -> {}).close();
+            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:b", 90, 1,
+                    org.fornax4j.ModelPool.Admission.STRICT, () -> (AutoCloseable) () -> {}));
+        }
+        assertEquals(2, refused.holders().size(), refused.getMessage());
         withRules();
         fake.failure = refused;
         String chat = "{\"model\": \"" + CHAT + "\", \"stream\": true, \"messages\": [{\"role\": \"user\", "
@@ -2574,6 +2583,14 @@ class AccessTest {
         assertTrue(r.body().contains("visible_holders_bytes"), r.body());
         for (String total : ProviderEnginesTest.TOTALS) assertFalse(r.body().contains(total), total + ": " + r.body());
         assertFalse(r.body().contains(ApiError.insufficientMemory(refused).getMessage()), r.body());
+        Map<?, ?> event = r.body().lines().filter(l -> l.startsWith("data: ") && l.contains("insufficient_memory"))
+                .map(l -> (Map<?, ?>) org.fornax4j.api.internal.Json.parse(l.substring("data: ".length())))
+                .findFirst().orElseThrow();
+        List<?> holders = (List<?>) event.get("holders");
+        assertEquals(List.of(CHAT), holders.stream().map(h -> get(h, "id")).toList(), "a hidden: " + r.body());
+        assertEquals(holders.stream().mapToLong(h -> ((Number) get(h, "resident_bytes")).longValue()).sum(),
+                ((Number) event.get("visible_holders_bytes")).longValue(), "the visible holders' sum: " + r.body());
+        assertEquals(30L, ((Number) event.get("visible_holders_bytes")).longValue(), "a's size left out: " + r.body());
         decide = (c, a) -> Decision.allow();
         r = sendAs("POST", "/v1/chat/completions", chat, "alice");
         assertTrue(r.body().contains("\"budget_bytes\""), "whole: " + r.body());
@@ -3079,31 +3096,34 @@ class AccessTest {
     }
 
     /**
-     * A request's log line says a raw memory error's status as the reply's, 409, without deciding on a holder: the
-     * body it would build only to read the status from asks the gate of each one ({@link Access#knowing}).
+     * A request's log line says a memory error's status as the reply's, 409, without deciding on a holder: the body it
+     * would build only to read the status from asks the gate of each one ({@link Access#knowing}). Raw, and wrapped as
+     * a load run on another thread throws it, which {@link ApiError#server(Throwable)} finds in the cause chain too.
      */
     @Test void theLogLineOfAMemoryErrorDecidesOnNoHolder() throws Exception {
         start(b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
                 .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
         Access access = server.access();
         var refusal = poolsRefusal();
-        var weighed = new java.util.concurrent.atomic.AtomicInteger();
-        String[] line = {null};
-        int[] replied = {0};
-        String id = "log-" + System.nanoTime();
-        assertThrows(IllegalStateException.class, () -> access.runAs(Caller.of("alice"), id, () -> {
-            access.knows(key -> {
-                weighed.incrementAndGet();
-                return true;
-            });
-            line[0] = ChatLog.ending(refusal, null, false);
-            assertEquals(0, weighed.get(), "the line decided on a holder");
-            replied[0] = ApiError.server(refusal).status;
-            throw new IllegalStateException("failed after");
-        }));
-        assertEquals("refused 409", line[0]);
-        assertEquals(409, replied[0], "the reply's status, as the line says it");
-        assertEquals(1, weighed.get(), "the reply's body weighs its holder");
+        for (Throwable failure : List.of(refusal, new java.util.concurrent.CompletionException(refusal))) {
+            var weighed = new java.util.concurrent.atomic.AtomicInteger();
+            String[] line = {null};
+            int[] replied = {0};
+            String id = "log-" + System.nanoTime();
+            assertThrows(IllegalStateException.class, () -> access.runAs(Caller.of("alice"), id, () -> {
+                access.knows(key -> {
+                    weighed.incrementAndGet();
+                    return true;
+                });
+                line[0] = ChatLog.ending(failure, null, false);
+                assertEquals(0, weighed.get(), "the line decided on a holder: " + failure);
+                replied[0] = ApiError.server(failure).status;
+                throw new IllegalStateException("failed after");
+            }));
+            assertEquals("refused 409", line[0], failure.toString());
+            assertEquals(409, replied[0], "the reply's status, as the line says it: " + failure);
+            assertEquals(1, weighed.get(), "the reply's body weighs its holder: " + failure);
+        }
     }
 
     /**

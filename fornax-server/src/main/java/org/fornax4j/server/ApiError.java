@@ -386,12 +386,22 @@ final class ApiError extends RuntimeException {
             return new ApiError(503, "server_error", ModelFailedException.of(e).getMessage(), null, "model_failed");
         // a refusal for want of memory, also wrapped (a load run on another thread): the 409 it is, so a caller that
         // may not observe the server is told it without the totals (Access#toldTo), never as a 500 that quotes them
-        for (Throwable t = e; t != null; t = t.getCause())
-            if (t instanceof NoRoomException n) return insufficientMemory(n);
+        NoRoomException noRoom = noRoom(e);
+        if (noRoom != null) return insufficientMemory(noRoom);
         if (e instanceof NotLoadedException n) return notLoaded(n);
         if (e instanceof ContextLengthException c) return contextLength(c);
         if (e instanceof ContextMismatchException c) return contextMismatch(c);
         return server(e.getMessage() != null ? e.getMessage() : e.toString());
+    }
+
+    /**
+     * The refusal for want of memory in {@code e}'s cause chain, {@code e} itself first (a load run on another thread
+     * wraps it), which {@link #server(Throwable)} answers with its 409; else null.
+     */
+    static NoRoomException noRoom(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause())
+            if (t instanceof NoRoomException n) return n;
+        return null;
     }
 
     /**
