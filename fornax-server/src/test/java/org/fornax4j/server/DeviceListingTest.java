@@ -254,7 +254,7 @@ class DeviceListingTest {
         var server = TestEngines.builder(models, "qwen3-0.6b").port(0).log(s -> {}).build();
         servers.add(server);
         var told = new AtomicInteger();
-        server.engines().onLoadsChanged(told::incrementAndGet);   // in place of the server's, as it isn't started
+        server.engines().onLoadsChanged(told::incrementAndGet);   // beside the server's own listing
         server.engines().manage("qwen3-0.6b", LocalProvider.Action.LOAD);
         assertEquals(1, told.get(), "the load");
         server.engines().manage("qwen3-0.6b", LocalProvider.Action.UNLOAD);
