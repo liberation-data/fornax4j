@@ -797,6 +797,85 @@ class SharedServerTest {
         assertFalse(ran(option), "the app's bundled launcher isn't run in the install's place");
     }
 
+    // ---- an installed launcher too old for the app (olderInstall) ----
+
+    /**
+     * An install whose record says a version below the range is passed over before it runs, for the app's own
+     * launcher, and the app is told which and why, once: so no server older than the app wants is started.
+     */
+    @Test void anOlderRecordedInstallIsPassedOverForTheAppsOwn() throws Exception {
+        infoVersion = "0.4.9";
+        Path recorded = installed("0.4.8");
+        record(recorded, "0.4.8");
+        Path option = launcher(tmp.resolve("app/fornax"), serves(0));
+        List<SharedServer.OlderInstall> told = new CopyOnWriteArrayList<>();
+        var s = SharedServer.connect(options().clientVersion("0.4.9").serverCommand(option).olderInstall(told::add)
+                .build(), env());
+        assertEquals(port, s.port());
+        assertFalse(ran(recorded), "passed over before it runs");
+        assertTrue(ran(option));
+        assertEquals(List.of(new SharedServer.OlderInstall(recorded, "0.4.8", "it is version 0.4.8, older than "
+                + "[0.4.9,0.5)")), told);
+    }
+
+    /** A launcher from before --detach exits 2 at it: the app's own is run in its place, and the app told. */
+    @Test void anInstalledLauncherWithoutDetachIsPassedOverAtExit2() throws Exception {
+        Path link = launcher(home().resolve(".local/bin/fornax"), "echo >&2 'unknown option --detach'; exit 2");
+        Path option = launcher(tmp.resolve("app/fornax"), serves(0));
+        List<SharedServer.OlderInstall> told = new CopyOnWriteArrayList<>();
+        var s = SharedServer.connect(options().serverCommand(option).olderInstall(told::add).build(), env());
+        assertEquals(port, s.port());
+        assertTrue(ran(link) && ran(option));
+        assertEquals(List.of(new SharedServer.OlderInstall(link, null, "it has no --detach (exit 2)")), told);
+    }
+
+    /**
+     * The app's own launcher is checked as any serverCommand is, before the app is told: one that isn't an executable
+     * file is NotInstalled, naming it, and nothing is passed over.
+     */
+    @Test void theAppsOwnLauncherIsCheckedBeforeAnInstallIsPassedOverForIt() throws Exception {
+        Path link = launcher(home().resolve(".local/bin/fornax"), "exit 2");
+        Path missing = tmp.resolve("app/missing/fornax");
+        List<SharedServer.OlderInstall> told = new CopyOnWriteArrayList<>();
+        var e = assertThrows(NotInstalled.class, () -> SharedServer.connect(
+                options().serverCommand(missing).olderInstall(told::add).build(), env()));
+        assertTrue(e.getMessage().contains(missing.toString()), e.getMessage());
+        assertTrue(ran(link));
+        assertEquals(List.of(), told);
+    }
+
+    /**
+     * Without olderInstall nothing is passed over, as before; nor with it, an install in the range or newer, a
+     * failure other than exit 2, or FORNAX_SERVER_COMMAND's launcher, which an operator named.
+     */
+    @Test void onlyAnOlderInstallIsPassedOverAndOnlyWhenAsked() throws Exception {
+        Path option = launcher(tmp.resolve("app/fornax"), serves(0));
+        List<SharedServer.OlderInstall> told = new CopyOnWriteArrayList<>();
+        Path link = launcher(home().resolve(".local/bin/fornax"), "exit 2");
+        var e = assertThrows(ServerStartFailed.class,
+                () -> SharedServer.connect(options().serverCommand(option).build(), env()));
+        assertEquals(2, e.exitCode());
+        assertFalse(ran(option), "not asked for");
+        launcher(link, "exit 1");
+        assertEquals(1, assertThrows(ServerStartFailed.class, () -> SharedServer.connect(
+                options().serverCommand(option).olderInstall(told::add).build(), env())).exitCode());
+        assertFalse(ran(option), "a server that failed isn't a launcher too old");
+        Path variable = launcher(tmp.resolve("var/fornax"), "exit 2");
+        assertEquals(2, assertThrows(ServerStartFailed.class, () -> SharedServer.connect(
+                options().serverCommand(option).olderInstall(told::add).build(),
+                env(Map.of(SharedServer.SERVER_COMMAND_ENV, variable.toString())))).exitCode());
+        assertFalse(ran(option), "the operator's launcher is never passed over");
+        Files.delete(link);
+        infoVersion = "0.5.1";
+        Path recorded = installed("0.5.1");
+        record(recorded, "0.5.1");
+        assertThrows(IncompatibleServer.class, () -> SharedServer.connect(
+                options().clientVersion("0.4.9").serverCommand(option).olderInstall(told::add).build(), env()));
+        assertTrue(ran(recorded), "a newer install is run, and its server refused by its version");
+        assertFalse(ran(option));
+        assertEquals(List.of(), told);
+    }
+
     /** Windows has no installer yet, so no record is looked for there. */
     @Test void noRecordIsLookedForOnWindows() throws Exception {
         record(installed("0.4.7"), "0.4.7");

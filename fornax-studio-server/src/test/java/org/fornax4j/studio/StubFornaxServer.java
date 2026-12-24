@@ -89,6 +89,8 @@ final class StubFornaxServer implements AutoCloseable {
     volatile String manageBody;
     /** Held until counted down before a model route answers, when set: a load that takes its time. */
     volatile CountDownLatch manageGate;
+    /** Whether the model routes hang up without an answer, once they have the request: a server lost mid-load. */
+    volatile boolean dropManage;
     /** Each model route's request, as decoded, in order: "load id", "unload id", "pin id" or "unpin id". */
     final List<String> manages = new CopyOnWriteArrayList<>();
     /** Each model route's {@code context_length}, in order, 0 where it gave none. */
@@ -130,9 +132,13 @@ final class StubFornaxServer implements AutoCloseable {
     static long memory(int n) { return (1L << 30) + 65536L * n; }
     private final HttpServer http;
 
-    StubFornaxServer() throws IOException {
+    StubFornaxServer() throws IOException { this(false); }
+
+    /** {@code concurrent}: each request answered on a thread of its own, so that one held doesn't hold the others. */
+    StubFornaxServer(boolean concurrent) throws IOException {
         http = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         http.createContext("/", this::handle);   // every path, so that a request anywhere is counted
+        if (concurrent) http.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
         http.start();
     }
 
@@ -252,6 +258,10 @@ final class StubFornaxServer implements AutoCloseable {
         if (gate != null) {
             try { gate.await(30, TimeUnit.SECONDS); }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        }
+        if (dropManage) {
+            ex.close();
+            return;
         }
         if (manageStatus != 0) {
             send(ex, manageStatus, manageBody);

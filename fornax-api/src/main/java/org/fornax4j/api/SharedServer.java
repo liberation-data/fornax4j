@@ -52,7 +52,8 @@ import java.util.function.Consumer;
  *       ({@code install.json} in the install home), else the one it put in place ({@link #installPaths}), else
  *       {@link Options.Builder#serverCommand}, an app's own bundled one, for a machine where Fornax4j isn't installed.
  *       Never one found on {@code PATH}: a {@code fornax} there may be another program of that name, which would be
- *       run with the user's environment.
+ *       run with the user's environment. An app that bundles a launcher may have an installed one too old for it
+ *       passed over for its own ({@link Options.Builder#olderInstall}).
  *   <li>{@code <launcher> server --detach --wait <seconds left>}, with {@code --data-dir} when
  *       {@link Options.Builder#dataDir} was given. {@code --detach} chooses how the server leaves this process (a
  *       systemd user unit, {@code systemd-run --user}, a launchd agent, or a session of its own), waits until it
@@ -191,8 +192,55 @@ public final class SharedServer {
         if (env.osName() != null && env.osName().toLowerCase(Locale.ROOT).startsWith("windows"))
             throw new UnsupportedOperationException("starting the shared Fornax4j server isn't available on Windows "
                     + "yet, and none is running for " + data + ": start one with fornax server, then connect joins it");
-        Path launcher = launcher(o.serverCommand(), env);
-        return checked(start(launcher, o, env, data, deadline), wanted, deadline);
+        return checked(start(found(o.serverCommand(), env), o, env, data, deadline), wanted, deadline);
+    }
+
+    /**
+     * An installed launcher passed over for the app's own ({@link Options.Builder#olderInstall}), as the app is told
+     * of it: so that it can say so, and offer to update the install.
+     *
+     * @param launcher the installed launcher, as a path
+     * @param version  the version its install record gives, or null for an install from before the record
+     * @param reason   why it was passed over, in words for a log line: "it is version 0.4.8, older than
+     *                 [0.4.9,0.5)", or "it has no --detach (exit 2)"
+     */
+    public record OlderInstall(Path launcher, String version, String reason) {
+        public OlderInstall {
+            Objects.requireNonNull(launcher, "launcher");
+            Objects.requireNonNull(reason, "reason");
+        }
+    }
+
+    /**
+     * Starts the server with {@code l}, or, when it is an installed launcher too old for this app and the app asked
+     * for that ({@link Options.Builder#olderInstall}), with the app's own {@link Options.Builder#serverCommand}: one
+     * whose install record says a version below the range, passed over before it runs, so that no server older than
+     * the app wants is started; or one that exits 2 at {@code --detach}, a usage mistake connect never makes, so a
+     * launcher from before {@code --detach} (whose install has no record either). The app is told which, and why,
+     * before its own runs. A server a launcher of no recorded version starts that turns out too old is refused by its
+     * version after, as any is ({@link #checked}), and left running: it serves already, and is other apps' too.
+     */
+    static RunningServer start(Found l, Options o, Environment env, Path data, long deadline) {
+        boolean mayPass = l.installed() && o.olderInstall() != null && o.serverCommand() != null
+                && !l.path().equals(o.serverCommand().toAbsolutePath());
+        if (mayPass && l.version() != null && o.range().below(l.version()))
+            return startBundled(new OlderInstall(l.path(), l.version(), "it is version " + l.version()
+                    + ", older than " + o.range()), o, env, data, deadline);
+        try {
+            return start(l.path(), o, env, data, deadline);
+        } catch (ServerStartFailed e) {
+            if (!mayPass || e.exitCode() != USAGE) throw e;
+            return startBundled(new OlderInstall(l.path(), l.version(), "it has no --detach (exit 2)"), o, env, data,
+                    deadline);
+        }
+    }
+
+    /** {@code older} told to the app, then the server started with the app's own launcher. */
+    private static RunningServer startBundled(OlderInstall older, Options o, Environment env, Path data,
+                                              long deadline) {
+        Path bundled = named(o.serverCommand(), "serverCommand", List.of());
+        o.olderInstall().accept(older);
+        return start(bundled, o, env, data, deadline);
     }
 
     // ---- the launcher ----
@@ -211,27 +259,37 @@ public final class SharedServer {
      *
      * @throws NotInstalled when there is none, listing where it looked and why any installed one was refused
      */
-    static Path launcher(Path named, Environment env) {
+    static Path launcher(Path named, Environment env) { return found(named, env).path(); }
+
+    /**
+     * A launcher {@link #launcher} found: {@code installed} for the install record's or one of {@link #installPaths},
+     * with the record's {@code version} (null for none), as {@link Options.Builder#olderInstall} may pass one over; not
+     * for {@value #SERVER_COMMAND_ENV}'s or the app's own.
+     */
+    record Found(Path path, boolean installed, String version) {}
+
+    /** {@link #launcher}, saying where it was found. */
+    static Found found(Path named, Environment env) {
         String fromEnv = env.get(SERVER_COMMAND_ENV);
         if (fromEnv != null) {
-            try { return named(Path.of(fromEnv), SERVER_COMMAND_ENV, List.of()); }
+            try { return new Found(named(Path.of(fromEnv), SERVER_COMMAND_ENV, List.of()), false, null); }
             catch (InvalidPathException e) {
                 throw new NotInstalled(SERVER_COMMAND_ENV + " is no path: " + fromEnv, List.of(fromEnv));
             }
         }
         List<String> searched = new ArrayList<>(), refused = new ArrayList<>();
-        Optional<Path> recorded = installRecord(env, searched, refused);
-        if (recorded.isPresent()) return recorded.get();
+        Optional<InstallRecord> recorded = installRecord(env, searched, refused);
+        if (recorded.isPresent()) return new Found(recorded.get().launcher(), true, recorded.get().version());
         for (Path p : installPaths(env)) {
             searched.add(p.toString());
             if (!launchable(p)) continue;
             String why = untrusted(p);
-            if (why == null) return p;
+            if (why == null) return new Found(p, true, null);
             refused.add(p + " " + why);
         }
         String refusals = refused.isEmpty() ? "" : "; refused " + String.join("; and ", refused);
         if (named != null) {
-            try { return named(named, "serverCommand", searched); }
+            try { return new Found(named(named, "serverCommand", searched), false, null); }
             catch (NotInstalled e) {
                 throw refusals.isEmpty() ? e : new NotInstalled(e.getMessage() + refusals, e.searched());
             }
@@ -298,7 +356,7 @@ public final class SharedServer {
      * app would then share at the bundled version; and the server's own word on its version, over the connection
      * connect attested, is the one to check, not a file's.
      */
-    static Optional<Path> installRecord(Environment env, List<String> searched, List<String> refused) {
+    static Optional<InstallRecord> installRecord(Environment env, List<String> searched, List<String> refused) {
         Optional<Path> home = InstallRecord.home(env::get, env.osName(), env.home());
         if (home.isEmpty()) return Optional.empty();
         Path file = home.get().resolve(InstallRecord.FILE);
@@ -326,7 +384,7 @@ public final class SharedServer {
             refused.add("the launcher the install record " + file + " names, " + launcher + ", " + why);
             return Optional.empty();
         }
-        return Optional.of(launcher);
+        return Optional.of(record);
     }
 
     /**
@@ -559,6 +617,7 @@ public final class SharedServer {
         private final boolean start;
         private final VersionRange range;
         private final Duration grace;
+        private final java.util.function.Consumer<OlderInstall> olderInstall;
         private final Consumer<RunningServer> onRejoin;
 
         private Options(Builder b) {
@@ -570,6 +629,7 @@ public final class SharedServer {
             this.range = b.versions != null ? VersionRange.parse(b.versions)
                     : VersionRange.forClient(b.clientVersionSet ? b.clientVersion : clientVersion());
             this.grace = b.grace;
+            this.olderInstall = b.olderInstall;
             this.onRejoin = b.onRejoin;
         }
 
@@ -582,6 +642,7 @@ public final class SharedServer {
             this.start = start;
             this.range = o.range;
             this.grace = o.grace;
+            this.olderInstall = o.olderInstall;
             this.onRejoin = o.onRejoin;
         }
 
@@ -620,6 +681,9 @@ public final class SharedServer {
         /** How long past the timeout the launcher is given to exit ({@link SharedServer#EXIT_GRACE}). */
         Duration grace() { return grace; }
 
+        /** What is told of an installed launcher passed over; null to pass none over ({@link Builder#olderInstall}). */
+        public java.util.function.Consumer<OlderInstall> olderInstall() { return olderInstall; }
+
         /** The options, the range as connect checks it: the one given, or the default for this client. */
         @Override public String toString() {
             return "SharedServer.Options[versions=" + range + ", timeout=" + timeout + ", dataDir=" + dataDir
@@ -642,6 +706,7 @@ public final class SharedServer {
             private String clientVersion;
             private boolean clientVersionSet;
             private Duration grace = EXIT_GRACE;
+            private java.util.function.Consumer<OlderInstall> olderInstall;
             private Consumer<RunningServer> onRejoin = s -> {};
 
             private Builder() {}
@@ -705,6 +770,22 @@ public final class SharedServer {
                 return this;
             }
 
+            /**
+             * Passes over an installed launcher too old for this app for its own {@link #serverCommand}, telling
+             * {@code told} which and why, once, before the app's own runs (on the thread that called connect): one
+             * whose install record gives a version below {@link #versions}' range (none with {@code *}), before it
+             * runs; or one that exits 2 at {@code --detach}, a launcher from before that option. By default (null)
+             * none is passed over, as an installed launcher serves every app, and the user keeps it up to date: an
+             * app that asks for this starts its own version's server for every app instead, so it should offer to
+             * update the install, which the reason given lets it explain. Only with a {@link #serverCommand}, and
+             * never for {@value SharedServer#SERVER_COMMAND_ENV}'s, which an operator named. A running server is
+             * never passed over: one too old is an {@code IncompatibleServer} still.
+             */
+            public Builder olderInstall(java.util.function.Consumer<OlderInstall> told) {
+                this.olderInstall = told;
+                return this;
+            }
+
             /** Whether to start a server when none runs: true unless set; false to join one only. */
             public Builder start(boolean start) {
                 this.start = start;
@@ -725,8 +806,13 @@ public final class SharedServer {
                 return this;
             }
 
-            /** This client's version, for the default range, in place of its manifest's: for tests. */
-            Builder clientVersion(String version) {
+            /**
+             * This client's Fornax4j version, for the default range ({@link #versions}), in place of its jar's
+             * manifest's: for an app whose jar doesn't say it there (one jar of every module, with a manifest of its
+             * own, as Fornax4j Studio's backend is), which would otherwise check no version at all; and for tests.
+             * Null for none, which checks none.
+             */
+            public Builder clientVersion(String version) {
                 this.clientVersion = version;
                 this.clientVersionSet = true;
                 return this;
