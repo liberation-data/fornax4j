@@ -121,6 +121,9 @@ class AccountHomeTest {
      */
     @Test @EnabledOnOs({OS.LINUX, OS.MAC})
     void deniedNativeAccessIsSaidAndAskedOnlyWhenNeeded() throws Exception {
+        // --illegal-native-access is JDK 24's; before it a JVM can't deny native access, only warn, and refuses the flag
+        org.junit.jupiter.api.Assumptions.assumeTrue(Runtime.version().feature() >= 24,
+                "a JVM before 24 has no --illegal-native-access");
         var pb = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "--illegal-native-access=deny", "-cp", System.getProperty("java.class.path"), Denied.class.getName());
         pb.environment().put("FORNAX_DATA_DIR", "/srv/own");
