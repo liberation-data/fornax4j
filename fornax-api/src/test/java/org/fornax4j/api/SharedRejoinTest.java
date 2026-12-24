@@ -15,6 +15,7 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.net.ConnectException;
 import java.net.InetSocketAddress;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpConnectTimeoutException;
 import java.nio.charset.StandardCharsets;
@@ -164,6 +165,34 @@ class SharedRejoinTest {
             assertEquals(ModelInfo.State.LOADED, fornax.load("m").state());
             assertEquals(2, joins.get());
             assertEquals(List.of("POST /v1/models/m/load tok-b"), b.requests, "sent once, to the server joined");
+        }
+    }
+
+    /**
+     * A server joined again, on another port with another token, is talked to directly too (#1235): neither the
+     * request sent once more nor a streamed one after it asks the JVM's proxy selector. The selector is set before the
+     * client is made, so that a client which took the JVM's own would be caught.
+     */
+    @Test void aRejoinedServerNeverAsksTheProxySelector() throws Exception {
+        var selector = new SharedServerTest.RecordingSelector();
+        var before = ProxySelector.getDefault();
+        try {
+            ProxySelector.setDefault(selector);
+            Stub a = stub("tok-a");
+            try (Fornax fornax = shared(a)) {
+                fornax.models();
+                die(a);
+                Stub b = current = stub("tok-b");
+                fornax.models();
+                assertEquals("Hello",
+                        fornax.chat("m").chatAsync(List.of(Message.user("hi"))).get(10, TimeUnit.SECONDS).text());
+                assertEquals(2, joins.get());
+                assertTrue(b.requests.contains("POST /v1/chat/completions tok-b"), b.requests.toString());
+                for (Stub s : List.of(a, b))
+                    assertFalse(selector.askedAbout(URI.create(s.url()).getPort()), selector.asked.toString());
+            }
+        } finally {
+            ProxySelector.setDefault(before);
         }
     }
 
