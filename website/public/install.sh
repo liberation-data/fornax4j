@@ -537,7 +537,7 @@ record_setting() {
     value=$(printf '%s\n' "$2" | sed 's/\\/\\\\/g')
     # a file whose last line has no newline gets one first, read before the append rather than inside it
     lead=
-    if [ -s "$user_file" ] && [ -n "$(tail -c 1 "$user_file")" ]; then lead='
+    if [ -s "$user_file" ] && [ -n "$(tail -c 1 "$user_file" 2> /dev/null)" ]; then lead='
 '; fi
     if ! (
         umask 077
