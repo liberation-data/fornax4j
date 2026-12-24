@@ -87,6 +87,7 @@ import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -302,18 +303,39 @@ final class ProviderEngines implements Engines {
 
     /** The gate the server set on its runtime ({@link #gate}); null for none. */
     private volatile Gate gate;
+    /**
+     * What decides on many models at once for the call bound ({@link Access#decideAll}), with the gate; null for
+     * none.
+     */
+    private volatile BiConsumer<List<Resolved>, Gate.Kind> decidesAll;
+    /**
+     * The models a listing on this thread is gathering to ask {@code info} of all at once, before it lists
+     * ({@link #models}); null while none is.
+     */
+    private final ThreadLocal<List<Resolved>> gathering = new ThreadLocal<>();
+    /** What the gate throws, while a listing gathers, for a model's {@code info}: asked later, so read nothing now. */
+    private static final RuntimeException GATHERED = new RuntimeException("gathered, to be decided on with the rest",
+            null, false, false) {};
 
     /**
      * Sets the runtime's gate ({@link LocalRuntime#gate(Gate)}), and keeps it, to decide on a call the server takes
      * now and runs later ({@link #checkVideo}) as it is taken. The runtime's refusal of the server's error carries its
      * status and code ({@link #refusal}), so that an in-process caller seeing fornax-api alone (a plugin) can tell a
      * refusal from a gate that couldn't decide; the error stays its cause, which the server's answers are made from.
+     * With {@code decidesAll}, many models are decided on at once for the call bound, as a listing does
+     * ({@link #models}); null for none, when each is decided on as the gate is asked about it.
      */
-    void gate(Gate gate) {
+    void gate(Gate gate, BiConsumer<List<Resolved>, Gate.Kind> decidesAll) {
         runtime.gate((model, kind) -> {
+            List<Resolved> gathered = gathering.get();
+            if (gathered != null && kind == Gate.Kind.INFO) {
+                gathered.add(model);
+                throw new GateRefusedException(model, kind, GATHERED);
+            }
             try { gate.check(model, kind); }
             catch (ApiError a) { throw refusal(model, kind, a); }
         });
+        this.decidesAll = decidesAll;
         this.gate = gate;
     }
 
@@ -1050,9 +1072,42 @@ final class ProviderEngines implements Engines {
      * The models it was started with, then what is here ({@link LocalModels#here}): those loaded or loading, the
      * catalogue's downloaded models and the embedding models known by name that are downloaded, as fornax-api's
      * in-process providers list theirs, but only those a route here runs ({@link #hasRoute}), so that a model listed is
-     * one {@code GET /v1/models/{id}}, a load and a download all take.
+     * one {@code GET /v1/models/{id}}, a load and a download all take. With a policy that decides on many models at
+     * once ({@link #gate(Gate, BiConsumer)}), it is asked once for the {@code info} of all of them, found first as the
+     * listing would ask, then listed as decided; with no call bound, which it would decide for, each as the gate is
+     * asked about it. The listing's own work then runs twice, once to gather and once to list: what
+     * resolving a model and pinning its files read is cached, but the download statuses and the pool are read, and the
+     * models here walked, in each pass. A model the first pass missed, or one changed since, is decided on alone as the
+     * second reaches it.
      */
     @Override public List<Listed> models() {
+        var all = decidesAll;
+        if (all != null && gathering.get() == null && Access.current() != null) {
+            // the models to ask info of first, each as the listing below reaches the gate for it, and nothing read of
+            // them: then decided on all at once, so the listing below finds each decided (Access#decideAll), and a
+            // policy is asked once for it, rather than once for each model it lists
+            List<Resolved> asked = gathered(this::listing);
+            if (!asked.isEmpty()) all.accept(asked, Gate.Kind.INFO);
+        }
+        return listing();
+    }
+
+    /**
+     * The models {@code pass} asks the gate the {@code info} of on this thread, gathered rather than decided on,
+     * nothing read of them ({@link #models}); those reached where it throws, which the listing then fails or lists as
+     * it does. The thread is gathering for no one after, however it ended.
+     */
+    List<Resolved> gathered(Runnable pass) {
+        List<Resolved> asked = new ArrayList<>();
+        gathering.set(asked);
+        try { pass.run(); }
+        catch (RuntimeException e) { /* the listing after fails as it does, or lists what this didn't reach */ }
+        finally { gathering.remove(); }
+        return List.copyOf(asked);
+    }
+
+    /** {@link #models}, each model decided on as the gate is asked about it. */
+    private List<Listed> listing() {
         // the downloads before what is here: a download marks its model served before it stops being under way, so
         // read in the other order a model that finishes between the two reads would be in neither, and a client
         // following it (GET /v1/models/{id}) would take the 404 for a cancel

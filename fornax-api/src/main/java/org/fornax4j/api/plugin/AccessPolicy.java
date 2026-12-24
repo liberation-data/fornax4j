@@ -20,6 +20,10 @@ import java.time.Duration;
  * interrupt, as blocking calls that throw {@link InterruptedException} do, or by checking {@link Thread#interrupted()}
  * : a call still running holds one of its 64 places until it ends. A policy that waits on something of its own (a
  * service it asks, a lock) should bound that wait below the limit, so that it answers, allow or refuse, in time.
+ *
+ * <p>A policy that does better deciding many actions at once (a model listing's {@code info} on each model) can
+ * implement {@link BatchAccessPolicy} instead: the server then asks it about them in one call, answered with one
+ * decision for each, keyed by its action.
  */
 @FunctionalInterface
 public interface AccessPolicy {

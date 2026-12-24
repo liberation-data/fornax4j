@@ -314,12 +314,26 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   model's name is resolved to its files and before any is downloaded, loaded or read, once per request for each action
   on each model. Files the runtime runs beside a model (a live transcription's VAD, an image set's prompt
   upsampler) are decided on as models of their own, with no use, each a `run`. A refusal is a 403 with its reason. A listing leaves out a model whose `info` is refused, and asked for
-  by id it is a 404, as a model not here is. Nor does an `insufficient_memory` 409 name it: the memory error names
-  only models the caller may see, asking `info` of each model holding the memory, and one refused, or that couldn't
-  be decided on, is left out of its `holders` and its message
-  ([the 409's fields](/docs/guides/openai-server/#load-unload-and-pin)). Once one couldn't be decided on, the rest
-  aren't asked, and are left out too. That `info` refused is no refusal of the request: it is recorded `FAILED`, as
-  a 409 is.
+  by id it is a 404, as a model not here is. Nor does an `insufficient_memory` 409 name it: the memory error names only
+  models the caller may see, asking `info` of each model holding the memory, and one refused, or that couldn't be
+  decided on, is left out of its `holders` and its message ([the 409's
+  fields](/docs/guides/openai-server/#load-unload-and-pin)). Once one couldn't be decided on, the rest aren't asked, and
+  are left out too. That `info` refused is no refusal of the request: it is recorded `FAILED`, as a 409 is. A policy
+  that implements `BatchAccessPolicy` is asked about all of a listing's models in one call, `decideAll(caller, actions)`
+  (`GET /v1/models`, and what answers through the listing: `GET /v1/models/{id}`, a download's answer and its cancel's),
+  and answers a `Map<Action, Decision>`: exactly one entry for each action given, keyed by that action, so it may be
+  built in any order, with no null key or value, each meaning what `decide` would answer for it alone, all within the
+  one time limit. A plain `AccessPolicy` (a lambda, a proxy) is asked `decide` on each model, each its own call with its
+  own time limit. A policy that does better with the actions together (one that writes each decision durably before it
+  answers can write them all at once) may implement it. The call holds each action the request hasn't decided yet, once;
+  a model the allowed-models file refuses isn't in it, and an image set's prompt upsampler whose set the file hasn't let
+  through yet is asked of `decide` alone once it has. On success, a listing's record holds the actions its lone decides
+  would, each asked or not as then, those in the call first, save for a model that changed or went between the call and
+  the listing, whose action as the call found it stays in the record too. A map whose keys aren't exactly the actions
+  given (one missing, or one for an action not given), null, or holding a null key or value or anything but a `Decision`
+  fails the listing with a 503, none of it taken, as a policy that throws or is late does, and every action in the call
+  is recorded as asked where the call was made, since all were then handed to the policy; a call given up on before its
+  thread began it, or refused a place, records them not asked.
 - **What.** A `UsageRecorder` is given an `Event` for each request that decided on a model or was refused: its caller
   (none for a request refused before it was known), its actions, how it ended (`COMPLETED` for a request answered in
   full, a listing that left out a refused model among them; `REFUSED`; `FAILED`, a supplier's 503 and a stream that
@@ -340,7 +354,8 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   [Allowed models](/docs/guides/openai-server/#allowed-models).
 
 Each is asked within 5 seconds (`AccessPolicy.TIME_LIMIT`), on a thread of its own, at most 64 calls to each running at once (those past their
-time limit included), and the server fails closed: an identifier or a policy that throws, answers null or is late
+time limit included; a listing's `decideAll`, where the policy implements `BatchAccessPolicy`, is one call, its 5 seconds
+for all its models), and the server fails closed: an identifier or a policy that throws, answers null or is late
 fails the request with a 503 and a generic message (a recorder's record is lost, as below), and a plugin named that the server hasn't, or that supplies nothing,
 stops it from starting. Without any of them, the server sets no rules and works as it always has.
 

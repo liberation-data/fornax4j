@@ -366,7 +366,9 @@ public final class FornaxServer implements AutoCloseable {
                     throw new IllegalArgumentException("an allowed-models file, or a plugin's rules or records, needs the "
                             + "server's own engines" + (b.standInProvider == null ? "" : ", not stand-ins: a plugin's test can "
                             + "run them on TestEngines, from fornax-server's test fixtures"));
-                provided.gate(access::check);
+                // a listing's models decided on at once where the policy decides them together (a BatchAccessPolicy):
+                // one call to it, not one per model; else each its own call, as ever
+                provided.gate(access::check, access.decidesTogether() ? access::decideAll : null);
                 access.knows(provided::mayKnow);   // a call's errors name only the models its caller may know of
             }
             // the pool's own, which a test's engines set apart from the builder's
