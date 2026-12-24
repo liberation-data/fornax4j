@@ -224,11 +224,12 @@ The Portal's published:false alone is never "not there" for the upload: a deploy
 Nor would repo1's 404 help, as repo1 has nothing of a deployment until it is published. A deployment that FAILED is
 not uploaded again: its errors are on the Portal's Deployments page, and the fix is the next patch version.
 
-**`verify-central`** waits for repo1 to answer 200 for every file (`served`), then builds the sample, whose builds
-resolve from repo1, run again for up to 20 minutes when they fail on a 429, a 5xx or an `org.fornax4j` file not found
-yet. A file still a plain 404 at the end fails it; repo1 throttling to the end is couldn't tell: re-run it. A
-deployment the Portal fails while validating it fails the publish job, which waits until it is validated; one that
-fails after that (while PUBLISHING) never reaches repo1, so this job fails on its files, still 404s.
+**`verify-central`** waits for repo1 to answer 200 for every file (`served`; `.github/scripts/central-files.sh` lists
+them, the BOM first and each natives family's jars at its own `artifact.version`, #1257), then builds the sample, whose
+builds resolve from repo1, run again for up to 20 minutes when they fail on a 429, a 5xx or an `org.fornax4j` file not
+found yet. A file still a plain 404 at the end fails it; repo1 throttling to the end is couldn't tell: re-run it. A
+deployment the Portal fails while validating it fails the publish job, which waits until it is validated; one that fails
+after that (while PUBLISHING) never reaches repo1, so this job fails on its files, still 404s.
 
 **The natives jars ride in the same bundle.** The engines', ONNX Runtime's and ffmpeg's jars at their own
 `artifact.version` reach Central only inside a release's one deployment, so their "not there" follows the same rule:
