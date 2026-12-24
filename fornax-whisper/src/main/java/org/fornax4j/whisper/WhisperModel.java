@@ -6,6 +6,7 @@ import org.fornax4j.GpuWork;
 import org.fornax4j.HfCache;
 import org.fornax4j.ModelFailedException;
 import org.fornax4j.NativeLibrary;
+import org.fornax4j.Once;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelRef;
 import org.fornax4j.hub.ModelReferences;
@@ -57,31 +58,44 @@ public final class WhisperModel implements FailableModel, GpuWork {
      */
     static final int DEAD = -104;
 
-    /** libfornax_whisper: {@link SileroVad} binds its detector from it too. */
-    static final NativeLibrary LIB = NativeLibrary.load("fornax_whisper");
-    private static final MethodHandle LAST_ERROR = LIB.function("fornax_whisper_last_error", FunctionDescriptor.of(ADDRESS));
-    private static final MethodHandle CREATE = LIB.function("fornax_whisper_create",
-            FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
-    private static final MethodHandle IS_MULTILINGUAL = LIB.function("fornax_whisper_is_multilingual", FunctionDescriptor.of(JAVA_INT, ADDRESS));
-    private static final MethodHandle MODEL_TYPE = LIB.function("fornax_whisper_model_type", FunctionDescriptor.of(ADDRESS, ADDRESS));
-    private static final MethodHandle PARAMS_LAYOUT = LIB.function("fornax_whisper_params_layout",
-            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
-    private static final MethodHandle KNOWS_LANGUAGE = LIB.function("fornax_whisper_knows_language", FunctionDescriptor.of(JAVA_INT, ADDRESS));
-    private static final MethodHandle TRANSCRIBE = LIB.function("fornax_whisper_transcribe", FunctionDescriptor.of(JAVA_INT,
-            ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
-    private static final MethodHandle N_VAD_SEGMENTS = LIB.function("fornax_whisper_n_vad_segments", FunctionDescriptor.of(JAVA_INT, ADDRESS));
-    private static final MethodHandle VAD_SEGMENT_T0 = LIB.function("fornax_whisper_vad_segment_t0", FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_INT));
-    private static final MethodHandle VAD_SEGMENT_T1 = LIB.function("fornax_whisper_vad_segment_t1", FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_INT));
-    private static final MethodHandle CANCEL = LIB.function("fornax_whisper_cancel", FunctionDescriptor.ofVoid(ADDRESS));
-    private static final MethodHandle LANGUAGE = LIB.function("fornax_whisper_language", FunctionDescriptor.of(ADDRESS, ADDRESS));
-    private static final MethodHandle N_SEGMENTS = LIB.function("fornax_whisper_n_segments", FunctionDescriptor.of(JAVA_INT, ADDRESS));
-    private static final MethodHandle SEGMENT_T0 = LIB.function("fornax_whisper_segment_t0", FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_INT));
-    private static final MethodHandle SEGMENT_T1 = LIB.function("fornax_whisper_segment_t1", FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_INT));
-    private static final MethodHandle SEGMENT_TEXT = LIB.function("fornax_whisper_segment_text", FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT));
-    private static final MethodHandle N_TOKENS = LIB.function("fornax_whisper_n_tokens", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
-    private static final MethodHandle TOKEN = LIB.function("fornax_whisper_token", FunctionDescriptor.of(ADDRESS,
-            ADDRESS, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
-    private static final MethodHandle DESTROY = LIB.function("fornax_whisper_destroy", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+    /**
+     * The engine's functions, bound on first use rather than as this class initialises: a library that can't be found
+     * or loaded then fails that use, not the class, and the next use tries again ({@link Once}).
+     */
+    private static final class N {
+        /** libfornax_whisper: {@link SileroVad} binds its detector from it too. */
+        final NativeLibrary lib = NativeLibrary.load("fornax_whisper");
+        final MethodHandle lastError = lib.function("fornax_whisper_last_error", FunctionDescriptor.of(ADDRESS));
+        final MethodHandle create = lib.function("fornax_whisper_create",
+                FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
+        final MethodHandle isMultilingual = lib.function("fornax_whisper_is_multilingual", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        final MethodHandle modelType = lib.function("fornax_whisper_model_type", FunctionDescriptor.of(ADDRESS, ADDRESS));
+        final MethodHandle paramsLayout = lib.function("fornax_whisper_params_layout",
+                FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
+        final MethodHandle knowsLanguage = lib.function("fornax_whisper_knows_language", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        final MethodHandle transcribe = lib.function("fornax_whisper_transcribe", FunctionDescriptor.of(JAVA_INT,
+                ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
+        final MethodHandle nVadSegments = lib.function("fornax_whisper_n_vad_segments", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        final MethodHandle vadSegmentT0 = lib.function("fornax_whisper_vad_segment_t0", FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_INT));
+        final MethodHandle vadSegmentT1 = lib.function("fornax_whisper_vad_segment_t1", FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_INT));
+        final MethodHandle cancel = lib.function("fornax_whisper_cancel", FunctionDescriptor.ofVoid(ADDRESS));
+        final MethodHandle language = lib.function("fornax_whisper_language", FunctionDescriptor.of(ADDRESS, ADDRESS));
+        final MethodHandle nSegments = lib.function("fornax_whisper_n_segments", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        final MethodHandle segmentT0 = lib.function("fornax_whisper_segment_t0", FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_INT));
+        final MethodHandle segmentT1 = lib.function("fornax_whisper_segment_t1", FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_INT));
+        final MethodHandle segmentText = lib.function("fornax_whisper_segment_text", FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT));
+        final MethodHandle nTokens = lib.function("fornax_whisper_n_tokens", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
+        final MethodHandle token = lib.function("fornax_whisper_token", FunctionDescriptor.of(ADDRESS,
+                ADDRESS, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
+        final MethodHandle destroy = lib.function("fornax_whisper_destroy", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+    }
+    private static final Once<N> NATIVE = new Once<>(N::new);
+
+    /** The engine's functions, bound now if they weren't yet: a library that can't be loaded throws its error again each time. */
+    private static N n() { return NATIVE.get(); }
+
+    /** libfornax_whisper, loaded now if it wasn't yet: {@link SileroVad} binds its detector from it too. */
+    static NativeLibrary library() { return n().lib; }
 
     private static final FunctionDescriptor PROGRESS_CB = FunctionDescriptor.ofVoid(JAVA_INT, ADDRESS);
     private static final FunctionDescriptor SEGMENT_CB = FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, ADDRESS);
@@ -282,12 +296,12 @@ public final class WhisperModel implements FailableModel, GpuWork {
         try (Arena a = Arena.ofConfined()) {
             int max = 64;
             MemorySegment size = a.allocate(JAVA_LONG), offsets = a.allocate(JAVA_LONG, max);
-            int n = (int) PARAMS_LAYOUT.invokeExact(size, offsets, max);
+            int n = (int) n().paramsLayout.invokeExact(size, offsets, max);
             long[] out = new long[n + 1];
             out[0] = size.get(JAVA_LONG, 0);
             for (int i = 0; i < n; i++) out[i + 1] = offsets.getAtIndex(JAVA_LONG, i);
             return out;
-        } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+        } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
     /**
@@ -327,11 +341,11 @@ public final class WhisperModel implements FailableModel, GpuWork {
         modelPath = ModelReferences.path(modelPath, ENGINE);
         this.gpu = gpu;
         try (Arena a = Arena.ofConfined()) {
-            handle = (MemorySegment) CREATE.invokeExact(NativeLibrary.cString(a, modelPath), gpu ? 1 : 0, 0, 1, alignment.preset);
+            handle = (MemorySegment) n().create.invokeExact(NativeLibrary.cString(a, modelPath), gpu ? 1 : 0, 0, 1, alignment.preset);
             if (handle.equals(MemorySegment.NULL)) throw new IllegalStateException("fornax_whisper_create: " + error());
-            multilingual = (int) IS_MULTILINGUAL.invokeExact(handle) != 0;
-            type = NativeLibrary.string((MemorySegment) MODEL_TYPE.invokeExact(handle));
-        } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+            multilingual = (int) n().isMultilingual.invokeExact(handle) != 0;
+            type = NativeLibrary.string((MemorySegment) n().modelType.invokeExact(handle));
+        } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
     public WhisperModel(String modelPath, Alignment alignment) { this(modelPath, alignment, true); }
@@ -350,8 +364,8 @@ public final class WhisperModel implements FailableModel, GpuWork {
      */
     public static boolean knowsLanguage(String code) {
         try (Arena a = Arena.ofConfined()) {
-            return (int) KNOWS_LANGUAGE.invokeExact(NativeLibrary.cString(a, code)) != 0;
-        } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+            return (int) n().knowsLanguage.invokeExact(NativeLibrary.cString(a, code)) != 0;
+        } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
     /** False for an English-only model (".en"), which always transcribes English. */
@@ -363,7 +377,7 @@ public final class WhisperModel implements FailableModel, GpuWork {
     /** Stops the transcription in progress (from any thread); it then throws {@link java.util.concurrent.CancellationException}. */
     public void cancel() {
         if (failure != null) return;   // nothing runs in it, and a pool may be freeing its handle on another thread
-        try { CANCEL.invokeExact(handle); } catch (Throwable t) { throw new RuntimeException(t); }
+        try { n().cancel.invokeExact(handle); } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
     public Transcript transcribe(Audio audio) { return transcribe(audio, Options.DEFAULT, null); }
@@ -400,7 +414,7 @@ public final class WhisperModel implements FailableModel, GpuWork {
                 progress = NativeLibrary.linker().upcallStub(ON_PROGRESS.bindTo(this), PROGRESS_CB, a);
                 segment = NativeLibrary.linker().upcallStub(ON_SEGMENT.bindTo(this), SEGMENT_CB, a);
             }
-            int rc = (int) TRANSCRIBE.invokeExact(handle, samples, pcm16k.length, WhisperParams.of(a, o), progress, segment, MemorySegment.NULL);
+            int rc = (int) n().transcribe.invokeExact(handle, samples, pcm16k.length, WhisperParams.of(a, o), progress, segment, MemorySegment.NULL);
             if (rc == DEAD) {   // before a listener's exception, which mustn't hide that the model can't be used any more
                 String message = error();
                 if (failure == null) failure = message;
@@ -410,26 +424,26 @@ public final class WhisperModel implements FailableModel, GpuWork {
             if (rc == -100) throw new java.util.concurrent.CancellationException("transcription cancelled");
             if (rc == -101) throw new IllegalArgumentException(error());
             if (rc != 0) throw new IllegalStateException("transcription failed (rc=" + rc + "): " + error());
-            List<RawSegment> raw = read(a, 0, (int) N_SEGMENTS.invokeExact(handle));
+            List<RawSegment> raw = read(a, 0, (int) n().nSegments.invokeExact(handle));
             List<Segment> segments = Words.fitToWords(Words.snapToVoice(Words.assemble(raw), pcm16k, SAMPLE_RATE));
             StringBuilder text = new StringBuilder();
             for (RawSegment s : raw) text.append(s.text());
-            String language = vad != null && (int) N_VAD_SEGMENTS.invokeExact(handle) == 0
+            String language = vad != null && (int) n().nVadSegments.invokeExact(handle) == 0
                     ? WhisperParams.languageWithoutSpeech(o.language(), multilingual)
-                    : NativeLibrary.string((MemorySegment) LANGUAGE.invokeExact(handle));
+                    : NativeLibrary.string((MemorySegment) n().language.invokeExact(handle));
             return new Transcript(text.toString().strip(), language, segments);
-        } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+        } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         finally { this.listener = null; this.pcm = null; this.vad = null; this.timeline = null; }
     }
 
     /** Where VAD put this transcription's speech (known once whisper starts decoding); NONE without VAD. */
     private Words.VadTimeline timeline() throws Throwable {
         if (timeline == null) {
-            int n = vad == null ? 0 : (int) N_VAD_SEGMENTS.invokeExact(handle);
+            int n = vad == null ? 0 : (int) n().nVadSegments.invokeExact(handle);
             long[] t0 = new long[n], t1 = new long[n];
             for (int i = 0; i < n; i++) {
-                t0[i] = (long) VAD_SEGMENT_T0.invokeExact(handle, i);
-                t1[i] = (long) VAD_SEGMENT_T1.invokeExact(handle, i);
+                t0[i] = (long) n().vadSegmentT0.invokeExact(handle, i);
+                t1[i] = (long) n().vadSegmentT1.invokeExact(handle, i);
             }
             timeline = Words.VadTimeline.of(t0, t1, pcm.length, vad == null ? 0 : vad.overlapSeconds());
         }
@@ -442,15 +456,15 @@ public final class WhisperModel implements FailableModel, GpuWork {
         Words.VadTimeline vt = n > 0 ? timeline() : Words.VadTimeline.NONE;
         List<RawSegment> out = new ArrayList<>(n);
         for (int s = first; s < first + n; s++) {
-            int nt = (int) N_TOKENS.invokeExact(handle, s);
+            int nt = (int) n().nTokens.invokeExact(handle, s);
             List<Token> tokens = new ArrayList<>(nt);
             for (int t = 0; t < nt; t++) {
-                MemorySegment text = (MemorySegment) TOKEN.invokeExact(handle, s, t, special, p, t0, t1, dtw);
+                MemorySegment text = (MemorySegment) n().token.invokeExact(handle, s, t, special, p, t0, t1, dtw);
                 tokens.add(new Token(bytes(text), special.get(JAVA_INT, 0) != 0, p.get(JAVA_FLOAT, 0),
                         t0.get(JAVA_LONG, 0), t1.get(JAVA_LONG, 0), vt.map(dtw.get(JAVA_LONG, 0))));
             }
-            out.add(new RawSegment((long) SEGMENT_T0.invokeExact(handle, s), (long) SEGMENT_T1.invokeExact(handle, s),
-                    NativeLibrary.string((MemorySegment) SEGMENT_TEXT.invokeExact(handle, s)), tokens));
+            out.add(new RawSegment((long) n().segmentT0.invokeExact(handle, s), (long) n().segmentT1.invokeExact(handle, s),
+                    NativeLibrary.string((MemorySegment) n().segmentText.invokeExact(handle, s)), tokens));
         }
         return out;
     }
@@ -478,7 +492,7 @@ public final class WhisperModel implements FailableModel, GpuWork {
 
     /** What the shim last said went wrong, on this thread (fornax_whisper_last_error). */
     static String error() {
-        try { return NativeLibrary.string((MemorySegment) LAST_ERROR.invokeExact()); }
+        try { return NativeLibrary.string((MemorySegment) n().lastError.invokeExact()); }
         catch (Throwable t) { return t.toString(); }
     }
 
@@ -494,12 +508,12 @@ public final class WhisperModel implements FailableModel, GpuWork {
      * False when it runs on the CPU ({@code gpu} false, or a CPU build): its decodes then take no turn of the GPU's gate,
      * so a draw on the GPU doesn't park for them.
      */
-    @Override public boolean onGpu() { return gpu && LIB.gpuBuild(); }
+    @Override public boolean onGpu() { return gpu && n().lib.gpuBuild(); }
 
     /** Frees the model, failed or not. One whose free fails part-way (a lost device) keeps what it holds, and has failed. */
     @Override public void close() {
         int rc;
-        try { rc = (int) DESTROY.invokeExact(handle); } catch (Throwable t) { throw new RuntimeException(t); }
+        try { rc = (int) n().destroy.invokeExact(handle); } catch (Throwable t) { throw new RuntimeException(t); }
         if (rc != DEAD) return;
         if (failure == null) failure = error();
         kept = true;
