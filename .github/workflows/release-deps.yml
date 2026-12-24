@@ -35,6 +35,8 @@ on:
       - native/ffmpeg/ffmpeg.properties
       - .github/scripts/release-deps.sh
       - .github/workflows/release-deps.yml
+      - .github/jdk-pins.txt
+      - .github/actions/setup-jdk/**
   # Daily, too: a natives release can change what resolves with no file changed (the on_central flags), and a new
   # ISO week makes a new key, which the first run of the week (Monday's, at the latest) builds from empty. A cache
   # unused for 7 days is deleted; the exact key's restore counts as a use.

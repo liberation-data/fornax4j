@@ -19,6 +19,8 @@ on:
       - 'fornax-llama/src/main/**'
       - '.github/scripts/**'
       - '.github/workflows/windows.yml'
+      - '.github/jdk-pins.txt'
+      - '.github/actions/setup-jdk/**'
   workflow_dispatch:
 
 permissions:

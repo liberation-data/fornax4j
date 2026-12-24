@@ -3,10 +3,10 @@ name: Skills plugin
 
 on:
   pull_request:
-    paths: ['plugins/**', '.claude-plugin/**', '.github/workflows/plugin.yml']
+    paths: ['plugins/**', '.claude-plugin/**', '.github/workflows/plugin.yml', '.github/jdk-pins.txt', '.github/actions/setup-jdk/**']
   push:
     branches: [main]
-    paths: ['plugins/**', '.claude-plugin/**', '.github/workflows/plugin.yml']
+    paths: ['plugins/**', '.claude-plugin/**', '.github/workflows/plugin.yml', '.github/jdk-pins.txt', '.github/actions/setup-jdk/**']
   workflow_dispatch:
 
 permissions:
