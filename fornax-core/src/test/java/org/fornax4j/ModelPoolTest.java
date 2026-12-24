@@ -63,6 +63,33 @@ class ModelPoolTest {
         assertEquals(5, told.get(), "not as it closes");
     }
 
+    /**
+     * Each listener added is told, one that throws doesn't keep the rest from being told, and closing a registration
+     * removes it alone, the same listener added twice being two registrations; closing one twice is closing it once.
+     */
+    @Test
+    void eachListenerIsToldUntilItsRegistrationIsClosed() {
+        List<String> log = new ArrayList<>();
+        var first = new AtomicInteger();
+        var second = new AtomicInteger();
+        Runnable twice = second::incrementAndGet;
+        try (var pool = new ModelPool(100, null)) {
+            var a = pool.onChange(first::incrementAndGet);
+            pool.onChange(() -> { throw new IllegalStateException("a listener's failure, on purpose"); });
+            var b1 = pool.onChange(twice);
+            pool.onChange(twice);
+            pool.acquire("a", 10, () -> new Fake("a", log)).close();
+            assertEquals(1, first.get());
+            assertEquals(2, second.get(), "added twice, told twice; the failing one before them kept nothing from them");
+            a.close();
+            b1.close();
+            b1.close();
+            pool.acquire("b", 10, () -> new Fake("b", log)).close();
+            assertEquals(1, first.get(), "closed: not told");
+            assertEquals(3, second.get(), "its other registration is still told");
+        }
+    }
+
     @Test
     void evictsLeastRecentlyUsedIdleModelToFitBudget() {
         List<String> log = new ArrayList<>();

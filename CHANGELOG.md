@@ -48,8 +48,9 @@ fixes for fornax-av streams, plugins' model loads and proxies.
   each `/health`, and each model's load and unload, starts the next listing in the background, one at a time, so the
   next answer has it. The new `memory_checked_at`, beside `devices`, says when the memory was read (an ISO-8601
   instant, `null` until the first listing); a caller the access policy doesn't let `observe` the server doesn't get it.
-  The pool tells the server of each load and unload through the new `ModelPool.onChange(listener)`, one listener, told
-  on the thread that loaded or unloaded the model ([#1280](https://github.com/liberation-data/fornax4j/issues/1280)).
+  The pool tells the server of each load and unload through the new `ModelPool.onChange(listener)`, told on the thread
+  that loaded or unloaded the model; it adds a listener, and the `Listening` it returns removes it
+  ([#1280](https://github.com/liberation-data/fornax4j/issues/1280)).
 
 ### Upgrading
 

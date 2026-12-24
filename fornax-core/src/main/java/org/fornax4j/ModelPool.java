@@ -17,6 +17,7 @@ import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -186,8 +187,8 @@ public final class ModelPool implements AutoCloseable {
      * and nothing blocks under it: makeRoom only tries other models' locks.
      */
     private final Object budgetLock = new Object();
-    /** Told after each model loads or is unloaded ({@link #onChange}): nothing unless its host says. */
-    private volatile Runnable onChange = () -> {};
+    /** Told after each model loads or is unloaded ({@link #onChange}), each its own registration: none to start with. */
+    private final List<Registered> onChange = new CopyOnWriteArrayList<>();
 
     /** The budgets and floors, as {@code List.of(budget, floor)}, already warned of in this process. Tests clear it. */
     static final Set<List<Long>> warned = ConcurrentHashMap.newKeySet();
@@ -250,17 +251,42 @@ public final class ModelPool implements AutoCloseable {
      * Who is told after a model loads, and after one is unloaded (by {@link #unload} or {@link #unloadAll}, to make
      * room, for being idle, or once it failed), on the thread that loaded or unloaded it, which may hold the pool's
      * locks: so it must not throw, block, or call the pool. For a host that shows what the models hold, to read it again
-     * then (Fornax4j Server lists its devices' free memory). Not told as the pool closes. One listener, the last set;
-     * none unless set.
+     * then (Fornax4j Server lists its devices' free memory). Not told as the pool closes. Each listener added is told,
+     * in the order added, until its {@link Listening} is closed; the same one added twice is told twice, each
+     * registration removed by its own close.
+     *
+     * @return what removes this listener: closing it again does nothing
      */
-    public void onChange(Runnable listener) { this.onChange = Objects.requireNonNull(listener, "listener"); }
+    public Listening onChange(Runnable listener) {
+        var registered = new Registered(Objects.requireNonNull(listener, "listener"));
+        onChange.add(registered);
+        return () -> onChange.remove(registered);
+    }
 
-    /** Tells {@link #onChange}'s listener, unless the pool is closing; one that throws is logged. */
+    /**
+     * A listener's registration with {@link #onChange}: {@link #close} removes it, and it is told of no change that
+     * starts after. Closing it twice is the same as once.
+     */
+    @FunctionalInterface
+    public interface Listening extends AutoCloseable {
+        /** Removes the listener; throws nothing. */
+        @Override void close();
+    }
+
+    /** One {@link #onChange} registration: removed by identity, so the same listener added twice is two of them. */
+    private record Registered(Runnable listener) {
+        @Override public boolean equals(Object o) { return this == o; }
+        @Override public int hashCode() { return System.identityHashCode(this); }
+    }
+
+    /** Tells each {@link #onChange} listener, unless the pool is closing; one that throws is logged, and the rest told. */
     private void changed() {
         if (closed) return;
-        try { onChange.run(); }
-        catch (RuntimeException e) {
-            System.getLogger(ModelPool.class.getName()).log(System.Logger.Level.WARNING, e.getMessage(), e);
+        for (Registered r : onChange) {
+            try { r.listener().run(); }
+            catch (RuntimeException e) {
+                System.getLogger(ModelPool.class.getName()).log(System.Logger.Level.WARNING, e.getMessage(), e);
+            }
         }
     }
 
