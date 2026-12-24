@@ -196,8 +196,8 @@ own warns and starts, and `fornax pull`, `list` and `info` use the environment's
 install: install.sh puts it in `~/.local/share/fornax` and `~/.local/bin` under the account's home from the user
 database (`getent passwd` on Linux, `dscl` on macOS), whatever `HOME` or `XDG_DATA_HOME` say, or where `FORNAX_HOME`
 and `FORNAX_BIN_DIR` name; its record is always in the account's `~/.local/share/fornax/install.json`, naming the
-launcher wherever `FORNAX_HOME` put it. Apps look there first, then in `$XDG_DATA_HOME/fornax`, where install.sh up
-to 0.4.8 installed when `XDG_DATA_HOME` was set, so such an install is still found (deprecated; to be removed in
+launcher wherever `FORNAX_HOME` put it. Apps look there first, then in `$XDG_DATA_HOME/fornax`, where
+install.sh up to 0.4.8 installed when `XDG_DATA_HOME` was set, so such an install is still found (deprecated; to be removed in
 0.5.0, [#1272](https://github.com/liberation-data/fornax4j/issues/1272)). Running install.sh again installs under the
 account's home and names the old one, with the command that removes it. So an app with a home of its own still
 starts the user's install.

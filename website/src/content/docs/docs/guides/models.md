@@ -423,7 +423,7 @@ states, applies to its parts too.
 This is for you if Fornax4j warns about fine-tune sets in a folder where an earlier Fornax4j kept them: that it is
 using them from there, or that it isn't. Up to 0.4.7, `-Dfornax.home`, `FORNAX_HOME` or `XDG_DATA_HOME` set to a value
 that isn't a full path, such as `~/fx` or `fx`, named that folder: Fornax4j still finds the sets you pulled there while
-your account's folder has none, but a later release stops looking there. In 0.4.8, a full-path `FORNAX_HOME` or
+your account's folder has none, but a later release stops looking there. Up to 0.4.8, a full-path `FORNAX_HOME` or
 `-Dfornax.home` kept them in its `sets/`: neither moves the sets now, and Fornax4j reads those the same way, while your
 account's folder has none (running install.sh again moves its own install's). Either way, move them. The warning names both folders. To move them:
 
