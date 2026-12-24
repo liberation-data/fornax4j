@@ -23,6 +23,7 @@ public class ServerUnreachableException extends UncheckedIOException {
     private static final long serialVersionUID = 1L;
 
     private final String server;
+    private final boolean neverConnected;
 
     /**
      * @param server the server, as messages show it: never with user info, a query or a fragment
@@ -36,10 +37,21 @@ public class ServerUnreachableException extends UncheckedIOException {
         super((neverConnected(cause) ? "can't connect to " : "lost the connection to ") + server
                 + (cause.getMessage() == null ? "" : ": " + cause.getMessage()), cause);
         this.server = server;
+        this.neverConnected = neverConnected(cause);
     }
 
     /** The server that couldn't be reached, as messages show it: its API base ({@code http://gpu-box:8080/v1}). */
     public String server() { return server; }
+
+    /**
+     * Whether no connection to the server was ever made ({@code can't connect to ...}): refused, a host that doesn't
+     * resolve, not connected within {@link FornaxConfig#connectTimeout}, or not past the TLS handshake. Then the
+     * request was never sent, so no server acted on it, and sending it again (to the same server once it is back, or to
+     * another) can't do its work twice; {@link Fornax#shared()} sends such a request once more itself, to the shared
+     * server it joins again. False for a connection lost once made ({@code lost the connection to ...}), when the work
+     * may have run there.
+     */
+    public boolean neverConnected() { return neverConnected; }
 
     /** A connection that was never made: refused, unresolved, timed out connecting, or not past the TLS handshake. */
     private static boolean neverConnected(IOException e) {

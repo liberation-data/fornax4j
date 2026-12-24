@@ -359,6 +359,72 @@ class DetachTest {
         }
     }
 
+    /**
+     * A server running for the data directory, holding its lock, its server.json in place, that is too busy to prove
+     * its token within discovery's 2 seconds (#1214): this command and its child take it for none, the child finds the
+     * lock held, waits for a server.json that answers, and exits 3, and so does this command, naming none. No second
+     * server serves, and the running one's server.json is left as it is. SharedServer then waits on exit 3 as on a race
+     * lost, joining the running server only once it answers in time (fornax-api's SharedServerTest).
+     */
+    @Test
+    void aServerTooBusyToProveItselfIsTakenForNoneAndTheChildExits3() throws Exception {
+        String token = "kM3vQ7zT1pXbN4wR8sYcD2fH6jL0aE5gU9iO3kP7mVw";
+        var busy = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        busy.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
+        var tokenSent = new java.util.concurrent.atomic.AtomicBoolean();
+        busy.createContext("/", ex -> {
+            try (ex) {
+                if (ex.getRequestHeaders().containsKey("Authorization")) tokenSent.set(true);
+                Thread.sleep(3000);   // past discovery's 2 s
+                String challenge = ex.getRequestHeaders().getFirst("X-Desk-Challenge");
+                if (challenge != null && challenge.length() > 23)
+                    ex.getResponseHeaders().set("X-Desk-Attestation", mac(token, "fornax-attest.v1.",
+                            challenge.substring(0, 22)));
+                ex.sendResponseHeaders(200, -1);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        busy.start();
+        Path hostDir = Detach.log(ServerDiscovery.hostDir(data().toAbsolutePath())).getParent();
+        Path file = ServerDiscovery.file(data().toAbsolutePath());
+        int port = busy.getAddress().getPort();
+        String json = "{\"format\": 1, \"url\": \"http://127.0.0.1:" + port + "\", \"port\": " + port + ", \"pid\": "
+                + ProcessHandle.current().pid() + ", \"version\": \"0.4.5\", \"token\": \"" + token
+                + "\", \"started\": \"2026-12-18T05:12:09Z\"}";
+        try (var ch = java.nio.channels.FileChannel.open(hostDir.toRealPath().resolve("server.lock"),
+                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE)) {
+            ch.lock();
+            Files.writeString(file, json);
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
+            Run run = fornax("server", "--port", "0", "--detach", "--wait", "60");
+            assertEquals(Server.ALREADY_RUNNING, run.code(), run::toString);
+            assertTrue(run.err().contains("exited with code 3 before serving"), run::toString);
+            assertEquals("", run.out(), "no server named as serving");
+            assertEquals(json, Files.readString(file), "the running server's server.json is left as it was");
+            assertFalse(tokenSent.get(), "the token never goes to a server that hasn't proved it holds it");
+        } finally {
+            Files.deleteIfExists(file);   // it names this JVM, which stopServers mustn't stop
+            started.removeIf(pid -> pid == ProcessHandle.current().pid());
+            busy.stop(0);
+        }
+    }
+
+    /** base64url(HMAC-SHA256(SHA-256(token), label + nonce)), unpadded: the attestation, as a server makes it. */
+    static String mac(String token, String label, String nonce) throws java.io.IOException {
+        try {
+            byte[] key = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(token.getBytes(StandardCharsets.UTF_8));
+            var hmac = javax.crypto.Mac.getInstance("HmacSHA256");
+            hmac.init(new javax.crypto.spec.SecretKeySpec(key, "HmacSHA256"));
+            return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+                    hmac.doFinal((label + nonce).getBytes(StandardCharsets.US_ASCII)));
+        } catch (java.security.GeneralSecurityException e) {
+            throw new java.io.IOException(e);
+        }
+    }
+
     @Test
     void windowsRefusesIt() {
         Args a = Args.parse(List.of("--detach"), Server.OPTIONS, Server.FLAGS);

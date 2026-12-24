@@ -47,6 +47,14 @@ class SharedServerTest {
     int port;
     /** What the stand-in's /v1/info says: a version, or null for a 404, as a server from before #1187. */
     volatile String infoVersion = "0.4.5";
+    /**
+     * How long the stand-in takes over each {@code /health}, and each {@code /v1/info}, before it answers: a server
+     * busy enough to miss discovery's token check ({@link ServerDiscovery#HEALTH_TIMEOUT}), or the version's
+     * ({@link SharedServer#INFO_TIMEOUT}).
+     */
+    volatile long healthDelayMillis, infoDelayMillis;
+    /** How many {@code /v1/models} the stand-in refuses (401) before it answers, as for a token it no longer takes. */
+    final java.util.concurrent.atomic.AtomicInteger refuseModels = new java.util.concurrent.atomic.AtomicInteger();
     /** Each request the stand-in had, as "path Authorization". */
     final List<String> requests = new CopyOnWriteArrayList<>();
 
@@ -58,6 +66,8 @@ class SharedServerTest {
         server.createContext("/", ex -> {
             String path = ex.getRequestURI().getPath();
             requests.add(path + " " + ex.getRequestHeaders().getFirst("Authorization"));
+            long delay = path.equals("/health") ? healthDelayMillis : path.equals("/v1/info") ? infoDelayMillis : 0;
+            if (delay > 0) try { Thread.sleep(delay); } catch (InterruptedException e) { return; }
             String challenge = ex.getRequestHeaders().getFirst("X-Desk-Challenge");
             if (path.equals("/health") && challenge != null && challenge.length() > 23) {
                 String nonce = challenge.substring(0, 22);
@@ -69,6 +79,8 @@ class SharedServerTest {
             if (path.equals("/v1/info")) {
                 if (infoVersion == null) status = 404;
                 else body = "{\"version\": \"" + infoVersion + "\", \"line\": null, \"plugins\": [], \"installed\": \"unknown\"}";
+            } else if (path.equals("/v1/models") && refuseModels.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                status = 401;
             } else if (path.equals("/v1/models")) {
                 body = "{\"object\": \"list\", \"data\": []}";
             } else if (!path.equals("/health")) {
@@ -273,6 +285,65 @@ class SharedServerTest {
         Path lost = launcher(tmp.resolve("lost/fornax"), "exit 3");
         assertThrows(StartTimedOut.class, () -> SharedServer.connect(
                 options().serverCommand(lost).timeout(Duration.ofMillis(500)).build(), env()));
+    }
+
+    // ---- a server running, but too busy to answer in time (#1214) ----
+
+    /**
+     * A server running for the data directory, its process alive and its port open, that is too busy to prove its
+     * token within {@link ServerDiscovery#HEALTH_TIMEOUT}: discovery takes it for none, so connect runs the launcher.
+     * The real {@code fornax server --detach} then starts no second server, as the running one holds the data
+     * directory's lock, and exits 3 (fornax-cli's DetachTest pins that); so does this stand-in. Exit 3 is waited on as
+     * a race lost: the running server is joined once it answers in time, and until then nothing else, so connect ends
+     * in StartTimedOut, saying a server is still starting, though it was there all along.
+     */
+    @Test void aServerTooBusyToProveItselfRunsTheLauncherAndIsWaitedForUntilTheTimeout() throws Exception {
+        running();
+        healthDelayMillis = ServerDiscovery.HEALTH_TIMEOUT.toMillis() + 500;
+        Path l = launcher("echo >&2 'fornax server: the detached server (pid 4242) exited with code 3 before serving'; "
+                + "exit 3");
+        var e = assertThrows(StartTimedOut.class, () -> SharedServer.connect(
+                options().serverCommand(l).timeout(Duration.ofSeconds(3)).build(), env()));
+        assertTrue(ran(l), "taken for none: the launcher is run");
+        assertTrue(e.output().contains("exited with code 3"), e.output());
+        assertTrue(ServerDiscovery.read(ServerDiscovery.file(data())).isPresent(), "its server.json is left as it was");
+    }
+
+    /** The same server, once it answers in time again: exit 3's wait joins it, the one that was running. */
+    @Test void aServerTooBusyToProveItselfIsJoinedOnceItAnswersAgain() throws Exception {
+        running();
+        healthDelayMillis = ServerDiscovery.HEALTH_TIMEOUT.toMillis() + 500;
+        Path l = launcher("exit 3");
+        var busy = Thread.ofVirtual().start(() -> {
+            try { Thread.sleep(ServerDiscovery.HEALTH_TIMEOUT.toMillis() + 1000); }
+            catch (InterruptedException ignored) { return; }
+            healthDelayMillis = 0;
+        });
+        try {
+            var s = SharedServer.connect(options().serverCommand(l).build(), env());
+            assertEquals(port, s.port());
+            assertEquals(ProcessHandle.current().pid(), s.pid());
+            assertTrue(ran(l));
+        } finally {
+            busy.interrupt();
+        }
+    }
+
+    /**
+     * A server that proves its token in time but is too slow to say its version ({@link SharedServer#INFO_TIMEOUT},
+     * or less with less of the timeout left): a SharedServerException that says so, and no launcher run, as one is
+     * running.
+     */
+    @Test void aServerTooBusyToSayItsVersionFailsWithoutStartingOne() throws Exception {
+        running();
+        infoDelayMillis = 2500;
+        Path l = launcher(serves(0));
+        var e = assertThrows(SharedServerException.class, () -> SharedServer.connect(
+                options().clientVersion("0.4.5").serverCommand(l).timeout(Duration.ofSeconds(1)).build(), env()));
+        assertTrue(e.getMessage().startsWith("couldn't ask the Fornax4j server at http://127.0.0.1:" + port),
+                e.getMessage());
+        assertFalse(e.getMessage().contains(TOKEN), e.getMessage());
+        assertFalse(ran(l));
     }
 
     @Test void exit4IsStartTimedOutWithWhatItSaid() throws Exception {
@@ -757,6 +828,30 @@ class SharedServerTest {
             assertFalse(fornax.toString().contains(TOKEN), fornax.toString());
         }
         assertTrue(requests.contains("/v1/models Bearer " + TOKEN), requests.toString());
+    }
+
+    /**
+     * Fornax.shared() joined again through SharedServer itself, with its options (#1214): a request refused for its
+     * token joins by {@link SharedServer#connect}, is sent once more, and {@code onRejoin} is told; a follow-up's
+     * discovery file is the options' data directory's, and an adoption's join never starts a server.
+     */
+    @Test void fornaxSharedJoinsAgainThroughSharedServerWithItsOptions() throws Exception {
+        running();
+        var told = new CopyOnWriteArrayList<ServerDiscovery.RunningServer>();
+        Options o = options().onRejoin(told::add).build();
+        try (Fornax fornax = Fornax.shared(o)) {
+            refuseModels.set(1);
+            assertEquals(List.of(), fornax.models());
+            assertEquals(1, told.size(), "told of the join");
+            assertEquals(port, told.get(0).port());
+        }
+        assertEquals(2, requests.stream().filter(r -> r.equals("/v1/models Bearer " + TOKEN)).count(),
+                "sent once more");
+        assertEquals(port, SharedServer.listed(o).orElseThrow().port());
+        assertTrue(o.start());
+        assertFalse(o.notStarting().start());
+        Files.delete(ServerDiscovery.file(data()));
+        assertTrue(SharedServer.listed(o).isEmpty());
     }
 
     /** A proxy selector that records each URI it is asked about, and proxies none of them. */

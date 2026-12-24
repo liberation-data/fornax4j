@@ -311,9 +311,10 @@ public final class FornaxServer implements AutoCloseable {
         this.keys = discovery == null ? given : discovery.admitting(given);
         this.origins = Set.copyOf(b.cors);
         // a keyless server answers a challenge with the token too, so a client can prove it before joining; it still
-        // lets every request in (with keys, the token is one of them, which answers as the others do)
+        // lets every request in (with keys, the token is one of them, which answers as the others do, and answers
+        // alone while the keys file can't be read, so a client's work here isn't taken for another server's)
         this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys,
-                discovery != null && given == null ? discovery.attesting() : null);
+                discovery != null ? discovery.attesting() : null);
         this.pluginStopTimeout = b.pluginStopTimeout;
         Map<String, AppRoute> routes = new LinkedHashMap<>(b.appRoutes);
         this.voice = b.voicePlugin != null;
