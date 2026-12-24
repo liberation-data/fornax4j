@@ -229,7 +229,9 @@ class DeviceListingTest {
                     .build(), HttpResponse.BodyHandlers.ofString());
             assertEquals(200, load.statusCode(), load.body());
             assertEquals(1, engines.listed.get(), "the load's listing waits for the stuck one");
-            assertEquals(200, health(server).statusCode(), "and /health answers meanwhile");
+            stuck.countDown();
+            until(() -> engines.listed.get() == 2, "the load's listing, once the stuck one returned");   // no /health asked
+            assertEquals(200, health(server).statusCode());
         } finally {
             stuck.countDown();
         }

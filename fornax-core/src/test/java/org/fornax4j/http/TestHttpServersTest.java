@@ -48,12 +48,15 @@ class TestHttpServersTest {
     @Test void aServerWithoutAnExecutorWaitsOnABlockedHandlersStop() throws Exception {
         var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         var release = new CountDownLatch(1);
-        try (var http = HttpClient.newHttpClient()) {
+        var http = HttpClient.newHttpClient();   // not closed: close waits for the request, which waits for the handler
+        try {
             blockAHandler(server, release, new CountDownLatch(1), http);
             var stopped = stopping(() -> server.stop(0));
             assertThrows(TimeoutException.class, () -> stopped.get(1, TimeUnit.SECONDS), "the JDK's stop waits: what #1290 hung on");
             release.countDown();
             stopped.get(10, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
             http.shutdownNow();
         }
     }
@@ -62,13 +65,14 @@ class TestHttpServersTest {
         var server = TestHttpServers.loopback();
         var release = new CountDownLatch(1);
         var interrupted = new CountDownLatch(1);
-        try (var http = HttpClient.newHttpClient()) {
+        var http = HttpClient.newHttpClient();   // not closed: a stop that hangs would hang close too, not fail
+        try {
             blockAHandler(server, release, interrupted, http);
             stopping(() -> TestHttpServers.stop(server)).get(10, TimeUnit.SECONDS);
             assertTrue(interrupted.await(10, TimeUnit.SECONDS), "the handler interrupted");
-            http.shutdownNow();
         } finally {
             release.countDown();
+            http.shutdownNow();
         }
     }
 
