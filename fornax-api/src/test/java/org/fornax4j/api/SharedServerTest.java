@@ -414,14 +414,21 @@ class SharedServerTest {
         assertTrue(args(l).matches("server --detach --wait 1 .*"), "the wait rounded up: " + args(l));
     }
 
-    /** A thread interrupted while it waits: the launcher is killed, the interrupt status set again, and it says so. */
-    @Test void anInterruptedWaitKillsTheLauncherAndKeepsTheInterrupt() throws Exception {
-        Path l = launcher("exec sleep 60");
+    /**
+     * A thread interrupted while it waits stops waiting, the interrupt status set again, and says so; the start goes
+     * on: the launcher runs on to start the server for the next caller, and is killed only once its own wait and grace
+     * have passed, as one waited for is. The timeout is 1 s and the grace 3 s: the launcher's work after the
+     * interrupt, a second's, is done well before.
+     */
+    @Test void anInterruptedWaitLeavesTheStartGoingAndKeepsTheInterrupt() throws Exception {
+        Path started = tmp.resolve("started");
+        Path l = launcher("sleep 1\ntouch '" + started + "'\nexec sleep 60");
         var thrown = new java.util.concurrent.CompletableFuture<Throwable>();
         var interrupted = new java.util.concurrent.atomic.AtomicBoolean();
         Thread t = Thread.ofPlatform().start(() -> {
             try {
-                SharedServer.connect(options().serverCommand(l).build(), env());
+                SharedServer.connect(options().serverCommand(l).timeout(Duration.ofSeconds(1))
+                        .grace(Duration.ofSeconds(3)).build(), env());
                 thrown.complete(null);
             } catch (Throwable e) {
                 interrupted.set(Thread.currentThread().isInterrupted());
@@ -436,9 +443,12 @@ class SharedServerTest {
         assertTrue(e.getMessage().contains("interrupted"), e.getMessage());
         assertTrue(interrupted.get(), "the interrupt status is set again");
         long pid = Long.parseLong(Files.readString(pidFile).strip());
+        for (int i = 0; i < 500 && !Files.exists(started); i++) Thread.sleep(10);
+        assertTrue(Files.exists(started), "the launcher went on with the start once its caller stopped waiting");
         var p = ProcessHandle.of(pid);
-        if (p.isPresent()) p.get().onExit().get(5, java.util.concurrent.TimeUnit.SECONDS);
-        assertFalse(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false), "the launcher is killed");
+        if (p.isPresent()) p.get().onExit().get(10, java.util.concurrent.TimeUnit.SECONDS);
+        assertFalse(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false),
+                "the launcher is killed past its wait and grace");
     }
 
     // ---- the launcher ----

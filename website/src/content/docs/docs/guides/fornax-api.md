@@ -601,6 +601,12 @@ request that found the old one gone (an async request's own thread); what it thr
 closed it never joins again, so nothing starts the shared server for an app that has closed: a call then fails as on
 any closed `Fornax`.
 
+`server()` says which server a `Fornax` from `Fornax.shared()` is on now: the `RunningServer` it joined, with its URL,
+process and token, for an app's own requests to it (its `/health`, say). It is empty for any other `Fornax`. It changes
+when the server is joined again, so read it again in `onRejoin`, where it already gives the new server, rather than
+keep the first one. Its `toString()` hides the token, but `token().reveal()` is the real one: don't log it or send it
+anywhere but that server.
+
 **Versions.** By default, a server on the app's own compatibility line at its version or later: `[0.4.8,0.5)` for an
 app on fornax-api 0.4.8. The app's version is fornax-api's own, from its jar's manifest (`Implementation-Version`);
 classes run outside a jar, a build from source or a test, have none, and then no version is checked. `versions(range)`
@@ -647,7 +653,7 @@ for the server it finds to prove itself and say its version. `start(false)`, to 
   last lines.
 - `StartTimedOut`: no server serves within the timeout. One still starting goes on, and a later connect finds it;
   `output()` names its pid and log.
-- `SharedServerException` itself: a server that wouldn't say its version, or a wait that was interrupted.
+- `SharedServerException` itself: a server that wouldn't say its version, or a wait that was interrupted (a start under way goes on, for the next call to join).
 
 **Windows:** not yet. A server already running is joined; with none, `connect` throws an
 `UnsupportedOperationException`, as `fornax server --detach` isn't available there yet.

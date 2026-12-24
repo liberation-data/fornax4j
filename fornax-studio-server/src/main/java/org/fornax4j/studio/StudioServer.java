@@ -15,13 +15,13 @@ import org.fornax4j.acestep.AceStepModel;
 import org.fornax4j.api.Capability;
 import org.fornax4j.api.ChatDelta;
 import org.fornax4j.api.ContextFullException;
+import org.fornax4j.api.Fornax;
 import org.fornax4j.api.Image;
 import org.fornax4j.api.ImageEditRequest;
 import org.fornax4j.api.ImageEditor;
 import org.fornax4j.api.ImageMaker;
 import org.fornax4j.api.ImageRequest;
 import org.fornax4j.api.ModelInfo;
-import org.fornax4j.api.ServerDiscovery.RunningServer;
 import org.fornax4j.api.SharedServer;
 import org.fornax4j.api.Reply;
 import org.fornax4j.api.Song;
@@ -232,8 +232,9 @@ import java.util.regex.Pattern;
  * {@code FORNAX_STUDIO_ENGINE} ({@code studio}, the default: Studio's own pool runs the models; {@code server}: a
  * Fornax4j Server started in this backend runs them, in-process, and other apps on this computer can use the same
  * loaded models through it ({@link #embeddedServer}); {@code shared}: the Fornax4j Server this user's apps share on
- * this computer runs them, joined, or started when none runs, through fornax-api's {@code SharedServer}, its idle
- * models unloaded as any server's, and it goes on after Studio quits ({@link Placement#shared}, {@link #sharedJoin});
+ * this computer runs them, joined, or started when none runs, through fornax-api's {@code Fornax.shared}, which joins
+ * it again when it restarts, its idle models unloaded as any server's, and it goes on after Studio quits
+ * ({@link Placement#shared}, {@link #sharedOptions});
  * neither with {@code FORNAX_SERVER}),
  * with {@code shared}, {@code FORNAX_STUDIO_SERVER_COMMAND} (the full path of Studio's own {@code fornax} launcher,
  * which starts the shared server when Fornax4j isn't installed, or when the installed launcher is too old for this
@@ -547,7 +548,7 @@ public final class StudioServer {
         } else if (engine == Engine.SHARED) {
             sharedNotes(embedding).forEach(line -> System.err.println("[fornax-studio] " + line));
             // joined before Studio answers, so that its first status says where models run; a start can take a while
-            placement = Placement.shared(sharedJoin(serverCommand, BUILD.version()),
+            placement = Placement.shared(sharedOptions(serverCommand, BUILD.version()), Fornax::shared,
                     m -> System.err.println("[fornax-studio] " + m));
         } else {
             placement = Placement.fromEnvironment();
@@ -661,7 +662,7 @@ public final class StudioServer {
     /**
      * {@link #SERVER_COMMAND}'s launcher: the {@code fornax} Studio bundles, rendered by the app to a file of its own,
      * which starts the shared server where Fornax4j isn't installed, or where the installed launcher is too old for
-     * this Studio ({@link #sharedJoin}); null when it is unset or blank, so that only an installed one can start it.
+     * this Studio ({@link #sharedOptions}); null when it is unset or blank, so that only an installed one can start it.
      * Whether it is a file that runs is said once it is needed, by {@code SharedServer}, as it may be put in place
      * after this backend starts.
      *
@@ -679,19 +680,17 @@ public final class StudioServer {
     }
 
     /**
-     * How the shared server is joined ({@link Placement#shared}): {@code SharedServer.connect} with the default data
-     * directory, the one every app of this user's shares; {@code serverCommand}, Studio's own launcher, for a machine
-     * where Fornax4j isn't installed, or in place of an installed one too old for this Studio
-     * ({@link SharedServer.Options.Builder#olderInstall}: fornax4j#1205's decision b), which is told to the placement;
-     * and {@code version}, this Studio's Fornax4j version (its build's, {@link BuildFacts#version}), as the server's
+     * How the shared server is joined ({@link Placement#shared}), by {@code Fornax.shared} at first and again after a
+     * restart: the default data directory, the one every app of this user's shares; {@code serverCommand}, Studio's
+     * own launcher, for a machine where Fornax4j isn't installed, or in place of an installed one too old for this
+     * Studio ({@link SharedServer.Options.Builder#olderInstall}: fornax4j#1205's decision b, which the placement sets,
+     * as it does {@link SharedServer.Options.Builder#onRejoin}); and {@code version}, this Studio's Fornax4j version (its build's, {@link BuildFacts#version}), as the server's
      * check, since this jar's manifest doesn't say it: a running server of an older version, or of another line, is
      * refused as {@code IncompatibleServer}, and its words are what the status says. Null checks no version (a
      * build that skipped the facts).
      */
-    static Function<java.util.function.Consumer<SharedServer.OlderInstall>, RunningServer> sharedJoin(Path serverCommand,
-                                                                                                    String version) {
-        return told -> SharedServer.connect(SharedServer.Options.builder().serverCommand(serverCommand)
-                .clientVersion(version).olderInstall(told).build());
+    static SharedServer.Options.Builder sharedOptions(Path serverCommand, String version) {
+        return SharedServer.Options.builder().serverCommand(serverCommand).clientVersion(version);
     }
 
     /**

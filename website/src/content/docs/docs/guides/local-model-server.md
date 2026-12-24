@@ -258,9 +258,14 @@ runs its models on that server instead and has none of its own to share.
 when none runs, and it goes on running after Studio quits. Studio uses the installed `fornax` when there is one, and its
 own launcher when there isn't, named by `FORNAX_STUDIO_SERVER_COMMAND` (a full path). If the installed one is too old
 for this Studio, Studio uses its own instead and logs one line saying which one it passed over and why. If the server
-restarts, Studio joins it again the next time a request finds it gone or finds its token refused, and asks once more.
-If the same server is still there, Studio doesn't ask again, so a load or download whose reply was lost isn't sent
-twice.
+restarts, Studio joins it again through fornax-api, by the same rule as
+[any app on it](/docs/guides/fornax-api/#join-the-shared-server). A request the old token was refused for, or one that
+never reached a server, is sent again, once. A request lost after it was sent, such as a load or a chat cut off when
+the server stopped, fails with "can't reach the server" and is never sent again, so nothing runs twice. Studio's log
+has one line for each server it joins again, and its status shows the new one. A request that has to start the
+server again waits for the start as well, up to 30 seconds more, rather than fail while the server comes up. If no
+server can be joined when Studio starts, Studio starts anyway and says why in its status, and each request tries to
+join again first.
 The setting for this is on its way to Settings.
 
 With the shared server:

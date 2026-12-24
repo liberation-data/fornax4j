@@ -259,7 +259,7 @@ final class RemoteServer {
     RemoteServer(URI server, Secret apiKey, FornaxConfig.Timeouts timeouts, long maxEvent, Rejoin rejoin) {
         if (maxEvent <= 0) throw new IllegalArgumentException("a stream's cap must be positive, not " + maxEvent);
         this.maxEvent = maxEvent;
-        this.endpoint = Endpoint.of(server, apiKey, rejoin == null ? Endpoint.NO_PID : rejoin.first().pid());
+        this.endpoint = rejoin == null ? Endpoint.of(server, apiKey) : Endpoint.of(server, apiKey, rejoin.first());
         this.rejoin = rejoin;
         this.timeouts = Objects.requireNonNull(timeouts, "timeouts");
         this.http = HttpClient.newBuilder().connectTimeout(timeouts.connect()).proxy(DirectHere.SELECTOR).build();
@@ -270,7 +270,8 @@ final class RemoteServer {
      * info, query or fragment: {@link FornaxConfig#shown}), the key sent, the process of the shared server it was
      * joined as ({@code pid}, from its discovery file; {@link #NO_PID} for a server the config names, whose process
      * this client doesn't know), and its {@code /health} as it answered ({@code said}: null until it has;
-     * {@link #health(Endpoint)}). On a shared server, the key is the discovery token, fresh at each start, so it is
+     * {@link #health(Endpoint)}), and, on a shared server, the server as its discovery file named it when it was
+     * joined ({@code running}: null for a server the config names; {@link Fornax#server}). On a shared server, the key is the discovery token, fresh at each start, so it is
      * which run of the server this is: a join that finds the same run again makes a new endpoint with the same key.
      * The health answer is kept on the endpoint that gave it, not on the {@link RemoteServer}, so that what one server
      * said can never stand for another's: a shared server joined again is a new endpoint, asked afresh. It is asked
@@ -278,21 +279,26 @@ final class RemoteServer {
      * as it runs. Only an answer is kept, never a failure to ask. Prints as messages show the server, never with the
      * key.
      */
-    record Endpoint(URI base, String shown, Secret key, long pid, AtomicReference<Map<String, Object>> said) {
+    record Endpoint(URI base, String shown, Secret key, long pid, AtomicReference<Map<String, Object>> said,
+                    RunningServer running) {
         /** The {@code pid} of an endpoint whose process isn't known: a server the config names. */
         static final long NO_PID = 0;
 
         /** {@code server}'s endpoint, its health not asked yet, its process not known ({@link #NO_PID}). */
-        static Endpoint of(URI server, Secret key) { return of(server, key, NO_PID); }
+        static Endpoint of(URI server, Secret key) { return of(server, key, null); }
 
         /** The endpoint of the shared server {@code s}, as its discovery file names it. */
-        static Endpoint of(RunningServer s) { return of(s.url(), s.token(), s.pid()); }
+        static Endpoint of(RunningServer s) { return of(s.url(), s.token(), s); }
 
-        /** {@code server}'s endpoint, its health not asked yet: its URL with {@code /v1} added unless it ends in it. */
-        static Endpoint of(URI server, Secret key, long pid) {
+        /**
+         * {@code server}'s endpoint, its health not asked yet: its URL with {@code /v1} added unless it ends in it; on
+         * the shared server {@code running} (its process, {@code pid}, from it), else null ({@link #NO_PID}).
+         */
+        static Endpoint of(URI server, Secret key, RunningServer running) {
             String s = server.toString().replaceAll("/+$", "");
             URI base = URI.create(s.endsWith("/v1") ? s : s + "/v1");
-            return new Endpoint(base, FornaxConfig.shown(base.toString()), key, pid, new AtomicReference<>());
+            return new Endpoint(base, FornaxConfig.shown(base.toString()), key,
+                    running == null ? NO_PID : running.pid(), new AtomicReference<>(), running);
         }
 
         /** The server's {@code /health}: beside {@link #base}'s {@code /v1}, under the same path. */
@@ -374,7 +380,7 @@ final class RemoteServer {
     /** The base of the server requests go to now. */
     URI base() { return endpoint.base(); }
 
-    /** The endpoint requests go to now: for tests. */
+    /** The endpoint requests go to now: for tests, and {@link Fornax#server}. */
     Endpoint endpoint() { return endpoint; }
 
     /** The timeouts it waits by, as its config gave them: for tests. */

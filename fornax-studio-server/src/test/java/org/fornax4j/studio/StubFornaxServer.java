@@ -68,6 +68,8 @@ final class StubFornaxServer implements AutoCloseable {
     final AtomicInteger requests = new AtomicInteger();
     /** Every request's path, as sent (not decoded), in order. */
     final List<String> paths = new CopyOnWriteArrayList<>();
+    /** Every request's {@code Authorization}, or null for none, in the same order. */
+    final List<String> auths = new CopyOnWriteArrayList<>();
     /** {@code /health}'s body, or null for a server without one (a 404). */
     volatile String health = "{\"status\": \"ok\", \"load\": \"on-request\", \"downloads\": true, \"context_sizes\": true}";
     /** Downloads under way, by model: the bytes it has and needs. A test moves them on, or ends them ({@link #finish}). */
@@ -144,12 +146,77 @@ final class StubFornaxServer implements AutoCloseable {
 
     String url() { return "http://127.0.0.1:" + http.getAddress().getPort(); }
 
+    /**
+     * The token it proves it holds, as a run of the shared server does: each challenge made with it
+     * ({@code X-Desk-Challenge}, as discovery's stale check and fornax-api's follow-ups send) is answered on whatever
+     * reply ({@code X-Desk-Attestation}). Null for none, as a server not shared. {@link #shareAs} sets it.
+     */
+    volatile String attests;
+
+    /** How long discovery's challenge waits for its answer: a join that takes its time, as a start does. */
+    volatile Duration challengeDelay = Duration.ZERO;
+
+    /**
+     * This stub as the shared server of the data directory {@code data}, with {@code token}: its key, and the token it
+     * attests, written to the discovery file there as {@code fornax server} writes it, in folders only this user may
+     * read, so that {@code SharedServer.connect} finds it and its challenge passes.
+     */
+    StubFornaxServer shareAs(java.nio.file.Path data, String token) throws IOException {
+        key = token;
+        attests = token;
+        java.nio.file.Path file = org.fornax4j.api.ServerDiscovery.file(data);
+        var ownerOnly = java.nio.file.attribute.PosixFilePermissions.fromString("rwx------");
+        for (java.nio.file.Path d = file.getParent(); d != null && !d.equals(data.getParent()); d = d.getParent()) {
+            java.nio.file.Files.createDirectories(d);
+            java.nio.file.Files.setPosixFilePermissions(d, ownerOnly);
+        }
+        java.nio.file.Path tmp = file.resolveSibling("server.json.tmp");
+        java.nio.file.Files.writeString(tmp, "{\"format\": 1, \"url\": \"" + url() + "\", \"port\": "
+                + http.getAddress().getPort() + ", \"pid\": " + ProcessHandle.current().pid() + ", \"version\": "
+                + "\"0.4.9\", \"token\": \"" + token + "\", \"started\": \"2026-12-24T00:00:00Z\"}");
+        java.nio.file.Files.setPosixFilePermissions(tmp, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+        java.nio.file.Files.move(tmp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        return this;
+    }
+
+    /** {@code base64url(HMAC-SHA256(SHA-256(token), label + nonce))}, unpadded: discovery's challenge and answer. */
+    private static String mac(String token, String label, String nonce) {
+        try {
+            byte[] k = java.security.MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8));
+            var hmac = javax.crypto.Mac.getInstance("HmacSHA256");
+            hmac.init(new javax.crypto.spec.SecretKeySpec(k, "HmacSHA256"));
+            return java.util.Base64.getUrlEncoder().withoutPadding()
+                    .encodeToString(hmac.doFinal((label + nonce).getBytes(StandardCharsets.US_ASCII)));
+        } catch (java.security.GeneralSecurityException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    /** Answers a challenge made with {@link #attests} on this reply, as a shared server answers on every reply. */
+    private void attest(HttpExchange ex) {
+        String token = attests, challenge = ex.getRequestHeaders().getFirst("X-Desk-Challenge");
+        if (token == null || challenge == null) return;
+        int dot = challenge.indexOf('.');
+        if (dot < 0) return;
+        String nonce = challenge.substring(0, dot);
+        if (mac(token, "fornax-challenge.v1.", nonce).equals(challenge.substring(dot + 1)))
+            ex.getResponseHeaders().set("X-Desk-Attestation", mac(token, "fornax-attest.v1.", nonce));
+    }
+
     private void handle(HttpExchange ex) throws IOException {
         try (ex) {
             requests.incrementAndGet();
-            paths.add(ex.getRequestURI().getRawPath());
-            String path = ex.getRequestURI().getPath();
             String auth = ex.getRequestHeaders().getFirst("Authorization");
+            auths.add(auth);
+            paths.add(ex.getRequestURI().getRawPath());
+            if (auth == null && ex.getRequestHeaders().getFirst("X-Desk-Challenge") != null
+                    && !challengeDelay.isZero()) {
+                try { Thread.sleep(challengeDelay); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+            attest(ex);
+            String path = ex.getRequestURI().getPath();
             boolean chat = path.equals("/v1/chat/completions");
             if (key != null && !("Bearer " + key).equals(auth) || chat && refuseChats) {
                 send(ex, 401, "{\"error\": {\"message\": \"" + REFUSAL + "\", \"type\": \"invalid_request_error\"}}");
