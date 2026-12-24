@@ -512,8 +512,13 @@ const theme = 'vitesse-dark';
             .install-hint code { overflow-wrap: anywhere; }
             /* Each column's heading row is one height, so the download buttons below line up row for row. */
             .platform-head { min-height: 44px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
-            /* Linux: the system is chosen in the heading row with a segmented control, not a filled button, so a choice
-               doesn't look like a download. Radios, so it's keyboard-ready with no script; the track is the heading row's 44 px, and each segment's hit area is that tall. */
+            /* Linux: the system is chosen on the button row, just before the button it governs (choose, then act), with a
+               segmented control, not a filled button, so a choice doesn't look like a download; the button names only the file
+               (.deb or .rpm). Radios, so it's keyboard-ready with no script; the track is the button's 44 px, and each
+               segment's hit area is that tall. The row sits under a heading row like the macOS column's, so both buttons
+               line up; on a phone's width the picker sits above the button. */
+            .pick-row { align-items: center; gap: 8px; }
+            @media (max-width: 600px) { .pick-row { flex-direction: column; align-items: flex-start; } }
             .seg { margin: 0; padding: 4px; border: 1px solid #9a8276; border-radius: 10px; background: var(--tint); display: inline-flex; gap: 4px; min-width: 0; }
             .seg-legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
             .seg input { position: absolute; opacity: 0; width: 1px; height: 1px; }
@@ -949,8 +954,8 @@ const theme = 'vitesse-dark';
                                 )}
                                 {linuxInstalls.length > 0 && (
                                     <div class="platform linux">
-                                        <div class="platform-head">
-                                            <h3>Linux <span class="arch">(x64, Vulkan)</span></h3>
+                                        <div class="platform-head"><h3>Linux <span class="arch">(x64, Vulkan)</span></h3></div>
+                                        <div class="dl-buttons pick-row">
                                             {linuxInstalls.length > 1 && (
                                                 <fieldset class="seg">
                                                     <legend class="seg-legend">Which Linux?</legend>
@@ -959,14 +964,14 @@ const theme = 'vitesse-dark';
                                                     ))}
                                                 </fieldset>
                                             )}
+                                            {linuxInstalls.map((it) => (
+                                                <a class={`dl-button primary pick-way-${it.kind}`} href={it.url} data-thanks>
+                                                    Download .{it.kind} <span class="dl-meta">· {it.size}</span>
+                                                </a>
+                                            ))}
                                         </div>
                                         {linuxInstalls.map((it) => (
                                             <div class={`pick-way pick-way-${it.kind}`}>
-                                                <div class="dl-buttons">
-                                                    <a class="dl-button primary" href={it.url} data-thanks>
-                                                        {it.distro} <span class="dl-meta">.{it.kind} · {it.size}</span>
-                                                    </a>
-                                                </div>
                                                 <button type="button" class="copy light" data-copy={it.command} data-thanks aria-label={`Copy the ${it.distro} install command`}>
                                                     <code>{it.command}</code>
                                                     <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 1H6a2 2 0 0 0-2 2v12h2V3h10zm3 4H10a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H10V7h9z" fill="currentColor" /></svg>
