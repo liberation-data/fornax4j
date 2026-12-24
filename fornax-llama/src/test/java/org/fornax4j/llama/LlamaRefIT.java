@@ -32,6 +32,10 @@ class LlamaRefIT {
 
     @Test
     void aMissingPathIsntMistakenForAReference() {
+        // the engine says the file is missing: without the library, what it says is that the library is (#1262)
+        String lib = System.getProperty("fornax.library.path");
+        assumeTrue(lib != null && new java.io.File(lib, System.mapLibraryName("fornax_llama")).isFile(),
+                "native library not built");
         var e = assertThrows(RuntimeException.class, () -> new LlamaModel("models/not-there.gguf", 0, 512));
         assertFalse(e.getMessage().contains("huggingface"), e.getMessage());
     }
