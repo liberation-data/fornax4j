@@ -500,9 +500,9 @@ public final class FornaxServer implements AutoCloseable {
      * the order of their names; but those that supply an identifier, a decision or a record start before all of this,
      * the decision's first, then the record's, then the identifier's, so that the server's own work is decided on and
      * recorded by plugins that have started. It lists the devices models run on in the background from its outset, and
-     * answers and writes its discovery file once that listing has returned, so that {@code /health} answers at once:
-     * or after {@link #ANNOUNCE_WAIT} (10 seconds) without it, for a listing stuck in a GPU driver, saying so in the
-     * log. Returns this.
+     * once it answers, writes its discovery file and returns when that listing has returned, so that {@code /health}
+     * answers at once: or after {@link #ANNOUNCE_WAIT} (10 seconds) without it, for a listing stuck in a GPU driver,
+     * saying so in the log. Returns this.
      *
      * @throws RuntimeException as the engines throw, when a model won't download or load (the server is closed then)
      * @throws IllegalStateException naming the plugin, for one whose {@code start} throws (the server is closed then,

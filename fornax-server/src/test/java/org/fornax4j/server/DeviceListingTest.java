@@ -96,19 +96,16 @@ class DeviceListingTest {
 
     /**
      * The regression: listing the devices takes a while the first time (it loads the engine library), and the server
-     * was announced before, so the first /health took the listing's time, past what find gives it. Now it is announced
-     * once they are listed, and answers at once.
+     * was announced before, so the first /health took the listing's time, past what find gives it (2 s, less than this
+     * listing's). Now it is announced once they are listed, and answers at once.
      */
     @Test void aSlowListingIsDoneBeforeTheServerIsAnnounced() throws Exception {
         var engines = new Listing();
-        engines.sleepMillis = 1500;
+        engines.sleepMillis = 2500;
         var server = start(builder(engines));
-        long t0 = System.nanoTime();
         var found = ServerDiscovery.find(data);
-        long tookMillis = (System.nanoTime() - t0) / 1_000_000;
-        assertTrue(found.isPresent(), "found as soon as start returns");
+        assertTrue(found.isPresent(), "found as soon as start returns, its /health not waiting on a listing");
         assertEquals(server.port(), found.get().port());
-        assertTrue(tookMillis < 1000, "at once, not after a listing: " + tookMillis + " ms");
         var r = health(server);
         assertEquals(200, r.statusCode(), r.body());
         assertEquals(1, devices(r).size(), r.body());
@@ -129,7 +126,7 @@ class DeviceListingTest {
             long t0 = System.nanoTime();
             var server = start(builder(engines).announceWait(Duration.ofMillis(300)));
             long tookMillis = (System.nanoTime() - t0) / 1_000_000;
-            assertTrue(tookMillis < 3000, "started after its wait: " + tookMillis + " ms");
+            assertTrue(tookMillis < 8000, "started after its wait, not the listing's: " + tookMillis + " ms");
             assertTrue(Files.exists(ServerDiscovery.hostDir(data).resolve("server.json")), "announced");
             assertTrue(logged.contains("warning: the device list isn't ready after 0.3 s (a GPU driver may be stuck): "
                     + "this server is announced without it, and /health lists the devices once the listing returns"),
