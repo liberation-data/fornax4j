@@ -4,7 +4,8 @@
 # .github/scripts/jdk-pins-check.sh (run in ci.yml) checks the lines' form and that every platform a workflow's
 # setup-jdk step runs on is pinned, and nothing else. Platforms: linux-x64, linux-aarch64, mac-aarch64, windows-x64.
 #
-# Where the SHA-256 values come from, and why they can be trusted (checked 2026-12-25):
+# Where the SHA-256 values come from, and why they can be trusted (checked 2026-12-25, from the GitHub releases, while
+# api.adoptium.net was offline for a security incident):
 # - Each is the .sha256.txt beside its asset in Eclipse Adoptium's GitHub release. For each 25 asset it is also
 #   GitHub's own digest of the uploaded file, which GitHub computes as the file is uploaded.
 # - Every asset and its .sha256.txt was last updated (GitHub's updated_at) well before 2026-12-24, when the
@@ -20,8 +21,14 @@
 #   is that .pkg asset's GitHub digest (updated 2026-11-18T19:34:21Z). The release's digests agree with a record made
 #   before the incident. (The cask installs the .pkg, not the .tar.gz pinned here, so it can't vouch for the pin's
 #   file itself.)
-# A new line needs the same: an asset last updated before any incident it might be touched by, and a record of its
-# hash from outside the distributor where one exists. api.adoptium.net was offline as these were taken (2026-12-25).
+# To bump a pin, or add one, in a reviewed pull request:
+# 1. Set the line's <build> and <url> to the Temurin release's asset on github.com/adoptium/temurin<major>-binaries.
+# 2. Take <sha256> from the asset's GitHub digest (gh api repos/adoptium/temurin<major>-binaries/releases/tags/<tag>,
+#    .assets[].digest) and check that it equals the .sha256.txt beside it.
+# 3. Record the evidence above: the asset's updated_at, and a record of the hash from outside the distributor where one
+#    exists (Homebrew's temurin cask for macOS). An asset updated after a known incident at the distributor needs more.
+# 4. Run .github/scripts/jdk-pins-check.sh. The pull request runs every pull-request workflow that uses the pins (path
+#    filters, where they have them, name this file), so each platform's pin is fetched and checked before it merges.
 #
 # The builds are each major's latest GA release on that day. 22 is end of life; 22.0.2+9 is its last build.
 25 linux-x64 25.0.5.1+2 760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0 https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz
