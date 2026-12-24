@@ -69,22 +69,32 @@ class ServerDiscoveryTest {
     @Test void fornaxDataDirMovesTheFile() {
         assertEquals(Path.of("/srv/fornax"), ServerDiscovery.dataDir(Map.of("FORNAX_DATA_DIR", "/srv/fornax")::get, "Linux", () -> "/home/jb"));
         assertEquals(Path.of("/srv/fornax", "hosts", ServerDiscovery.hostName(), "server.json"), ServerDiscovery.file(Path.of("/srv/fornax")));
-        assertEquals(Path.of("/home/jb/.local/share/fornax/server"),
-                ServerDiscovery.dataDir(Map.of("FORNAX_DATA_DIR", " ")::get, "Linux", () -> "/home/jb"));
-        assertEquals(Path.of("/Users/jb/Library/Application Support/fornax/server"),
-                ServerDiscovery.dataDir(Map.<String, String>of()::get, "Mac OS X", () -> "/Users/jb"));
+        String home = home();
+        assertEquals(Path.of(home, ".local/share/fornax/server"),
+                ServerDiscovery.dataDir(Map.of("FORNAX_DATA_DIR", " ")::get, "Linux", () -> home));
+        assertEquals(Path.of(home, "Library/Application Support/fornax/server"),
+                ServerDiscovery.dataDir(Map.<String, String>of()::get, "Mac OS X", () -> home));
     }
+
+    /**
+     * An account's home under tmp, for a data directory found without FORNAX_DATA_DIR: the shared server's config is
+     * looked for there, every directory on its way checked ({@link SharedLocations}), so a made-up home such as
+     * {@code /home/jb} would be refused on macOS, whose {@code /home} links into the admin group's
+     * {@code /System/Volumes/Data} (#1281).
+     */
+    String home() { return tmp.resolve("home").toString(); }
 
     /** 0.4.8's dataDir, with the home as a String, still works: it is the Supplier one's, the home given as it is. */
     @SuppressWarnings("removal")
     @Test void theDeprecatedDataDirIsTheSuppliersOne() {
         assertEquals(Path.of("/srv/fornax"), ServerDiscovery.dataDir(Map.of("FORNAX_DATA_DIR", "/srv/fornax")::get, "Linux", "/home/jb"));
+        String home = home();
         for (String os : new String[] {"Linux", "Mac OS X"}) {
             Map<String, String> env = Map.of("FORNAX_DATA_DIR", " ", "XDG_DATA_HOME", "/data");
-            assertEquals(ServerDiscovery.dataDir(env::get, os, () -> "/home/jb"), ServerDiscovery.dataDir(env::get, os, "/home/jb"), os);
+            assertEquals(ServerDiscovery.dataDir(env::get, os, () -> home), ServerDiscovery.dataDir(env::get, os, home), os);
         }
-        assertEquals(Path.of("/Users/jb/Library/Application Support/fornax/server"),
-                ServerDiscovery.dataDir(Map.<String, String>of()::get, "Mac OS X", "/Users/jb"));
+        assertEquals(Path.of(home, "Library/Application Support/fornax/server"),
+                ServerDiscovery.dataDir(Map.<String, String>of()::get, "Mac OS X", home));
     }
 
     /**

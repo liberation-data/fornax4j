@@ -22,8 +22,9 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
 /**
  * {@code fornax server} in the foreground, in a JVM of its own (#1261): one for the shared server's data directory
  * reads the account's model cache whatever its HF_HOME and HF_HUB_CACHE say, and names the variables it ignored and an
- * older data directory left under XDG_DATA_HOME; one of its own (FORNAX_DATA_DIR) keeps its environment's cache; and a
- * shared server's config that isn't taken fails the shared one but only warns one of its own. The account's home is
+ * older data directory left under XDG_DATA_HOME (not on macOS, which it never moved); one of its own
+ * (FORNAX_DATA_DIR) keeps its environment's cache; and a shared server's config that isn't taken fails the shared one
+ * but only warns one of its own. The account's home is
  * faked by the tests' stand-in for the passwd entry ({@link TestAccountHome}, told by a file in the sandbox's home),
  * while {@code HOME} and {@code user.home} are the sandbox's; offline, no model loaded.
  */
@@ -82,7 +83,10 @@ class SharedServerForegroundTest {
             String said = s.out().toString();
             assertTrue(said.contains("ignoring HF_HUB_CACHE=" + tmp.resolve("box/hub") + ", HF_HOME="
                     + tmp.resolve("box/hf") + ", which name another cache"), said);
-            assertTrue(said.contains("the one it used before, " + older + ", is left as it is"), said);
+            // the older one under XDG_DATA_HOME: only where XDG_DATA_HOME moved it, so not on macOS, whose data
+            // directory was always ~/Library/Application Support's (Server.formerDataDir, #1281)
+            if (OS.MAC.isCurrentOs()) assertFalse(said.contains("the one it used before"), said);
+            else assertTrue(said.contains("the one it used before, " + older + ", is left as it is"), said);
             assertTrue(models(accountData()).contains("\"qwen3-0.6b\""), "the account's cache's model");
             assertFalse(Files.exists(tmp.resolve("box/hub")), "nothing made in the sandbox's cache");
         } finally {

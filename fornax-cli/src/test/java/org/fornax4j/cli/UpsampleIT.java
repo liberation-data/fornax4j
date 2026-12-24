@@ -134,9 +134,11 @@ class UpsampleIT {
         int code;
         long t0 = System.nanoTime();
         try (peak) {
+            // the hub the skip checks read: in this JVM the command's own cache would be the tests' stand-in account's
+            // (org.fornax4j.hub.TestAccountHome), which has no models (#1281)
             code = Main.run(new String[] {"image", "flux3-klein", "a lighthouse on a cliff at dusk", "--upsample",
                     "--width", "512", "--height", "512", "--steps", "4", "--seed", "1", "--out", png.toString()},
-                    new PrintStream(out, true, StandardCharsets.UTF_8), new PrintStream(watched, true, StandardCharsets.UTF_8));
+                    FornaxHub::standard, new PrintStream(out, true, StandardCharsets.UTF_8), new PrintStream(watched, true, StandardCharsets.UTF_8));
         }
         String err = errBytes.toString(StandardCharsets.UTF_8);
         System.out.print(err);
