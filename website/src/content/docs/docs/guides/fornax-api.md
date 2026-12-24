@@ -616,6 +616,10 @@ silent is hung up, which stops the generation on the server. A reply not begun i
 still be at the work (an image, say), as with an async call cancelled. `/health` is waited for a minute at most, and a
 video job's delete 2 seconds, or the request timeout where that is shorter.
 
+A server on this machine (`localhost`, `127.x.y.z` or `[::1]`, the shared server always) is talked to directly, never
+through a proxy the JVM is set to use, a debugging proxy's included; a server elsewhere goes through the JVM's proxy
+selector.
+
 ## When it fails
 
 The same exceptions in-process and from a server, with the same messages:

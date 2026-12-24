@@ -17,6 +17,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.SocketAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -753,6 +757,99 @@ class SharedServerTest {
             assertFalse(fornax.toString().contains(TOKEN), fornax.toString());
         }
         assertTrue(requests.contains("/v1/models Bearer " + TOKEN), requests.toString());
+    }
+
+    /** A proxy selector that records each URI it is asked about, and proxies none of them. */
+    static final class RecordingSelector extends ProxySelector {
+        final List<URI> asked = new CopyOnWriteArrayList<>();
+
+        @Override public List<Proxy> select(URI uri) {
+            asked.add(uri);
+            return List.of(Proxy.NO_PROXY);
+        }
+
+        @Override public void connectFailed(URI uri, SocketAddress sa, IOException e) { }
+
+        boolean askedAbout(int port) { return asked.stream().anyMatch(u -> u.getPort() == port); }
+    }
+
+    /**
+     * Fornax.shared()'s client talks to the shared server directly: the JVM's proxy selector is never asked, as the
+     * shared server is always on this machine.
+     */
+    @Test void fornaxSharedNeverAsksTheProxySelector() throws Exception {
+        running();
+        var selector = new RecordingSelector();
+        var before = ProxySelector.getDefault();
+        try {
+            ProxySelector.setDefault(selector);
+            try (Fornax fornax = Fornax.shared(options().build())) { assertEquals(List.of(), fornax.models()); }
+        } finally {
+            ProxySelector.setDefault(before);
+        }
+        assertTrue(requests.contains("/v1/models Bearer " + TOKEN), requests.toString());
+        assertFalse(selector.askedAbout(port), selector.asked.toString());
+    }
+
+    /** Whether the JVM's proxy selector was asked about {@code port} as {@code config}'s Fornax listed its models. */
+    static boolean selectorAsked(FornaxConfig config, int port) {
+        var selector = new RecordingSelector();
+        var before = ProxySelector.getDefault();
+        try {
+            ProxySelector.setDefault(selector);
+            try (Fornax fornax = Fornax.open(config)) { fornax.models(); }
+            catch (RuntimeException e) { }   // only whether it asked matters, not whether it got through
+        } finally {
+            ProxySelector.setDefault(before);
+        }
+        return selector.askedAbout(port);
+    }
+
+    /** The documented path of a config's own, connect and then name the server, talks to it directly too. */
+    @Test void aServerJoinedThenConfiguredNeverAsksTheProxySelector() throws Exception {
+        running();
+        var s = SharedServer.connect(options().build());
+        assertFalse(selectorAsked(FornaxConfig.builder().server(s.url(), s.token().reveal()).build(), port));
+        assertTrue(requests.contains("/v1/models Bearer " + TOKEN), requests.toString());
+    }
+
+    /** {@code localhost} is this machine too, though a name: it is talked to directly. */
+    @Test void aLocalhostServerNeverAsksTheProxySelector() {
+        assertFalse(selectorAsked(FornaxConfig.builder().server(URI.create("http://localhost:" + port)).build(), port));
+    }
+
+    /** IPv6's loopback, which a URI's host keeps in its brackets, and a name in capitals are this machine as well. */
+    @Test void anIpv6OrCapitalisedLoopbackServerNeverAsksTheProxySelector() {
+        for (String url : List.of("http://[::1]:" + port, "http://LOCALHOST:" + port)) {
+            var config = FornaxConfig.builder().server(URI.create(url)).connectTimeout(Duration.ofMillis(500)).build();
+            assertFalse(selectorAsked(config, port), url);
+        }
+    }
+
+    /** A server elsewhere goes through the JVM's proxy selector, as it may need a proxy. */
+    @Test void aServerElsewhereAsksTheProxySelector() {
+        var config = FornaxConfig.builder().server(URI.create("http://192.0.2.1:9"))
+                .connectTimeout(Duration.ofMillis(200)).build();
+        assertTrue(selectorAsked(config, 9));
+    }
+
+    /**
+     * The JVM's proxy selector is read at each request: one set after the server's client was made (by a first request)
+     * is still followed, not the one there when it was made.
+     */
+    @Test void aServerElsewhereAsksTheProxySelectorSetAfterItsClientWasMade() {
+        var config = FornaxConfig.builder().server(URI.create("http://192.0.2.1:9"))
+                .connectTimeout(Duration.ofMillis(200)).build();
+        var selector = new RecordingSelector();
+        var before = ProxySelector.getDefault();
+        try (Fornax fornax = Fornax.open(config)) {
+            assertThrows(RuntimeException.class, fornax::models);   // makes the client: nothing answers
+            ProxySelector.setDefault(selector);
+            assertThrows(RuntimeException.class, fornax::models);   // only whether it asked matters
+        } finally {
+            ProxySelector.setDefault(before);
+        }
+        assertTrue(selector.askedAbout(9), selector.asked.toString());
     }
 
     @Test void theOptionsDefaultsAndBounds() {
