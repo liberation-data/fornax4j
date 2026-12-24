@@ -300,9 +300,12 @@ keeps that out of the answer, so `fornax chat` shows only the answer; `--think` 
 `<think>` tags, as it comes, and `--no-think` asks the model not to reason at all, where its chat template can turn
 that off (Qwen3.5, Qwen3's hybrids). Qwen3.5 by its alias (`qwen3.5-4b`, `qwen3.5-9b`) is asked with thinking off
 unless `--think` is given, as it can reason until `--max-tokens` runs out; a GGUF by path or reference is asked as
-given, so add `--no-think` for one. `--effort low`, `medium` or `high` sets how long gpt-oss reasons. Other options:
+given, so add `--no-think` for one. `--effort low`, `medium` or `high` sets how long gpt-oss reasons.
+`--frequency-penalty F` (-2 to 2) has the model repeat itself less; without it a model with its own default is asked
+with that (MedGemma's 0.3, [A model's own defaults](/docs/guides/fornax-api/#a-models-own-defaults)), and 0 turns it
+off. Other options:
 `--system`, `--max-tokens`, `--temperature`, `--seed`, `--ctx`, `--gpu-layers` and `--engine jitllm`, which runs the
-model on [jitllm](/docs/guides/jitllm/) instead of llama.cpp, with neither `--gpu-layers` nor `--effort`
+model on [jitllm](/docs/guides/jitllm/) instead of llama.cpp, with neither `--gpu-layers`, `--effort` nor `--frequency-penalty`
 (`fornax chat --help`). Each turn reads only what is new since the last, the conversation's start kept; a
 sliding-window model (gpt-oss, Gemma 2 to 4) does so with its window cache as large as its context, and
 `--no-full-window-cache` trades that for less memory

@@ -199,8 +199,8 @@ final class ServerModels implements ModelListing {
      * id, name, engine, defaults and licence, when it is one (a vision preset's settings are made for Inspect, an image
      * preset's say whether it takes reference images, a transcription preset's whether it times words); else the
      * catalogue set's title, engine and licence, or its name alone (an embedder's made readable: {@link ServedTitle}),
-     * with the kind's defaults (none but a chat or vision model's: nothing here generates with an embedder, and nothing
-     * has defaults for the rest). It has no parts: its files are the server's.
+     * with the kind's defaults and the set's own (MedGemma's frequency penalty) (none but a chat or vision model's:
+     * nothing here generates with an embedder, and nothing has defaults for the rest). It has no parts: its files are the server's.
      */
     private Catalog.Model model(String served, Catalog.Kind kind) {
         for (Catalog.Model p : presets(kind))
@@ -213,8 +213,8 @@ final class ServerModels implements ModelListing {
         String name = set != null ? set.title() : kind == Catalog.Kind.embedding ? ServedTitle.of(served) : served;
         return new Catalog.Model(id, kind, name, set != null ? set.engine() : engine(kind),
                 List.of(), switch (kind) {
-                    case chat -> Catalog.chatDefaults();
-                    case vision -> Catalog.visionDefaults();
+                    case chat -> Catalog.chatDefaults(set);
+                    case vision -> Catalog.visionDefaults(set);
                     default -> Json.obj();
                 }, set == null ? null : set.license());
     }

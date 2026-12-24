@@ -41,6 +41,11 @@ final class Studio implements AutoCloseable, ModelListing {
     /** The budget with where it came from, for health: set where a test or caller gave bytes. */
     private Budget budget;
     private final Set<Catalog.Kind> stubs;
+    /**
+     * Told the frequency penalty each stub chat here is asked with (null for one asked with none), as a server's stub
+     * records its chats: a test's, which sees what an engine here is sent; nothing in Studio's own.
+     */
+    private final java.util.function.Consumer<Double> stubPenalties;
     private final Path outputs;
     /** The ids being loaded now, for the Models panel to say so while a load takes its time. */
     private final Set<String> loading = ConcurrentHashMap.newKeySet();
@@ -110,6 +115,17 @@ final class Studio implements AutoCloseable, ModelListing {
     Studio(Catalog catalog, long budgetBytes, Duration idleTimeout, Set<Catalog.Kind> stubs, Path outputs,
            ToLongBiFunction<String, Integer> kvCache, Function<Path, Set<Capability>> templates,
            PromptUpsampler.Loader upsamplers) throws IOException {
+        this(catalog, budgetBytes, idleTimeout, stubs, outputs, kvCache, templates, upsamplers, penalty -> {});
+    }
+
+    /**
+     * {@link #Studio(Catalog, long, Duration, Set, Path, ToLongBiFunction, Function, PromptUpsampler.Loader)}, with
+     * each stub chat's frequency penalty told to {@code stubPenalties} ({@link #stubPenalties}): a test's.
+     */
+    Studio(Catalog catalog, long budgetBytes, Duration idleTimeout, Set<Catalog.Kind> stubs, Path outputs,
+           ToLongBiFunction<String, Integer> kvCache, Function<Path, Set<Capability>> templates,
+           PromptUpsampler.Loader upsamplers, java.util.function.Consumer<Double> stubPenalties) throws IOException {
+        this.stubPenalties = stubPenalties;
         this.upsamplers = upsamplers;
         this.kvCache = kvCache;
         this.templates = templates;
@@ -513,13 +529,13 @@ final class Studio implements AutoCloseable, ModelListing {
         long t0 = System.nanoTime();
         try {
             AutoCloseable model = switch (m.kind()) {
-                case chat -> stubbed(m.kind()) ? Engines.stubChat()
+                case chat -> stubbed(m.kind()) ? Engines.stubChat(stubPenalties)
                         : Engines.llama(m, context);
                 case image -> stubbed(m.kind()) ? Engines.stubPainter() : Engines.diffusion(m);
                 case song -> stubbed(m.kind()) ? Engines.stubSinger()
                         : m.engine().equals("yue2.cpp") ? Engines.yue2(m) : Engines.aceStep(m);
                 case video -> stubbed(m.kind()) ? Engines.stubFilmmaker(m.path("audio_vae") != null) : Engines.ltx(m);
-                case vision -> stubbed(m.kind()) ? Engines.stubSeer()
+                case vision -> stubbed(m.kind()) ? Engines.stubSeer(stubPenalties)
                         : Engines.vision(m, context);
                 case transcription -> stubbed(m.kind()) ? Engines.stubScribe(Json.bool(m.defaults(), "words", true))
                         : m.engine().equals("whisper.cpp") ? Engines.whisper(m) : Engines.qwen3Asr(m);

@@ -25,6 +25,7 @@ import org.fornax4j.api.internal.SharedState;
 import org.fornax4j.api.spi.LocalProvider;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.GgufHeaderTest;
+import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelFolders;
 import org.fornax4j.internal.LoadListener;
 import org.fornax4j.internal.Stopper;
@@ -930,6 +931,39 @@ class LlamaProviderTest {
         assertEquals(request, LlamaProvider.thinking("/models/someones.gguf", request), "outside the catalogue");
         try (var p = provider(STAND_IN)) {
             assertEquals(false, Json.get(Json.parse(p.withHistory("qwen3-4b", request)), "thinks"));
+        }
+    }
+
+    /**
+     * MedGemma's catalogue default, a frequency penalty of 0.3 (#835), reaches a request for free text that sets none,
+     * on the server's path (chatJson) and chat(messages)'s alike; not one with a schema or tools to call, and never over
+     * an explicit value, 0 meaning off. A model with none, and a GGUF outside the catalogue, are sent the request as it is.
+     */
+    @Test void medgemmaIsSentItsFrequencyPenaltyForFreeTextAlone() throws Exception {
+        var free = ChatRequest.of(List.of(Message.user("Describe this X-ray.")));
+        String plain = LlamaProvider.request(free);
+        assertEquals(ModelCatalog.MEDGEMMA_FREQUENCY_PENALTY,
+                Json.get(Json.parse(LlamaProvider.forCatalogue("medgemma-4b", plain)), "frequency_penalty"));
+        assertEquals(ModelCatalog.MEDGEMMA_FREQUENCY_PENALTY,
+                Json.get(Json.parse(LlamaProvider.forCatalogue("vision:medgemma-4b", plain)), "frequency_penalty"), "by its alias");
+        assertEquals("Describe this X-ray.",
+                Json.get(Json.parse(LlamaProvider.forCatalogue("medgemma-4b", plain)), "messages", 0, "content"));
+        String schema = LlamaProvider.request(free.withResponseSchema("{\"type\":\"object\"}"));
+        assertNull(Json.get(Json.parse(LlamaProvider.forCatalogue("medgemma-4b", schema)), "frequency_penalty"), "a schema");
+        String tools = LlamaProvider.request(free.withTools(List.of(new Tool("weather", "The weather.", "{\"type\":\"object\"}"))));
+        assertNull(Json.get(Json.parse(LlamaProvider.forCatalogue("medgemma-4b", tools)), "frequency_penalty"), "tools");
+        for (double asked : new double[] {0, 0.5}) {
+            String explicit = LlamaProvider.request(free.withFrequencyPenalty(asked));
+            assertEquals(asked, ((Number) Json.get(Json.parse(LlamaProvider.forCatalogue("medgemma-4b", explicit)),
+                    "frequency_penalty")).doubleValue(), "explicit " + asked);
+        }
+        assertEquals(plain, LlamaProvider.forCatalogue("qwen3-0.6b", plain), "a model with no default");
+        assertNull(Json.get(Json.parse(LlamaProvider.forCatalogue("qwen3-vl-4b", plain)), "frequency_penalty"),
+                "nor one sent thinks: false");
+        assertEquals(plain, LlamaProvider.forCatalogue("/models/medgemma-1.5-4b-it-Q4_K_M.gguf", plain), "outside the catalogue");
+        try (var p = provider(STAND_IN)) {
+            assertEquals(ModelCatalog.MEDGEMMA_FREQUENCY_PENALTY,
+                    Json.get(Json.parse(p.withHistory("medgemma-4b", plain)), "frequency_penalty"), "chat(messages)");
         }
     }
 

@@ -19,6 +19,7 @@ import org.fornax4j.Wire;
 import org.fornax4j.Worker;
 import org.fornax4j.WorkerCrashedException;
 import org.fornax4j.api.Capability;
+import org.fornax4j.api.internal.Requests;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.GgufFiles;
 import org.fornax4j.hub.GgufHeader;
@@ -658,16 +659,25 @@ public final class LlamaModel implements FailableModel, GpuWork {
      *
      * <p>{@code reasoningEffort} is how long a model whose template takes it reasons: "low", "medium" or "high"
      * (gpt-oss). null, the default, leaves it to the template; a model whose template doesn't take it ignores it.
+     *
+     * <p>{@code frequencyPenalty} is OpenAI's {@code frequency_penalty}, from -2 to 2, as a {@link #chatJson} request's:
+     * above 0 the model repeats itself less. null, the default, is none; 0 is none too. A chat only: {@link #complete}
+     * has no sampler options but its own, and ignores it, as it ignores {@code thinking}. LlamaModel takes it as given:
+     * a catalogue model's own default ({@code ModelCatalog.chatDefaults}) is its caller's to give, as
+     * {@code fornax see} gives MedGemma's.
      */
     public record Options(int maxTokens, float temperature, float topP, float minP, int seed, boolean thinking,
-                          String reasoningEffort) {
-        public static final Options DEFAULT = new Options(512, 0.7f, 0.9f, 0.05f, -1, true, null);
+                          String reasoningEffort, Double frequencyPenalty) {
+        public static final Options DEFAULT = new Options(512, 0.7f, 0.9f, 0.05f, -1, true, null, null);
         /** The efforts a template takes; others are refused here, before the engine. */
         static final java.util.Set<String> EFFORTS = java.util.Set.of("low", "medium", "high");
 
         public Options {
             if (reasoningEffort != null && !EFFORTS.contains(reasoningEffort))
                 throw new IllegalArgumentException("reasoningEffort is low, medium or high (or null), not " + reasoningEffort);
+            if (frequencyPenalty != null && !(Math.abs(frequencyPenalty) <= Requests.MAX_PENALTY))
+                throw new IllegalArgumentException("frequencyPenalty is from -" + Requests.MAX_PENALTY + " to "
+                        + Requests.MAX_PENALTY + " (or null), not " + frequencyPenalty);
         }
         /** Thinking and effort left to the template, as {@link #DEFAULT} has them. */
         public Options(int maxTokens, float temperature, float topP, float minP, int seed) {
@@ -677,13 +687,20 @@ public final class LlamaModel implements FailableModel, GpuWork {
         public Options(int maxTokens, float temperature, float topP, float minP, int seed, boolean thinking) {
             this(maxTokens, temperature, topP, minP, seed, thinking, null);
         }
-        public Options withSeed(int s) { return new Options(maxTokens, temperature, topP, minP, s, thinking, reasoningEffort); }
-        public Options withMaxTokens(int n) { return new Options(n, temperature, topP, minP, seed, thinking, reasoningEffort); }
-        public Options withTemperature(float t) { return new Options(maxTokens, t, topP, minP, seed, thinking, reasoningEffort); }
+        /** No frequency penalty, as before there was one. */
+        public Options(int maxTokens, float temperature, float topP, float minP, int seed, boolean thinking,
+                       String reasoningEffort) {
+            this(maxTokens, temperature, topP, minP, seed, thinking, reasoningEffort, null);
+        }
+        public Options withSeed(int s) { return new Options(maxTokens, temperature, topP, minP, s, thinking, reasoningEffort, frequencyPenalty); }
+        public Options withMaxTokens(int n) { return new Options(n, temperature, topP, minP, seed, thinking, reasoningEffort, frequencyPenalty); }
+        public Options withTemperature(float t) { return new Options(maxTokens, t, topP, minP, seed, thinking, reasoningEffort, frequencyPenalty); }
         /** false: answer without reasoning, where the model's template can turn it off. */
-        public Options withThinking(boolean on) { return new Options(maxTokens, temperature, topP, minP, seed, on, reasoningEffort); }
+        public Options withThinking(boolean on) { return new Options(maxTokens, temperature, topP, minP, seed, on, reasoningEffort, frequencyPenalty); }
         /** "low", "medium" or "high": how long to reason, where the model's template takes it (gpt-oss); null for its own. */
-        public Options withReasoningEffort(String effort) { return new Options(maxTokens, temperature, topP, minP, seed, thinking, effort); }
+        public Options withReasoningEffort(String effort) { return new Options(maxTokens, temperature, topP, minP, seed, thinking, effort, frequencyPenalty); }
+        /** OpenAI's {@code frequency_penalty}, from -2 to 2 (0 is none); null for none. A chat's, not {@link #complete}'s. */
+        public Options withFrequencyPenalty(Double penalty) { return new Options(maxTokens, temperature, topP, minP, seed, thinking, reasoningEffort, penalty); }
     }
 
     /**

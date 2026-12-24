@@ -294,11 +294,16 @@ final class Engines {
 
     // ---- stubs: the same calls, answered without loading a thing ----
 
-    /** Echoes the last user message back a word at a time. */
-    static Chat stubChat() {
+    /**
+     * Echoes the last user message back a word at a time. Each chat's frequency penalty goes to {@code asked} (null where
+     * it was asked with none), as a server's stub records the chats it is sent: so a test sees what an engine here is
+     * asked with, schema or tools and all, which its text doesn't say.
+     */
+    static Chat stubChat(Consumer<Double> asked) {
         return new Chat() {
             @Override public LlamaModel.Result chat(List<LlamaModel.Message> messages, LlamaModel.Options o, Consumer<String> onPiece,
                                                     Consumer<String> onReasoning) {
+                asked.accept(o.frequencyPenalty());
                 String reasoning = o.thinking() ? "(stub) Thinking it over." : "";   // a thinking model's, apart from the answer
                 if (!reasoning.isEmpty() && onReasoning != null) onReasoning.accept(reasoning);
                 String last = messages.isEmpty() ? "" : messages.getLast().content();
@@ -313,6 +318,7 @@ final class Engines {
             }
 
             @Override public String chatJson(String requestJson, Consumer<String> onContent) {
+                asked.accept(penalty(Json.object(requestJson)));
                 String text = "(stub) No tools were called.";
                 if (onContent != null) onContent.accept(text);
                 return Json.write(Json.obj("message", Json.obj("role", "assistant", "content", text),
@@ -323,13 +329,19 @@ final class Engines {
         };
     }
 
+    /** A chatJson request's {@code frequency_penalty}; null for none. */
+    private static Double penalty(Map<String, Object> req) {
+        return req.get("frequency_penalty") instanceof Number n ? n.doubleValue() : null;
+    }
+
     /**
      * Says what it was shown a word at a time; asked for a JSON schema, it answers with the schema's shape filled with
      * placeholders (a box of four numbers where a schema asks for one); asked with thinking off, it says so, in its text
-     * placeholders too; asked with a frequency penalty, its text says which.
+     * placeholders too; asked with a frequency penalty other than 0, its text says which. Each chat's penalty goes to
+     * {@code asked}, as {@link #stubChat}'s.
      */
-    static SeerAndChat stubSeer() {
-        Chat chat = stubChat();
+    static SeerAndChat stubSeer(Consumer<Double> asked) {
+        Chat chat = stubChat(asked);
         return new SeerAndChat() {
             @Override public LlamaModel.Result chat(List<LlamaModel.Message> messages, LlamaModel.Options o, Consumer<String> onPiece,
                                                     Consumer<String> onReasoning) {
@@ -340,12 +352,14 @@ final class Engines {
 
             @Override public String look(String requestJson, List<LlamaModel.Image> images, Consumer<String> onContent) {
                 Map<String, Object> req = Json.object(requestJson);
+                Double penalty = penalty(req);
+                asked.accept(penalty);
                 boolean off = Boolean.FALSE.equals(req.get("enable_thinking"));
                 String text = req.get("json_schema") instanceof Map<?, ?> schema
                         ? Json.write(placeholder(schema)).replace("\"(stub)\"", off ? "\"(stub, thinking off)\"" : "\"(stub)\"")
                         : "(stub) An image of " + images.stream().map(i -> i.width() + "×" + i.height()).toList() + " was shown"
                           + (off ? ", thinking off" : "")
-                          + (req.get("frequency_penalty") instanceof Number p ? ", frequency penalty " + p : "") + ".";
+                          + (penalty != null && penalty != 0 ? ", frequency penalty " + penalty : "") + ".";
                 int n = 0;
                 for (String w : text.split("(?<=[ ,])")) {
                     pause(15);

@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.fornax4j.hub.ModelCatalog;
 
 import java.net.ServerSocket;
 import java.net.URI;
@@ -121,6 +122,22 @@ class ServerModelsTest {
         var vision = listed("vision:qwen3-vl-4b");
         assertEquals("Qwen3-VL 4B", vision.get("name"), "a vision preset's name and settings");
         assertEquals(0.0, ((Number) ((Map<String, Object>) vision.get("defaults")).get("temperature")).doubleValue());
+    }
+
+    /**
+     * A served model's defaults carry its own frequency penalty where its catalogue set has one (MedGemma's, #835),
+     * which /api/chat and /api/inspect ask it with, as a chat and as a vision model; a model without one has none.
+     */
+    @SuppressWarnings("unchecked")
+    @Test void aServedModelsDefaultsCarryItsOwnFrequencyPenalty() throws Exception {
+        remote.served = Map.of("medgemma-4b", List.of("chat", "vision"), "Qwen3-0.6B", List.of("chat"));
+        for (String id : List.of("chat:medgemma-4b", "vision:medgemma-4b"))
+            assertEquals(ModelCatalog.MEDGEMMA_FREQUENCY_PENALTY, ((Map<String, Object>) listed(id).get("defaults")).get("frequencyPenalty"), id);
+        assertNull(((Map<String, Object>) listed("chat:qwen3-0.6b").get("defaults")).get("frequencyPenalty"));
+        assertEquals(ModelCatalog.MEDGEMMA_FREQUENCY_PENALTY, Catalog.chatDefaults(ModelCatalog.require("medgemma-4b")).get("frequencyPenalty"));
+        assertNull(Catalog.chatDefaults(ModelCatalog.require("qwen3-4b")).get("frequencyPenalty"));
+        assertNull(Catalog.chatDefaults(null).get("frequencyPenalty"), "a GGUF outside the catalogue");
+        assertNull(Catalog.chatDefaults().get("frequencyPenalty"));
     }
 
     @Test void anEmbedderOutsideTheCatalogueIsListedByATitleMadeOfItsId() throws Exception {

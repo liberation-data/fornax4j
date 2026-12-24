@@ -397,6 +397,16 @@ class StudioServerTest {
 
     private static final String QWEN = "chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf";
 
+    /** A chat's frequencyPenalty out of OpenAI's range, or not a number, is a 400 before the stream (#835). */
+    @Test void aChatsFrequencyPenaltyOutOfRangeIsRefused() throws Exception {
+        for (String bad : List.of("2.5", "\"0.3\"")) {
+            var r = call("POST", "/api/chat", "{\"model\": \"" + QWEN + "\", \"frequencyPenalty\": " + bad
+                    + ", \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}");
+            assertEquals(400, r.statusCode(), bad + ": " + r.body());
+            assertTrue(r.body().contains("frequencyPenalty"), r.body());
+        }
+    }
+
     @Test void aPageThatLeavesStopsTheGeneration() throws Exception {
         // The stub says 500 words, 20 ms each: ten seconds, unless the page going stops it.
         String body = "{\"model\": \"" + QWEN + "\", \"messages\": [{\"role\": \"user\", \"content\": \""
@@ -1641,6 +1651,15 @@ class StudioServerTest {
         var done = event(call("POST", "/api/inspect", "{\"model\": \"vision:medgemma-4b\", \"prompt\": \"Describe it.\", \"image\": \""
                 + pngDataUrl(64, 48) + "\"}").body(), "done");
         assertTrue(done.get("text").toString().endsWith(", frequency penalty 0.3."), done.toString());
+        var off = event(call("POST", "/api/inspect", "{\"model\": \"vision:medgemma-4b\", \"prompt\": \"Describe it.\","
+                + " \"frequencyPenalty\": 0, \"image\": \"" + pngDataUrl(64, 48) + "\"}").body(), "done");
+        assertFalse(off.get("text").toString().contains("frequency penalty"), "the page's 0 wins: " + off);
+        for (String bad : List.of("2.5", "\"0.3\"")) {   // refused as the chat route and a server's frequency_penalty are
+            var r = call("POST", "/api/inspect", "{\"model\": \"vision:medgemma-4b\", \"prompt\": \"Describe it.\","
+                    + " \"frequencyPenalty\": " + bad + ", \"image\": \"" + pngDataUrl(64, 48) + "\"}");
+            assertEquals(400, r.statusCode(), bad + ": " + r.body());
+            assertTrue(r.body().contains("frequencyPenalty"), r.body());
+        }
         var qwen = event(call("POST", "/api/inspect", "{\"model\": \"vision:qwen3-vl-4b\", \"prompt\": \"What?\", \"image\": \""
                 + pngDataUrl(64, 48) + "\"}").body(), "done");
         assertFalse(qwen.get("text").toString().contains("frequency penalty"), qwen.toString());

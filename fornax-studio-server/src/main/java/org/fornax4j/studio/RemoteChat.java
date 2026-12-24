@@ -55,6 +55,7 @@ final class RemoteChat implements Engines.Chat, Engines.Seer {
                 .withTopP(o.topP()).withMinP(o.minP());
         if (o.seed() >= 0) request = request.withSeed(o.seed());
         if (!o.thinking()) request = request.withThinking(false);   // true leaves it to the template, as LlamaModel does
+        if (o.frequencyPenalty() != null) request = request.withFrequencyPenalty(o.frequencyPenalty());   // 0 included
         Reply r = ask(request, onPiece, onReasoning);
         return new LlamaModel.Result(r.text(), r.promptTokens(), r.completionTokens(), r.reasoning());
     }

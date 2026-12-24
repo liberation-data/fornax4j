@@ -49,4 +49,13 @@ class JitLlmServiceTest {
             assertTrue(e.getMessage().contains("use LlamaModel"), e.getMessage());
         }
     }
+
+    /** A chat's Options with a frequency penalty are refused, not dropped on the way to the worker; 0 and none pass. */
+    @Test void aFrequencyPenaltyIsRefusedNotDropped() {
+        JitLlmModel.requireNoPenalty(Options.DEFAULT);
+        JitLlmModel.requireNoPenalty(Options.DEFAULT.withFrequencyPenalty(0.0));
+        var e = assertThrows(IllegalStateException.class,   // as chatJson's refusal, with the engine's rc
+                () -> JitLlmModel.requireNoPenalty(Options.DEFAULT.withFrequencyPenalty(0.3)));
+        assertEquals("jitllm (rc=7): frequency_penalty isn't supported by the jitllm engine", e.getMessage());
+    }
 }

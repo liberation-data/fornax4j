@@ -234,8 +234,8 @@ public final class LlamaService implements WorkerService {
         return images;
     }
 
-    // Options.thinking and reasoningEffort aren't sent: every chat goes to the worker as chatJson (LlamaModel.chatOn), and
-    // complete has no template to take them.
+    // Options.thinking, reasoningEffort and frequencyPenalty aren't sent: every chat goes to the worker as chatJson
+    // (LlamaModel.chatOn), which carries them, and complete ignores them.
     private static Wire.Out options(Wire.Out out, Options o) {
         return out.integer(o.maxTokens()).floatValue(o.temperature()).floatValue(o.topP()).floatValue(o.minP()).integer(o.seed());
     }
