@@ -15,10 +15,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -260,6 +262,116 @@ class DeviceListingTest {
         assertEquals(1, told.get(), "the load");
         server.engines().manage("qwen3-0.6b", LocalProvider.Action.UNLOAD);
         assertEquals(2, told.get(), "the unload");
+    }
+
+    /**
+     * A close while the start waits for a stuck listing ends the wait: the start returns at once, the server not
+     * announced, and without the warning that it is announced without its devices.
+     */
+    @Test void aCloseEndsTheStartsWait() throws Exception {
+        var engines = new Listing();
+        var stuck = new CountDownLatch(1);
+        engines.hold = stuck;
+        try {
+            var server = builder(engines).announceWait(Duration.ofSeconds(30)).build();
+            servers.add(server);
+            var started = new CompletableFuture<FornaxServer>();
+            Thread.ofPlatform().daemon().start(() -> {
+                try { started.complete(server.start()); } catch (Throwable t) { started.completeExceptionally(t); }
+            });
+            until(() -> {
+                try { return health(server).statusCode() == 200; } catch (Exception e) { return false; }
+            }, "serving, its start waiting for the listing");
+            server.close();
+            started.get(5, TimeUnit.SECONDS);
+            assertFalse(Files.exists(ServerDiscovery.hostDir(data).resolve("server.json")), "not announced");
+            assertTrue(logged.stream().noneMatch(l -> l.contains("device list")), logged.toString());
+        } finally {
+            stuck.countDown();
+        }
+    }
+
+    static void await(CountDownLatch latch) {
+        try { latch.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+    }
+
+    /** A follow-up asked for while a listing runs isn't listed once closed, and no listing starts after. */
+    @Test void aCloseStartsNoMoreListings() throws Exception {
+        var count = new AtomicInteger();
+        var held = new CountDownLatch(1);
+        var listing = new DeviceListing(() -> {
+            count.incrementAndGet();
+            await(held);
+            return List.of(GPU);
+        }, InstantSource.system());
+        listing.start();
+        until(() -> count.get() == 1, "the first listing started");
+        listing.refresh();   // queued, for once it ends
+        listing.close();
+        assertTrue(listing.awaitFirst(Duration.ZERO), "a close ends the wait for the first");
+        held.countDown();
+        until(() -> listing.last() != null, "the listing under way returned");
+        listing.refresh();
+        Thread.sleep(200);   // what would start another has had its time
+        assertEquals(1, count.get(), "no follow-up, and no listing, once closed");
+    }
+
+    /**
+     * A listing that throws an Error other than a LinkageError ends: the first is then of no devices, and a later
+     * listing still starts.
+     */
+    @Test void anErrorInAListingDoesntStopTheNext() throws Exception {
+        var count = new AtomicInteger();
+        var listing = new DeviceListing(() -> {
+            if (count.incrementAndGet() == 1) throw new AssertionError("a test's Error, on purpose");
+            return List.of(GPU);
+        }, InstantSource.system());
+        listing.start();
+        assertEquals(List.of(), listing.first().get(5, TimeUnit.SECONDS));
+        until(() -> { listing.refresh(); return listing.last() != null; }, "listed again after the Error");
+        assertEquals(List.of(GPU), listing.last().devices());
+    }
+
+    /**
+     * An engine library that can't be loaded lists no devices, and the follow-up asked for meanwhile still runs;
+     * {@code memory_checked_at} is the clock's, to the millisecond.
+     */
+    @Test void aLinkageErrorListsNoneAndTheFollowUpRuns() throws Exception {
+        var count = new AtomicInteger();
+        var held = new CountDownLatch(1);
+        var listing = new DeviceListing(() -> {
+            if (count.incrementAndGet() == 1) {
+                await(held);
+                throw new UnsatisfiedLinkError("no engine library");
+            }
+            return List.of(GPU);
+        }, InstantSource.fixed(Instant.parse("2026-12-25T09:14:03.512345Z")));
+        listing.start();
+        until(() -> count.get() == 1, "the first listing started");
+        listing.refresh();   // queued, for once it ends
+        held.countDown();
+        assertEquals(List.of(), listing.first().get(5, TimeUnit.SECONDS));
+        until(() -> listing.last() != null, "the follow-up listed");
+        assertEquals(List.of(GPU), listing.last().devices());
+        assertEquals(Instant.parse("2026-12-25T09:14:03.512Z"), listing.last().at());
+        assertEquals(2, count.get());
+    }
+
+    /** An interrupt ends the start's wait for the first listing, and is kept. */
+    @Test void anInterruptEndsTheWaitAndIsKept() {
+        var held = new CountDownLatch(1);
+        var listing = new DeviceListing(() -> { await(held); return List.of(); }, InstantSource.system());
+        try {
+            listing.start();
+            Thread.currentThread().interrupt();
+            long t0 = System.nanoTime();
+            assertFalse(listing.awaitFirst(Duration.ofSeconds(30)));
+            assertTrue(Thread.interrupted(), "kept");
+            assertTrue(System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(5), "at once");
+        } finally {
+            held.countDown();
+            listing.close();
+        }
     }
 
     /** The wait as the log says it. */

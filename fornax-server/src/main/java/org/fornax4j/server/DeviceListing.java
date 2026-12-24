@@ -20,7 +20,8 @@ import java.util.function.Supplier;
  * time, as a model's load or unload does. One asked for while a listing runs is listed once that one ends: however
  * many are asked for meanwhile, one more, so a load during a listing is still seen without a later request. Listings
  * run on a daemon thread, never on a request's, and nothing waits for one but {@link FornaxServer#start}, for at most
- * its time ({@link #awaitFirst}); a close starts no more, and leaves one under way to end when it ends.
+ * its time ({@link #awaitFirst}); a close ends that wait, starts no more, and leaves one under way to end when it
+ * ends.
  */
 final class DeviceListing {
     /** The devices a listing found, and when it returned: what {@code /health}'s {@code memory_checked_at} says. */
@@ -28,7 +29,7 @@ final class DeviceListing {
 
     private final Supplier<List<Devices.Device>> lister;
     private final InstantSource clock;
-    /** The first listing's devices: empty where it failed. Done once it returns, or fails. */
+    /** The first listing's devices: empty where it failed. Done once it returns, or fails, or the listing closes. */
     private final CompletableFuture<List<Devices.Device>> first = new CompletableFuture<>();
     /** The last listing that returned; null before the first, and while none has (each failed, or one still runs). */
     private volatile Listed last;
@@ -123,6 +124,13 @@ final class DeviceListing {
     /** The last listing that returned; null while none has. */
     Listed last() { return last; }
 
-    /** Starts no listing from now on; one under way ends when it ends, on its daemon thread. */
-    synchronized void close() { closed = true; }
+    /**
+     * Starts no listing from now on; one under way ends when it ends, on its daemon thread. Ends {@link #awaitFirst}'s
+     * wait, the first then of no devices if it hadn't returned: a start the close comes during announces nothing, and
+     * needn't wait on a listing stuck in a driver.
+     */
+    void close() {
+        synchronized (this) { closed = true; }
+        first.complete(List.of());
+    }
 }
