@@ -1,5 +1,6 @@
 package org.fornax4j.studio;
 
+import org.fornax4j.http.TestHttpServers;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -17,11 +18,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.Arrays;
 import java.util.EnumSet;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -54,29 +54,15 @@ class StalledClientTest {
         studio.close();
     }
 
-    /** Whether a thread is writing a reply to its socket: once the client's buffers are full, blocked doing so. */
-    static boolean writingAReply() {
-        return Thread.getAllStackTraces().values().stream().anyMatch(stack -> Arrays.stream(stack).anyMatch(f ->
-                f.getClassName().equals("sun.net.httpserver.Request$WriteStream") && f.getMethodName().equals("write")));
-    }
-
-    /** Waits for {@code done}, 10 s at most. */
-    static void until(BooleanSupplier done, String what) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (!done.getAsBoolean()) {
-            if (System.nanoTime() > deadline) fail("not in 10 s: " + what);
-            Thread.sleep(10);
-        }
-    }
-
     @Test void aPageThatReadsNothingHoldsUpNeitherAnotherRequestNorTheStop() throws Exception {
+        Set<Thread> before = TestHttpServers.writingReplies();
         stalled = new Socket();
         stalled.setReceiveBufferSize(4096);
         stalled.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), server.port()), 5000);
         stalled.getOutputStream().write(("GET /api/outputs/long.wav HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\n\r\n")
                 .getBytes(StandardCharsets.UTF_8));
         stalled.getOutputStream().flush();
-        until(StalledClientTest::writingAReply, "the output under way");
+        Thread writer = TestHttpServers.newWriter(before);
 
         try (var http = HttpClient.newHttpClient()) {
             long t0 = System.nanoTime();
@@ -85,13 +71,14 @@ class StalledClientTest {
             assertEquals(200, health.statusCode(), health.body());
             assertTrue(System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(5), "answered at once");
         }
-        assertTrue(writingAReply(), "the stalled output still under way");
+        assertTrue(TestHttpServers.writingAReply(writer), "the stalled output still under way");
 
         stopped = new CompletableFuture<>();
         Thread.ofPlatform().daemon().start(() -> {
             try { server.stop(); stopped.complete(null); } catch (Throwable t) { stopped.completeExceptionally(t); }
         });
         stopped.get(10, TimeUnit.SECONDS);
-        until(() -> !writingAReply(), "the stalled output's thread let go: the stop closed its connection");
+        TestHttpServers.until(() -> !TestHttpServers.writingAReply(writer),
+                "the stalled output's thread let go: the stop closed its connection");
     }
 }

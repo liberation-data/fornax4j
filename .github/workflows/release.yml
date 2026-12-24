@@ -697,15 +697,16 @@ jobs:
       # The Java modules' unit tests; the engine tests skip themselves without models. fornax-onnx's run on ONNX Runtime
       # from its natives jar (built here, or Central's), and fornax-av's on ffmpeg's, and fail rather than skip if it
       # isn't there. fornax-av's tests that need the shim's test copy skip here: they ran with it in the ffmpeg build
-      # jobs, when this release builds ffmpeg (#920). It takes some 13 minutes; its timeout ends a hung test long
+      # jobs, when this release builds ffmpeg (#920). It takes some 13 to 20 minutes; its timeout ends a hung test long
       # before the job's 150 minutes would (#1290).
       - name: Build and test
         timeout-minutes: 45
         run: ./gradlew --no-daemon --offline build -Pversion="$VERSION" "$NAT" "$ORT" "$FF" -Pfornax.natives.require=true -Pfornax.onnx.require=true -Pfornax.av.require=true
 
-      # The same tests on Java 22, which the jars are compiled for (options.release in build.gradle); some 28 minutes.
+      # The same tests on Java 22, which the jars are compiled for (options.release in build.gradle): some 31 minutes,
+      # up from 11 in early December 2026, so its timeout leaves room to grow.
       - name: Test on Java 22
-        timeout-minutes: 45
+        timeout-minutes: 60
         run: ./gradlew --no-daemon --offline test -Pversion="$VERSION" "$NAT" "$ORT" "$FF" -Pfornax.natives.require=true -Pfornax.testJdk=22 -Porg.gradle.java.installations.fromEnv=JAVA_HOME_22_X64
 
       # Everything signed, into a local repository: what a release uploads, and what a dry run stops at. The signing
