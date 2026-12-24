@@ -434,7 +434,7 @@ class StudioServerTest {
 
     @Test void anEngineThatCannotLoadSaysWhyInTheStream() throws Exception {
         // Chat on its real engine, which can't load here: Fornax refuses a missing library, or a GPU build on a machine
-        // with no GPU, with an UnsatisfiedLinkError (an Error, so not a RuntimeException), then NoClassDefFoundError.
+        // with no GPU, with an UnsatisfiedLinkError (an Error, so not a RuntimeException), each time it's tried (#1262).
         var real = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null,
                 EnumSet.complementOf(EnumSet.of(Catalog.Kind.chat)), dir.resolve("outputs"));
         var bare = new StudioServer(real, 0, null);

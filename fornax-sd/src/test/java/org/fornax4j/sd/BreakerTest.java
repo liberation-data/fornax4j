@@ -23,7 +23,7 @@ class BreakerTest {
     private static int refusedRun() throws Throwable {
         try (Arena a = Arena.ofConfined()) {
             MemorySegment out = a.allocate(ADDRESS);
-            return (int) Sd.generate_image.invokeExact(MemorySegment.NULL, MemorySegment.NULL, out);
+            return (int) Sd.n().generate_image.invokeExact(MemorySegment.NULL, MemorySegment.NULL, out);
         }
     }
 
@@ -34,10 +34,10 @@ class BreakerTest {
         var e = assertThrows(Sd.SdException.class, () -> Sd.checkShim(INVALID_ARGUMENT, "sd_generate_image"));
         assertEquals("sd_generate_image failed: status " + INVALID_ARGUMENT + ": the context is required",
                 e.getMessage(), "with the shim's own message, not sd.cpp's");
-        assertEquals(MemorySegment.NULL, (MemorySegment) Sd.ctx_of.invokeExact(MemorySegment.NULL));
-        assertEquals(MemorySegment.NULL, (MemorySegment) Sd.upscaler_of.invokeExact(MemorySegment.NULL));
-        assertEquals(0, (int) Sd.ctx_free.invokeExact(MemorySegment.NULL), "closing none does nothing");
-        assertEquals(0, (int) Sd.upscaler_free.invokeExact(MemorySegment.NULL));
+        assertEquals(MemorySegment.NULL, (MemorySegment) Sd.n().ctx_of.invokeExact(MemorySegment.NULL));
+        assertEquals(MemorySegment.NULL, (MemorySegment) Sd.n().upscaler_of.invokeExact(MemorySegment.NULL));
+        assertEquals(0, (int) Sd.n().ctx_free.invokeExact(MemorySegment.NULL), "closing none does nothing");
+        assertEquals(0, (int) Sd.n().upscaler_free.invokeExact(MemorySegment.NULL));
     }
 
     @Test
@@ -54,7 +54,7 @@ class BreakerTest {
         assertTrue(b.failed());
         assertEquals("the context is required", b.failure());
         assertFalse(b.kept(), "failed, but not closed yet");
-        assertEquals(INVALID_ARGUMENT, (int) Sd.ctx_create.invokeExact(MemorySegment.NULL, MemorySegment.NULL));
+        assertEquals(INVALID_ARGUMENT, (int) Sd.n().ctx_create.invokeExact(MemorySegment.NULL, MemorySegment.NULL));
         assertThrows(ModelFailedException.class, () -> b.run(Sd.FORNAX_SD_DEAD, "sd_generate_image"));
         assertEquals("the context is required", b.failure(), "a later refusal keeps what the first said");
         b.closed(0);

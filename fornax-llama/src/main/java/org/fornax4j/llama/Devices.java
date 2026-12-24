@@ -2,6 +2,7 @@ package org.fornax4j.llama;
 
 import org.fornax4j.Isolation;
 import org.fornax4j.NativeLibrary;
+import org.fornax4j.Once;
 import org.fornax4j.internal.Sizes;
 
 import java.lang.foreign.Arena;
@@ -179,10 +180,8 @@ public final class Devices {
             free = lib.function("fornax_llama_free", FunctionDescriptor.ofVoid(ADDRESS));
         }
 
-        /** Opened on first use. */
-        private static final class Holder {
-            static final Engine ENGINE = new Engine(NativeLibrary.loadWithoutGpuCheck("fornax_llama"));
-        }
+        /** Opened on first use; a failure isn't kept, so the next use tries again. */
+        private static final Once<Engine> UNCHECKED = new Once<>(() -> new Engine(NativeLibrary.loadWithoutGpuCheck("fornax_llama")));
 
         /**
          * Over the library opened without its GPU check ({@link NativeLibrary#loadWithoutGpuCheck}): listing the
@@ -191,7 +190,7 @@ public final class Devices {
          *
          * @throws LinkageError if the library can't be loaded
          */
-        static Engine unchecked() { return Holder.ENGINE; }
+        static Engine unchecked() { return UNCHECKED.get(); }
 
         String devices() {
             try (Arena a = Arena.ofConfined()) {
@@ -201,7 +200,7 @@ public final class Devices {
                 MemorySegment json = out.get(ADDRESS, 0);
                 try { return NativeLibrary.string(json); }
                 finally { free.invokeExact(json); }
-            } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+            } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         }
     }
 }

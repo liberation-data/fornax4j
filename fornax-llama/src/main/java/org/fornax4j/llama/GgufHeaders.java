@@ -1,6 +1,7 @@
 package org.fornax4j.llama;
 
 import org.fornax4j.NativeLibrary;
+import org.fornax4j.Once;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
@@ -29,34 +30,29 @@ final class GgufHeaders {
         lastError = lib.function("fornax_llama_last_error", FunctionDescriptor.of(ADDRESS));
     }
 
-    /** Opened on first use, as {@link LlamaModel}'s functions are. */
-    private static final class Here {
-        static final GgufHeaders HEADERS = new GgufHeaders(NativeLibrary.load("fornax_llama"));
-    }
-
-    private static final class Unchecked {
-        static final GgufHeaders HEADERS = new GgufHeaders(NativeLibrary.loadWithoutGpuCheck("fornax_llama"));
-    }
+    /** Opened on first use, as {@link LlamaModel}'s functions are; a failure isn't kept, so the next use tries again. */
+    private static final Once<GgufHeaders> HERE = new Once<>(() -> new GgufHeaders(NativeLibrary.load("fornax_llama")));
+    private static final Once<GgufHeaders> UNCHECKED = new Once<>(() -> new GgufHeaders(NativeLibrary.loadWithoutGpuCheck("fornax_llama")));
 
     /**
      * Over the library as a model would load it in this JVM: its GPU check runs ({@link NativeLibrary#load}).
      * @throws LinkageError if the library can't be loaded, or its GPU check refuses it
      */
-    static GgufHeaders here() { return Here.HEADERS; }
+    static GgufHeaders here() { return HERE.get(); }
 
     /**
      * Over the library opened without its GPU check ({@link NativeLibrary#loadWithoutGpuCheck}): only in a process that
      * runs no model, the header reader's helper.
      * @throws LinkageError if the library can't be loaded
      */
-    static GgufHeaders unchecked() { return Unchecked.HEADERS; }
+    static GgufHeaders unchecked() { return UNCHECKED.get(); }
 
     /** The template's bits ({@link ChatTemplates#TOOLS_NATIVE} and the rest), or {@code UNREADABLE} with the engine's reason. */
     ChatTemplates.Read chatTraits(Path gguf) {
         try (Arena a = Arena.ofConfined()) {
             int bits = (int) chatTraits.invokeExact(NativeLibrary.cString(a, gguf.toString()));
             return new ChatTemplates.Read(bits, bits == ChatTemplates.UNREADABLE ? error() : null, true);
-        } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+        } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
     /**
@@ -71,7 +67,7 @@ final class GgufHeaders {
             long n = (long) kvBytes.invokeExact(NativeLibrary.cString(a, gguf), contextTokens, sequences, fullWindowCache ? 1 : 0);
             if (n < 0) throw new Unreadable(error());
             return n;
-        } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+        } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
     /**

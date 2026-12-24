@@ -12,6 +12,7 @@ import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 import java.nio.file.Path;
 import org.fornax4j.NativeLibrary;
+import org.fornax4j.Once;
 
 /**
  * libfornax_av's C ABI (native/ffmpeg/fornax_av.h) through FFM, loaded once per worker process. Only the worker loads
@@ -27,7 +28,8 @@ final class Shim {
     static final FunctionDescriptor INTERRUPT = FunctionDescriptor.of(JAVA_INT, ADDRESS);
 
     private static final Linker LINKER = Linker.nativeLinker();
-    private static Shim loaded;
+    /** Loaded on first use; a failure isn't kept, so the next use tries again. */
+    private static final Once<Shim> LOADED = new Once<>(Shim::open);
 
     final Path folder;
     final MethodHandle lastError, limitMemory, open, container, codec, channels, sampleRate,
@@ -61,8 +63,9 @@ final class Shim {
      *
      * @throws UnsatisfiedLinkError when they aren't there, or are of other versions than the shim was built for
      */
-    static synchronized Shim load() {
-        if (loaded != null) return loaded;
+    static Shim load() { return LOADED.get(); }
+
+    private static Shim open() {
         Path dir = FfmpegNatives.folder();
         for (String name : FfmpegNatives.LIBRARIES) SymbolLookup.libraryLookup(FfmpegNatives.library(dir, name), Arena.global());
         SymbolLookup lib = SymbolLookup.libraryLookup(FfmpegNatives.shim(dir), Arena.global());
@@ -73,7 +76,6 @@ final class Shim {
             Shim s = new Shim(dir, lib);
             if ((int) fn(lib, "fornax_av_check_versions", FunctionDescriptor.of(JAVA_INT)).invokeExact() != 0)
                 throw new UnsatisfiedLinkError("the ffmpeg libraries in " + dir + " don't match libfornax_av: " + s.lastError());
-            loaded = s;
             return s;
         } catch (UnsatisfiedLinkError | RuntimeException e) {
             throw e;
