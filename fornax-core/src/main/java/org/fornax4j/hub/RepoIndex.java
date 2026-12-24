@@ -283,7 +283,7 @@ public final class RepoIndex {
             // a search reads no repo: a 401 or 403 is the token refused (or one wanted), never a gated repo's terms to accept
             if (r.statusCode() == 401 || r.statusCode() == 403)
                 throw new HubException(Reason.ACCESS_DENIED, base, "The Hub refused its search for what is made from " + base
-                        + " (HTTP " + r.statusCode() + "). " + (token == null ? "It may want a token: set HF_TOKEN (or run `hf auth login`)."
+                        + " (HTTP " + r.statusCode() + "). " + (token == null ? "It may want a token: " + HubToken.advice(this.token) + "."
                         : HubHttp.theToken(token.from()) + " was sent: check that it is current, or unset it."));
             if (r.statusCode() != 200) throw failure(r.statusCode(), base, "main", token);
             body = in.readNBytes(MAX_LISTING_BYTES + 1);
@@ -484,14 +484,14 @@ public final class RepoIndex {
         String page = endpoint + "/" + repo;
         return switch (code) {
             case 401, 403 -> new HubException(Reason.ACCESS_DENIED, repo, repo + ": access denied (HTTP " + code + "). "
-                    + (token == null ? "It may be private or gated: accept its terms on " + page + ", then set HF_TOKEN "
-                                       + "(or run `hf auth login`)."
+                    + (token == null ? "It may be private or gated: accept its terms on " + page + ", then "
+                                       + HubToken.advice(this.token) + "."
                                      : (token.from() == null ? "" : HubHttp.theToken(token.from()) + " was sent. ") + "Check that the token can read " + repo + " and that you accepted its terms on " + page + "."));
             case 404 -> new HubException(Reason.NOT_FOUND, repo, repo + (revision.equals("main") ? "" : " at " + revision)
                     + ": not found on " + endpoint + " (names are case-sensitive"
-                    + (token == null ? "; a private repo needs HF_TOKEN)." : ")."));
+                    + (token == null ? "; a private repo needs a token: " + HubToken.advice(this.token) + ")." : ")."));
             case 429 -> new HubException(Reason.RATE_LIMITED, repo, repo + ": rate limited (HTTP 429). Try again later"
-                    + (token == null ? ", or set HF_TOKEN." : "."));
+                    + (token == null ? ", or " + HubToken.advice(this.token) + "." : "."));
             default -> new HubException(Reason.PROTOCOL, repo, repo + ": HTTP " + code + " from " + endpoint);
         };
     }

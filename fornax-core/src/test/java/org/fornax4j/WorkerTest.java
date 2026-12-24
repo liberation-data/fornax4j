@@ -1468,6 +1468,51 @@ class WorkerTest {
         assertTrue(List.of(names).contains("HOME") || List.of(names).contains("USERPROFILE"));
     }
 
+    /** A shared server's workers run on the backend and CPU opt-in its config sets, over the environment's (#1261). */
+    @Test void aSharedServersWorkerIsGivenTheConfigsBackend() {
+        var l = new org.fornax4j.api.SharedLocations(java.nio.file.Path.of("/srv/data"), "f",
+                java.nio.file.Path.of("/srv/models"), "f", List.of(), "f", null, List.of(), "f", "cpu", Boolean.TRUE, null);
+        var env = new java.util.HashMap<>(java.util.Map.of("FORNAX_BACKEND", "vulkan", "FORNAX_ALLOW_CPU", "false"));
+        org.fornax4j.internal.SharedWorkers.use(l);
+        try {
+            org.fornax4j.internal.SharedWorkers.apply(env);
+            assertEquals("cpu", env.get("FORNAX_BACKEND"));
+            assertEquals("true", env.get("FORNAX_ALLOW_CPU"));
+        } finally {
+            org.fornax4j.internal.SharedWorkers.use(null);
+        }
+    }
+
+    /**
+     * A shared server's workers (#1261) are given its model cache as HF_HOME and its model folders as FORNAX_MODEL_DIRS,
+     * and none of the cache, Hub or folder variables of the environment it was started with, as a detached one's are.
+     */
+    @Test void aSharedServersWorkerIsGivenTheSharedServersEnvironment() {
+        var l = new org.fornax4j.api.SharedLocations(java.nio.file.Path.of("/srv/data"), "f",
+                java.nio.file.Path.of("/srv/models"), "f", List.of(java.nio.file.Path.of("/srv/comfy")), "f");
+        var env = new java.util.HashMap<>(java.util.Map.of("HF_HOME", "/app/hf", "HF_HUB_CACHE", "/app/hub",
+                "HF_ENDPOINT", "https://mirror.example", "HF_HUB_OFFLINE", "1", "FORNAX_MODEL_DIRS", "/app/comfy",
+                "PATH", "/usr/bin"));
+        org.fornax4j.internal.SharedWorkers.apply(env);
+        assertEquals(java.util.Map.of("HF_HOME", "/app/hf", "HF_HUB_CACHE", "/app/hub", "HF_ENDPOINT",
+                "https://mirror.example", "HF_HUB_OFFLINE", "1", "FORNAX_MODEL_DIRS", "/app/comfy", "PATH", "/usr/bin"),
+                env, "no shared server: as it is");
+        org.fornax4j.internal.SharedWorkers.use(l);
+        try {
+            org.fornax4j.internal.SharedWorkers.apply(env);
+            assertEquals(java.util.Map.of("HF_HOME", "/srv/models", "FORNAX_MODEL_DIRS", "/srv/comfy", "PATH", "/usr/bin"),
+                    env);
+            var svc = worker(FAST).open(SERVICE, null);
+            assertEquals("/srv/models", new Wire.In(svc.invoke("var", str("HF_HOME"))).string());
+            assertEquals("/srv/comfy", new Wire.In(svc.invoke("var", str("FORNAX_MODEL_DIRS"))).string());
+            var names = List.of(new Wire.In(svc.invoke("env", null)).string().split("\n"));
+            for (String n : List.of("HF_HUB_CACHE", "HF_ENDPOINT", "HF_HUB_OFFLINE", "HF_TOKEN"))
+                assertFalse(names.contains(n), n + " " + names);
+        } finally {
+            org.fornax4j.internal.SharedWorkers.use(null);
+        }
+    }
+
     @Test void aWorkerIsGivenWhatTheAppPassesIt() {
         var o = FAST.withEnvironment(java.util.Map.of("MY_SETTING", "mine", "TZ", "Antarctica/Troll"));
         var svc = worker(o.withEchoOutput(false).withJvmArgs().withClassPath(null).withSharedMemoryThreshold(1 << 10)

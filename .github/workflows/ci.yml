@@ -75,6 +75,13 @@ jobs:
           shellcheck -S warning -x scripts/natives-central.sh scripts/natives-central-test.sh
           scripts/natives-central-test.sh
 
+      # The check that fails a published jar or the CLI's distribution holding a test-only provider (#1261), against
+      # jars made up here. The build runs the real one (:fornax-cli:checkPublishedJars, part of check and every publish).
+      - name: Test the published jars' check
+        run: |
+          shellcheck -S warning scripts/published-jars-test.sh
+          scripts/published-jars-test.sh
+
       # The check that fails an ffmpeg build holding anything but the LGPL-only allowlist (#894), against made-up probe
       # reports, and the configure flags the allowlist makes. Needs no ffmpeg build; the ffmpeg workflow runs the real one.
       - name: Test the ffmpeg build's check

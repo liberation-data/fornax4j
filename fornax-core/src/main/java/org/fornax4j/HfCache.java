@@ -38,20 +38,38 @@ public final class HfCache {
      */
     public static final String COPYING = ".copying";
 
-    public static Path root() {
-        String hub = System.getenv("HF_HUB_CACHE");
-        return hub != null && !hub.isBlank() ? expandHome(hub) : home().resolve("hub");
+    public static Path root() { return root(System::getenv); }
+
+    /** {@link #root()} as the environment {@code env} has it. */
+    public static Path root(java.util.function.Function<String, String> env) {
+        String hub = env.apply("HF_HUB_CACHE");
+        return hub != null && !hub.isBlank() ? expandHome(hub) : home(env).resolve("hub");
     }
 
     /**
      * Where {@code huggingface_hub} keeps its files (the cache, the token): {@code HF_HOME}, else
      * {@code $XDG_CACHE_HOME/huggingface}, else {@code ~/.cache/huggingface}.
      */
-    public static Path home() {
-        String home = System.getenv("HF_HOME");
+    public static Path home() { return home(System::getenv); }
+
+    /** {@link #home()} as the environment {@code env} has it. */
+    public static Path home(java.util.function.Function<String, String> env) {
+        String home = env.apply("HF_HOME");
         if (home != null && !home.isBlank()) return expandHome(home);
-        String xdg = System.getenv("XDG_CACHE_HOME");
+        String xdg = env.apply("XDG_CACHE_HOME");
         return (xdg != null && !xdg.isBlank() ? expandHome(xdg) : Path.of(System.getProperty("user.home"), ".cache")).resolve("huggingface");
+    }
+
+    /**
+     * Which variable of {@code env} names {@link #root(java.util.function.Function)}: {@code HF_HUB_CACHE},
+     * {@code HF_HOME}, {@code XDG_CACHE_HOME}, or null for none (the default, {@code ~/.cache/huggingface/hub}).
+     */
+    public static String rootVariable(java.util.function.Function<String, String> env) {
+        for (String name : new String[] {"HF_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME"}) {
+            String v = env.apply(name);
+            if (v != null && !v.isBlank()) return name;
+        }
+        return null;
     }
 
     /** The path, with a leading {@code ~} as the home directory, as Python's {@code expanduser} reads it. */

@@ -237,7 +237,7 @@ final class Catalog {
 
     /**
      * The Hugging Face cache, then the model folders that are set, by any of the names {@link ModelFolders#configured} reads;
-     * and the fine-tunes a pull has kept in Fornax4j's own folder ({@link FineTunes#standard}).
+     * and the fine-tunes a pull has kept in the account's sets ({@link FineTunes#standard}).
      */
     Catalog() { this(HfCache.root(), ModelFolders.configured().dirs(), FineTunes.standard()); }
 

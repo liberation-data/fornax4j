@@ -1,0 +1,683 @@
+package org.fornax4j.api;
+
+import org.fornax4j.api.internal.AccountHome;
+import org.fornax4j.api.internal.StrictModes;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.StringReader;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Properties;
+import java.util.Set;
+import java.util.TreeMap;
+
+/**
+ * Where the shared server (#1261) keeps its data and finds its models: settings of the machine and the account, never
+ * of the app that starts it. The launcher ({@code fornax server --detach}), the server and {@link ServerDiscovery} all
+ * resolve them here, so any app, whatever its environment, finds and starts the same server. For each of the data
+ * directory, the model cache and the model folders, the first of:
+ * <ol>
+ *   <li>the machine's config, {@value #FILE} in {@code /etc/fornax4j} (Linux, macOS and the others), which an
+ *       administrator writes. It wins over the user's, unless it says {@code allow-user-config = true}. On Windows
+ *       there is none yet: a machine-wide file there needs an ownership check on Windows, so only the user's is read;
+ *   <li>the user's config, {@value #FILE} in {@code ~/.config/fornax4j} (Linux and the others),
+ *       {@code ~/Library/Application Support/fornax4j} (macOS) or {@code ~\AppData\Local\fornax4j} (Windows);
+ *   <li>the default: the data directory {@link ServerDiscovery#defaultDataDir} gives with no environment, the
+ *       Hugging Face home {@code ~/.cache/huggingface}, and no model folders.
+ * </ol>
+ * {@code ~} is the account's home from the OS's record of it ({@link AccountHome}): its passwd entry on Linux and
+ * macOS, its profile folder on Windows; never {@code HOME} or {@code user.home}, which whoever starts the JVM sets.
+ * No environment variable of the caller's moves either place: not {@code HOME}, {@code USERPROFILE},
+ * {@code HF_HOME}, {@code HF_HUB_CACHE}, {@code XDG_DATA_HOME}, {@code XDG_CACHE_HOME},
+ * {@code LOCALAPPDATA}, {@code FORNAX_HOME} or {@code FORNAX_MODEL_DIRS}. {@value ServerDiscovery#DATA_DIR_ENV} and
+ * {@code --data-dir} still
+ * name another data directory, and so another server: one of an app's own, whose cache is its own environment's.
+ *
+ * <p>The file is a {@link Properties} file of these keys, nothing else taken, and none given twice:
+ * <pre>
+ * # the shared server's data directory: its pins, its discovery file (server.json)
+ * data-dir = /srv/fornax/server
+ * # the Hugging Face home whose hub folder holds the models: what HF_HOME would name
+ * model-cache = ~/models/huggingface
+ * # model folders searched after the cache, as FORNAX_MODEL_DIRS lists them: separated by : (; on Windows)
+ * model-dirs = ~/ComfyUI/models:/mnt/models
+ * # folders the GPU runtime's libraries are found in, given as LD_LIBRARY_PATH (DYLD_LIBRARY_PATH on macOS)
+ * library-path = /opt/rocm/lib
+ * # the natives to run on, as FORNAX_BACKEND names them, and whether a GPU build may run on the CPU (FORNAX_ALLOW_CPU)
+ * backend = vulkan
+ * allow-cpu = false
+ * # the machine's config only: whether a user's config may set these instead (default false)
+ * allow-user-config = true
+ * </pre>
+ * A path, each of {@code model-dirs}' too, is a full one, or starts with {@code ~/}. A key the user's file gives
+ * replaces the machine's, where the machine's allows it: {@code model-dirs} too, as a whole list, never merged. On
+ * POSIX a file is taken only as an install record is: it and every
+ * folder on its path root's or this user's and written by no one else, as sshd's StrictModes has it, as whoever else
+ * could write it could move the server's data, where it loads plugins from, to a folder of theirs. A file that breaks
+ * any of this is a failure that names it and says why ({@link IllegalStateException}), never passed over: whoever
+ * wrote it meant it. An account whose home the OS can't give is an {@link AccountHome.Unknown}.
+ *
+ * @param dataDir        the shared server's data directory
+ * @param dataDirFrom    where that came from: a config file's path, or {@code "the default"}
+ * @param modelCache     the Hugging Face home the shared server reads and downloads models in ({@code HF_HOME}): its
+ *                       {@code hub} folder is the cache itself
+ * @param modelCacheFrom where that came from, as {@code dataDirFrom}
+ * @param modelDirs      the model folders the shared server searches after its cache, in order: what
+ *                       {@code FORNAX_MODEL_DIRS} lists for a server of an app's own; empty for none
+ * @param modelDirsFrom  where those came from, as {@code dataDirFrom}
+ * @param userConfigSkipped what to say, once, when the user's config is there but not read, as the machine's doesn't
+ *                       allow it ({@value #ALLOW_USER_CONFIG}): else a user who wrote one would see it ignored unsaid;
+ *                       null when there is nothing to say
+ * @param libraryPath    the folders the shared server's GPU runtime libraries are found in ({@value #LIBRARY_PATH}),
+ *                       given to it as {@code LD_LIBRARY_PATH} ({@code DYLD_LIBRARY_PATH} on macOS); empty for none
+ * @param libraryPathFrom where those came from, as {@code dataDirFrom}
+ * @param backend        the natives the shared server runs ({@value #BACKEND}), as {@code FORNAX_BACKEND} names
+ *                       them; null for Fornax4j's own choice
+ * @param allowCpu       whether a GPU build of the shared server may run on the CPU ({@value #ALLOW_CPU}), as
+ *                       {@code FORNAX_ALLOW_CPU} says; null for unset (no)
+ * @param configFile     the file these are set in for this account: the user's, or the machine's when that doesn't
+ *                       allow the user's; for a message that says where to set one; null when not known
+ */
+public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache, String modelCacheFrom,
+        List<Path> modelDirs, String modelDirsFrom, String userConfigSkipped, List<Path> libraryPath,
+        String libraryPathFrom, String backend, Boolean allowCpu, Path configFile) {
+    public SharedLocations {
+        Objects.requireNonNull(dataDir, "dataDir");
+        Objects.requireNonNull(modelCache, "modelCache");
+        modelDirs = List.copyOf(modelDirs);
+        libraryPath = List.copyOf(libraryPath);
+    }
+
+    /** These locations, with no user's config passed over, no library path, backend or CPU setting. */
+    public SharedLocations(Path dataDir, String dataDirFrom, Path modelCache, String modelCacheFrom,
+            List<Path> modelDirs, String modelDirsFrom) {
+        this(dataDir, dataDirFrom, modelCache, modelCacheFrom, modelDirs, modelDirsFrom, null, List.of(), DEFAULT,
+                null, null, null);
+    }
+
+    /** The config file's name, in the machine's folder and in the user's. */
+    public static final String FILE = "shared-server.properties";
+
+    /** The key that sets the data directory. */
+    public static final String DATA_DIR = "data-dir";
+
+    /** The key that sets the model cache, a Hugging Face home: what {@code HF_HOME} would name. */
+    public static final String MODEL_CACHE = "model-cache";
+
+    /**
+     * The key that sets the model folders, searched after the cache: what {@code FORNAX_MODEL_DIRS} lists, separated as
+     * it is, by {@code :} ({@code ;} on Windows).
+     */
+    public static final String MODEL_DIRS = "model-dirs";
+
+    /**
+     * The key that sets the folders the GPU runtime's libraries are found in, separated as {@value #MODEL_DIRS} is: the
+     * shared server is given them as {@code LD_LIBRARY_PATH} ({@code DYLD_LIBRARY_PATH} on macOS), never the caller's.
+     */
+    public static final String LIBRARY_PATH = "library-path";
+
+    /** The key that names the natives the shared server runs: what {@code FORNAX_BACKEND} names ({@code vulkan}, {@code cpu}). */
+    public static final String BACKEND = "backend";
+
+    /** The key that lets a GPU build run on the CPU, {@code true} or {@code false}: what {@code FORNAX_ALLOW_CPU} says. */
+    public static final String ALLOW_CPU = "allow-cpu";
+
+    /** The machine's config's key that lets a user's config set the others instead: {@code true} or {@code false}. */
+    public static final String ALLOW_USER_CONFIG = "allow-user-config";
+
+    /** What a location that comes from no file came from. */
+    public static final String DEFAULT = "the default";
+
+    /** The most of a config read: a few lines are written, so anything far past that is no config. */
+    static final int MAX_BYTES = 16 << 10;
+
+    /**
+     * The locations for this account on this machine: from its {@code os.name} and its home from the OS
+     * ({@link AccountHome#home}), looked up now, on the first call in this JVM.
+     *
+     * @throws AccountHome.Unknown when the OS can't give the account's home
+     */
+    public static SharedLocations resolve() {
+        String os = System.getProperty("os.name");
+        return resolve(os, AccountHome.home());
+    }
+
+    /** {@link #resolve()} for the OS {@code osName} and the account's home {@code home}. */
+    public static SharedLocations resolve(String osName, String home) {
+        return resolve(machineConfigDir(osName), userConfigDir(osName, home), osName, home);
+    }
+
+    /**
+     * {@link #resolve()} with the config folders given: the machine's {@code machineDir} and the user's
+     * {@code userDir}, each holding {@value #FILE} or not; {@code machineDir} null for none. On Windows the machine's
+     * isn't read, wherever it is: one there needs an ownership check on Windows.
+     *
+     * @throws IllegalStateException for a config there that isn't taken, naming it and saying why
+     */
+    public static SharedLocations resolve(Path machineDir, Path userDir, String osName, String home) {
+        Objects.requireNonNull(home, "home");
+        Path machineFile = machineDir == null || windows(osName) ? null : machineDir.resolve(FILE),
+                userFile = userDir.resolve(FILE);
+        String separator = pathSeparator(osName);
+        Map<String, String> machine = machineFile == null ? null : read(machineFile, home, true, separator);
+        boolean skipped = machine != null && !"true".equals(machine.get(ALLOW_USER_CONFIG));
+        Map<String, String> user = skipped ? null : read(userFile, home, false, separator);
+        String skippedNote = skipped && Files.exists(userFile, LinkOption.NOFOLLOW_LINKS)
+                ? "the Fornax4j shared server's config " + userFile + " isn't read: the machine's, " + machineFile
+                + ", decides, as it doesn't say " + ALLOW_USER_CONFIG + " = true" : null;
+        var l = new SharedLocations(ServerDiscovery.defaultDataDir(osName, n -> null, home), DEFAULT,
+                Path.of(home, ".cache", "huggingface"), DEFAULT, List.of(), DEFAULT, skippedNote, List.of(), DEFAULT,
+                null, null, skipped ? machineFile : userFile);
+        // the machine's, then the user's over it: read only when the machine's allows it, or there is none
+        return l.over(machine, machineFile, home, separator).over(user, userFile, home, separator);
+    }
+
+    /**
+     * These locations with what {@code config}, read from {@code file}, sets in their place, each key's value replacing
+     * the one before; null sets nothing.
+     */
+    private SharedLocations over(Map<String, String> config, Path file, String home, String separator) {
+        if (config == null) return this;
+        String d = config.get(DATA_DIR), c = config.get(MODEL_CACHE), m = config.get(MODEL_DIRS),
+                lp = config.get(LIBRARY_PATH), b = config.get(BACKEND), cpu = config.get(ALLOW_CPU);
+        String from = String.valueOf(file);
+        return new SharedLocations(d != null ? path(d, home) : dataDir, d != null ? from : dataDirFrom,
+                c != null ? path(c, home) : modelCache, c != null ? from : modelCacheFrom,
+                m != null ? entries(m, separator).stream().map(e -> path(e, home)).toList() : modelDirs,
+                m != null ? from : modelDirsFrom, userConfigSkipped,
+                lp != null ? entries(lp, separator).stream().map(e -> path(e, home)).toList() : libraryPath,
+                lp != null ? from : libraryPathFrom, b != null ? b : backend,
+                cpu != null ? Boolean.valueOf(cpu) : allowCpu, configFile);
+    }
+
+    /** How a list of paths is separated on {@code osName}: as {@code FORNAX_MODEL_DIRS} is, {@code ;} on Windows. */
+    private static String pathSeparator(String osName) { return windows(osName) ? ";" : ":"; }
+
+    /** {@value #MODEL_DIRS}' entries, trimmed: an empty one is kept, so that {@link #parse} refuses it. */
+    private static List<String> entries(String value, String separator) {
+        return java.util.Arrays.stream(value.split(java.util.regex.Pattern.quote(separator), -1)).map(String::strip)
+                .toList();
+    }
+
+    /** The variable that names a Hugging Face home, whose {@code hub} folder is the model cache. */
+    public static final String HF_HOME = "HF_HOME";
+
+    /**
+     * The variables that move a server's Hugging Face cache: {@code HF_HUB_CACHE}, which wins over {@code HF_HOME}, and
+     * {@code HF_HOME}. {@code XDG_CACHE_HOME} isn't among them: it is read for the cache only without {@code HF_HOME},
+     * and for other caches (the natives') too.
+     */
+    public static final List<String> HF_CACHE_VARIABLES = List.of("HF_HUB_CACHE", HF_HOME);
+
+    /**
+     * Sets {@code env}, a shared server's environment, to find its models in {@link #modelCache}: that as
+     * {@value #HF_HOME}, and none of the rest of {@link #HF_CACHE_VARIABLES}, nor any of {@link #HF_TOKEN_VARIABLES},
+     * {@link #HUB_VARIABLES}, {@link #FORNAX_HOME_VARIABLES} or {@link #MODEL_DIRS_VARIABLES}, but for {@link #modelDirs}, when there are any, as
+     * {@code FORNAX_MODEL_DIRS} (separated by {@link java.io.File#pathSeparator}): a server of this version reads them
+     * from {@link #modelDirs} and ignores it, while a launcher from before {@value #MODEL_DIRS} starts one that reads
+     * only it. How the launcher starts the shared server on the account's cache, its token, the Hub and its model
+     * folders, whatever the caller's environment says.
+     */
+    public void cacheEnvironment(Map<String, String> env) {
+        env.keySet().removeAll(HF_CACHE_VARIABLES);
+        env.keySet().removeAll(HF_TOKEN_VARIABLES);
+        env.keySet().removeAll(HUB_VARIABLES);
+        env.keySet().removeAll(FORNAX_HOME_VARIABLES);
+        env.keySet().removeAll(MODEL_DIRS_VARIABLES);
+        env.put(HF_HOME, modelCache.toString());
+        if (!modelDirs.isEmpty()) env.put(MODEL_DIRS_VARIABLES.getFirst(), String.join(java.io.File.pathSeparator,
+                modelDirs.stream().map(Path::toString).toList()));
+    }
+
+    /**
+     * Makes {@code env}, a copy of the caller's environment, the shared server's launcher's: only the variables
+     * {@link #SERVER_ENVIRONMENT} passes, then the account's model cache and model folders ({@link #cacheEnvironment}).
+     * So nothing of one app's moves the shared server's locations or picks what it runs: not {@code FORNAX_JAVA},
+     * {@code FORNAX_CLI_LIB}, {@code FORNAX_LIBRARY_PATH}, {@code JAVA_OPTS}, {@code FORNAX_OPTS},
+     * {@code FORNAX_SERVER_COMMAND}, {@code XDG_DATA_HOME}, {@code FORNAX_HOME}, the Hugging Face variables or
+     * {@code FORNAX_MODEL_DIRS}; and none of its secrets. Say what is ignored ({@link #ignoredVariables}) first, from
+     * the caller's environment.
+     */
+    public void serverEnvironment(Map<String, String> env) { serverEnvironment(env, null); }
+
+    /**
+     * {@link #serverEnvironment(Map)} for the launcher {@code launcher} (null for none): one whose Java no installer
+     * wrote in ({@link #findsJavaInJavaHome}) is given the caller's {@code JAVA_HOME} too, as it finds its Java there
+     * or on {@code PATH}, which passes anyway; so an install from before 0.4.9 with Java only in {@code JAVA_HOME} still
+     * starts. On macOS the {@value #LIBRARY_PATH} is given as {@value #MAC_LIBRARY_PATH_VARIABLE} as well, which the
+     * launcher exports as {@code DYLD_LIBRARY_PATH} before it runs java: macOS takes {@code DYLD_*} out of the
+     * environment of a protected program such as {@code /bin/sh}, the launcher's shell.
+     */
+    public void serverEnvironment(Map<String, String> env, Path launcher) {
+        serverEnvironment(env, launcher, System.getProperty("os.name"));
+    }
+
+    /** {@link #serverEnvironment(Map, Path)} on the OS {@code osName} names. */
+    void serverEnvironment(Map<String, String> env, Path launcher, String osName) {
+        String javaHome = env.get(JAVA_HOME);
+        SERVER_ENVIRONMENT.keep(env);
+        if (javaHome != null && launcher != null && findsJavaInJavaHome(launcher)) env.put(JAVA_HOME, javaHome);
+        cacheEnvironment(env);
+        if (backend != null) env.put(BACKEND_VARIABLE, backend);
+        if (allowCpu != null) env.put(ALLOW_CPU_VARIABLE, allowCpu.toString());
+        if (!libraryPath.isEmpty()) {
+            String var = libraryPathVariable(osName), value = String.join(pathSeparator(osName),
+                    libraryPath.stream().map(Path::toString).toList());
+            env.put(var, value);
+            if (var.startsWith("DYLD_")) env.put(MAC_LIBRARY_PATH_VARIABLE, value);
+        }
+    }
+
+    private static final String JAVA_HOME = "JAVA_HOME";
+
+    /**
+     * The variable the macOS launcher exports as {@code DYLD_LIBRARY_PATH} just before it runs java, which macOS keeps
+     * as it isn't a {@code DYLD_*} one. A launcher from before 0.4.9 doesn't read it, so the shared server it starts on
+     * macOS has no {@value #LIBRARY_PATH}.
+     */
+    static final String MAC_LIBRARY_PATH_VARIABLE = "FORNAX_DYLD_LIBRARY_PATH";
+
+    /** A launcher's Java placeholder that no installer replaced: {@code bin/fornax}'s, and {@code bin/fornax.cmd}'s. */
+    private static final java.util.regex.Pattern UNRENDERED_JAVA =
+            java.util.regex.Pattern.compile("FORNAX_DEFAULT_JAVA='?@FORNAX_JAVA@");
+
+    /**
+     * Whether {@code launcher} is a {@code bin/fornax} whose Java no installer wrote in (its {@code @FORNAX_JAVA@}
+     * placeholder unrendered, as install.sh before 0.4.9 left it, and as it leaves it when it finds no Java 22 or
+     * newer), so it finds its Java in {@code JAVA_HOME}, else on {@code PATH}. False for one that can't be read.
+     */
+    static boolean findsJavaInJavaHome(Path launcher) {
+        try (InputStream in = Files.newInputStream(launcher)) {
+            return UNRENDERED_JAVA.matcher(new String(in.readNBytes(1 << 16), StandardCharsets.ISO_8859_1)).find();
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** The variable {@value #BACKEND} is given as. */
+    static final String BACKEND_VARIABLE = "FORNAX_BACKEND";
+
+    /** The variable {@value #ALLOW_CPU} is given as. */
+    static final String ALLOW_CPU_VARIABLE = "FORNAX_ALLOW_CPU";
+
+    /** The variable {@value #LIBRARY_PATH} is given as on {@code osName}: {@code DYLD_LIBRARY_PATH} on macOS, else {@code LD_LIBRARY_PATH}. */
+    static String libraryPathVariable(String osName) {
+        return osName != null && osName.toLowerCase(Locale.ROOT).startsWith("mac") ? "DYLD_LIBRARY_PATH" : "LD_LIBRARY_PATH";
+    }
+
+    /**
+     * What a failure to load a GPU backend in the shared server adds, so its fix is where the shared server reads it:
+     * the {@value #LIBRARY_PATH} key and the file to set it in ({@link #configFile}), as the caller's
+     * {@code LD_LIBRARY_PATH} doesn't reach it.
+     */
+    public String libraryPathAdvice() {
+        String var = libraryPathVariable(System.getProperty("os.name"));
+        return "This is the shared Fornax4j server, which is given no app's " + var + ": the folders a GPU runtime's "
+                + "libraries are in are set as " + LIBRARY_PATH + " in " + (configFile != null ? configFile : FILE)
+                + (libraryPath.isEmpty() ? " (none set now)" : " (now " + String.join(pathSeparator(
+                        System.getProperty("os.name")), libraryPath.stream().map(Path::toString).toList())
+                        + ", from " + libraryPathFrom + ")") + ", then the server started again.";
+    }
+
+    /**
+     * What a GPU build of the shared server that finds no GPU says to run on the CPU anyway: {@value #ALLOW_CPU} in the
+     * file ({@link #configFile}), as the caller's {@code FORNAX_ALLOW_CPU} doesn't reach it.
+     */
+    public String allowCpuAdvice() {
+        return "To run the shared server on the CPU anyway, set " + ALLOW_CPU + " = true in "
+                + (configFile != null ? configFile : FILE) + " (or " + BACKEND + " = cpu for its CPU natives).";
+    }
+
+    /**
+     * What the shared server's launcher is given of its caller's environment ({@link #serverEnvironment}): the system's
+     * basics (programs, home, temporary files, locale; Windows' own), what {@code fornax server --detach} needs to
+     * start it as a user service ({@code XDG_RUNTIME_DIR}, {@code DBUS_SESSION_BUS_ADDRESS}), the drivers' and
+     * engines' tuning settings, and Fornax's that tune, rather than choose, how it runs. Not what chooses its Java
+     * ({@code JAVA_HOME}, {@code FORNAX_JAVA}: install.sh writes the Java it found into the launcher; but
+     * {@code JAVA_HOME} for a launcher with none written in, {@link #serverEnvironment(Map, Path)}), its libraries
+     * ({@code LD_LIBRARY_PATH}, {@code DYLD_*}: the {@value #LIBRARY_PATH} key), or its natives ({@code FORNAX_BACKEND},
+     * {@code FORNAX_ALLOW_CPU}: the {@value #BACKEND} and {@value #ALLOW_CPU} keys), each set from config alone
+     * ({@link #serverEnvironment}). Not the display's ({@code DISPLAY}, {@code WAYLAND_DISPLAY}): a server has none,
+     * and one app's would
+     * order the GPUs differently from the next's.
+     */
+    static final org.fornax4j.api.internal.EnvironmentAllowlist SERVER_ENVIRONMENT =
+            new org.fornax4j.api.internal.EnvironmentAllowlist(Set.of(
+                    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TMP", "TEMP", "LANG", "LANGUAGE", "TZ",
+                    "TZDIR", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "DRI_PRIME", "NODEVICE_SELECT",
+                    // Windows
+                    "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "OS", "USERPROFILE", "USERNAME",
+                    "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "ALLUSERSPROFILE", "PUBLIC",
+                    "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES",
+                    "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+                    "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "PROCESSOR_REVISION",
+                    // Fornax's, by name: tuning only. Never where (FORNAX_CACHE_DIR, FORNAX_LIBRARY_PATH), what it
+                    // runs (FORNAX_BACKEND, FORNAX_ALLOW_CPU: the backend and allow-cpu keys set them)
+                    "FORNAX_ACESTEP_VAE_CHUNK", "FORNAX_VERBOSE"),
+                    List.of("LC_", "VK_", "VULKAN_", "DISABLE_LAYER_", "ENABLE_LAYER_", "MESA_", "GALLIUM_", "LIBGL_",
+                            "EGL_", "RADV_", "ACO_", "AMDVLK_", "ANV_", "INTEL_", "NVK_", "AMD_", "AMDGPU_", "HSA_",
+                            "ROCR_", "ROCM_", "ROC_", "HIP_", "ROCBLAS_", "TENSILE_", "GPU_", "CUDA_", "NVIDIA_",
+                            "__GL_", "__NV_", "__VK_", "METAL_", "MTL_", "OCL_", "ZE_", "ONEAPI_", "SYCL_", "GGML_",
+                            "LLAMA_", "MTMD_", "STEMS_", "OMP_", "GOMP_", "KMP_", "MKL_", "OPENBLAS_", "MALLOC_"));
+
+    /** The variables that give a Hugging Face token: ignored by the shared server, which reads {@link #tokenFile}. */
+    private static final List<String> TOKEN_VALUES = List.of("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN");
+
+    /**
+     * What to say of the variables in {@code env} that would move a model cache, a token or fine-tune sets elsewhere,
+     * and that the shared server ignores, as it reads these locations: each that is set and names another place,
+     * {@code HF_HUB_CACHE} ({@link #hubCache}), {@code HF_HOME} ({@link #modelCache}), {@code XDG_CACHE_HOME} when
+     * {@code HF_HOME} isn't set (it is read for the cache only then), {@code FORNAX_HOME} when its {@code sets} holds sets and isn't
+     * {@code sets} (the account's, {@link #accountSets}; null not to ask), as those aren't the account's, each of {@link #MODEL_DIRS_VARIABLES} that
+     * lists a folder not in {@link #modelDirs}, and {@code HF_TOKEN} or
+     * {@code HUGGING_FACE_HUB_TOKEN}, set at all ({@link #tokenFile} is read in their place); null for none. The one
+     * message the launcher, {@code fornax server} and {@code fornax}'s other commands say, each once.
+     */
+    public String ignoredVariables(java.util.function.UnaryOperator<String> env, Path sets) {
+        List<String> cache = new ArrayList<>();
+        String hubCache = blankAsNone(env.apply("HF_HUB_CACHE")), hfHome = blankAsNone(env.apply(HF_HOME)),
+                xdg = blankAsNone(env.apply("XDG_CACHE_HOME")), fornaxHome = blankAsNone(env.apply("FORNAX_HOME"));
+        if (hubCache != null && !same(expandHome(hubCache), hubCache())) cache.add("HF_HUB_CACHE=" + hubCache);
+        if (hfHome != null && !same(expandHome(hfHome), modelCache)) cache.add("HF_HOME=" + hfHome);
+        if (hfHome == null && xdg != null && !same(expandHome(xdg).resolve("huggingface"), modelCache))
+            cache.add("XDG_CACHE_HOME=" + xdg);
+        Path otherSets = sets == null || fornaxHome == null ? null : fornaxHomeSets(fornaxHome, sets);
+        boolean setsMoved = otherSets != null;
+        List<String> tokens = TOKEN_VALUES.stream().filter(n -> blankAsNone(env.apply(n)) != null).toList();
+        List<String> folders = new ArrayList<>();
+        for (String name : MODEL_DIRS_VARIABLES) {
+            String v = blankAsNone(env.apply(name));
+            if (v != null && java.util.Arrays.stream(v.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator)))
+                    .map(String::strip).filter(e -> !e.isEmpty()).anyMatch(e -> !searched(e))) folders.add(name + "=" + v);
+        }
+        if (cache.isEmpty() && !setsMoved && tokens.isEmpty() && folders.isEmpty()) return null;
+        StringBuilder b = new StringBuilder("the shared server's models are in " + hubCache() + " (" + MODEL_CACHE
+                + " from " + modelCacheFrom + ")");
+        if (!cache.isEmpty()) b.append("; ignoring ").append(String.join(", ", cache)).append(", which name")
+                .append(cache.size() == 1 ? "s" : "").append(" another cache: set ").append(MODEL_CACHE).append(" in ")
+                .append(FILE).append(" to move it");
+        if (!folders.isEmpty()) b.append("; ignoring ").append(String.join(", ", folders)).append(", which list")
+                .append(folders.size() == 1 ? "s" : "").append(" other model folders: set ").append(MODEL_DIRS)
+                .append(" in ").append(FILE).append(" to search them");
+        if (setsMoved) b.append("; ignoring the fine-tune sets in ").append(otherSets).append(" (FORNAX_HOME=")
+                .append(fornaxHome).append("), which aren't the account's (those are in ").append(sets)
+                .append("), and running install.sh again moves them there");
+        if (!tokens.isEmpty()) b.append("; ignoring ").append(String.join(" and ", tokens))
+                .append(", as its Hugging Face token is the one in ").append(tokenFile());
+        return b.toString();
+    }
+
+    /**
+     * The fine-tune sets of the shared server, and of every app (#1261): {@code sets/} in the account's own data
+     * folder, {@code ~/.local/share/fornax} under the account's home {@code home}, on every OS. Never moved by
+     * {@code FORNAX_HOME} or {@code XDG_DATA_HOME}.
+     */
+    public static Path accountSets(String home) {
+        return Path.of(home).resolve(".local").resolve("share").resolve("fornax").resolve("sets");
+    }
+
+    private static String blankAsNone(String s) { return s == null || s.isBlank() ? null : s; }
+
+    /**
+     * {@code sets/} in {@code fornaxHome} when it holds sets (anything but a pull's {@code .names.lock}) and isn't
+     * {@code sets}, the account's: sets an earlier Fornax4j kept there, which the shared server doesn't read; else
+     * null, as {@code FORNAX_HOME} is then only install.sh's place for the versions, nothing to warn of.
+     */
+    private static Path fornaxHomeSets(String fornaxHome, Path sets) {
+        try {
+            Path dir = expandHome(fornaxHome).resolve("sets");
+            if (same(dir, sets) || !Files.isDirectory(dir)) return null;
+            try (var in = Files.list(dir)) {
+                return in.anyMatch(p -> !p.getFileName().toString().equals(".names.lock")) ? dir : null;
+            }
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** Whether the folder {@code dir}, as a model-folder variable lists it, is one of {@link #modelDirs}. */
+    private boolean searched(String dir) {
+        try {
+            Path p = Path.of(dir);
+            return modelDirs.stream().anyMatch(d -> same(p, d));
+        } catch (InvalidPathException e) {
+            return false;
+        }
+    }
+
+    /** {@code path}, with a leading {@code ~} as {@code user.home}, as Python's {@code expanduser} (and HfCache) reads it. */
+    private static Path expandHome(String path) {
+        String p = path.strip();
+        if (p.equals("~") || p.startsWith("~/") || p.startsWith("~" + java.io.File.separator))
+            return Path.of(System.getProperty("user.home") + p.substring(1));
+        return Path.of(p);
+    }
+
+    /**
+     * The variables that say which Hub to ask and whether to ask it at all: none reaches the shared server, which asks
+     * https://huggingface.co, online, so that no one app's mirror or offline setting is every app's.
+     */
+    public static final List<String> HUB_VARIABLES = List.of("HF_ENDPOINT", "HF_HUB_OFFLINE");
+
+    /**
+     * The variable that says where install.sh puts Fornax4j's versions, and that moved the fine-tune sets up to 0.4.8
+     * ({@code FORNAX_HOME}): it doesn't reach the shared server, whose sets are in the account's own data folder, as
+     * every app's are ({@link #accountSets}).
+     */
+    public static final List<String> FORNAX_HOME_VARIABLES = List.of("FORNAX_HOME");
+
+    /**
+     * The variables that list model folders ({@code FORNAX_MODEL_DIRS}, and Studio's earlier
+     * {@code FORNAX_STUDIO_MODEL_DIRS}): none reaches the shared server, whose folders are {@link #modelDirs}.
+     */
+    public static final List<String> MODEL_DIRS_VARIABLES = List.of("FORNAX_MODEL_DIRS", "FORNAX_STUDIO_MODEL_DIRS");
+
+    /**
+     * The variables that give a Hugging Face token, or the file it is in: none reaches the shared server, which reads
+     * its token from {@link #tokenFile} alone, so no one app's token is every app's.
+     */
+    public static final List<String> HF_TOKEN_VARIABLES = List.of("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HF_TOKEN_PATH");
+
+    /**
+     * The shared server's Hugging Face token file: {@code token} in {@link #modelCache}, where {@code hf auth login}
+     * writes it when {@code HF_HOME} is the model cache (the default one, {@code ~/.cache/huggingface}, without it).
+     */
+    public Path tokenFile() { return modelCache.resolve("token"); }
+
+    /** {@link #modelCache}'s {@code hub} folder: the cache itself, as {@code HF_HUB_CACHE} would name it. */
+    public Path hubCache() { return modelCache.resolve("hub"); }
+
+    /**
+     * Whether {@code dir} is {@link #dataDir}, the shared server's: compared as full, normalised paths, and by their
+     * real paths too when both are there, so a link to it is it. A server for it is the shared server, whose model
+     * cache is {@link #modelCache}; a server for any other is an app's own.
+     */
+    public boolean isShared(Path dir) { return same(dir, dataDir); }
+
+    /** Whether {@code a} and {@code b} name one folder: the same full normalised path, or the same real path. */
+    public static boolean same(Path a, Path b) {
+        Path x = a.toAbsolutePath().normalize(), y = b.toAbsolutePath().normalize();
+        if (x.equals(y)) return true;
+        try { return Files.exists(x) && Files.exists(y) && Files.isSameFile(x, y); }
+        catch (IOException | SecurityException e) { return false; }
+    }
+
+    /**
+     * The machine's config folder, {@code /etc/fornax4j}; null on Windows, which has none yet: a machine-wide file
+     * there needs an ownership check on Windows.
+     */
+    public static Path machineConfigDir(String osName) { return windows(osName) ? null : Path.of("/etc", "fornax4j"); }
+
+    /**
+     * The user's config folder under the account's home {@code home}: {@code ~/Library/Application Support/fornax4j}
+     * on macOS, Apple's place for an app's own files, beside the data directory's {@code fornax} folder;
+     * {@code ~\AppData\Local\fornax4j} on Windows, the local, not roaming, folder, as the config names this machine's
+     * disks, and found from the home rather than {@code LOCALAPPDATA}, which a caller's environment can move;
+     * {@code ~/.config/fornax4j} elsewhere, the XDG default, never {@code XDG_CONFIG_HOME}, for the same reason.
+     */
+    public static Path userConfigDir(String osName, String home) {
+        String os = osName == null ? "" : osName.toLowerCase(Locale.ROOT);
+        if (os.startsWith("mac")) return Path.of(home, "Library", "Application Support", "fornax4j");
+        if (os.startsWith("windows")) return Path.of(home, "AppData", "Local", "fornax4j");
+        return Path.of(home, ".config", "fornax4j");
+    }
+
+    private static boolean windows(String osName) {
+        return osName != null && osName.toLowerCase(Locale.ROOT).startsWith("windows");
+    }
+
+    /** {@code value} as a path: a full one, or {@code ~/...} under {@code home}; checked by {@link #parse} already. */
+    private static Path path(String value, String home) {
+        if (value.equals("~")) return Path.of(home);
+        if (value.startsWith("~/") || value.startsWith("~\\")) return Path.of(home, value.substring(2));
+        return Path.of(value);
+    }
+
+    /**
+     * The settings the config at {@code file} makes; null when there is none.
+     *
+     * @throws IllegalStateException for one there that isn't taken
+     */
+    static Map<String, String> read(Path file, String home, boolean machine, String separator) {
+        String text;
+        try {
+            text = content(file);
+        } catch (IllegalArgumentException e) {
+            throw refused(file, e.getMessage());
+        } catch (AccessDeniedException e) {
+            throw refused(file, "can't be read by this user");
+        } catch (IOException | UnsupportedOperationException | SecurityException e) {
+            throw refused(file, "couldn't be read (" + e.getMessage() + ")");
+        }
+        if (text == null) return null;
+        try {
+            return parse(text, home, machine, separator);
+        } catch (IllegalArgumentException e) {
+            throw refused(file, e.getMessage());
+        }
+    }
+
+    private static IllegalStateException refused(Path file, String why) {
+        return new IllegalStateException("the Fornax4j shared server's config " + file + " " + why);
+    }
+
+    /** What a refusal ({@link StrictModes#walk}) calls the file. */
+    static final String CONFIG_FILE = "the Fornax4j shared server's config";
+
+    /**
+     * The text at {@code file}, or null for none there; read as {@code InstallRecord.read} reads a record: on POSIX
+     * through its real path, every folder on the way checked ({@link StrictModes#walk}) and the file itself
+     * ({@link StrictModes#unsafeFile}), at most {@link #MAX_BYTES}, in UTF-8.
+     *
+     * @throws IllegalArgumentException for a file there that isn't taken: why, as a phrase after its name
+     */
+    private static String content(Path file) throws IOException {
+        Path at = file.toAbsolutePath();
+        boolean posix = at.getFileSystem().supportedFileAttributeViews().contains("unix");
+        int me = StrictModes.processUid();
+        try {
+            if (posix) at = StrictModes.walk(at, me, CONFIG_FILE);
+            else if (Files.notExists(at, LinkOption.NOFOLLOW_LINKS)) return null;
+        } catch (NoSuchFileException e) {
+            return null;
+        }
+        var attributes = Files.readAttributes(at, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!attributes.isRegularFile()) throw new IllegalArgumentException("isn't a regular file");
+        if (posix) {
+            String why = StrictModes.unsafeFile(at, me, "move the shared server's data and models");
+            if (why != null) throw new IllegalArgumentException(why);
+        }
+        byte[] bytes;
+        try (InputStream in = Files.newInputStream(at, LinkOption.NOFOLLOW_LINKS)) { bytes = in.readNBytes(MAX_BYTES + 1); }
+        if (bytes.length > MAX_BYTES) throw new IllegalArgumentException("is longer than " + MAX_BYTES + " bytes");
+        try {
+            return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+        } catch (CharacterCodingException e) {
+            throw new IllegalArgumentException("isn't UTF-8 text");
+        }
+    }
+
+    /** The keys a config may have: the machine's, and the user's, which may not allow itself. */
+    private static final Set<String> MACHINE_KEYS = Set.of(DATA_DIR, MODEL_CACHE, MODEL_DIRS, LIBRARY_PATH, BACKEND,
+            ALLOW_CPU, ALLOW_USER_CONFIG),
+            USER_KEYS = Set.of(DATA_DIR, MODEL_CACHE, MODEL_DIRS, LIBRARY_PATH, BACKEND, ALLOW_CPU);
+
+    /** What {@value #BACKEND} takes: a natives jar's backend's name, as {@code FORNAX_BACKEND} does. */
+    private static final java.util.regex.Pattern BACKEND_NAME = java.util.regex.Pattern.compile("[a-z][a-z0-9]*");
+
+    /**
+     * A config's settings from its text: only the keys it may have, each once, each with a value; a path a full one
+     * or {@code ~/...}, as is each of {@value #MODEL_DIRS}' (separated by {@code separator}, none empty);
+     * {@value #ALLOW_USER_CONFIG} {@code true} or {@code false}.
+     *
+     * @throws IllegalArgumentException for anything else: why, as a phrase after the file's name
+     */
+    static Map<String, String> parse(String text, String home, boolean machine, String separator) {
+        List<String> twice = new ArrayList<>();
+        Properties p = new Properties() {   // a line given twice: the first would be dropped unsaid
+            @Override public synchronized Object put(Object key, Object value) {
+                if (containsKey(key)) twice.add((String) key);
+                return super.put(key, value);
+            }
+        };
+        try { p.load(new StringReader(text)); }
+        catch (IOException | IllegalArgumentException e) {   // IAE: a malformed \\uXXXX
+            throw new IllegalArgumentException("isn't a properties file (" + e.getMessage() + ")");
+        }
+        if (!twice.isEmpty()) throw new IllegalArgumentException("gives " + twice.getFirst() + " twice");
+        Set<String> keys = machine ? MACHINE_KEYS : USER_KEYS;
+        Map<String, String> m = new TreeMap<>();
+        for (String key : p.stringPropertyNames()) {
+            if (!keys.contains(key)) {
+                throw new IllegalArgumentException(key.equals(ALLOW_USER_CONFIG)
+                        ? "has " + ALLOW_USER_CONFIG + ", which only the machine's config may have"
+                        : "has " + (key.isEmpty() ? "a line with no key" : "the key " + key) + ", which it doesn't take "
+                        + "(it takes " + String.join(", ", keys.stream().sorted().toList()) + ")");
+            }
+            String v = p.getProperty(key).strip();
+            if (v.isEmpty()) throw new IllegalArgumentException("gives " + key + " no value");
+            if (key.equals(BACKEND)) {
+                if (!BACKEND_NAME.matcher(v).matches())
+                    throw new IllegalArgumentException("gives " + key + " " + v + ", which isn't a backend's name "
+                            + "(such as vulkan, hip, cuda, metal or cpu)");
+            } else if (key.equals(ALLOW_USER_CONFIG) || key.equals(ALLOW_CPU)) {
+                if (!v.equals("true") && !v.equals("false"))
+                    throw new IllegalArgumentException("gives " + key + " " + v + ", not true or false");
+            } else if (key.equals(MODEL_DIRS) || key.equals(LIBRARY_PATH)) {
+                for (String e : entries(v, separator)) {
+                    if (e.isEmpty()) throw new IllegalArgumentException("gives " + key + " an empty entry (they are "
+                            + "separated by " + separator + ")");
+                    if (!fullPath(e)) throw new IllegalArgumentException("gives " + key + " " + e + ", which isn't a "
+                            + "full path or one that starts with ~/");
+                }
+            } else if (!fullPath(v)) {
+                throw new IllegalArgumentException("gives " + key + " " + v + ", which isn't a full path or one that "
+                        + "starts with ~/");
+            }
+            m.put(key, v);
+        }
+        return m;
+    }
+
+    /** Whether {@code v} is a full path, or {@code ~} or {@code ~/...} (the account's home). */
+    private static boolean fullPath(String v) {
+        if (v.equals("~") || v.startsWith("~/") || v.startsWith("~\\")) return true;
+        try { return Path.of(v).isAbsolute(); }
+        catch (InvalidPathException e) { return false; }
+    }
+}

@@ -95,7 +95,11 @@ public final class FornaxHub {
     /** The repos and commits whose model card this hub has asked the Hub for, found or not: each is asked for once. */
     private final Set<String> cardsAsked = ConcurrentHashMap.newKeySet();
 
+    /** What this hub was built with, its own copy: for {@link #forShared}. */
+    private final Builder settings;
+
     private FornaxHub(Builder b) {
+        this.settings = b.copy();
         this.cache = new CacheLayout(b.cacheRoot != null ? b.cacheRoot : HfCache.root());
         this.folders = b.folders != null ? b.folders : ModelFolders.configured();
         // refused at the Hub's first use, not here: what is on disk is still served
@@ -108,7 +112,7 @@ public final class FornaxHub {
         this.offline = b.offline != null ? b.offline : envFlag("HF_HUB_OFFLINE");
         this.catalogue = b.catalogue != null ? List.copyOf(b.catalogue) : ModelCatalog.all();
         this.index = new RepoIndex(endpoint, token, offline, client);   // one client: the builder's, if given
-        this.fineTunes = new FineTunes(b.home != null ? b.home.resolve("sets") : FornaxHome.sets());
+        this.fineTunes = new FineTunes(b.sets != null ? b.sets : b.home != null ? b.home.resolve("sets") : FornaxHome.sets());
     }
 
     /**
@@ -123,6 +127,32 @@ public final class FornaxHub {
     public Path cacheRoot() { return cache.root(); }
 
     /**
+     * The index this hub asks the Hub with: its endpoint, its token and its offline setting, as its pulls have them. So
+     * a caller that reads a repo's files first ({@code fornax pull}) sends the token the download will (#1261).
+     */
+    public RepoIndex index() { return index; }
+
+    /**
+     * A hub like this one, built with the same settings, but for the shared server (#1261): on the Hugging Face cache
+     * {@code cacheRoot}, with the token in {@code tokenFile} alone ({@link Builder#tokenFile}), the fine-tune sets
+     * in {@code sets} ({@link Builder#sets}) and the model folders {@code folders}; and, unless this hub's builder was
+     * given them, the Hub at {@value #DEFAULT_ENDPOINT}, online. How the shared server reads the account's cache,
+     * token, sets and folders, and asks the one Hub, whatever the environment that started it says, rather than
+     * {@link HfCache#root()}'s, {@code HF_TOKEN}, {@link FornaxHome#sets()}, {@code FORNAX_MODEL_DIRS},
+     * {@code HF_ENDPOINT} and {@code HF_HUB_OFFLINE}.
+     */
+    public FornaxHub forShared(Path cacheRoot, Path tokenFile, Path sets, ModelFolders folders) {
+        Builder b = settings.copy().cacheRoot(cacheRoot).tokenFile(tokenFile).sets(sets)
+                .modelFolders(java.util.Objects.requireNonNull(folders, "folders"));
+        if (b.endpoint == null) b.endpoint(URI.create(DEFAULT_ENDPOINT));
+        if (b.offline == null) b.offline(false);
+        return b.build();
+    }
+
+    /** The Hub asked when {@code HF_ENDPOINT} is unset, and always by the shared server. */
+    public static final String DEFAULT_ENDPOINT = "https://huggingface.co";
+
+    /**
      * Whether this hub sends the Hub a token: the one its builder was given, or with none given, the one
      * {@link HubToken#find()} found ({@code HF_TOKEN}, or the token file {@code hf auth login} writes); for a
      * {@linkplain Builder#token(java.util.function.Supplier, String) token that changes}, whether it gives one now. An
@@ -131,6 +161,9 @@ public final class FornaxHub {
     public boolean sendsToken() { return http.hasToken(); }
 
     public ModelFolders modelFolders() { return folders; }
+
+    /** Whether this hub asks the Hub nothing ({@link Builder#offline}). */
+    boolean offline() { return offline; }
 
     // ---- find ----
 
@@ -1523,14 +1556,49 @@ public final class FornaxHub {
         private Duration retryDelay = Duration.ofSeconds(1);
         private Collection<ModelSet> catalogue;
         private Path home;
+        private Path sets;
 
         private Builder() {}
 
+        /** A builder of the same settings, apart from this one. */
+        Builder copy() {
+            Builder c = new Builder();
+            c.cacheRoot = cacheRoot;
+            c.folders = folders;
+            c.endpoint = endpoint;
+            c.token = token;
+            c.httpClient = httpClient;
+            c.reserveBytes = reserveBytes;
+            c.offline = offline;
+            c.retryDelay = retryDelay;
+            c.catalogue = catalogue;
+            c.home = home;
+            c.sets = sets;
+            return c;
+        }
+
         /**
-         * Fornax4j's own folder, whose {@code sets/} keeps the fine-tunes pulls assemble ({@link FineTunes}); default
-         * {@link FornaxHome#root()}.
+         * A folder of the app's own, whose {@code sets/} keeps the fine-tunes pulls assemble ({@link FineTunes}), in
+         * place of the account's ({@link FornaxHome#sets()}, which {@code FORNAX_HOME} doesn't move, #1261);
+         * {@link #sets} wins over it.
          */
         public Builder home(Path home) { this.home = home; return this; }
+
+        /**
+         * The fine-tune sets' folder itself, in place of the account's ({@link FornaxHome#sets()}) and of
+         * {@code sets/} in {@link #home}: for an app that keeps its sets elsewhere, and the shared server, which names
+         * the account's own ({@link FornaxHome#accountSets}) without {@link FornaxHome#sets()}'s fallbacks.
+         */
+        public Builder sets(Path sets) { this.sets = java.util.Objects.requireNonNull(sets, "sets"); return this; }
+
+        /**
+         * The token in {@code file} alone, read once as the hub is built: none when it is missing, empty or unreadable.
+         * Never {@code HF_TOKEN}: the shared server's, its model cache's {@code token} (#1261).
+         */
+        public Builder tokenFile(Path file) {
+            this.token = HubToken.file(java.util.Objects.requireNonNull(file, "file"));
+            return this;
+        }
 
         /** The Hugging Face cache to read and pull into (default {@link HfCache#root()}). */
         public Builder cacheRoot(Path root) { this.cacheRoot = root; return this; }

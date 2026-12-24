@@ -22,7 +22,7 @@ import java.util.Map;
  *
  * <p>With the shared server ({@link Placement#shared}) the table is a server's, and a refusal says plainly what to do
  * instead: video needs Studio's own server ({@link #VIDEO_NEEDS_OWN_SERVER}), until a remote video path lands; and the
- * Hugging Face token isn't Studio's to set, as the shared server reads Hugging Face's own ({@link #HUB_TOKEN_SHARED}).
+ * Hugging Face token isn't Studio's to set, as the shared server reads its model cache's token file ({@link #HUB_TOKEN_SHARED}).
  * Plugins, which aren't a feature here, are refused at the backend's start in the same words' spirit
  * ({@code StudioServer.sharedNotes}).
  */
@@ -85,10 +85,11 @@ final class Features {
 
     /**
      * The words of setting the Hugging Face token with the shared server: Studio passes it none (fornax4j#1205), as the
-     * server reads Hugging Face's own, as any Hugging Face tool on this computer does.
+     * server reads its model cache's token file alone (#1261).
      */
-    static final String HUB_TOKEN_SHARED = "The shared Fornax4j server reads Hugging Face's own token (HF_TOKEN, or "
-            + "the file hf auth login writes), so Studio doesn't send it one: set it there, then restart the server";
+    static final String HUB_TOKEN_SHARED = "The shared Fornax4j server reads its Hugging Face token from its model "
+            + "cache's token file alone, never HF_TOKEN, so Studio doesn't send it one: put it in that file (fornax info "
+            + "names it; hf auth login with that HF_HOME writes it), then restart the server";
 
     /** The code of a feature that runs on a server only, with none ({@link Use#NEEDS_SERVER}). */
     static final String NEEDS_SERVER_CODE = "needs_server";

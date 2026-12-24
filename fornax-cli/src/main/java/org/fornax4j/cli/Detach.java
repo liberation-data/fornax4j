@@ -1,6 +1,7 @@
 package org.fornax4j.cli;
 
 import org.fornax4j.api.ServerDiscovery;
+import org.fornax4j.api.SharedLocations;
 import org.fornax4j.api.internal.InstallRecord;
 import org.fornax4j.api.internal.StrictModes;
 import org.fornax4j.cli.Args.UsageException;
@@ -226,7 +227,10 @@ final class Detach {
 
     /**
      * Starts the detached server: {@code a} without {@code --detach}, for the data directory {@code dataDir}, which the
-     * child is given as {@value ServerDiscovery#DATA_DIR_ENV}. Called once {@code a} has passed every check a server
+     * child is given as {@value ServerDiscovery#DATA_DIR_ENV}; with {@code shared}'s model cache when {@code dataDir}
+     * is the shared server's ({@link SharedLocations}), else null and the cache this command's environment says; and
+     * {@code note}, a line {@code fornax server} said at start (an older data directory left behind), in its log too,
+     * as the child, which finds the new one made, can't tell it; null for none. Called once {@code a} has passed every check a server
      * makes before it binds its port that this process can make, so a mistake is said here, not in the log; what only
      * the server decides (that it can be found, say) the child says, and its log's last lines are shown.
      *
@@ -240,13 +244,14 @@ final class Detach {
      *                      otherwise before serving, its code in the message; or with {@link #STILL_STARTING} when it
      *                      is still starting after {@code wait}
      */
-    static int start(Args a, Path dataDir, Duration wait, PrintStream out, PrintStream err) throws IOException {
-        return start(a, dataDir, wait, out, err, DetachRoute.Host.REAL);
+    static int start(Args a, Path dataDir, SharedLocations shared, String note, Duration wait, PrintStream out,
+            PrintStream err) throws IOException {
+        return start(a, dataDir, shared, note, wait, out, err, DetachRoute.Host.REAL);
     }
 
     /** {@link #start} on the machine {@code h} says. */
-    static int start(Args a, Path dataDir, Duration wait, PrintStream out, PrintStream err, DetachRoute.Host h)
-            throws IOException {
+    static int start(Args a, Path dataDir, SharedLocations shared, String note, Duration wait, PrintStream out,
+            PrintStream err, DetachRoute.Host h) throws IOException {
         Path data = dataDir.toAbsolutePath();
         var running = ServerDiscovery.find(data);
         if (running.isPresent()) throw alreadyRunning(running.get());
@@ -254,12 +259,15 @@ final class Detach {
 
         Path through = launcher(launcher);
         Map<String, String> env = new HashMap<>(System.getenv());
-        environment(env, through != null, data, a.option("api-key", null));
-        boolean plain = DetachRoute.plain(a, data, DetachRoute.defaultDataDir(), System::getenv);
+        environment(env, through, data, a.option("api-key", null), shared);
+        // the shared server's data directory, which an installed unit serves; unknown (no unit) for a named data
+        // directory whose config isn't taken, which this command has said already
+        Path sharedData = shared != null ? shared.dataDir() : DetachRoute.defaultDataDirOrNull();
+        boolean plain = sharedData != null && DetachRoute.plain(a, data, sharedData, System::getenv);
         var r = DetachRoute.choose(System.getProperty("os.name"), DetachRoute.line(line), plain, route, data, h);
         Files.writeString(log, "[fornax] " + Instant.now().truncatedTo(ChronoUnit.SECONDS) + " fornax server --detach"
-                + (r.name() == null ? "" : ", as " + r.name()) + "\n", StandardCharsets.UTF_8,
-                StandardOpenOption.APPEND, LinkOption.NOFOLLOW_LINKS);
+                + (r.name() == null ? "" : ", as " + r.name()) + "\n" + (note == null ? "" : "[fornax] " + note + "\n"),
+                StandardCharsets.UTF_8, StandardOpenOption.APPEND, LinkOption.NOFOLLOW_LINKS);
         long from = Files.size(log);
 
         DetachRoute.Started started;
@@ -344,24 +352,28 @@ final class Detach {
 
     /**
      * How this {@code fornax} was installed, for the server's {@code GET /v1/info}: the install record's
-     * {@code installedBy} ({@code install.sh}) when the record in the install home ({@link InstallRecord#home}, from
-     * {@code env}) is taken ({@link InstallRecord#read}) and names this launcher ({@link #LAUNCHER_PROPERTY}, the
+     * {@code installedBy} ({@code install.sh}) when the record ({@link InstallRecord#recordHomes}, from
+     * {@code env} and the account's home, asked of the OS only for a launcher of this run) is taken ({@link InstallRecord#read}) and names this launcher ({@link #LAUNCHER_PROPERTY}, the
      * same file, links followed); else null, said as {@code unknown}. A server run some other way (an app's own
      * launcher, a build from source, an app that runs a server itself) is no more the install's for its jars being
      * alike, and a record that names another launcher says nothing about this one.
      */
-    static String installedBy(Function<String, String> env, String osName, String userHome) {
-        return installedBy(launcher, env, osName, userHome);
+    static String installedBy(Function<String, String> env, String osName, java.util.function.Supplier<String> userHome) {
+        if (launcher(launcher) == null) return null;   // run some other way: the account's home isn't asked for
+        try { return installedBy(launcher, env, osName, userHome.get()); }
+        catch (org.fornax4j.api.internal.AccountHome.Unknown e) { return null; }   // unknown, as no record can be read
     }
 
     /** {@link #installedBy(Function, String, String)} for the launcher at {@code self}, which may be null. */
     static String installedBy(String self, Function<String, String> env, String osName, String userHome) {
         Path me = launcher(self);
         if (me == null) return null;
-        Optional<Path> home = InstallRecord.home(env, osName, userHome);
-        if (home.isEmpty()) return null;
+        // the first record there, as SharedServer reads it to start this launcher
+        Path home = InstallRecord.recordHomes(env, osName, userHome).stream()
+                .filter(h -> Files.exists(h.resolve(InstallRecord.FILE), LinkOption.NOFOLLOW_LINKS)).findFirst().orElse(null);
+        if (home == null) return null;
         try {
-            Optional<InstallRecord> r = InstallRecord.read(home.get().resolve(InstallRecord.FILE));
+            Optional<InstallRecord> r = InstallRecord.read(home.resolve(InstallRecord.FILE));
             if (r.isEmpty() || r.get().installedBy() == null) return null;
             return Files.isSameFile(me, r.get().launcher()) ? r.get().installedBy() : null;
         } catch (IOException | IllegalArgumentException | UnsupportedOperationException | SecurityException e) {
@@ -372,16 +384,28 @@ final class Detach {
     /**
      * The child's environment, from this command's {@code env}: {@code data} as {@value ServerDiscovery#DATA_DIR_ENV},
      * {@code key} as {@code FORNAX_API_KEY} (in the environment, never on a command line others can read), and,
-     * started {@code throughLauncher}, {@link #CHILD_ENV}; the rest as it is, so the launcher reads the same
-     * {@code FORNAX_JAVA}, {@code FORNAX_CLI_LIB}, {@code JAVA_OPTS} and {@code FORNAX_OPTS} this command's did, but
-     * {@link #CLEARED}.
+     * started through the launcher {@code throughLauncher} (null for none), {@link #CHILD_ENV}. For a server of its
+     * own data directory ({@code shared} null), the rest as it is, so the launcher reads the same {@code FORNAX_JAVA}, {@code FORNAX_CLI_LIB},
+     * {@code JAVA_OPTS} and {@code FORNAX_OPTS} this command's did, but {@link #CLEARED}. For the shared server, only
+     * the allowlist passes, with its model cache and model folders ({@link SharedLocations#serverEnvironment}), as an
+     * app's start gives it, so it runs and keeps its data as the
+     * account's install says, whoever starts it; but for this command's own {@code FORNAX_API_KEY} and
+     * {@code FORNAX_KEYS_FILE}, which are this server's options, given here, and which the server would otherwise
+     * start without.
      */
-    static void environment(Map<String, String> env, boolean throughLauncher, Path data, String key) {
+    static void environment(Map<String, String> env, Path throughLauncher, Path data, String key,
+            SharedLocations shared) {
         env.keySet().removeAll(CLEARED);
+        if (shared != null) {
+            String apiKey = env.get("FORNAX_API_KEY"), keys = env.get(Keys.ENV);
+            shared.serverEnvironment(env, throughLauncher);
+            if (apiKey != null) env.put("FORNAX_API_KEY", apiKey);
+            if (keys != null) env.put(Keys.ENV, keys);
+        }
         env.remove(CHILD_ENV);
         env.put(ServerDiscovery.DATA_DIR_ENV, data.toString());
         if (key != null) env.put("FORNAX_API_KEY", key);
-        if (throughLauncher) env.put(CHILD_ENV, "1");
+        if (throughLauncher != null) env.put(CHILD_ENV, "1");
     }
 
     /**

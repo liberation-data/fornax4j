@@ -173,10 +173,28 @@ public final class NativeLibrary {
         try {
             lookup = SymbolLookup.libraryLookup(path, Arena.global());
         } catch (IllegalArgumentException e) {
-            GpuCheck.explainLoadFailure(path, e);
+            String advice = sharedLibraryAdvice();
+            try {
+                GpuCheck.explainLoadFailure(path, e);
+            } catch (UnsatisfiedLinkError explained) {
+                if (advice == null) throw explained;
+                UnsatisfiedLinkError u = new UnsatisfiedLinkError(explained.getMessage() + "\n\n" + advice);
+                u.initCause(e);
+                throw u;
+            }
+            if (advice != null) throw new IllegalArgumentException(e.getMessage() + "\n\n" + advice, e);
             throw e;
         }
         return new NativeLibrary(name, lookup, path);
+    }
+
+    /**
+     * In the shared server, what a library that fails to load adds: its libraries are found by the {@code library-path}
+     * its config sets, named with the file, never an app's {@code LD_LIBRARY_PATH} (#1261). Null elsewhere.
+     */
+    static String sharedLibraryAdvice() {
+        var shared = org.fornax4j.internal.SharedWorkers.current();
+        return shared == null ? null : shared.libraryPathAdvice();
     }
 
     /** Engine settings passed as environment variables, set once, before any engine reads them. */

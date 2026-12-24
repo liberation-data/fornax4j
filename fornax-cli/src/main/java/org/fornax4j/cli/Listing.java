@@ -113,8 +113,16 @@ final class Listing {
         return hub.fineTuneName(m).map(n -> n + " (" + m.id() + ")").orElse(m.id());
     }
 
-    static int run(FornaxHub hub, PrintStream out) {
-        out.println("Cache: " + hub.cacheRoot() + (hub.modelFolders().dirs().isEmpty() ? "" : ", then " + hub.modelFolders().dirs()));
+    static int run(FornaxHub hub, PrintStream out) { return run(hub, null, null, out); }
+
+    /**
+     * What {@code fornax list} says, its cache said to come from {@code cacheWhy} ({@link CliCache#why}) and its model
+     * folders from {@code foldersWhy} ({@link CliCache#foldersWhy}); null unsaid.
+     */
+    static int run(FornaxHub hub, String cacheWhy, String foldersWhy, PrintStream out) {
+        out.println("Cache: " + hub.cacheRoot() + (cacheWhy == null ? "" : " (" + cacheWhy + ")")
+                + (hub.modelFolders().dirs().isEmpty() ? ""
+                : ", then " + hub.modelFolders().dirs() + (foldersWhy == null ? "" : " (" + foldersWhy + ")")));
         List<String> missing = new ArrayList<>();
         List<ModelSet> saved = hub.savedSets();
         for (Kind kind : Kind.values()) {

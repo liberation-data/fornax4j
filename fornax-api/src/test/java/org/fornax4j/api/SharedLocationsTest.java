@@ -1,0 +1,560 @@
+package org.fornax4j.api;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Where the shared server keeps its data and finds its models (#1261): the machine's config, then the user's, then the
+ * default under the account's home; never the caller's environment. Every config is in a folder under tmp, given as
+ * the machine's and the user's, so neither {@code /etc/fornax4j} nor the real {@code ~/.config/fornax4j} is read.
+ */
+class SharedLocationsTest {
+    @TempDir Path tmp;
+
+    Path machine() { return tmp.resolve("etc/fornax4j"); }
+
+    Path user() { return tmp.resolve("home/.config/fornax4j"); }
+
+    String home() { return tmp.resolve("home").toString(); }
+
+    SharedLocations resolve() { return SharedLocations.resolve(machine(), user(), "Linux", home()); }
+
+    static Path write(Path dir, String content) throws IOException {
+        Files.createDirectories(dir);
+        Path f = dir.resolve(SharedLocations.FILE);
+        Files.writeString(f, content);
+        return f;
+    }
+
+    @Test void withNoConfigTheyAreTheDefaultsUnderTheAccountsHome() {
+        var l = resolve();
+        assertEquals(Path.of(home(), ".local/share/fornax/server"), l.dataDir());
+        assertEquals(Path.of(home(), ".cache/huggingface"), l.modelCache());
+        assertEquals(Path.of(home(), ".cache/huggingface/hub"), l.hubCache());
+        assertEquals(SharedLocations.DEFAULT, l.dataDirFrom());
+        assertEquals(SharedLocations.DEFAULT, l.modelCacheFrom());
+        assertEquals(List.of(), l.modelDirs());
+        assertEquals(SharedLocations.DEFAULT, l.modelDirsFrom());
+    }
+
+    /**
+     * On Windows only the user's file is read: a machine file where ProgramData's would be is ignored, as it needs an
+     * ownership check on Windows, and the user's applies without allow-user-config.
+     */
+    @Test void onWindowsOnlyTheUsersFileIsRead() throws IOException {
+        Path programData = tmp.resolve("ProgramData/fornax4j");
+        write(programData, "model-cache = ~/machine\nallow-user-config = false\n");
+        Path home = tmp.resolve("Users/jb");
+        Path u = write(SharedLocations.userConfigDir("Windows 11", home.toString()), "model-cache = ~/mine\n");
+        var l = SharedLocations.resolve(programData, SharedLocations.userConfigDir("Windows 11", home.toString()),
+                "Windows 11", home.toString());
+        assertEquals(home.resolve("mine"), l.modelCache());
+        assertEquals(u.toString(), l.modelCacheFrom());
+        // a malformed one there isn't read either, so isn't refused
+        write(programData, "nonsense = 1\n");
+        var again = SharedLocations.resolve(programData, SharedLocations.userConfigDir("Windows 11", home.toString()),
+                "Windows 11", home.toString());
+        assertEquals(home.resolve("mine"), again.modelCache());
+    }
+
+    /** model-dirs: full paths or ~/..., separated as FORNAX_MODEL_DIRS is, in order. */
+    @Test void modelDirsAreAListOfPaths() throws IOException {
+        Path f = write(user(), "model-dirs = ~/ComfyUI/models : /mnt/models\n");
+        var l = resolve();
+        assertEquals(List.of(Path.of(home(), "ComfyUI/models"), Path.of("/mnt/models")), l.modelDirs());
+        assertEquals(f.toString(), l.modelDirsFrom());
+        assertEquals(Path.of(home(), ".cache/huggingface"), l.modelCache(), "the others left as they were");
+
+        Path h = tmp.resolve("Users/jb");
+        write(SharedLocations.userConfigDir("Windows 11", h.toString()), "model-dirs = ~/a;~/b\n");
+        assertEquals(List.of(h.resolve("a"), h.resolve("b")), SharedLocations.resolve(null,
+                SharedLocations.userConfigDir("Windows 11", h.toString()), "Windows 11", h.toString()).modelDirs(),
+                "; on Windows");
+    }
+
+    /** The user's model-dirs, where the machine's allows it, replaces the machine's list: the two aren't joined. */
+    @Test void theUsersModelDirsReplaceTheMachines() throws IOException {
+        Path m = write(machine(), "model-dirs = /srv/comfy\n");
+        write(user(), "model-dirs = /mine/comfy\n");
+        assertEquals(List.of(Path.of("/srv/comfy")), resolve().modelDirs(), "the machine's wins");
+        assertEquals(m.toString(), resolve().modelDirsFrom());
+        write(machine(), "model-dirs = /srv/comfy\nallow-user-config = true\n");
+        assertEquals(List.of(Path.of("/mine/comfy")), resolve().modelDirs());
+        write(machine(), "allow-user-config = true\n");
+        write(user(), "model-cache = /mine/hf\n");
+        assertEquals(List.of(), resolve().modelDirs(), "neither sets it: none");
+    }
+
+    /** On each OS, the defaults and the config folders, by the os.name the rest of the code takes. */
+    @Test void eachOsHasItsPlaces() {
+        var mac = SharedLocations.resolve(tmp.resolve("none"), tmp.resolve("none"), "Mac OS X", "/Users/jb");
+        assertEquals(Path.of("/Users/jb/Library/Application Support/fornax/server"), mac.dataDir());
+        assertEquals(Path.of("/Users/jb/.cache/huggingface"), mac.modelCache());
+        assertEquals(Path.of("/etc/fornax4j"), SharedLocations.machineConfigDir("Mac OS X"));
+        assertEquals(Path.of("/Users/jb/Library/Application Support/fornax4j"),
+                SharedLocations.userConfigDir("Mac OS X", "/Users/jb"));
+
+        var windows = SharedLocations.resolve(tmp.resolve("none"), tmp.resolve("none"), "Windows 11", "C:\\Users\\jb");
+        assertEquals(Path.of("C:\\Users\\jb", "AppData", "Local", "fornax", "server"), windows.dataDir(),
+                "from the home, never LOCALAPPDATA");
+        assertEquals(Path.of("C:\\Users\\jb", ".cache", "huggingface"), windows.modelCache());
+        assertEquals(Path.of("C:\\Users\\jb", "AppData", "Local", "fornax4j"),
+                SharedLocations.userConfigDir("Windows 11", "C:\\Users\\jb"));
+        assertNull(SharedLocations.machineConfigDir("Windows 11"), "none on Windows yet");
+
+        assertEquals(Path.of("/etc/fornax4j"), SharedLocations.machineConfigDir("Linux"));
+        assertEquals(Path.of("/home/jb/.config/fornax4j"), SharedLocations.userConfigDir("Linux", "/home/jb"));
+        assertEquals(Path.of("/home/jb/.config/fornax4j"), SharedLocations.userConfigDir("FreeBSD", "/home/jb"),
+                "the others as Linux");
+    }
+
+    /** No variable of the caller's moves them: only the home given, the account's from the OS. */
+    @Test void theCallersEnvironmentMovesNothing() {
+        Map<String, String> env = Map.of("HOME", "/sandbox", "HF_HOME", "/sandbox/hf", "HF_HUB_CACHE", "/sandbox/hub",
+                "XDG_DATA_HOME", "/sandbox/data", "XDG_CACHE_HOME", "/sandbox/cache", "XDG_CONFIG_HOME", "/sandbox/config",
+                "LOCALAPPDATA", "/sandbox/local", "FORNAX_HOME", "/sandbox/fornax");
+        var l = SharedLocations.resolve("Linux", "/home/jb");
+        assertEquals(Path.of("/home/jb/.local/share/fornax/server"), l.dataDir());
+        assertEquals(Path.of("/home/jb/.cache/huggingface"), l.modelCache());
+        assertEquals(Path.of("/home/jb/.local/share/fornax/server"), ServerDiscovery.dataDir(env::get, "Linux", () -> "/home/jb"));
+        // FORNAX_DATA_DIR still names another data directory, a server of an app's own
+        Map<String, String> own = new HashMap<>(env);
+        own.put(ServerDiscovery.DATA_DIR_ENV, "/srv/mine");
+        assertEquals(Path.of("/srv/mine"), ServerDiscovery.dataDir(own::get, "Linux", () -> {
+            throw new AssertionError("the home asked for with FORNAX_DATA_DIR set");
+        }));
+    }
+
+    @Test void theUsersConfigAppliesWithNoMachineConfig() throws IOException {
+        Path f = write(user(), "data-dir = /srv/fornax/server\nmodel-cache = ~/models/hf\n");
+        var l = resolve();
+        assertEquals(Path.of("/srv/fornax/server"), l.dataDir());
+        assertEquals(Path.of(home(), "models/hf"), l.modelCache(), "~ is the account's home");
+        assertEquals(f.toString(), l.dataDirFrom());
+        assertEquals(f.toString(), l.modelCacheFrom());
+    }
+
+    @Test void theUsersConfigMaySetOneAndLeaveTheOtherTheDefault() throws IOException {
+        write(user(), "model-cache=/big/huggingface\n");
+        var l = resolve();
+        assertEquals(Path.of(home(), ".local/share/fornax/server"), l.dataDir());
+        assertEquals(SharedLocations.DEFAULT, l.dataDirFrom());
+        assertEquals(Path.of("/big/huggingface"), l.modelCache());
+    }
+
+    @Test void theMachinesConfigWinsOverTheUsers() throws IOException {
+        Path m = write(machine(), "# the admin's\nmodel-cache = /srv/models\n");
+        write(user(), "model-cache = /mine/models\ndata-dir = /mine/data\n");
+        var l = resolve();
+        assertEquals(Path.of("/srv/models"), l.modelCache());
+        assertEquals(m.toString(), l.modelCacheFrom());
+        assertEquals(Path.of(home(), ".local/share/fornax/server"), l.dataDir(),
+                "the user's isn't read at all: what the machine's leaves out is the default");
+
+        write(machine(), "model-cache = /srv/models\nallow-user-config = false\n");
+        assertEquals(Path.of("/srv/models"), resolve().modelCache());
+    }
+
+    @Test void theUsersConfigAppliesWhereTheMachinesAllowsIt() throws IOException {
+        Path m = write(machine(), "model-cache = /srv/models\ndata-dir = ~/fornax-data\nallow-user-config = true\n");
+        Path u = write(user(), "model-cache = /mine/models\n");
+        var l = resolve();
+        assertEquals(Path.of("/mine/models"), l.modelCache());
+        assertEquals(u.toString(), l.modelCacheFrom());
+        assertEquals(Path.of(home(), "fornax-data"), l.dataDir(), "what the user's leaves out is the machine's");
+        assertEquals(m.toString(), l.dataDirFrom());
+    }
+
+    /** A config that isn't taken fails, naming it and saying why: never passed over for the next place. */
+    @Test void aMalformedConfigFailsWithWhy() throws IOException {
+        Map<String, String> user = new java.util.LinkedHashMap<>();
+        user.put("cache = /x\n",
+                "has the key cache, which it doesn't take (it takes allow-cpu, backend, data-dir, library-path, model-cache, model-dirs)");
+        user.put("model-dirs = /a:models\n",
+                "gives model-dirs models, which isn't a full path or one that starts with ~/");
+        user.put("model-dirs = /a::/b\n", "gives model-dirs an empty entry (they are separated by :)");
+        user.put("model-dirs = /a:\n", "gives model-dirs an empty entry (they are separated by :)");
+        user.put("model-cache = /a\nmodel-cache = /b\n", "gives model-cache twice");
+        user.put("model-cache = models\n", "gives model-cache models, which isn't a full path or one that starts with ~/");
+        user.put("data-dir =\n", "gives data-dir no value");
+        user.put("allow-user-config = true\n", "has allow-user-config, which only the machine's config may have");
+        user.put("data-dir = /a\\u00\n", "isn't a properties file");
+        for (var e : user.entrySet()) {
+            Path f = write(user(), e.getKey());
+            var x = assertThrows(IllegalStateException.class, this::resolve, e.getKey());
+            assertTrue(x.getMessage().startsWith("the Fornax4j shared server's config " + f + " " + e.getValue()),
+                    x.getMessage());
+        }
+        Files.delete(user().resolve(SharedLocations.FILE));
+        Path m = write(machine(), "allow-user-config = yes\n");
+        var x = assertThrows(IllegalStateException.class, this::resolve);
+        assertEquals("the Fornax4j shared server's config " + m + " gives allow-user-config yes, not true or false",
+                x.getMessage());
+        Files.writeString(m, "model-cache = /a\nfoo = 1\n");
+        x = assertThrows(IllegalStateException.class, this::resolve);
+        assertTrue(x.getMessage().contains("it takes allow-cpu, allow-user-config, backend, data-dir, library-path, model-cache, model-dirs"),
+                x.getMessage());
+    }
+
+    /** A user's config the machine's doesn't allow isn't read, so it isn't refused either; one it allows is. */
+    @Test void aMalformedUsersConfigIsNotReadWhenTheMachinesDoesNotAllowIt() throws IOException {
+        write(user(), "nonsense = 1\n");
+        write(machine(), "model-cache = /srv/models\n");
+        assertEquals(Path.of("/srv/models"), resolve().modelCache());
+        write(machine(), "allow-user-config = true\n");
+        assertThrows(IllegalStateException.class, this::resolve);
+    }
+
+    /** One someone else could write is refused, as an install record is: they could move the server's data. */
+    @Test
+    @EnabledOnOs(value = {OS.LINUX, OS.MAC}, disabledReason = "POSIX modes")
+    void aConfigOthersCanWriteIsRefused() throws IOException {
+        Path f = write(user(), "model-cache = /mine\n");
+        Files.setPosixFilePermissions(f, PosixFilePermissions.fromString("rw-rw-rw-"));
+        var x = assertThrows(IllegalStateException.class, this::resolve);
+        assertTrue(x.getMessage().startsWith("the Fornax4j shared server's config " + f), x.getMessage());
+        assertTrue(x.getMessage().contains("written"), x.getMessage());
+
+        Files.setPosixFilePermissions(f, PosixFilePermissions.fromString("rw-r--r--"));
+        Files.setPosixFilePermissions(user(), PosixFilePermissions.fromString("rwxrwxrwx"));
+        assertThrows(IllegalStateException.class, this::resolve, "a folder on its path others may write");
+    }
+
+    @Test void aFolderInPlaceOfTheFileIsRefused() throws IOException {
+        Files.createDirectories(user().resolve(SharedLocations.FILE));
+        var x = assertThrows(IllegalStateException.class, this::resolve);
+        assertTrue(x.getMessage().endsWith("isn't a regular file"), x.getMessage());
+    }
+
+    /** The launcher's environment for the shared server: its cache as HF_HOME, and nothing that would win over it. */
+    @Test void theCacheEnvironmentIsTheSharedOne() {
+        var l = resolve();
+        Map<String, String> env = new HashMap<>(Map.of("HF_HOME", "/sandbox/hf", "HF_HUB_CACHE", "/sandbox/hub",
+                "XDG_CACHE_HOME", "/sandbox/cache", "KEEP", "1"));
+        l.cacheEnvironment(env);
+        assertEquals(Map.of("HF_HOME", l.modelCache().toString(), "XDG_CACHE_HOME", "/sandbox/cache", "KEEP", "1"), env);
+    }
+
+    /**
+     * No token of the caller's reaches the shared server (#1261): HF_TOKEN, its old name and HF_TOKEN_PATH are taken
+     * out, and its token is the model cache's token file, where hf auth login writes with HF_HOME the model cache.
+     */
+    @Test void noTokenOfTheCallersReachesTheSharedServer() {
+        var l = resolve();
+        Map<String, String> env = new HashMap<>(Map.of("HF_TOKEN", "hf_app", "HUGGING_FACE_HUB_TOKEN", "hf_old",
+                "HF_TOKEN_PATH", "/sandbox/token", "KEEP", "1"));
+        l.cacheEnvironment(env);
+        assertEquals(Map.of("HF_HOME", l.modelCache().toString(), "KEEP", "1"), env);
+        assertEquals(l.modelCache().resolve("token"), l.tokenFile());
+    }
+
+    /**
+     * Nor does the caller's Hub, offline setting, model folders or Fornax4j folder: HF_ENDPOINT, HF_HUB_OFFLINE,
+     * FORNAX_MODEL_DIRS, Studio's FORNAX_STUDIO_MODEL_DIRS and FORNAX_HOME, which would move its fine-tune sets, are
+     * taken out.
+     */
+    @Test void noHubSettingOrModelFolderOfTheCallersReachesTheSharedServer() {
+        var l = resolve();
+        Map<String, String> env = new HashMap<>(Map.of("HF_ENDPOINT", "https://mirror.example", "HF_HUB_OFFLINE", "1",
+                "FORNAX_MODEL_DIRS", "/sandbox/comfy", "FORNAX_STUDIO_MODEL_DIRS", "/sandbox/studio",
+                "FORNAX_HOME", "/sandbox/fornax", "KEEP", "1"));
+        l.cacheEnvironment(env);
+        assertEquals(Map.of("HF_HOME", l.modelCache().toString(), "KEEP", "1"), env);
+    }
+
+    /**
+     * The configured model-dirs reach the shared server as FORNAX_MODEL_DIRS, in place of the caller's, so a launcher
+     * from before model-dirs, which strips nothing and reads only that, starts it with the configured folders.
+     */
+    @Test void configuredModelDirsReachAnOlderLauncherAsFornaxModelDirs() throws IOException {
+        write(user(), "model-dirs = ~/comfy:/mnt/models\n");
+        var l = resolve();
+        Map<String, String> env = new HashMap<>(Map.of("FORNAX_MODEL_DIRS", "/sandbox/comfy",
+                "FORNAX_STUDIO_MODEL_DIRS", "/sandbox/studio"));
+        l.cacheEnvironment(env);
+        assertEquals(Map.of("HF_HOME", l.modelCache().toString(),
+                "FORNAX_MODEL_DIRS", Path.of(home(), "comfy") + java.io.File.pathSeparator + "/mnt/models"), env);
+    }
+
+    @Test void theSharedDataDirIsKnownByItsPathOrALinkToIt() throws IOException {
+        var l = resolve();
+        assertTrue(l.isShared(l.dataDir()));
+        assertTrue(l.isShared(Path.of(l.dataDir() + "/")));
+        assertTrue(l.isShared(l.dataDir().resolve("x/..")));
+        assertFalse(l.isShared(tmp.resolve("mine")));
+        Files.createDirectories(l.dataDir());
+        Path link = Files.createSymbolicLink(tmp.resolve("link"), l.dataDir());
+        assertTrue(l.isShared(link));
+    }
+
+    // ---- a user's config the machine's passes over (#1261) ----
+
+    /** A user's config that the machine's doesn't allow is said to be passed over, once, naming both; never silent. */
+    @Test void aUsersConfigTheMachinesPassesOverIsSaid() throws IOException {
+        Path m = write(machine(), "model-cache = /srv/models\n");
+        assertNull(resolve().userConfigSkipped(), "no user's config: nothing to say");
+        Path u = write(user(), "model-cache = /mine/models\n");
+        assertEquals("the Fornax4j shared server's config " + u + " isn't read: the machine's, " + m + ", decides, as it "
+                + "doesn't say allow-user-config = true", resolve().userConfigSkipped());
+        write(machine(), "allow-user-config = false\n");
+        assertNotNull(resolve().userConfigSkipped(), "false, said");
+        write(machine(), "allow-user-config = true\n");
+        assertNull(resolve().userConfigSkipped(), "read: nothing to say");
+        Files.delete(m);
+        assertNull(resolve().userConfigSkipped(), "no machine's config: the user's is read");
+    }
+
+    // ---- what the shared server's launcher is given (#1261) ----
+
+    /**
+     * The launcher's environment is an allowlist: what a launcher needs to find Java and run passes; whatever moves the
+     * shared server's places or picks what it runs, and any secret, doesn't; the account's cache is set.
+     */
+    @Test void theLaunchersEnvironmentIsAnAllowlist() {
+        var l = resolve();
+        Map<String, String> passing = Map.ofEntries(Map.entry("PATH", "/usr/bin"), Map.entry("HOME", "/sandbox"),
+                Map.entry("USER", "jb"), Map.entry("LANG", "en_AU.UTF-8"), Map.entry("LC_ALL", "C.UTF-8"),
+                Map.entry("TMPDIR", "/tmp/x"), Map.entry("TZ", "UTC"),
+                Map.entry("XDG_RUNTIME_DIR", "/run/user/1000"), Map.entry("DBUS_SESSION_BUS_ADDRESS", "unix:path=/b"),
+                Map.entry("VK_ICD_FILENAMES", "/icd.json"), Map.entry("HIP_VISIBLE_DEVICES", "0"),
+                Map.entry("FORNAX_VERBOSE", "1"));
+        // each, named here rather than read from the list, so one let through is caught
+        Map<String, String> dropped = Map.ofEntries(Map.entry("FORNAX_SERVER_COMMAND", "/evil/fornax"),
+                Map.entry("FORNAX_CLI_LIB", "/evil/lib"), Map.entry("FORNAX_JAVA", "/evil/java"),
+                Map.entry("FORNAX_LIBRARY_PATH", "/evil/natives"), Map.entry("JAVA_OPTS", "-javaagent:/evil.jar"),
+                Map.entry("FORNAX_OPTS", "-Dx=1"), Map.entry("XDG_DATA_HOME", "/sandbox/data"),
+                Map.entry("XDG_CACHE_HOME", "/sandbox/cache"), Map.entry("XDG_CONFIG_HOME", "/sandbox/config"),
+                Map.entry("FORNAX_HOME", "/sandbox/fornax"), Map.entry("FORNAX_CACHE_DIR", "/sandbox/natives"),
+                Map.entry("HF_HUB_CACHE", "/sandbox/hub"), Map.entry("HF_ENDPOINT", "https://mirror.example"),
+                Map.entry("HF_HUB_OFFLINE", "1"), Map.entry("HF_TOKEN", "hf_app"), Map.entry("HF_TOKEN_PATH", "/t"),
+                Map.entry("HUGGING_FACE_HUB_TOKEN", "hf_app"), Map.entry("FORNAX_MODEL_DIRS", "/sandbox/comfy"),
+                Map.entry("FORNAX_STUDIO_MODEL_DIRS", "/sandbox/studio"), Map.entry("LD_PRELOAD", "/evil.so"),
+                Map.entry("DISPLAY", ":0"), Map.entry("WAYLAND_DISPLAY", "wayland-0"),
+                Map.entry("OPENAI_API_KEY", "sk-app"), Map.entry("NVIDIA_API_KEY", "nv-app"),
+                Map.entry("APP_SECRET", "s"), Map.entry("JAVA_HOME", "/app/jdk"),
+                Map.entry("LD_LIBRARY_PATH", "/app/lib"), Map.entry("DYLD_LIBRARY_PATH", "/app/lib"),
+                Map.entry("DYLD_FALLBACK_LIBRARY_PATH", "/app/lib"), Map.entry("FORNAX_DYLD_LIBRARY_PATH", "/app/lib"),
+                Map.entry("FORNAX_BACKEND", "vulkan"),
+                Map.entry("FORNAX_ALLOW_CPU", "true"));
+        Map<String, String> env = new HashMap<>(passing);
+        env.putAll(dropped);
+        env.put("HF_HOME", "/sandbox/hf");
+        l.serverEnvironment(env);
+        Map<String, String> want = new HashMap<>(passing);
+        want.put("HF_HOME", l.modelCache().toString());
+        assertEquals(want, env);
+        for (String name : dropped.keySet())
+            assertFalse(SharedLocations.SERVER_ENVIRONMENT.passes(name, false, false), name);
+    }
+
+    /** Windows' names have no case; macOS's text encoding passes there alone, as a worker's does. */
+    @Test void theLaunchersAllowlistKnowsEachOs() {
+        var allow = SharedLocations.SERVER_ENVIRONMENT;
+        assertTrue(allow.passes("SystemRoot", true, false));
+        assertTrue(allow.passes("Path", true, false));
+        assertFalse(allow.passes("fornax_java", true, false));
+        assertFalse(allow.passes("nvidia_api_key", true, false), "a family's secret, in any case");
+        assertTrue(allow.passes("__CF_USER_TEXT_ENCODING", false, true));
+        assertFalse(allow.passes("__CF_USER_TEXT_ENCODING", false, false));
+    }
+
+    // ---- what the shared server ignores, said (#1261) ----
+
+    /** Each variable that would have moved the cache, set and naming another, is named once; none, nothing. */
+    @Test void theCacheVariablesIgnoredAreNamed() {
+        var l = resolve();
+        assertNull(l.ignoredVariables(Map.<String, String>of()::get, null));
+        assertNull(l.ignoredVariables(Map.of("HF_HOME", l.modelCache().toString())::get, null), "the same");
+        assertNull(l.ignoredVariables(Map.of("HF_HUB_CACHE", l.hubCache().toString())::get, null), "the same");
+        assertEquals("the shared server's models are in " + l.hubCache() + " (model-cache from the default); ignoring "
+                + "HF_HUB_CACHE=/hub, HF_HOME=/hf, which name another cache: set model-cache in "
+                + "shared-server.properties to move it", l.ignoredVariables(Map.of("HF_HOME", "/hf", "HF_HUB_CACHE",
+                "/hub", "XDG_CACHE_HOME", "/x")::get, null));
+        assertEquals("the shared server's models are in " + l.hubCache() + " (model-cache from the default); ignoring "
+                + "XDG_CACHE_HOME=/x, which names another cache: set model-cache in shared-server.properties to move it",
+                l.ignoredVariables(Map.of("XDG_CACHE_HOME", "/x")::get, null), "read for the cache without HF_HOME");
+    }
+
+    /**
+     * FORNAX_HOME is named only when its {@code sets} holds sets, which aren't the account's: then the message says
+     * so, and that install.sh moves them. Otherwise it is a valid install.sh setting, the versions' folder, and nothing
+     * is said of it. A token variable, set at all, is named too.
+     */
+    @Test void fornaxHomeWithSetsAndTheTokenIgnoredAreNamed() throws IOException {
+        var l = resolve();
+        Path sets = SharedLocations.accountSets(home());
+        assertEquals(Path.of(home(), ".local/share/fornax/sets"), sets);
+        Path f = tmp.resolve("f");
+        String fh = f.toString();
+        assertNull(l.ignoredVariables(Map.of("FORNAX_HOME", fh)::get, sets), "no sets folder in FORNAX_HOME");
+        Files.createDirectories(f.resolve("sets"));
+        assertNull(l.ignoredVariables(Map.of("FORNAX_HOME", fh)::get, sets), "an empty sets folder");
+        Files.writeString(f.resolve("sets/.names.lock"), "");
+        assertNull(l.ignoredVariables(Map.of("FORNAX_HOME", fh)::get, sets), "a pull's lock file alone");
+        assertEquals("the shared server's models are in " + l.hubCache() + " (model-cache from the default); ignoring "
+                + "HF_TOKEN, as its Hugging Face token is the one in " + l.tokenFile(),
+                l.ignoredVariables(Map.of("FORNAX_HOME", fh, "HF_TOKEN", "hf_x")::get, sets), "no sets: unsaid");
+        Files.writeString(f.resolve("sets/a.json"), "{}");
+        assertNull(l.ignoredVariables(Map.of("FORNAX_HOME", fh)::get, null), "sets not asked");
+        Files.createDirectories(sets);
+        Files.writeString(sets.resolve("b.json"), "{}");
+        assertNull(l.ignoredVariables(Map.of("FORNAX_HOME", Path.of(home(), ".local/share/fornax").toString())::get,
+                sets), "the account's own");
+        assertEquals("the shared server's models are in " + l.hubCache() + " (model-cache from the default); ignoring "
+                + "the fine-tune sets in " + f.resolve("sets") + " (FORNAX_HOME=" + fh + "), which aren't the account's"
+                + " (those are in " + sets + "), and running install.sh again moves them there; ignoring HF_TOKEN, as its"
+                + " Hugging Face token is the one in " + l.tokenFile(),
+                l.ignoredVariables(Map.of("FORNAX_HOME", fh, "HF_TOKEN", "hf_x")::get, sets));
+    }
+
+    /**
+     * A model-folder variable that lists folders the shared server doesn't search is named too, as the commands'
+     * docs say; one that lists only its own model-dirs (as the launcher gives them) isn't.
+     */
+    @Test void modelDirsVariablesIgnoredAreNamed() throws IOException {
+        var none = resolve();
+        assertEquals("the shared server's models are in " + none.hubCache() + " (model-cache from the default); "
+                + "ignoring FORNAX_MODEL_DIRS=/m, which lists other model folders: set model-dirs in "
+                + "shared-server.properties to search them", none.ignoredVariables(Map.of("FORNAX_MODEL_DIRS", "/m")::get,
+                null));
+        assertNotNull(none.ignoredVariables(Map.of("FORNAX_STUDIO_MODEL_DIRS", "/s")::get, null), "Studio's too");
+        write(user(), "model-dirs = /m:/n\n");
+        var l = resolve();
+        assertNull(l.ignoredVariables(Map.of("FORNAX_MODEL_DIRS", "/m" + java.io.File.pathSeparator + "/n")::get, null),
+                "the same folders, as the launcher gives them");
+        assertNull(l.ignoredVariables(Map.of("FORNAX_MODEL_DIRS", "/n")::get, null), "searched already");
+        assertNotNull(l.ignoredVariables(Map.of("FORNAX_MODEL_DIRS", "/n" + java.io.File.pathSeparator + "/o")::get,
+                null), "one it doesn't search");
+    }
+
+    // ---- library-path, backend and allow-cpu: from config alone (#1261) ----
+
+    /** The three keys resolve as the others do: the machine's, then the user's where it allows it; else none. */
+    @Test void libraryPathBackendAndAllowCpuResolveAsTheOthers() throws IOException {
+        var none = resolve();
+        assertEquals(List.of(), none.libraryPath());
+        assertEquals(SharedLocations.DEFAULT, none.libraryPathFrom());
+        assertNull(none.backend());
+        assertNull(none.allowCpu());
+        assertEquals(user().resolve(SharedLocations.FILE), none.configFile(), "set in the user's file");
+
+        Path m = write(machine(), "library-path = /opt/rocm/lib:~/lib\nbackend = hip\n");
+        write(user(), "backend = cpu\nallow-cpu = true\n");
+        var l = resolve();
+        assertEquals(List.of(Path.of("/opt/rocm/lib"), Path.of(home(), "lib")), l.libraryPath());
+        assertEquals(m.toString(), l.libraryPathFrom());
+        assertEquals("hip", l.backend(), "the machine's wins: the user's isn't read");
+        assertNull(l.allowCpu());
+        assertEquals(m, l.configFile(), "set in the machine's file, which decides");
+
+        write(machine(), "library-path = /opt/rocm/lib\nbackend = hip\nallow-user-config = true\n");
+        var u = resolve();
+        assertEquals("cpu", u.backend(), "the user's, where the machine's allows it");
+        assertEquals(Boolean.TRUE, u.allowCpu());
+        assertEquals(List.of(Path.of("/opt/rocm/lib")), u.libraryPath(), "the machine's fills in");
+    }
+
+    @Test void malformedNewKeysFailWithWhy() throws IOException {
+        Path u = write(user(), "backend = Vulkan!\n");
+        assertTrue(assertThrows(IllegalStateException.class, this::resolve).getMessage()
+                .endsWith(u + " gives backend Vulkan!, which isn't a backend's name (such as vulkan, hip, cuda, metal or cpu)"));
+        write(user(), "allow-cpu = yes\n");
+        assertTrue(assertThrows(IllegalStateException.class, this::resolve).getMessage().endsWith("gives allow-cpu yes, not true or false"));
+        write(user(), "library-path = lib\n");
+        assertTrue(assertThrows(IllegalStateException.class, this::resolve).getMessage()
+                .endsWith("gives library-path lib, which isn't a full path or one that starts with ~/"));
+    }
+
+    /**
+     * The shared server's launcher is given the config's library path, backend and CPU opt-in, as the variables the
+     * launcher and Fornax read, and never the app's: a CPU-only config runs it on the CPU whatever the app says.
+     */
+    @Test void theConfigsLibraryPathAndBackendReachTheLauncherAndTheAppsDont() throws IOException {
+        Map<String, String> app = Map.of("PATH", "/usr/bin", "LD_LIBRARY_PATH", "/app/lib", "DYLD_LIBRARY_PATH",
+                "/app/lib", "FORNAX_BACKEND", "vulkan", "FORNAX_ALLOW_CPU", "false", "JAVA_HOME", "/app/jdk");
+        var env = new HashMap<>(app);
+        resolve().serverEnvironment(env);
+        for (String v : List.of("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "FORNAX_BACKEND", "FORNAX_ALLOW_CPU", "JAVA_HOME"))
+            assertFalse(env.containsKey(v), v + " " + env);
+
+        write(user(), "library-path = /opt/rocm/lib:/opt/more\nbackend = cpu\nallow-cpu = true\n");
+        var configured = new HashMap<>(app);
+        resolve().serverEnvironment(configured);
+        String var = SharedLocations.libraryPathVariable(System.getProperty("os.name"));
+        assertEquals("/opt/rocm/lib" + java.io.File.pathSeparator + "/opt/more", configured.get(var));
+        assertEquals("cpu", configured.get("FORNAX_BACKEND"));
+        assertEquals("true", configured.get("FORNAX_ALLOW_CPU"));
+        assertFalse(configured.containsKey("JAVA_HOME"));
+        if (!var.equals("DYLD_LIBRARY_PATH")) assertFalse(configured.containsKey("DYLD_LIBRARY_PATH"));
+        assertEquals("LD_LIBRARY_PATH", SharedLocations.libraryPathVariable("Linux"));
+        assertEquals("DYLD_LIBRARY_PATH", SharedLocations.libraryPathVariable("Mac OS X"));
+    }
+
+    /**
+     * On macOS the library path is given as FORNAX_DYLD_LIBRARY_PATH too, which the launcher exports as
+     * DYLD_LIBRARY_PATH (macOS takes DYLD_* out of /bin/sh's environment); elsewhere as LD_LIBRARY_PATH alone.
+     */
+    @Test void onMacTheLibraryPathIsGivenUnderANameMacOsKeeps() throws IOException {
+        write(user(), "library-path = /opt/a:/opt/b\n");
+        var mac = new HashMap<String, String>();
+        resolve().serverEnvironment(mac, null, "Mac OS X");
+        assertEquals("/opt/a:/opt/b", mac.get("DYLD_LIBRARY_PATH"));
+        assertEquals("/opt/a:/opt/b", mac.get(SharedLocations.MAC_LIBRARY_PATH_VARIABLE));
+        assertFalse(mac.containsKey("LD_LIBRARY_PATH"), mac.toString());
+        var linux = new HashMap<String, String>();
+        resolve().serverEnvironment(linux, null, "Linux");
+        assertEquals("/opt/a:/opt/b", linux.get("LD_LIBRARY_PATH"));
+        assertFalse(linux.containsKey(SharedLocations.MAC_LIBRARY_PATH_VARIABLE), linux.toString());
+        assertFalse(linux.containsKey("DYLD_LIBRARY_PATH"), linux.toString());
+    }
+
+    /**
+     * A launcher whose Java no installer wrote in (one installed before 0.4.9) finds Java in JAVA_HOME, so it is given
+     * the caller's; one with its Java written in, an unreadable one, or none, isn't.
+     */
+    @Test void onlyALauncherWithNoJavaWrittenInIsGivenJavaHome() throws IOException {
+        Path old = Files.writeString(tmp.resolve("old-fornax"), "#!/bin/sh\nFORNAX_DEFAULT_JAVA='@FORNAX_JAVA@'\n");
+        Path rendered = Files.writeString(tmp.resolve("fornax"),
+                "#!/bin/sh\nFORNAX_DEFAULT_JAVA='/opt/jdk/bin/java'\n");
+        Path windows = Files.writeString(tmp.resolve("fornax.cmd"), "set \"FORNAX_DEFAULT_JAVA=@FORNAX_JAVA@\"\r\n");
+        Map<String, String> app = Map.of("PATH", "/usr/bin", "JAVA_HOME", "/app/jdk");
+        for (Path l : List.of(old, windows)) {
+            var env = new HashMap<>(app);
+            resolve().serverEnvironment(env, l);
+            assertEquals("/app/jdk", env.get("JAVA_HOME"), l.toString());
+        }
+        for (Path l : java.util.Arrays.asList(rendered, tmp.resolve("missing"), null)) {
+            var env = new HashMap<>(app);
+            resolve().serverEnvironment(env, l);
+            assertFalse(env.containsKey("JAVA_HOME"), l + " " + env);
+        }
+        var none = new HashMap<>(Map.of("PATH", "/usr/bin"));
+        resolve().serverEnvironment(none, old);
+        assertFalse(none.containsKey("JAVA_HOME"), "none of the caller's, none given");
+    }
+
+    /** A GPU backend that fails to load in the shared server names the library-path key and the file to set it in. */
+    @Test void aBackendLoadFailureNamesTheLibraryPathKeyAndTheFile() throws IOException {
+        String var = SharedLocations.libraryPathVariable(System.getProperty("os.name"));
+        assertEquals("This is the shared Fornax4j server, which is given no app's " + var + ": the folders a GPU "
+                + "runtime's libraries are in are set as library-path in " + user().resolve(SharedLocations.FILE)
+                + " (none set now), then the server started again.", resolve().libraryPathAdvice());
+        Path u = write(user(), "library-path = /opt/rocm/lib\n");
+        assertTrue(resolve().libraryPathAdvice().contains("library-path in " + u + " (now /opt/rocm/lib, from " + u + ")"),
+                resolve().libraryPathAdvice());
+        assertEquals("To run the shared server on the CPU anyway, set allow-cpu = true in " + u + " (or backend = cpu "
+                + "for its CPU natives).", resolve().allowCpuAdvice());
+    }
+}

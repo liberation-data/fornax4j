@@ -77,7 +77,8 @@ file every time, pin the commit the pull printed, as the catalogue does:
 `Qwen/Qwen2.5-1.5B-Instruct-GGUF@<commit>:Q4_K_M`, with the whole 40-character commit
 ([Trusting a model file](/docs/guides/models/#trusting-a-model-file)).
 
-The files go into the Hugging Face cache (`~/.cache/huggingface/hub`, or where `HF_HUB_CACHE` or `HF_HOME` says),
+The files go into the shared server's Hugging Face cache (`~/.cache/huggingface/hub`, or the `model-cache` a
+[`shared-server.properties`](/docs/guides/shared-server-config/) names),
 the one `hf download` uses, so `fornax`, `hf`, Fornax4j Studio and your own code share one copy. `fornax list` shows the
 model among "Other GGUF models in the cache". `fornax rm Qwen/Qwen2.5-1.5B-Instruct-GGUF:Q4_K_M` removes that
 model's files again, and `fornax rm Qwen/Qwen2.5-1.5B-Instruct-GGUF` every file of the repo in the cache (add `--dry-run`

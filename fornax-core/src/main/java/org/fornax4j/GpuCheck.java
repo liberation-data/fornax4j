@@ -149,13 +149,23 @@ final class GpuCheck {
         if (!isLinux() && !isWindows()) return;
         Gpu gpu = linksTo(lib);
         if (gpu == Gpu.NONE || !checked(gpu, isWindows()) || passed.contains(gpu)) return;
+        var shared = org.fornax4j.internal.SharedWorkers.current();
         decide(gpu, lib.getFileName().toString(), gpus(gpu), allowCpu(), message ->
-                System.getLogger(GpuCheck.class.getName()).log(System.Logger.Level.WARNING, message));
+                System.getLogger(GpuCheck.class.getName()).log(System.Logger.Level.WARNING, message),
+                shared == null ? null : shared.libraryPathAdvice() + "\n\n" + shared.allowCpuAdvice());
         passed.add(gpu);
     }
 
     /** Refuses (throws) or warns, given how many usable GPUs the runtime reported; empty means it couldn't tell. */
     static void decide(Gpu gpu, String lib, OptionalInt gpus, boolean allowCpu, Consumer<String> warn) {
+        decide(gpu, lib, gpus, allowCpu, warn, null);
+    }
+
+    /**
+     * {@link #decide(Gpu, String, OptionalInt, boolean, Consumer)}, with {@code shared}, in the shared server, said in
+     * place of the variables to set: its config's keys and file (#1261); null elsewhere.
+     */
+    static void decide(Gpu gpu, String lib, OptionalInt gpus, boolean allowCpu, Consumer<String> warn, String shared) {
         if (gpus.isEmpty() || gpus.getAsInt() > 0) return;
         if (allowCpu) {
             String bar = "*".repeat(100);
@@ -166,7 +176,8 @@ final class GpuCheck {
         }
         throw new UnsatisfiedLinkError("Fornax found no GPU for " + lib + ", which is built for " + gpu.label + ". Without "
                 + "one, it would run on the CPU, many times slower, so it won't start.\n\n" + install(gpu)
-                + "\n\nTo run on the CPU anyway, set -D" + ALLOW_CPU + "=true (or FORNAX_ALLOW_CPU=true).");
+                + "\n\n" + (shared != null ? shared
+                : "To run on the CPU anyway, set -D" + ALLOW_CPU + "=true (or FORNAX_ALLOW_CPU=true)."));
     }
 
     /** What to install, and how to check, for this runtime on this system. */

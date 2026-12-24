@@ -1816,11 +1816,9 @@ class FineTunesTest {
         String commit = "0123456789abcdef0123456789abcdef01234567";
         ModelSet tuned = FineTunes.assemble(turbo, new FineTune(turbo.id(), TUNE, null, commit, "q8_0", List.of()),
                 Map.of("diffusion_model", new Source(TUNE, "split/diffusion_models/t-Q8_0.gguf", commit, "a".repeat(64))));
-        String before = System.getProperty(FornaxHome.PROPERTY);
-        System.setProperty(FornaxHome.PROPERTY, dir.resolve("home").toString());
-        try {
+        try {   // kept where every app keeps them, the account's (#1261): the tests' stand-in's
             assertTrue(ModelCatalog.byName("image:z-image-turbo+acme/Tune:q8_0").isEmpty());
-            new FineTunes(FornaxHome.sets()).save(tuned, Map.of());
+            new FineTunes(TestAccountHome.sets()).save(tuned, Map.of());
             // by its reference, the base by id or alias, the variant in any case
             assertEquals(tuned, ModelCatalog.byName("z-image-turbo+acme/Tune:Q8_0").orElseThrow());
             assertEquals(tuned, ModelCatalog.byName("image:z-image-turbo+acme/Tune:q8_0").orElseThrow());
@@ -1828,7 +1826,7 @@ class FineTunesTest {
             assertEquals(tuned, ModelCatalog.withSaved().get(ModelCatalog.withSaved().size() - 1));
             assertEquals(ModelCatalog.all().size() + 1, ModelCatalog.withSaved().size());
         } finally {
-            if (before == null) System.clearProperty(FornaxHome.PROPERTY); else System.setProperty(FornaxHome.PROPERTY, before);
+            TestAccountHome.clearSets();
         }
     }
 
@@ -1836,7 +1834,8 @@ class FineTunesTest {
         Map<String, String> env = new java.util.HashMap<>();
         assertEquals(Path.of("/home/u/.local/share/fornax"), FornaxHome.root(null, env::get, "/home/u"));
         env.put("XDG_DATA_HOME", "/data");
-        assertEquals(Path.of("/data/fornax"), FornaxHome.root(null, env::get, "/home/u"));
+        assertEquals(Path.of("/home/u/.local/share/fornax"), FornaxHome.root(null, env::get, "/home/u"),
+                "XDG_DATA_HOME no longer moves it (#1261)");
         env.put("FORNAX_HOME", "/opt/fornax");
         assertEquals(Path.of("/opt/fornax"), FornaxHome.root(null, env::get, "/home/u"));
         assertEquals(Path.of("/tmp/f"), FornaxHome.root("/tmp/f", env::get, "/home/u"));

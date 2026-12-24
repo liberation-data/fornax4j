@@ -569,6 +569,12 @@ project(':fornax-core') {
         javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
         jvmArgs '--enable-native-access=ALL-UNNAMED'
     }
+    // Folders of the tests' own for the variables that once moved an app's Fornax4j folder, so that FornaxHomeTest
+    // shows neither moves any app's fine-tune sets (#1261), and no test's default reaches the real one
+    tasks.named('test', Test) {
+        environment 'FORNAX_HOME', layout.buildDirectory.dir('tmp/test-fornax-home').get().asFile.absolutePath
+        environment 'XDG_DATA_HOME', layout.buildDirectory.dir('tmp/test-xdg-data').get().asFile.absolutePath
+    }
 }
 
 project(':fornax-jitllm') {
@@ -924,6 +930,52 @@ project(':fornax-cli') {
         systemProperty 'fornax.jbang.catalog', rootProject.file('jbang-catalog.json').absolutePath
         inputs.file(rootProject.file('jbang-catalog.json'))
     }
+
+    // Nothing only the tests may have in what the build publishes (#1261): every module's jar (and Studio's), and this
+    // distribution's zip and installed lib/, are read by scripts/PublishedJars.java, which fails on the tests'
+    // account-home services file or any class a test's META-INF/services names (a stand-in for the account's home
+    // that would decide where every app's shared server is). Part of this project's check, and run before any
+    // publish; scripts/published-jars-test.sh tests the script.
+    def checkJava = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+    def published = rootProject.subprojects.collect { p ->
+        p.tasks.matching { it instanceof Jar && it.name in ['jar', 'studioJar'] }
+    }
+    def checkPublishedJars = tasks.register('checkPublishedJars', Exec) {
+        group = 'verification'
+        description = 'Fails when a published jar or the CLI distribution holds a test-only provider or services file'
+        published.each { dependsOn it; inputs.files(it) }
+        dependsOn 'distZip', 'installDist'
+        def zip = tasks.named('distZip', Zip).flatMap { it.archiveFile }
+        def lib = layout.buildDirectory.dir('install/fornax-cli/lib')
+        inputs.files(zip, lib, rootProject.file('scripts/PublishedJars.java'))
+        inputs.files(rootProject.fileTree(rootProject.projectDir) { include '*/src/test/resources/META-INF/services/*' })
+        def stamp = layout.buildDirectory.file('check-published-jars.ok')
+        outputs.file(stamp)
+        workingDir = rootProject.projectDir
+        executable = checkJava.get().executablePath.asFile
+        doFirst {
+            def jars = published.collectMany { tasks -> tasks.collect { it.archiveFile.get().asFile } }.findAll { it.exists() }
+            args(['scripts/PublishedJars.java', '--root', rootProject.projectDir.absolutePath]
+                    + jars*.absolutePath + [zip.get().asFile.absolutePath, lib.get().asFile.absolutePath])
+        }
+        doLast { stamp.get().asFile.text = 'ok' }
+    }
+    tasks.named('check') { dependsOn checkPublishedJars }
+}
+
+// Every publish (to Central, or to a local repository) waits for that check, and a build that publishes without it
+// (-x :fornax-cli:checkPublishedJars, which drops it from the graph) fails before any task runs.
+def publishTask = { t -> t.name.startsWith('publish') && t.name != 'publishing' }
+subprojects {
+    tasks.matching { publishTask(it) }.configureEach {
+        dependsOn ':fornax-cli:checkPublishedJars'
+    }
+}
+gradle.taskGraph.whenReady { graph ->
+    def publishes = graph.allTasks.findAll { publishTask(it) }
+    if (!publishes.isEmpty() && !graph.hasTask(':fornax-cli:checkPublishedJars'))
+        throw new GradleException("${publishes.first().path} publishes without :fornax-cli:checkPublishedJars, the check "
+                + 'that no test-only provider ships (#1261): it may not be left out')
 }
 
 project(':fornax-bench') {

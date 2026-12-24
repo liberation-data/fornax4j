@@ -2,7 +2,7 @@ package org.fornax4j;
 
 import org.fornax4j.api.Capability;
 import org.fornax4j.hub.FineTuneRef;
-import org.fornax4j.hub.FornaxHome;
+import org.fornax4j.hub.TestAccountHome;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelFolders;
@@ -24,18 +24,15 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * A fine-tune a pull kept (#890), named as a server and the in-process providers name models: found by its reference,
  * with its own files, and listed beside the catalogue's sets once on disk. Its files are in a model folder and its
- * manifest in a temporary Fornax4j folder; the hub is offline. No network, no GPU.
+ * manifest in the account's sets, the tests' stand-in's (TestAccountHome); the hub is offline. No network, no GPU.
  */
 class LocalModelsFineTuneTest {
     static final String REF = "z-image-turbo+acme/Turbo:q8_0", TUNED = "split/diffusion_models/turbo-Q8_0.gguf";
 
     @TempDir Path dir;
-    String home;
 
     @BeforeEach
     void keep() throws Exception {
-        home = System.getProperty(FornaxHome.PROPERTY);
-        System.setProperty(FornaxHome.PROPERTY, dir.resolve("home").toString());
         ModelSet turbo = ModelCatalog.require("z-image-turbo");
         for (var p : turbo.parts()) put(p.primary().file());
         put("acme/Turbo/" + TUNED);   // a model folder's file of the repo, under its name
@@ -51,9 +48,7 @@ class LocalModelsFineTuneTest {
     }
 
     @AfterEach
-    void restore() {
-        if (home == null) System.clearProperty(FornaxHome.PROPERTY); else System.setProperty(FornaxHome.PROPERTY, home);
-    }
+    void restore() throws Exception { TestAccountHome.clearSets(); }
 
     private void put(String path) throws Exception {
         Path f = dir.resolve("models").resolve(path);

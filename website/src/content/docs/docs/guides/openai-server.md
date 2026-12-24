@@ -1238,10 +1238,16 @@ that isn't on disk isn't listed. Download it again to bring it back. A `requeste
 and the server starts without those models; the next one saved replaces the file. Saves are written as `pins.json`'s
 are, and one that fails is logged as a warning, with the model served until the server stops.
 
-The data directory is `--data-dir DIR`, by default `FORNAX_DATA_DIR` if set, else `fornax/server` in the platform's
-place for an application's data: `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows, and
-`$XDG_DATA_HOME` (`~/.local/share`) on Linux. In Java, `.dataDir(path)` sets it; without one (the builder's default)
-nothing is saved, and pins, and models named by reference, last until the server stops.
+The data directory is `--data-dir DIR`, by default `FORNAX_DATA_DIR` if set, else the shared server's: `data-dir` in
+the machine's or the user's `shared-server.properties`, else `fornax/server` in the platform's place for an
+application's data under the account's home: `~/Library/Application Support` on macOS, `~\AppData\Local` on Windows,
+and `~/.local/share` on Linux (never moved by `XDG_DATA_HOME` or `LOCALAPPDATA`). A server for the shared server's
+data directory reads its models from the shared server's `model-cache` (by default `~/.cache/huggingface`), never
+from `HF_HOME`, `HF_HUB_CACHE` or `XDG_CACHE_HOME`, and says at start which of those it ignored. `FORNAX_DATA_DIR`
+names a server of its own for that environment, which keeps its caller's cache. See [shared server
+config](/docs/guides/shared-server-config/). In Java, `.dataDir(path)` sets
+it; without one (the builder's default) nothing is saved, and pins, and models named by reference, last until the
+server stops.
 
 ### Context size
 
@@ -1498,10 +1504,13 @@ fornax server [-m MODEL]... [options]
                        it is refused (409) and only POST /v1/models/ID/load or /pin load a model, so no
                        client quietly loads a large one (the -m models still load at start)
   --data-dir DIR       where the pinned models, and those downloaded or loaded by reference, are saved,
-                       to come back at the next start (default FORNAX_DATA_DIR, if set, else
-                       $XDG_DATA_HOME/fornax/server or ~/.local/share/fornax/server); its videos
-                       folder keeps the video jobs' mp4s, a folder per server, deleted
-                       when it stops (or at a later start, if it didn't stop cleanly)
+                       to come back at the next start (default FORNAX_DATA_DIR, if set, else the
+                       shared server's: data-dir in the machine's or the user's
+                       shared-server.properties, else ~/.local/share/fornax/server);
+                       its videos folder keeps the video jobs' mp4s, a folder per server, deleted
+                       when it stops (or at a later start, if it didn't stop cleanly). The shared
+                       server's models are in its config's model-cache (default
+                       ~/.cache/huggingface), never this command's HF_HOME or HF_HUB_CACHE
   --idle-minutes N     unload a model unused this long (default 15; 0 = never)
   --ctx N              context size for language and embedding models (default 8192; 0 = the model's own;
                        jitllm's embedding models: at most 2048)
@@ -1655,7 +1664,13 @@ options, so it picks its java, jars and JVM options (`FORNAX_JAVA`, `FORNAX_CLI_
 the same environment. But `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS` and `JDK_JAVA_OPTIONS` aren't passed on, as their
 options (a debugger's port, say) are for one JVM, nor, through `systemd-run`, the variables systemd sets for each
 service itself (`INVOCATION_ID`, `NOTIFY_SOCKET` and the like). `--api-key` reaches it through its environment rather
-than its command line, which other users may read.
+than its command line, which other users may read. For the shared server's data directory the environment passed on
+is the allowlist an app's start gives it, with the account's settings in place of this command's
+([shared server config](/docs/guides/shared-server-config/)): its java is the one written into the launcher, not `FORNAX_JAVA`'s, and
+`FORNAX_CLI_LIB`, `JAVA_OPTS` and `FORNAX_OPTS` don't reach it. A unit or agent installed for the first route runs
+with its own environment, so the `library-path` of `shared-server.properties` reaches its server only if the unit
+sets it itself: as `LD_LIBRARY_PATH` on Linux, and on macOS as `FORNAX_DYLD_LIBRARY_PATH`, which the launcher
+exports as `DYLD_LIBRARY_PATH`.
 
 A detached server must be found by its `server.json`, as nobody else is told its URL: it fails rather than serves
 when it can't write it, or when its `--host` is one it writes none for (one but `127.0.0.1`, `::1` or `0.0.0.0`).
@@ -1715,11 +1730,14 @@ there joins that server:
 
 | OS | Data directory | Discovery file |
 |---|---|---|
-| Linux and others | `$XDG_DATA_HOME/fornax/server`, or `~/.local/share/fornax/server` when `XDG_DATA_HOME` is unset or not absolute | `<data directory>/hosts/<host>/server.json` |
+| Linux and others | `~/.local/share/fornax/server` | `<data directory>/hosts/<host>/server.json` |
 | macOS | `~/Library/Application Support/fornax/server` | `<data directory>/hosts/<host>/server.json` |
-| Windows | `%LOCALAPPDATA%\fornax\server`, or `%USERPROFILE%\AppData\Local\fornax\server` without `LOCALAPPDATA` | `<data directory>\hosts\<host>\server.json` |
+| Windows | `~\AppData\Local\fornax\server` | `<data directory>\hosts\<host>\server.json` |
 
-`FORNAX_DATA_DIR`, or `--data-dir`, moves the whole folder, so a client honours `FORNAX_DATA_DIR` the same way. One
+That is the default: `data-dir` in the machine's or the user's `shared-server.properties` moves it, for every app
+([shared server config](/docs/guides/shared-server-config/)), and `~` is the account's home,
+never a caller's `HOME`, so a client finds it by the same rule whatever its environment. `FORNAX_DATA_DIR`, or
+`--data-dir`, moves the whole folder for a server of its own, so a client honours `FORNAX_DATA_DIR` the same way. One
 data directory means one shared server on each machine: a data directory that machines share (a home folder on NFS)
 gives each machine its own, as a server only answers on its own machine's loopback address. Pins and the server's
 other data stay in the data directory itself. `hosts` is the only folder there that isn't the server's own, so a
@@ -1868,8 +1886,8 @@ change it, and it is `null` for `dev`. In Java, fornax-api's `CompatibilityLine.
 `plugins` is each [plugin](/docs/guides/server-plugins/)'s `name` and `version` (`null` where its jar doesn't say), `[]`
 for none. `installed` is how the server was installed: `install.sh` for a `fornax server` run by the launcher that
 install.sh's install record names ([#1189](https://github.com/liberation-data/fornax4j/issues/1189), `install.json`
-in its install home), else `unknown`, rather than a guess from where its jars are. Installers to come will add other
-values, so read one you don't know as `unknown`. The answer has no key, token or path in it. Like `/health`
+in the account's `~/.local/share/fornax`), else `unknown`, rather than a guess from where its jars are. Installers to
+come will add other values, so read one you don't know as `unknown`. The answer has no key, token or path in it. Like `/health`
 it takes `GET` and `HEAD`; another method is a `405`.
 
 ## Limits

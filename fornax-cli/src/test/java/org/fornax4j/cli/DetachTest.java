@@ -462,14 +462,69 @@ class DetachTest {
         var env = new java.util.HashMap<>(java.util.Map.of("JAVA_OPTS", "-Xmx2g", "FORNAX_OPTS", "-Dx=1",
                 "FORNAX_JAVA", "/j/bin/java", "FORNAX_CLI_LIB", "/lib", "JAVA_TOOL_OPTIONS", "-agentlib:jdwp",
                 "_JAVA_OPTIONS", "-Dy", "JDK_JAVA_OPTIONS", "-Dz", Detach.CHILD_ENV, "1"));
-        Detach.environment(env, true, Path.of("/d"), "sk-k");
+        Detach.environment(env, Path.of("/l/fornax"), Path.of("/d"), "sk-k", null);
         assertEquals(java.util.Map.of("JAVA_OPTS", "-Xmx2g", "FORNAX_OPTS", "-Dx=1", "FORNAX_JAVA", "/j/bin/java",
                 "FORNAX_CLI_LIB", "/lib", Detach.CHILD_ENV, "1", ServerDiscovery.DATA_DIR_ENV, "/d",
                 "FORNAX_API_KEY", "sk-k"), env);
         // not through a launcher, the property on the command line says it, and a stray variable is dropped
         env.put(Detach.CHILD_ENV, "1");
-        Detach.environment(env, false, Path.of("/d"), null);
+        Detach.environment(env, null, Path.of("/d"), null, null);
         assertFalse(env.containsKey(Detach.CHILD_ENV));
+    }
+
+    /**
+     * The shared server's child is given the account's model cache (#1261), as HF_HOME, in place of this command's
+     * HF_HOME and HF_HUB_CACHE, and none of its token, HF_ENDPOINT, HF_HUB_OFFLINE or FORNAX_MODEL_DIRS; a server of a
+     * data directory of its own keeps this command's.
+     */
+    @Test
+    void theSharedServersChildIsGivenTheAccountsCache() {   // and no token of the caller's (#1261)
+        var shared = new org.fornax4j.api.SharedLocations(Path.of("/home/jb/.local/share/fornax/server"), "the default",
+                Path.of("/home/jb/.cache/huggingface"), "the default", java.util.List.of(), "the default");
+        var callers = java.util.Map.of("HF_HOME", "/sandbox/hf", "HF_HUB_CACHE", "/sandbox/hub", "HF_TOKEN", "hf_app",
+                "HF_ENDPOINT", "https://mirror.example", "HF_HUB_OFFLINE", "1", "FORNAX_MODEL_DIRS", "/sandbox/comfy");
+        var env = new java.util.HashMap<>(callers);
+        env.put("HOME", "/sandbox");
+        Detach.environment(env, null, shared.dataDir(), null, shared);
+        assertEquals(java.util.Map.of("HF_HOME", "/home/jb/.cache/huggingface", "HOME", "/sandbox",
+                ServerDiscovery.DATA_DIR_ENV, shared.dataDir().toString()), env);
+        // only what the allowlist passes (#1261): nothing that picks what the launcher runs or moves the server's places;
+        // but this command's own key and keys file, its options, which the server would otherwise start without
+        var picks = java.util.Map.of("FORNAX_JAVA", "/j/bin/java", "FORNAX_CLI_LIB", "/lib", "JAVA_OPTS", "-Xmx2g",
+                "FORNAX_OPTS", "-Dx=1", "XDG_DATA_HOME", "/sandbox/data", "FORNAX_HOME", "/sandbox/fornax",
+                "FORNAX_API_KEY", "sk-env", Keys.ENV, "/keys", "PATH", "/usr/bin");
+        var allowed = new java.util.HashMap<>(picks);
+        Detach.environment(allowed, Path.of("/l/fornax"), shared.dataDir(), null, shared);
+        assertEquals(java.util.Map.of("HF_HOME", "/home/jb/.cache/huggingface", "PATH", "/usr/bin",
+                "FORNAX_API_KEY", "sk-env", Keys.ENV, "/keys", Detach.CHILD_ENV, "1",
+                ServerDiscovery.DATA_DIR_ENV, shared.dataDir().toString()), allowed);
+        var own = new java.util.HashMap<>(callers);
+        Detach.environment(own, null, Path.of("/d"), null, null);
+        var kept = new java.util.HashMap<>(callers);
+        kept.put(ServerDiscovery.DATA_DIR_ENV, "/d");
+        assertEquals(kept, own, "a server of its own keeps the caller's token, Hub and model folders");
+    }
+
+    /**
+     * Through the shipped launcher, whose Java no installer wrote in (as install.sh before 0.4.9 left it), the shared
+     * server's child keeps this command's JAVA_HOME, where that launcher finds Java; through one with its Java written
+     * in, or none, it doesn't (#1261).
+     */
+    @Test
+    void theSharedServersChildKeepsJavaHomeOnlyForALauncherWithNoJavaWrittenIn() throws Exception {
+        var shared = new org.fornax4j.api.SharedLocations(Path.of("/home/jb/.local/share/fornax/server"), "the default",
+                Path.of("/home/jb/.cache/huggingface"), "the default", java.util.List.of(), "the default");
+        Path shipped = LauncherTest.install().resolve("bin/fornax").toAbsolutePath();
+        Path rendered = Files.writeString(tmp.resolve("fornax"), Files.readString(shipped)
+                .replace("'@FORNAX_JAVA@'", "'/opt/jdk/bin/java'"));
+        var env = new java.util.HashMap<>(java.util.Map.of("JAVA_HOME", "/jdk", "PATH", "/usr/bin"));
+        Detach.environment(env, shipped, shared.dataDir(), null, shared);
+        assertEquals("/jdk", env.get("JAVA_HOME"), env.toString());
+        for (Path through : java.util.Arrays.asList(rendered, null)) {
+            var other = new java.util.HashMap<>(java.util.Map.of("JAVA_HOME", "/jdk", "PATH", "/usr/bin"));
+            Detach.environment(other, through, shared.dataDir(), null, shared);
+            assertFalse(other.containsKey("JAVA_HOME"), through + " " + other);
+        }
     }
 
     @Test
@@ -586,7 +641,10 @@ class DetachTest {
         assertNull(Detach.installedBy(other.toString(), noVars, os, home.toString()), "another launcher, though alike");
         assertEquals("install.sh", Detach.installedBy(self.toString(),
                 name -> name.equals("FORNAX_HOME") ? versions.toString() : null, os, tmp.toString()),
-                "FORNAX_HOME moves the record");
+                "a record in FORNAX_HOME, where install.sh up to 0.4.8 wrote it, with none in the account's home");
+        assertEquals("install.sh", Detach.installedBy(self.toString(),
+                name -> name.equals("FORNAX_HOME") ? tmp.resolve("elsewhere").toString() : null, os, home.toString()),
+                "the account's record, whatever FORNAX_HOME says (#1261)");
 
         Files.setPosixFilePermissions(record, PosixFilePermissions.fromString("rw-rw-rw-"));
         assertNull(Detach.installedBy(self.toString(), noVars, os, home.toString()), "others could change it");

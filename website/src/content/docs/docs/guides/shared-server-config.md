@@ -1,0 +1,218 @@
+---
+title: Shared server config
+description: Where the shared Fornax4j Server keeps its data and finds its models, set for the machine or the account in shared-server.properties.
+---
+
+The [shared server](/docs/guides/fornax-api/#join-the-shared-server) is one per account on a machine, so where it
+keeps its data (its pins, its `server.json`) and finds its models are settings of the machine and the account, never
+of the app that happens to start it. An app with a home of its own (a sandbox, a per-app `HOME`) starts and finds the
+same server as every other app. `shared-server.properties` sets those places, for the whole machine or for one account.
+
+## Where the file goes
+
+| | Linux and others | macOS | Windows |
+|---|---|---|---|
+| The machine's (an administrator's) | `/etc/fornax4j/shared-server.properties` | `/etc/fornax4j/shared-server.properties` | none yet |
+| The account's | `~/.config/fornax4j/shared-server.properties` | `~/Library/Application Support/fornax4j/shared-server.properties` | `~\AppData\Local\fornax4j\shared-server.properties` |
+
+The machine-wide file is supported on Linux and macOS; on Windows from a later release.
+
+On macOS the user's file is in Apple's place for an app's own files, beside the data directory's `fornax` folder. On
+Windows it is local, not roaming, as it names this machine's disks. Neither is moved by `XDG_CONFIG_HOME` or
+`LOCALAPPDATA`.
+
+## The keys
+
+```properties
+# where the shared server keeps its pins and its server.json
+data-dir = /srv/fornax/server
+# the Hugging Face home whose hub folder holds the models: what HF_HOME would name
+model-cache = ~/models/huggingface
+# model folders searched after the cache, as FORNAX_MODEL_DIRS lists them
+model-dirs = ~/ComfyUI/models:/mnt/models
+# folders the GPU runtime's libraries are in, given to the server as LD_LIBRARY_PATH (DYLD_LIBRARY_PATH on macOS)
+library-path = /opt/rocm/lib
+# the natives to run, as FORNAX_BACKEND names them, and whether a GPU build may run on the CPU (FORNAX_ALLOW_CPU)
+backend = vulkan
+allow-cpu = false
+# the machine's file only: let each account's file set these instead (default false)
+allow-user-config = true
+```
+
+- `data-dir`: the shared server's data directory. By default `~/.local/share/fornax/server`
+  (`~/Library/Application Support/fornax/server` on macOS, `~\AppData\Local\fornax\server` on Windows).
+- `model-cache`: a Hugging Face home, the folder `HF_HOME` would name; the models are in its `hub` folder. By default
+  `~/.cache/huggingface`. For a cache named today by `HF_HUB_CACHE=/x/hub`, it is `/x`.
+- `model-dirs`: folders searched for models after the cache, such as a ComfyUI `models` folder, in order, separated
+  by `:` (`;` on Windows), as `FORNAX_MODEL_DIRS` separates them. By default none. The shared server never reads
+  the caller's `FORNAX_MODEL_DIRS`: this is where its folders are set. The launcher gives the shared server this list
+  as `FORNAX_MODEL_DIRS`, so a launcher from an earlier release, which reads only that, still starts it with these
+  folders. A folder that isn't there finds nothing; it isn't an error.
+- `library-path`: folders the GPU runtime's libraries are found in, such as `/opt/rocm/lib`, separated as
+  `model-dirs` is. The shared server is given them as `LD_LIBRARY_PATH` (`DYLD_LIBRARY_PATH` on macOS), and never an
+  app's. macOS takes `DYLD_*` out of the environment of the launcher's `/bin/sh`, so there they come as
+  `FORNAX_DYLD_LIBRARY_PATH`, which the launcher exports as `DYLD_LIBRARY_PATH` for java; a launcher installed before
+  0.4.9 doesn't, so run install.sh again. It applies on Linux and macOS; on Windows it has no effect yet, as DLLs
+  are found through `PATH`. By default none: the system's linker finds them. When a GPU backend fails to load in the shared server, the
+  error names this key and the file to set it in.
+- `backend`: the natives the shared server runs, as `FORNAX_BACKEND` and `-Dfornax.backend` name them (`vulkan`,
+  `hip`, `cuda`, `metal`, `cpu`). By default Fornax4j's own choice. No app's `FORNAX_BACKEND` reaches the shared server.
+- `allow-cpu`: `true` or `false`, as `FORNAX_ALLOW_CPU` and `-Dfornax.allowCpu` say: whether a GPU build may run on
+  the CPU when it finds no GPU. By default `false`. With no GPU, the shared server's error names this key and its file.
+- `allow-user-config`: only in the machine's file, `true` or `false`.
+
+A path, and each of `model-dirs`' and `library-path`'s, is a full one, or starts with `~/`. `~` is the account's home from the OS
+([below](#the-accounts-home-on-each-os)), never the `HOME` or `user.home` of whatever started the server. A
+properties file reads `\` as an escape, so on Windows write a path with `/` or `\\`: `model-cache = D:/models` or
+`D:\\models`. `D:\models` reads as `D:models`, which isn't a full path, and fails.
+
+## Which one wins
+
+For each key, the first of:
+
+1. **The machine's file.** It wins over the account's, unless it says `allow-user-config = true`. Then the account's
+   settings win, and the machine's fill in what the account's leaves out. Without it the account's file isn't read,
+   and the shared server says so once at start, naming both files; `fornax info` says so too, on its `Config` line.
+   A `model-dirs` in the account's file replaces the machine's list; the two aren't joined.
+2. **The account's file.**
+3. **The default**, above.
+
+On Windows there is no machine's file yet, so the account's file applies without `allow-user-config`.
+
+No variable of the caller's moves these places, nor the fine-tune sets
+([below](#the-accounts-home-on-each-os); `XDG_DATA_HOME` still finds an install made before 0.4.9): not `HOME`, `HF_HOME`, `HF_HUB_CACHE`, `XDG_DATA_HOME`,
+`XDG_CACHE_HOME`, `LOCALAPPDATA`, `FORNAX_HOME` or `FORNAX_MODEL_DIRS`. A shared server, or an app that starts it,
+says once that it ignores one that names another place (`HF_HUB_CACHE`, `HF_HOME`, `XDG_CACHE_HOME`,
+a `FORNAX_MODEL_DIRS` listing a folder that isn't in `model-dirs`), a `FORNAX_HOME` whose `sets/` holds fine-tune sets
+(which aren't the account's: running install.sh again moves them), or a token variable that is set. Nor does the caller's `HF_ENDPOINT` or `HF_HUB_OFFLINE` reach it: the shared server asks
+`https://huggingface.co`, online, as one app's mirror or offline setting shouldn't be every app's.
+
+The launcher is given only an allowlist of the caller's environment: the system's basics (`PATH`, `HOME`, the locale,
+`TMPDIR`, Windows' own), `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` (to start it as a user service), the GPU
+drivers' settings (`VK_*`, `HIP_*`, ...) and `FORNAX_VERBOSE`. Nothing else of an app's reaches it: not what picks what
+it runs (`FORNAX_JAVA`, `JAVA_HOME`, `FORNAX_CLI_LIB`, `FORNAX_LIBRARY_PATH`, `JAVA_OPTS`, `FORNAX_OPTS`,
+`FORNAX_SERVER_COMMAND`, `FORNAX_BACKEND`, `FORNAX_ALLOW_CPU`), where its libraries are (`LD_LIBRARY_PATH`, `DYLD_*`),
+the variables above, or an app's secrets. Its Java is the one install.sh found, written into the installed launcher;
+its libraries and backend are the `library-path`, `backend` and `allow-cpu` keys. A launcher with no Java written in
+(one installed before 0.4.9, or when install.sh found no Java 22 or newer) is given the caller's `JAVA_HOME`, where it
+finds Java; run install.sh again to write yours in. `fornax server --detach` gives the
+shared server's process the same, with the `FORNAX_API_KEY` or `FORNAX_KEYS_FILE` it was given.
+
+`FORNAX_DATA_DIR`, `--data-dir DIR` and `SharedServer.Options.dataDir(path)` name a server of their own for that
+environment, or that app: it keeps its data there and reads the caller's cache (`HF_HOME`, `HF_HUB_CACHE`), model
+folders (`FORNAX_MODEL_DIRS`), `HF_ENDPOINT` and `HF_HUB_OFFLINE`. Naming the
+shared server's own data directory that way is still the shared server.
+
+## How strict it is
+
+Nothing else is taken. A key the file doesn't take, one given twice, a value missing, a path that isn't a full one,
+`allow-user-config` in an account's file, or a file someone else could change is a failure that names the file and
+says why. It is never passed over for the next place, as whoever wrote it meant it. Someone else could change the file
+when it, or a folder on its path, isn't root's or the account's, or its group or others may write it, as sshd's
+StrictModes has it: they could move the server's data, where it loads plugins from, to a folder of theirs.
+
+The failure stops only what could be the shared server: `Fornax.shared()`, `fornax server` with no data directory
+named. A server of its own (`--data-dir` naming another folder, `FORNAX_DATA_DIR`, `dataDir(path)`) warns once and
+starts; `--no-discovery` starts too when its data directory is named, but without one its data directory is the
+shared server's, which the file decides, so it fails as well. So do `fornax pull`, `list` and `info`, with the environment's cache.
+
+## The CLI's own commands
+
+`fornax pull`, `fornax list`, `fornax info`, and the commands that load or remove a model, use the shared server's
+places, found as the shared server finds them: its `model-cache` (its token file with it), its `model-dirs`, and the
+account's fine-tune sets, `~/.local/share/fornax/sets`. So a model you pull is one the shared server serves, and
+`fornax list` shows what it sees. `HF_HUB_CACHE`, `HF_HOME`, `XDG_CACHE_HOME`, `HF_TOKEN`, `FORNAX_HOME` and
+`FORNAX_MODEL_DIRS` don't move them: a command warns once when one of them names another place (for `FORNAX_HOME`,
+when its `sets/` holds sets; or a token variable is set), in the shared server's words. Each says which cache and folders it used, and why:
+`shared-server.properties (<file>)` or `the shared server's default`. Only where the shared server's places can't be
+found (a file that isn't taken, an account with no home) do they use the environment's, as before, with a warning.
+
+To fill a cache of an app's own, one that isn't the shared server's, use `hf download` with that `HF_HOME`, or the
+app's own `FornaxHub`.
+
+## Upgrading from 0.4.8 or earlier
+
+Run [install.sh](/docs/guides/cli/#installing-it) again: it keeps the shared server where your shell put it, writing
+into the account's file only keys no file names yet, appended, and saying what it wrote:
+
+- **`HF_HOME` or `HF_HUB_CACHE` set** to another cache than `~/.cache/huggingface`: it writes `model-cache`, the
+  Hugging Face home whose `hub` folder that is. An `HF_HUB_CACHE` whose last folder isn't `hub` belongs to no Hugging
+  Face home, so it says so and writes nothing.
+- **`XDG_DATA_HOME` set** (Linux), with the shared server's folder there (`$XDG_DATA_HOME/fornax/server`, its pins):
+  it writes `data-dir`. Nothing is moved.
+
+Where the machine's file names the key, it wins and nothing is written; where it doesn't allow the account's file
+(`allow-user-config`), install.sh says so.
+
+## Examples
+
+**An administrator** keeps every account's models on a big disk, and lets no one move them:
+
+```properties
+# /etc/fornax4j/shared-server.properties
+model-cache = /srv/models/huggingface
+```
+
+**A user who set `HF_HOME`** for their models (`export HF_HOME=/big/hf`) names it once, so the shared server, whoever
+starts it, and `fornax pull` use it:
+
+```properties
+# ~/.config/fornax4j/shared-server.properties
+model-cache = /big/hf
+```
+
+**A user whose data directory was under a custom `XDG_DATA_HOME`** (`/data/fornax/server`), which no longer moves it,
+names it, or moves the folder to the default. The server says so at start when it finds the old one and no new one:
+
+```properties
+data-dir = /data/fornax/server
+```
+
+## The Hugging Face token
+
+The shared server reads its token for gated and private repos from one place: the `token` file in its model cache,
+`<model-cache>/token`. No app's `HF_TOKEN`, `HF_TOKEN_PATH` or `HF_HOME` token reaches it: the launcher takes them
+out of the server's environment, so one app's token isn't every app's. `fornax pull`, `list` and the other commands
+use the same file.
+
+- **With the default model cache** (`~/.cache/huggingface`), `hf auth login` writes the token there already.
+- **With a `model-cache` of your own**, log in for it: `HF_HOME=<model-cache> hf auth login`, or write the token,
+  alone on a line, into `<model-cache>/token`.
+
+`fornax` has no login command of its own. A server of an app's own (`FORNAX_DATA_DIR`, `--data-dir`) keeps finding
+its token as before: `HF_TOKEN`, else the file `hf auth login` wrote for its environment's `HF_HOME`.
+
+## The account's home on each OS
+
+`~` is the account's home as the OS records it, asked with a native call the first time a shared place is needed,
+never `HOME`, `USERPROFILE` or the JVM's `user.home` (which `-Duser.home=...` sets):
+
+- **Linux and macOS:** the account's passwd entry, `getpwuid_r(getuid())`.
+- **Windows:** the profile folder, `SHGetKnownFolderPath(FOLDERID_Profile)`, whatever `USERPROFILE` says.
+
+An account the OS gives no home for (a container's uid with no passwd entry, say) is an error that says so, where
+the server could be the shared one; nothing falls back to `HOME`. As with a config that isn't taken, a server of its
+own warns and starts, and `fornax pull`, `list` and `info` use the environment's cache. The same home finds the
+install: install.sh puts it in `~/.local/share/fornax` and `~/.local/bin` under the account's home from the user
+database (`getent passwd` on Linux, `dscl` on macOS), whatever `HOME` or `XDG_DATA_HOME` say, or where `FORNAX_HOME`
+and `FORNAX_BIN_DIR` name; its record is always in the account's `~/.local/share/fornax/install.json`, naming the
+launcher wherever `FORNAX_HOME` put it. Apps look there first, then in `$XDG_DATA_HOME/fornax`, where install.sh up
+to 0.4.8 installed when `XDG_DATA_HOME` was set, so such an install is still found (deprecated; to be removed in
+0.5.0, [#1272](https://github.com/liberation-data/fornax4j/issues/1272)). Running install.sh again installs under the
+account's home and names the old one, with the command that removes it. So an app with a home of its own still
+starts the user's install.
+
+Fine-tune sets now always live in your account's data folder (`~/.local/share/fornax/sets`), for every app: the
+shared server, `fornax`'s commands, `Fornax.open` and a server of an app's own. install.sh moves them there from an
+earlier `FORNAX_HOME` or `XDG_DATA_HOME` install. No app's `FORNAX_HOME`, `-Dfornax.home` or `XDG_DATA_HOME`, and no
+install record, moves them, and the launcher takes `FORNAX_HOME` out of the shared server's environment.
+
+**If you installed with `FORNAX_HOME`, run install.sh once more after upgrading**, with the same `FORNAX_HOME`.
+install.sh up to 0.4.8 wrote the record in `$FORNAX_HOME/install.json`; the run writes the account's record naming
+your install, removes the old one, and moves your sets from `$FORNAX_HOME/sets` into `~/.local/share/fornax/sets`
+when that folder has none and both are on one file system. Otherwise it names the folders, and you move what you want
+to keep. Nothing is deleted.
+
+The call is Java's FFM API, a restricted method: run the app with `--enable-native-access=ALL-UNNAMED` (or
+`=fornax.api` on the module path), as the `fornax` launchers do. Without it Java prints a warning once and goes on;
+see [native access](/docs/guides/fornax-api/#where-the-shared-server-keeps-its-data-and-models).

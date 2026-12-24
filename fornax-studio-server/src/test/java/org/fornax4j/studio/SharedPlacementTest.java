@@ -393,7 +393,7 @@ class SharedPlacementTest {
 
     /**
      * The features are a server's; video and setting the Hugging Face token are refused saying plainly what to do:
-     * video needs Studio's own server, and the shared server reads Hugging Face's own token.
+     * video needs Studio's own server, and the shared server reads its model cache's token file, never HF_TOKEN.
      */
     @Test void videoAndTheHubTokenSayWhatToDoInstead() throws Exception {
         var stub = stub("t");
@@ -405,7 +405,7 @@ class SharedPlacementTest {
         assertEquals(Features.NOT_SUPPORTED_CODE, video.code, "the page's code, as with any server");
         var token = assertThrows(Features.NotSupported.class, () -> Features.require(p, Features.Feature.HUB_TOKEN));
         assertEquals(Features.HUB_TOKEN_SHARED, token.getMessage());
-        assertTrue(token.getMessage().contains("HF_TOKEN"), token.getMessage());
+        assertTrue(token.getMessage().contains("model cache's token file alone, never HF_TOKEN"), token.getMessage());
         // with any other server, as before
         try (var other = new Placement(stub.url(), null, true, true)) {
             assertEquals(Features.NOT_SUPPORTED,
