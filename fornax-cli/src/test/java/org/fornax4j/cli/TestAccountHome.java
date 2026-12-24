@@ -14,7 +14,8 @@ import java.util.jar.JarOutputStream;
  * The tests' stand-in for the account's home (#1261), an {@link AccountHome.Source}: a test can't write in the real
  * account's home, so a child JVM is told the fake account's by the file {@value #FILE} in its {@code user.home}, which
  * the test writes ({@link #point}). Where there is no such file (every in-JVM test, whose {@code user.home} is the
- * real one) it gives none, and the OS's record is used. It is in the test sources alone, with its
+ * real one) it gives none: on the tests' class path fornax-core's stand-in ({@code org.fornax4j.hub.TestAccountHome})
+ * then answers, and in a JVM without that one the OS's record is used. It is in the test sources alone, with its
  * {@code META-INF/services} file; the build fails a published jar that holds either. A child JVM started through the
  * launcher gets it from {@link #lib}, the distribution's jars and a jar of it.
  */
