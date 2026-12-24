@@ -5,6 +5,7 @@ import org.fornax4j.llama.Devices;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -84,7 +85,7 @@ final class DeviceListing {
             boolean returned = false;   // not for another Error, thrown on: no listing follows it
             try {
                 found = List.copyOf(lister.get());
-                last = new Listed(found, clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MILLIS));
+                last = new Listed(found, clock.instant().truncatedTo(ChronoUnit.MILLIS));
                 returned = true;
             } catch (RuntimeException | LinkageError e) {
                 returned = true;   // none listed: the last that was stays, and before any, there are none

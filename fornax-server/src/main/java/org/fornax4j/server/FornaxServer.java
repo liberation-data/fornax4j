@@ -248,7 +248,10 @@ public final class FornaxServer implements AutoCloseable {
     private final Map<String, AppRoute> appRoutes;
     /** Whether models run on a GPU here, for the voice routes: read in the background from {@link #start}; null before. */
     private volatile java.util.concurrent.CompletableFuture<Boolean> gpu;
-    /** {@code /health}'s devices, listed in the background: first as {@link #start} begins, then after each request. */
+    /**
+     * {@code /health}'s devices, listed in the background: first as {@link #start} begins, then after each
+     * {@code /health}, and each model's load and unload ({@link Engines#onLoadsChanged}).
+     */
     private final DeviceListing listing;
     /** How long {@link #start} waits for the first listing before it announces the server ({@link #ANNOUNCE_WAIT}). */
     private final Duration announceWait;
