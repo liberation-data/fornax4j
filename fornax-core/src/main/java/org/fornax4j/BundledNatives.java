@@ -38,6 +38,10 @@ import java.util.stream.Stream;
  * {@code natives.sha256} listing them ({@link NativesArchive}), under half the size; a folder with
  * {@code natives.tar.xz} in it is unpacked whole ({@link #unpacked}). A folder without one holds the libraries
  * themselves, as natives jars up to 0.3.14 and ONNX Runtime's do, and each is copied out alone ({@link #extract}).
+ *
+ * <p>"The classpath" is what fornax-core's own class loader sees, then the thread's context loader, then the system
+ * loader ({@link #loaders()}): a library is taken from the first whose natives can be used ({@link #natives}), and the
+ * backend is chosen among that loader's jars alone.
  */
 final class BundledNatives {
     static final String ROOT = "org/fornax4j/natives/";
@@ -49,11 +53,12 @@ final class BundledNatives {
 
     /** The extracted file for library {@code name} from a natives jar on the classpath, or empty if there is none. */
     static Optional<Path> find(String name) {
-        ClassLoader loader = loader();
         String file = System.mapLibraryName(name);
         String platform = platform(System.getProperty("os.name"), System.getProperty("os.arch"));
-        String dir = directory(loader, platform, file, requestedBackend());
-        if (dir == null) return Optional.empty();
+        Natives natives = natives(loaders(), platform, file, requestedBackend(), expected());
+        if (natives == null) return Optional.empty();
+        ClassLoader loader = natives.loader();
+        String dir = natives.dir();
         try {
             // whoever can write to the directories above could put another in this one's place
             Path root = cacheRoot();
@@ -62,8 +67,6 @@ final class BundledNatives {
             ours &= makeOurs(versioned);
             URL archive = loader.getResource(ROOT + dir + "/" + NativesArchive.ARCHIVE);
             URL from = archive != null ? archive : loader.getResource(ROOT + dir + "/" + file);
-            // the engines' natives, built per backend (not ONNX Runtime's, under <os>-<arch>/ alone): the ones this build binds to
-            if (!dir.equals(platform)) checkStamp(from, dir, expected());
             Path lib = archive != null
                     ? unpacked(archive, loader.getResource(ROOT + dir + "/" + NativesArchive.LIST), versioned, dir, ours).resolve(file)
                     : extract(from, versioned.resolve(dir), file, ours);
@@ -75,6 +78,37 @@ final class BundledNatives {
             err.initCause(e);
             throw err;
         }
+    }
+
+    /** The loader {@link #find} takes a library from, and the directory under {@link #ROOT} it takes it from. */
+    record Natives(ClassLoader loader, String dir) {}
+
+    /**
+     * Where to take {@code file} from: the first of {@code loaders} with a build of it that can be used, of the backend
+     * {@code requested} ({@link #choose}) and, for the engines' natives, built per backend (not ONNX Runtime's, under
+     * {@code <os>-<arch>/} alone), stamped as built from the sources this fornax-core binds to ({@link #checkStamp}).
+     * A loader whose build can't be is passed over for a later one's that can (fornax-core's own loader seeing a stale
+     * natives jar, or only another backend's, and an app server's webapp loader the right one), so the order of the
+     * loaders never refuses what one of them has. Null if none has a build of it; if some have but none can be used,
+     * what refused the first's.
+     */
+    static Natives natives(List<ClassLoader> loaders, String platform, String file, String requested, Expected expected) {
+        UnsatisfiedLinkError refused = null;
+        for (ClassLoader l : loaders) {
+            try {
+                String dir = directory(l, platform, file, requested);
+                if (dir == null) continue;
+                if (!dir.equals(platform)) {
+                    URL archive = l.getResource(ROOT + dir + "/" + NativesArchive.ARCHIVE);
+                    checkStamp(archive != null ? archive : l.getResource(ROOT + dir + "/" + file), dir, expected);
+                }
+                return new Natives(l, dir);
+            } catch (UnsatisfiedLinkError e) {
+                if (refused == null) refused = e;
+            }
+        }
+        if (refused != null) throw refused;
+        return null;
     }
 
     /** Beside an engines' natives jar's libraries: the jar's version and the hash of the native sources they were built from. */
@@ -143,10 +177,10 @@ final class BundledNatives {
 
     /** {@link NativeLibrary#bundledSet}: the folder every library {@code list} names was extracted to, or empty. */
     static Optional<Path> set(String list) {
-        ClassLoader loader = loader();
         String platform = platform(System.getProperty("os.name"), System.getProperty("os.arch"));
+        ClassLoader loader = first(loaders(), l -> l.getResource(ROOT + platform + "/" + list) != null);
+        if (loader == null) return Optional.empty();
         URL listed = loader.getResource(ROOT + platform + "/" + list);
-        if (listed == null) return Optional.empty();
         try {
             var expected = NativesArchive.list(read(listed));
             Path root = cacheRoot();
@@ -514,9 +548,31 @@ final class BundledNatives {
         return v != null && !v.isBlank() && !v.equals("0");
     }
 
-    private static ClassLoader loader() {
-        ClassLoader l = Thread.currentThread().getContextClassLoader();
-        if (l == null) l = BundledNatives.class.getClassLoader();
-        return l != null ? l : ClassLoader.getSystemClassLoader();
+    /**
+     * The class loaders a natives jar is looked for in, in order: fornax-core's own, as the natives are its own, so a
+     * library is found whatever loader the calling thread has as its context one (a server plugin's, which sees only the
+     * plugin API, #1259); then the thread's context loader, for an app server whose webapp loader alone sees the natives
+     * jar; then the system loader. Each is listed once.
+     */
+    static List<ClassLoader> loaders() {
+        return loaders(BundledNatives.class.getClassLoader(), Thread.currentThread().getContextClassLoader());
+    }
+
+    /** {@link #loaders()}, from {@code own} and {@code context} (either null for none). */
+    static List<ClassLoader> loaders(ClassLoader own, ClassLoader context) {
+        List<ClassLoader> all = new ArrayList<>(3);
+        for (ClassLoader l : new ClassLoader[] {own, context, ClassLoader.getSystemClassLoader()})
+            if (l != null && !all.contains(l)) all.add(l);
+        return all;
+    }
+
+    /**
+     * The first of {@code loaders} that {@code has} what is looked for, or null. One lookup then takes every resource
+     * (the list and each file) from that loader alone, never some from one loader and some from another, as
+     * {@link #find} does from the loader {@link #natives} picks.
+     */
+    static ClassLoader first(List<ClassLoader> loaders, java.util.function.Predicate<ClassLoader> has) {
+        for (ClassLoader l : loaders) if (has.test(l)) return l;
+        return null;
     }
 }
