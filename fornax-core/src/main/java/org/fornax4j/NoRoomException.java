@@ -106,8 +106,11 @@ public final class NoRoomException extends org.fornax4j.api.NoRoomException {
         return h.id() + " (" + (h.pinned() ? "pinned" : h.inUse() ? "in use" : "loaded") + ", " + gb(h.bytes()) + ")";
     }
 
-    /** "a (pinned, 9 GB), b (loaded, 8.9 GB) hold it", or "" when nothing does. */
-    static String held(List<Holder> holders) {
+    /**
+     * "a (pinned, 9 GB), b (loaded, 8.9 GB) hold it", or "" when nothing does. Public so that a host that names fewer
+     * holders than the pool did (a server leaving out models its caller may not know of) finds the part to say again.
+     */
+    public static String held(List<Holder> holders) {
         if (holders.isEmpty()) return "";
         return ": " + String.join(", ", holders.stream().map(NoRoomException::said).toList())
                 + (holders.size() == 1 ? " holds it" : " hold it");

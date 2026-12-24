@@ -1147,7 +1147,11 @@ cap for a pin refused by that) and the `holders`, largest first, each with its `
 refused it, `budget` or `pin_cap`. The code is `insufficient_memory` either way, and clients recognise a pin-cap
 refusal by `limit` (unpinning a model makes room for it, unloading one doesn't), not by whether `pin_cap_bytes` is
 there; a server from before `limit` gives `pin_cap_bytes` for the pin cap's refusals alone, which fornax-api reads
-it by. Read a `limit` you don't know as `budget`.
+it by. Read a `limit` you don't know as `budget`. On a server with an [allowed-models file](#allowed-models) or a
+plugin's [rules](/docs/guides/server-plugins/#rules-and-records), the memory error names only models the caller may
+see: a holder its `GET /v1/models` leaves out isn't in `holders` or named in the message. The message is otherwise the
+pool's, its reason and figures as they are, and every field beside it stays; the server-wide totals are left out only
+for a caller that may not `observe` the server (below). With nothing hidden, the 409 is as below:
 
 ```json
 {"error": {"message": "flux2-klein can't be pinned: it needs 7.6 GB, and 3.5 GB of the 12 GB pin cap is free: qwen3-4b (pinned, 8.5 GB) holds it. Unpin a model first, or raise the pin cap",
@@ -1162,8 +1166,9 @@ server gets the 409 without `budget_bytes`, `available_bytes` and `pin_cap_bytes
 none of them. It keeps only `id`, `pinned`, `needed_bytes`, `max_context_length`, the `holders` and `limit`, so a
 field a later release adds is left out of it, and adds `visible_holders_bytes`, the sum of the `resident_bytes` of
 the holders the 409 lists (all of them for `budget`, those in use included, so it isn't strictly what unloading them
-would free; the pinned ones alone for `pin_cap`, which makes it the whole pinned total), so a client can still offer
-"the pinned models listed hold 8.5 GB". The message quotes that sum. A refused `observe` hides the server's memory
+would free; the pinned ones alone for `pin_cap`), so a client can still offer "the pinned models listed hold 8.5 GB".
+The 409 lists only the holders the caller may see, so a hidden holder's size isn't in that sum either. The message
+quotes that sum and names no model. A refused `observe` hides the server's memory
 totals, not whether a load would fit: the estimate's `fits` and `pin_fits`, and the 409 itself, always say that. One
 estimate asks up to 16 `context_length`s and gives each one's `memory_bytes` with them, so a single call narrows the
 free memory and the pin cap's room to one size step.
@@ -2066,7 +2071,8 @@ ltx-2.5-distilled
 
 - **Any other model is refused** (403, `permission_error`), whatever name it is asked by, before any of it is
   downloaded, loaded or read: a chat, a load or pin, a download, an estimate, a video. `GET /v1/models` leaves it out,
-  and `GET /v1/models/{id}` is a 404, as for a model not here. The server's own work is held to the list too: the
+  and `GET /v1/models/{id}` is a 404, as for a model not here; an `insufficient_memory` 409 doesn't name it as holding
+  memory ([its fields](#load-unload-and-pin)). The server's own work is held to the list too: the
   models it starts with (`-m`), its saved pins, and what its plugins ask for, at start or later. A model it starts
   with that the list doesn't have stops it starting; a saved pin of one is logged and kept, as a pin that can't load is.
 - **Files the catalogue runs beside a listed model run with it**, unlisted: a live transcription's VAD

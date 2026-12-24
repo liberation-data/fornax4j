@@ -29,8 +29,9 @@ import java.util.Objects;
  *       {@code available_bytes}, {@code pin_cap_bytes}), its message quoting none of them: it keeps only the model's
  *       {@code id} and {@code pinned}, {@code needed_bytes}, {@code max_context_length}, {@code limit} and the
  *       {@code holders} listed, and adds {@code visible_holders_bytes}, the sum of the {@code resident_bytes} of the
- *       holders it lists (the pinned ones alone for {@code pin_cap}, which makes it the whole pinned total; those in
- *       use too for {@code budget}, so not strictly what unloading them would free), which the message quotes.</li>
+ *       holders it lists (the pinned ones alone for {@code pin_cap}; those in use too for {@code budget}, so not
+ *       strictly what unloading them would free), which the message quotes. It lists only the holders the caller may
+ *       know of, so a hidden one's size isn't in that sum.</li>
  * </ul>
  * What stays visible to a caller refused it:
  * <ul>

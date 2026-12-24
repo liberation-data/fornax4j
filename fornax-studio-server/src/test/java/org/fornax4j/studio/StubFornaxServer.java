@@ -358,6 +358,9 @@ final class StubFornaxServer implements AutoCloseable {
         downloading.remove(id);
     }
 
+    /** What an upsampled image's {@code revised_prompt} starts with, before the request's prompt. */
+    static final String REVISED = "(the server's upsampler) ";
+
     /** The routes {@link #work} answers. */
     private static final java.util.Set<String> WORK = java.util.Set.of("/v1/images/generations", "/v1/images/edits",
             "/v1/audio/songs", "/v1/audio/transcriptions", "/v1/audio/stems");
@@ -428,8 +431,13 @@ final class StubFornaxServer implements AutoCloseable {
                 var png = new java.io.ByteArrayOutputStream();
                 javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", png);
                 List<Object> data = new ArrayList<>();
-                for (long i = 0; i < Json.num(req, "n", 1); i++)
-                    data.add(Json.obj("b64_json", java.util.Base64.getEncoder().encodeToString(png.toByteArray())));
+                // an upsampled request's images carry the caption drawn from, as fornax-server's do: the stub's own
+                boolean upsampled = Boolean.TRUE.equals(req.get("upsample")) || "true".equals(req.get("upsample"));
+                for (long i = 0; i < Json.num(req, "n", 1); i++) {
+                    var image = Json.obj("b64_json", java.util.Base64.getEncoder().encodeToString(png.toByteArray()));
+                    if (upsampled) image.put("revised_prompt", REVISED + req.get("prompt"));
+                    data.add(image);
+                }
                 send(ex, 200, Json.write(Json.obj("created", 0L, "data", data, "output_format", "png", "size", w + "x" + h)));
             }
         }

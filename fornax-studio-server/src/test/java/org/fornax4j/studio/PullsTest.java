@@ -62,13 +62,17 @@ class PullsTest {
 
     static final List<ModelSet> SETS = List.of(
             ModelSet.of("tiny", Kind.SONG, "Tiny", "acestep.cpp",
-                    Part.of("dit", "o/tiny", "dit.gguf"), Part.of("vae", "o/tiny", "vae.gguf")).withLicense("CC BY-NC 4.0").withAliases("song:tiny"),
+                    Part.of("dit", "o/tiny", "dit.gguf"), Part.of("vae", "o/tiny", "vae.gguf")).withLicense("CC BY-NC 4.0").withAliases("song:tiny")
+                    // an optional group, pulled only when asked for, as FLUX 3 Image Klein's prompt upsampler is
+                    .withOptional(new ModelSet.OptionalGroup("extra", "Tiny extra", Kind.VISION, "llama.cpp", "MIT",
+                            List.of(Part.of("extra", "o/tiny", "extra.gguf")))),
             ModelSet.of("locked", Kind.VIDEO, "Locked", "stable-diffusion.cpp", Part.of("diffusion_model", "gated/locked", "model.safetensors"))
                     .withGated(true));
 
     @BeforeEach void start() throws Exception {
         files.put("o/tiny/dit.gguf", bytes(300_000, 1));
         files.put("o/tiny/vae.gguf", bytes(100_000, 2));
+        files.put("o/tiny/extra.gguf", bytes(70_000, 4));
         files.put("gated/locked/model.safetensors", bytes(50_000, 3));
         hub = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         hub.createContext("/", ex -> {
@@ -455,6 +459,86 @@ class PullsTest {
         var embedder = ModelSet.of("emb", Kind.EMBEDDING, "Emb", "llama.cpp", Part.of("model", "o/emb", "emb.gguf"));
         var withEmbedder = new CachedFiles(new Catalog(dir.resolve("hub")), pulls::hub, List.of(embedder), java.util.Set::of);
         assertEquals("o/emb:emb.gguf", withEmbedder.resumeId("o/emb", "emb.gguf"));
+    }
+
+    /**
+     * {@code with} gets a set's optional groups with it, as {@code fornax pull tiny --with extra} does
+     * (fornax-studio#226): a plan counts them, and the pull's done has their files among the set's; without it a
+     * pull leaves them out.
+     */
+    @Test void withGetsASetsOptionalGroupsToo() throws Exception {
+        var plan = Json.object(call("POST", "/api/models/plan", "{\"id\": \"tiny\", \"with\": [\"extra\"]}").body());
+        assertEquals(470_000.0, ((Number) plan.get("bytesToDownload")).doubleValue(), plan.toString());
+        assertTrue(gets.isEmpty(), "a plan downloads nothing");
+        String plain = call("POST", "/api/models/pull", "{\"id\": \"tiny\"}").body();
+        assertFalse(event(plain, "done").get("files").toString().contains("extra"), plain);
+        assertFalse(gets.contains("extra.gguf"));
+        String stream = call("POST", "/api/models/pull", "{\"id\": \"song:tiny\", \"with\": [\"extra\"]}").body();
+        assertEquals("tiny", event(stream, "start").get("id"), "the set's download, by its id");
+        @SuppressWarnings("unchecked") var files = (Map<String, Object>) event(stream, "done").get("files");
+        assertArrayEquals(this.files.get("o/tiny/extra.gguf"), Files.readAllBytes(Path.of((String) files.get("extra"))));
+        assertEquals(List.of("dit.gguf", "vae.gguf", "extra.gguf"), gets, "the set's files once, then the group's");
+        assertTrue(pulls.hub().status(SETS.getFirst().group("extra")).available());
+    }
+
+    /** A with that isn't a list of strings, names a group the set hasn't, or is for no catalogue set is a 400. */
+    @Test void aWithTheSetCantTakeIsA400() throws Exception {
+        for (var bad : Map.of(
+                "{\"id\": \"tiny\", \"with\": \"extra\"}", "with is a list of strings",
+                "{\"id\": \"tiny\", \"with\": [\"nope\"]}", "tiny has no optional nope; it has extra",
+                "{\"id\": \"locked\", \"with\": [\"extra\"]}", "locked has no optional extra; it has no optional parts",
+                "{\"id\": \"o/tiny:dit.gguf\", \"with\": [\"extra\"]}", "with is for a catalogue set's optional groups").entrySet()) {
+            for (String route : List.of("/api/models/pull", "/api/models/plan")) {
+                var r = call("POST", route, bad.getKey());
+                assertEquals(400, r.statusCode(), route + " " + bad.getKey() + ": " + r.body());
+                assertTrue(r.body().contains(bad.getValue()), route + " " + bad.getKey() + ": " + r.body());
+            }
+        }
+        assertTrue(gets.isEmpty());
+    }
+
+    /**
+     * A pull with a group while the set's download without it is under way would end without it: the stream's error,
+     * saying so; the download under way goes on.
+     */
+    @Test void aPullWithAGroupDoesntWatchADownloadWithoutIt() throws Exception {
+        chunk = 10_000;
+        hold = new CountDownLatch(1);
+        List<String> first = new CopyOnWriteArrayList<>();
+        var a = pullStreaming("{\"id\": \"tiny\"}", first);
+        await(() -> first.stream().anyMatch(e -> e.startsWith("progress ")));
+        String second = call("POST", "/api/models/pull", "{\"id\": \"tiny\", \"with\": [\"extra\"]}").body();
+        var error = event(second, "error");
+        assertEquals("INVALID", error.get("reason"));
+        assertEquals("tiny is downloading without extra: once that download ends, pull it again with extra, or cancel it first",
+                error.get("message"));
+        hold.countDown();
+        a.get(30, TimeUnit.SECONDS);
+        assertTrue(first.stream().anyMatch(e -> e.startsWith("done ")), first.toString());
+    }
+
+    /**
+     * A pull with a group while the set's download with it is under way watches it, as does one without the group:
+     * one download, the group's files in each done.
+     */
+    @Test void aPullWithAGroupWatchesADownloadWithIt() throws Exception {
+        chunk = 10_000;
+        hold = new CountDownLatch(1);
+        List<String> first = new CopyOnWriteArrayList<>(), second = new CopyOnWriteArrayList<>(), plain = new CopyOnWriteArrayList<>();
+        var a = pullStreaming("{\"id\": \"tiny\", \"with\": [\"extra\"]}", first);
+        await(() -> first.stream().anyMatch(e -> e.startsWith("progress ")));
+        var b = pullStreaming("{\"id\": \"song:tiny\", \"with\": [\"extra\"]}", second);
+        var c = pullStreaming("{\"id\": \"tiny\"}", plain);
+        await(() -> !second.isEmpty() && !plain.isEmpty());   // attached while the first is held
+        hold.countDown();
+        a.get(30, TimeUnit.SECONDS);
+        b.get(30, TimeUnit.SECONDS);
+        c.get(30, TimeUnit.SECONDS);
+        for (var watcher : List.of(second, plain)) {
+            assertTrue(watcher.getFirst().startsWith("start ") && watcher.getFirst().contains("\"attached\":true"), watcher.toString());
+            assertTrue(watcher.stream().anyMatch(e -> e.startsWith("done ") && e.contains("extra.gguf")), watcher.toString());
+        }
+        assertEquals(List.of("dit.gguf", "vae.gguf", "extra.gguf"), gets, "one download: " + gets);
     }
 
     @Test void aSecondRequestWatchesTheDownloadUnderWay() throws Exception {

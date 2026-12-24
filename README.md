@@ -746,7 +746,10 @@ unread for a repo whose card gives a model's architecture), and a tag that match
 Under `HF_HUB_OFFLINE` it asks the Hub nothing and answers `503` (`reason` `OFFLINE`), as `/api/models/plan` does for a
 model not on disk ([#682](https://github.com/liberation-data/fornax4j/issues/682)). The card
 is read without the token. `/api/models/plan` and `/api/models/pull` take the same reference, here or on a server, and
-`/api/catalogue`'s `following` lists the references being downloaded, so a page that opens again watches them.
+`/api/catalogue`'s `following` lists the references being downloaded, so a page that opens again watches them. On this
+computer they also take `with`, a catalogue set's optional groups to get with it, as `fornax pull <set> --with` does
+(`{"id": "flux3-klein", "with": ["pup"]}`, its prompt upsampler, which `/api/image` uses with `"upsample": true`): a
+group the set hasn't, an id that is no set, or a server is a 400.
 
 On Linux, as with every Fornax engine, a GPU build refuses to load a model on a machine with no usable GPU (the request's
 error says what to install) unless `FORNAX_ALLOW_CPU=true` is set in the server's environment.
