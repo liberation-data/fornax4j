@@ -124,15 +124,30 @@ class FornaxServerTest {
     }
 
     /**
+     * /health's answer once one satisfies {@code ok}: each request starts the devices' next listing, in the background,
+     * for a later one to say (#1280).
+     */
+    HttpResponse<String> healthUntil(java.util.function.Predicate<HttpResponse<String>> ok) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        HttpResponse<String> r;
+        do {
+            r = getPath("/health");
+            if (ok.test(r)) return r;
+            Thread.sleep(10);
+        } while (System.nanoTime() < deadline);
+        return fail("not seen in 10 s: " + r.body());
+    }
+
+    /**
      * /health names the devices models run on: each one's backend, type, driver (null where its backend can't say),
-     * memory and label; with free memory read again on each request.
+     * memory and label; with free memory read again after each request, in the background, and when it was read.
      */
     @Test void healthNamesTheDevices() throws Exception {
         engines.devices = List.of(
                 new Devices.Device("Vulkan0", "AMD Radeon 8060S Graphics", "Vulkan", Devices.Type.INTEGRATED_GPU,
                         Optional.of(new Devices.Driver("radv", "Mesa 26.2.8")), 96_000_000_000L, 90_000_000_000L),
                 new Devices.Device("CPU", "AMD RYZEN AI MAX+ 395", "CPU", Devices.Type.CPU, Optional.empty(), 128_000_000_000L, 1));
-        var r = getPath("/health");
+        var r = healthUntil(h -> ((List<?>) get(json(h), "devices")).size() == 2);
         assertEquals(200, r.statusCode(), r.body());
         assertEquals(2, ((List<?>) get(json(r), "devices")).size(), r.body());
         assertEquals("Vulkan0", get(json(r), "devices", 0, "name"));
@@ -147,8 +162,11 @@ class FornaxServerTest {
         assertEquals("cpu", get(json(r), "devices", 1, "type"));
         var cpu = (java.util.Map<?, ?>) get(json(r), "devices", 1);
         assertTrue(cpu.containsKey("driver") && cpu.get("driver") == null, "said absent, not left out: " + r.body());
+        var checked = java.time.Instant.parse((String) get(json(r), "memory_checked_at"));
         engines.devices = List.of(new Devices.Device("CPU", "AMD RYZEN AI MAX+ 395", "CPU", Devices.Type.CPU, Optional.empty(), 128_000_000_000L, 7));
-        assertEquals(7L, ((Number) get(json(getPath("/health")), "devices", 0, "memory_free")).longValue(), "read again");
+        var again = healthUntil(h -> ((Number) get(json(h), "devices", 0, "memory_free")).longValue() == 7L);
+        assertFalse(java.time.Instant.parse((String) get(json(again), "memory_checked_at")).isBefore(checked),
+                "read again, later: " + again.body());
     }
 
     /**
@@ -208,12 +226,18 @@ class FornaxServerTest {
             assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().installed(bad), bad);
     }
 
-    /** A server whose engine library can't be loaded still answers /health, with no devices. */
+    /**
+     * A server whose engine library can't be loaded still answers /health, with no devices, and no time their memory
+     * was read.
+     */
     @Test void healthWithDevicesThatCantBeListedHasNone() throws Exception {
+        server.close();
         engines.devices = null;
+        server = FornaxServer.builder().port(0).engines(engines).log(logged::add).build().start();
         var r = getPath("/health");
         assertEquals(200, r.statusCode(), r.body());
         assertEquals(List.of(), get(json(r), "devices"));
+        assertNull(get(json(r), "memory_checked_at"), r.body());
         assertEquals("ok", get(json(r), "status"));
     }
 

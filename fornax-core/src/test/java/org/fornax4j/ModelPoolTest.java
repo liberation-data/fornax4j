@@ -38,6 +38,31 @@ class ModelPoolTest {
         assertEquals(List.of("load a", "close a"), log);
     }
 
+    /**
+     * Its listener is told after each load and each unload, an eviction's included, for a host to read the devices'
+     * free memory again (#1280); not of a lease of a model already loaded, nor as the pool closes.
+     */
+    @Test
+    void tellsItsListenerOfEachLoadAndUnload() {
+        List<String> log = new ArrayList<>();
+        var told = new AtomicInteger();
+        var pool = new ModelPool(100, null);
+        pool.onChange(told::incrementAndGet);
+        pool.acquire("a", 60, () -> new Fake("a", log)).close();
+        assertEquals(1, told.get(), "a's load");
+        pool.acquire("a", 60, () -> new Fake("a", log)).close();
+        assertEquals(1, told.get(), "loaded already");
+        pool.acquire("b", 60, () -> new Fake("b", log)).close();
+        assertEquals(3, told.get(), "a evicted, then b's load");
+        assertTrue(pool.unload("b"));
+        assertEquals(4, told.get(), "b's unload");
+        pool.acquire("c", 10, () -> new Fake("c", log)).close();
+        assertEquals(5, told.get());
+        pool.close();
+        assertEquals(List.of("load a", "close a", "load b", "close b", "load c", "close c"), log);
+        assertEquals(5, told.get(), "not as it closes");
+    }
+
     @Test
     void evictsLeastRecentlyUsedIdleModelToFitBudget() {
         List<String> log = new ArrayList<>();

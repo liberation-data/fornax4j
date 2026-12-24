@@ -212,6 +212,13 @@ public final class FornaxServer implements AutoCloseable {
      * {@link #EMBEDDING_MODEL} is for embeddings: one it knows by name ({@link LocalRuntime#RERANKERS}).
      */
     public static final String RERANK_MODEL = ProviderEngines.RERANK;
+    /**
+     * How long {@link #start} waits, at most, for its first listing of the devices before it announces the server
+     * (writes its discovery file and returns): once listed, {@code /health} answers at once, within a client's time to
+     * find the server. A GPU driver that hangs mustn't keep the server from being found, so past this it is announced
+     * without them (#1280).
+     */
+    static final Duration ANNOUNCE_WAIT = Duration.ofSeconds(10);
 
     private final HttpServer http;
     private final ExecutorService executor;
@@ -241,6 +248,10 @@ public final class FornaxServer implements AutoCloseable {
     private final Map<String, AppRoute> appRoutes;
     /** Whether models run on a GPU here, for the voice routes: read in the background from {@link #start}; null before. */
     private volatile java.util.concurrent.CompletableFuture<Boolean> gpu;
+    /** {@code /health}'s devices, listed in the background: first as {@link #start} begins, then after each request. */
+    private final DeviceListing listing;
+    /** How long {@link #start} waits for the first listing before it announces the server ({@link #ANNOUNCE_WAIT}). */
+    private final Duration announceWait;
     /** Whether it serves the voice routes ({@link Builder#voicePlugin}). */
     private final boolean voice;
     /** {@link #fornax()}: over the engines' providers, ended as it closes. */
@@ -361,6 +372,10 @@ public final class FornaxServer implements AutoCloseable {
             // stand-ins: no engine at all, so nothing native loads; the routes serve no model, the plugins the stand-ins
             this.engines = b.engines != null ? b.engines : (made = b.standInProvider != null ? new NoEngines(List.of(b.standInProvider))
                     : new ProviderEngines(b.settings(), b.languageEngine));
+            // listed first as the start begins, then again after each /health, load and unload, never on a request
+            this.listing = new DeviceListing(engines::devices, b.clock);
+            this.announceWait = b.announceWait;
+            engines.onLoadsChanged(listing::refresh);
             // the gate, before the runtime's first model loads (LocalRuntime#gate): what decides on every model it runs
             if (access.gates()) {
                 if (!(engines instanceof ProviderEngines provided))
@@ -484,7 +499,10 @@ public final class FornaxServer implements AutoCloseable {
      * one that fails failing the start. Then it starts its plugins ({@link Builder#plugins}, {@link Builder#plugin}), in
      * the order of their names; but those that supply an identifier, a decision or a record start before all of this,
      * the decision's first, then the record's, then the identifier's, so that the server's own work is decided on and
-     * recorded by plugins that have started. Returns this.
+     * recorded by plugins that have started. It lists the devices models run on in the background from its outset, and
+     * answers and writes its discovery file once that listing has returned, so that {@code /health} answers at once:
+     * or after {@link #ANNOUNCE_WAIT} (10 seconds) without it, for a listing stuck in a GPU driver, saying so in the
+     * log. Returns this.
      *
      * @throws RuntimeException as the engines throw, when a model won't download or load (the server is closed then)
      * @throws IllegalStateException naming the plugin, for one whose {@code start} throws (the server is closed then,
@@ -494,9 +512,11 @@ public final class FornaxServer implements AutoCloseable {
      */
     public FornaxServer start() {
         try {
+            // first: listing the devices loads the engine library, which takes a while, so alongside the models' loads,
+            // and never on a request's time: /health and the voice routes answer from this listing
+            listing.start();
+            if (voice && gpu == null) gpu = listing.first().thenApply(FornaxServer::anyGpu);
             videos.start();   // the clips of earlier servers no longer running: their jobs went with them
-            // what the voice routes look for: listing the devices loads the engine library, so not on a request's time
-            if (voice && gpu == null) gpu = java.util.concurrent.CompletableFuture.supplyAsync(() -> anyGpu(engines.devices()));
             // each plugin's start runs as its own caller, (plugin NAME); one that fails stops the start. Those that
             // supply an extension point first, ready for the server's own work, which they decide on and record; the
             // rest once the models it starts with are loaded, before requests come
@@ -521,6 +541,13 @@ public final class FornaxServer implements AutoCloseable {
             http.start();
             started = running = true;
         }
+        // announced once /health answers at once: a client gives it 2 s (ServerDiscovery.find), and the first listing
+        // takes longer when it loads the engine library on a request's time (#1280). Not for ever: a stuck GPU driver
+        // mustn't keep the server from being found, or from answering /health, with no devices until they are listed
+        if (!listing.awaitFirst(announceWait))
+            log.accept("warning: the device list isn't ready after " + seconds(announceWait) + " s (a GPU driver may "
+                    + "be stuck): this server is announced without it, and /health lists the devices once the listing "
+                    + "returns");
         // under the close's lock: a close on another thread either comes after, and deletes the file, or came before,
         // and let the lock go, when the file isn't this server's to write (the next server's may be there)
         String unwritten = null;
@@ -532,6 +559,11 @@ public final class FornaxServer implements AutoCloseable {
                     + "looks");
         }
         return this;
+    }
+
+    /** {@code d} in seconds, as the log says it: 10, or 0.3. */
+    static String seconds(Duration d) {
+        return java.math.BigDecimal.valueOf(d.toMillis(), 3).stripTrailingZeros().toPlainString();
     }
 
     /**
@@ -647,6 +679,7 @@ public final class FornaxServer implements AutoCloseable {
     private boolean stopOnce(Duration timeout) {
         long t0 = System.nanoTime();
         if (discovery != null) discovery.withdraw(log);   // first: no client is sent to a server on its way out
+        listing.close();   // no listing starts from now on; one under way, perhaps stuck in a driver, isn't waited for
         if (pins != null) pins.close();   // first: nothing is saved of what the engines refuse as they close
         // the listening socket is only released by the server's dispatcher, so one never started (a model that
         // wouldn't load) is started to be stopped, or its port stays taken
@@ -705,19 +738,13 @@ public final class FornaxServer implements AutoCloseable {
      * {@code /health}'s {@code devices}: each device models run on ({@link Devices#list}), with its name, description,
      * backend, type ({@code gpu}, {@code integrated_gpu}, {@code cpu}, {@code accelerator}, {@code other}), driver
      * ({@code {"name", "info"}}, or null where the backend can't say), memory in bytes ({@code memory_total},
-     * {@code memory_free}, read again on each request) and a one-line {@code label}. Empty when they can't be listed
-     * (the engine library can't be loaded, or under {@code fornax.isolation=process} the helper failed): ggml always
-     * lists the CPU otherwise. Not {@code observes} ({@link #health}), each without {@code memory_free}, which, read on
-     * each request, says how much the models loaded for other callers hold, and without its total, from which the
-     * budget is worked out: no {@code memory_total}, and a {@code label} without the memory. What a device is stays.
+     * {@code memory_free}) and a one-line {@code label}. {@code devices} are those of the last listing
+     * ({@link DeviceListing}), which {@code /health} starts again in the background after each request, as each model's
+     * load and unload does: so {@code memory_free} is as it was then, at {@code memory_checked_at}. Not
+     * {@code observes} ({@link #health}), each without {@code memory_free}, which says how much the models loaded for
+     * other callers hold, and without its total, from which the budget is worked out: no {@code memory_total}, and a
+     * {@code label} without the memory. What a device is stays.
      */
-    static List<Map<String, Object>> deviceList(Engines engines, boolean observes) {
-        List<Devices.Device> devices;
-        try { devices = engines.devices(); } catch (RuntimeException e) { return List.of(); }
-        return deviceList(devices, observes);
-    }
-
-    /** {@link #deviceList(Engines, boolean)} of {@code devices}. */
     static List<Map<String, Object>> deviceList(List<Devices.Device> devices, boolean observes) {
         return devices.stream().map(d -> {
             if (observes) return Json.obj("name", d.name(), "description", d.description(), "backend", d.backend(),
@@ -766,7 +793,7 @@ public final class FornaxServer implements AutoCloseable {
         // context_sizes: a load or pin takes a context size, and the estimate route answers; a server from before them
         // doesn't say it, and drops a size it is sent, so a client asks here first (fornax-api's takesContextSizes).
         // idle_minutes: how long a model stays loaded unused, null for never (fornax-api's idleTimeout)
-        // devices: what models run on (deviceList)
+        // devices: what models run on (deviceList), as last listed, and memory_checked_at: when that was
         // video: whether a clip can be made here, which takes ffmpeg as well as the route (POST /v1/videos)
         // detection: whether a detection can run here, which takes ONNX Runtime's library (POST /v1/detections)
         // budget: the model pool's, and where it came from (set, worked out from the machine, or the default)
@@ -1252,19 +1279,27 @@ public final class FornaxServer implements AutoCloseable {
      * policy lets {@code observe} the server ({@link Access#observes}; every caller, with no policy) gets all of it, as
      * the fields' notes in {@link #route} say. Any other gets the same 200 without what tells of the server's other
      * callers: {@code gpu} (what runs and waits, and the last job, which names its model), the devices' free and total
-     * memory ({@link #deviceList(Engines, boolean)}), the {@code budget} and the plugins' URLs ({@link #named}). The budget and the
-     * totals are fixed, but beside what an estimate's {@code fits} says is free for a size, and the caller's own models
-     * as {@code GET /v1/models} lists them, they would tell what the models hidden from it hold. It is a view, not an
-     * error, so a liveness check works for every caller the keys let in, and keeps being answered where the policy
-     * fails: for one that hangs, after its time limit (5 s), longer than a 1 s probe timeout such as Kubernetes'.
+     * memory ({@link #deviceList}) and when it was read ({@code memory_checked_at}), the {@code budget} and the
+     * plugins' URLs ({@link #named}). The budget and the totals are fixed, but beside what an estimate's {@code fits}
+     * says is free for a size, and the caller's own models as {@code GET /v1/models} lists them, they would tell what
+     * the models hidden from it hold. It is a view, not an error, so a liveness check works for every caller the keys
+     * let in, and keeps being answered where the policy fails: for one that hangs, after its time limit (5 s), longer
+     * than a 1 s probe timeout such as Kubernetes'. The devices are never listed on its time: they are the last
+     * listing's ({@link DeviceListing}), none before the first returns (or where none can be listed), and each request
+     * starts the next in the background (or, while one runs, one more once it ends), for the next to say.
      */
     private void health(HttpExchange ex) throws IOException {
         boolean observes = access.observes();
         List<Map<String, Object>> listed = plugins.list();
+        DeviceListing.Listed devices = listing.last();
         Map<String, Object> body = Json.obj("status", "ok", "load", loadWord(loading),
                 "downloads", downloadRoute, "context_sizes", true, "idle_minutes", idleMinutes(idleTimeout),
-                "devices", deviceList(engines, observes), "video", engines.makesVideo(),
-                "detection", engines.detects());
+                "devices", devices == null ? List.of() : deviceList(devices.devices(), observes));
+        // when the devices' free memory was read: null until they are first listed
+        if (observes) body.put("memory_checked_at", devices == null ? null : devices.at().toString());
+        body.put("video", engines.makesVideo());
+        body.put("detection", engines.detects());
+        listing.refresh();
         if (observes) body.put("budget", budget.json());
         body.put("plugins", observes ? listed : named(listed));
         if (observes) body.put("gpu", gpuGates());
@@ -2806,6 +2841,7 @@ public final class FornaxServer implements AutoCloseable {
         private boolean discovery;
         private boolean requireDiscovery;
         private Duration discoveryWait = Discovery.WAIT;
+        private Duration announceWait = ANNOUNCE_WAIT;
         /** The machine's name for the discovery folder; null for {@link org.fornax4j.api.ServerDiscovery#hostName()}. */
         private String discoveryHost;
         private String installed = UNKNOWN_INSTALL;
@@ -2919,6 +2955,9 @@ public final class FornaxServer implements AutoCloseable {
 
         /** How long {@link #build} waits for the server holding the lock to write its file ({@link #discovery}): tests. */
         Builder discoveryWait(Duration wait) { this.discoveryWait = Objects.requireNonNull(wait, "wait"); return this; }
+
+        /** How long {@link #start} waits for the first listing of the devices ({@link #ANNOUNCE_WAIT}): tests. */
+        Builder announceWait(Duration wait) { this.announceWait = Objects.requireNonNull(wait, "wait"); return this; }
 
         /** The machine's name its discovery folder is named by, in place of this one's ({@link #discovery}): tests. */
         Builder discoveryHost(String host) { this.discoveryHost = Objects.requireNonNull(host, "host"); return this; }
