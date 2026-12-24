@@ -261,6 +261,115 @@ class BundledNativesTest {
         assertFalse(expected.version().isBlank());
     }
 
+    /**
+     * The natives are fornax-core's own, so they are found through its class loader whatever loader the thread has as
+     * its context one: one that sees no natives jar (a server plugin's, which sees only the plugin API: #1259), one that
+     * sees another, or none. A library fornax-core's loader hasn't got is still looked for through the context loader
+     * (an app server's webapp loader), and every resource of a lookup comes from the one loader that has it.
+     */
+    @Test
+    void findsTheNativesThroughItsOwnLoaderWhateverTheContextLoader() throws Exception {
+        Path cache = tmp.resolve("cache");
+        try (var core = coreSeeing(FakeNatives.jar(tmp.resolve("own.jar"), "fornax_test", "fornax-core's"));
+             var blind = loader();
+             var other = loader(FakeNatives.jar(tmp.resolve("other.jar"), "fornax_test", "another loader's"));
+             var context = loader(FakeNatives.jar(tmp.resolve("context.jar"), "fornax_context", "the context loader's"))) {
+            for (ClassLoader l : new ClassLoader[] {blind, other, null})
+                assertEquals("fornax-core's", Files.readString(withCache(cache, l, () -> find(core, "fornax_test")).orElseThrow()),
+                        "with " + l + " as the context loader");
+            assertEquals("the context loader's", Files.readString(withCache(cache, context, () -> find(core, "fornax_context")).orElseThrow()));
+            assertTrue(withCache(cache, blind, () -> find(core, "fornax_context")).isEmpty());
+        }
+    }
+
+    @Test
+    void looksInItsOwnLoaderThenTheContextOneThenTheSystemOne() throws IOException {
+        ClassLoader system = ClassLoader.getSystemClassLoader();
+        try (var own = loader(); var context = loader()) {
+            assertEquals(List.of(own, context, system), BundledNatives.loaders(own, context));
+            assertEquals(List.of(own, system), BundledNatives.loaders(own, null));
+            assertEquals(List.of(system, context), BundledNatives.loaders(system, context));
+            assertEquals(List.of(system), BundledNatives.loaders(null, system));
+            assertEquals(context, BundledNatives.first(List.of(own, context, system), l -> l == context));
+            assertNull(BundledNatives.first(List.of(own, context), l -> false));
+        }
+    }
+
+    /**
+     * A set of libraries is taken from the first loader that has its list, here the context loader as fornax-core's own
+     * hasn't got it (an app server's webapp loader), each library from that loader too; with none that has it, none.
+     */
+    @Test
+    void findsASetThroughTheContextLoaderWhenItsOwnHasntGotIt() throws Exception {
+        String platform = BundledNatives.platform(System.getProperty("os.name"), System.getProperty("os.arch"));
+        String lib = System.mapLibraryName("fornax_set_test"), content = "the context loader's";
+        String sha = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(content.getBytes(StandardCharsets.UTF_8)));
+        String dir = BundledNatives.ROOT + platform + "/";
+        Path cache = tmp.resolve("cache");
+        try (var context = loader(unstampedJar("set.jar", Map.of(dir + "set.sha256", sha + " " + content.length() + " " + lib + "\n", dir + lib, content)));
+             var blind = loader()) {
+            Path folder = withCache(cache, context, () -> BundledNatives.set("set.sha256")).orElseThrow();
+            assertEquals(content, Files.readString(folder.resolve(lib)));
+            assertTrue(withCache(cache, blind, () -> BundledNatives.set("set.sha256")).isEmpty());
+        }
+    }
+
+    /**
+     * A loader whose natives can't be used, as they're from other sources or only of another backend than the one asked
+     * for, is passed over for a later one's that can (an app server whose shared loader, fornax-core's own, sees a stale
+     * natives jar, and whose webapp loader the right one); with none that can, the first's refusal is what is thrown.
+     */
+    @Test
+    void passesOverALoaderWhoseNativesCantBeUsed() throws IOException {
+        String platform = "linux-x86_64", file = "libfornax_llama.so";
+        String cpu = BundledNatives.ROOT + platform + "-cpu/", vulkan = BundledNatives.ROOT + platform + "-vulkan/";
+        var expected = BundledNatives.expected();
+        try (var stale = loader(unstampedJar("stale.jar", Map.of(cpu + file, "stale", cpu + BundledNatives.STAMP, NativesStamps.stamp("0.4.9", platform + "-cpu", "0ther"))));
+             var vulkanOnly = loader(jar("vulkan.jar", Map.of(vulkan + file, "vulkan")));
+             var right = loader(jar("right.jar", Map.of(cpu + file, "cpu")));
+             var none = loader()) {
+            var n = BundledNatives.natives(List.of(none, stale, right), platform, file, null, expected);
+            assertEquals(right, n.loader());
+            assertEquals(platform + "-cpu", n.dir());
+            assertEquals(right, BundledNatives.natives(List.of(vulkanOnly, right), platform, file, "cpu", expected).loader());
+            assertEquals(vulkanOnly, BundledNatives.natives(List.of(vulkanOnly, right), platform, file, null, expected).loader());
+            var e = assertThrows(UnsatisfiedLinkError.class, () -> BundledNatives.natives(List.of(stale, none), platform, file, null, expected));
+            assertTrue(e.getMessage().contains("in stale.jar (fornax-natives 0.4.9) were built from other native sources"), e.getMessage());
+            e = assertThrows(UnsatisfiedLinkError.class, () -> BundledNatives.natives(List.of(vulkanOnly, stale), platform, file, "hip", expected));
+            assertTrue(e.getMessage().contains("only for [vulkan]"), e.getMessage());
+            assertNull(BundledNatives.natives(List.of(none), platform, file, null, expected));
+        }
+    }
+
+    /**
+     * A class loader of fornax-core's classes (this test's class path, so BundledNatives is loaded anew in it) that also
+     * sees {@code natives}: one whose own loader has a natives jar, as an app's class path does.
+     */
+    private static URLClassLoader coreSeeing(Path natives) throws IOException {
+        List<URL> urls = new java.util.ArrayList<>();
+        for (String p : System.getProperty("java.class.path").split(java.io.File.pathSeparator)) urls.add(Path.of(p).toUri().toURL());
+        urls.add(natives.toUri().toURL());
+        return new URLClassLoader(urls.toArray(URL[]::new), ClassLoader.getPlatformClassLoader());
+    }
+
+    /** {@link BundledNatives#find} as {@code core}'s copy of BundledNatives runs it. */
+    @SuppressWarnings("unchecked")
+    private static java.util.Optional<Path> find(ClassLoader core, String name) {
+        try {
+            Class<?> c = Class.forName(BundledNatives.class.getName(), true, core);
+            assertTrue(c != BundledNatives.class && c.getClassLoader() == core, "not loaded anew");
+            var m = c.getDeclaredMethod("find", String.class);
+            m.setAccessible(true);
+            return (java.util.Optional<Path>) m.invoke(null, name);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            if (e.getCause() instanceof RuntimeException r) throw r;
+            if (e.getCause() instanceof Error r) throw r;
+            throw new IllegalStateException(e.getCause());
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** Runs find with this cache directory and this loader as the context class loader. */
     private static <T> T withCache(Path cache, ClassLoader loader, java.util.function.Supplier<T> find) {
         String before = System.getProperty("fornax.cache.dir");
