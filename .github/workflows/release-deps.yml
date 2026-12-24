@@ -98,12 +98,12 @@ jobs:
             echo "VERSION=${version%-SNAPSHOT}"
           } >> "$GITHUB_ENV"
 
-      - uses: actions/setup-java@v6
+      - uses: ./.github/actions/setup-jdk
         with:
-          distribution: temurin
-          java-version: |
-            22
-            25
+          version: 22
+      - uses: ./.github/actions/setup-jdk
+        with:
+          version: 25
 
       - name: The warm cache's key
         id: key

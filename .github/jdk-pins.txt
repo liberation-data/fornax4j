@@ -1,0 +1,18 @@
+# The JDKs the workflows run on (#1288), one line each: <major> <platform> <build> <sha256> <url>. The local action
+# .github/actions/setup-jdk downloads the line for the runner's platform, checks its SHA-256 before anything unpacks or
+# runs it, and hands it to actions/setup-java as distribution: jdkfile. A new JDK is a reviewed change to this file;
+# .github/scripts/jdk-pins-check.sh (run in ci.yml) checks the lines' form and that every platform a workflow's
+# setup-jdk step runs on is pinned, and nothing else. Platforms: linux-x64, linux-aarch64, mac-aarch64, windows-x64.
+#
+# UNVERIFIED: these SHA-256 values come from the distributor alone (Eclipse Adoptium's GitHub releases: each asset's
+# .sha256.txt, and for 25 GitHub's own digest of the uploaded asset, which agree), not from a second, independent
+# source. Check them against one (a copy of the archive obtained another way, or a hash recorded earlier) before
+# merging, and the same for every new line. api.adoptium.net was offline when they were taken (2026-12-25, "a security
+# incident"), so they were read from the GitHub release metadata instead.
+#
+# The builds are each major's latest GA release on that day. 22 is end of life; 22.0.2+9 is its last build.
+25 linux-x64 25.0.5.1+2 760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0 https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz
+25 linux-aarch64 25.0.5.1+2 c37879e0d08eeb1baa69fcbb7758cd455b7b1c0ceab1e2a136ccb1713c530984 https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_aarch64_linux_hotspot_25.0.5.1_2.tar.gz
+25 mac-aarch64 25.0.5.1+2 248353ea41be39d5d2c1c67c7ce0ae4d1668966aacd0c5308464bc1be42f677b https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_aarch64_mac_hotspot_25.0.5.1_2.tar.gz
+25 windows-x64 25.0.5.1+2 849d380ab0a64d9098e7d3a2de28beb73841c3b255c8284f019ccd8748c5eb5b https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_windows_hotspot_25.0.5.1_2.zip
+22 linux-x64 22.0.2+9 05cd9359dacb1a1730f7c54f57e0fed47942a5292eb56a3a0ee6b13b87457a43 https://github.com/adoptium/temurin22-binaries/releases/download/jdk-22.0.2%2B9/OpenJDK22U-jdk_x64_linux_hotspot_22.0.2_9.tar.gz
