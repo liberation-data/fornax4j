@@ -1516,6 +1516,29 @@ public final class LocalRuntime implements AutoCloseable {
         return models.foundOnDisk(r);
     }
 
+    /**
+     * Whether what the pool holds under this pool key may be told of: with a gate, INFO decided on the model as it was
+     * decided on when it was found (the model kept for the key, as it was resolved, by the name the key is told by,
+     * {@link NoRoomException#told}), so that the answer doesn't hang on its files still being there; true without a
+     * gate. For a host that names the pool's models to a caller beyond what it asked for (a refusal's holders): false
+     * where no model is kept for the key, so that a model is told of only when the gate has said it may be.
+     *
+     * @throws GateRefusedException as the gate refuses it, or fails to decide
+     */
+    public boolean mayInform(String poolKey) {
+        Gate g = gating().gate();
+        if (g == null) return true;
+        String id = NoRoomException.id(LocalModels.variantOf(poolKey));
+        Resolved r;
+        synchronized (decided) {
+            r = decided.entrySet().stream().filter(d -> d.getKey().key().equals(poolKey) && d.getKey().id().equals(id))
+                    .map(d -> d.getValue().model()).findFirst().orElse(null);
+        }
+        if (r == null) return false;
+        decide(g, r, Gate.Kind.INFO);
+        return true;
+    }
+
     /** {@link LocalModels#gguf} with a gate: the GGUF of the files {@link #informed} decided on, or empty. */
     private Optional<Path> readable(String id, Capability use) {
         if (gating.get().gate() == null) return models.onDiskGguf(id, use);   // no gate (yet): no use, as without one

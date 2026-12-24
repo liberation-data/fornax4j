@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /**
  * A failed request, as OpenAI's API reports one: an HTTP status and
@@ -146,17 +147,46 @@ final class ApiError extends RuntimeException {
      * smaller size. A pin refused for the pin cap has the {@code pin_cap_bytes} too ({@code NoRoomException.pinCapBytes}),
      * its {@code available_bytes} then what is left of the cap: the code stays {@code insufficient_memory}, which
      * clients match on, and the field is how one tells that refusal from one for the budget.
+     * <p>
+     * With rules about models, it names only those its caller may know of ({@link Access#knowing}): a model its
+     * listing leaves out ({@code GET /v1/models}), which {@code GET /v1/models/{id}} says isn't there, isn't in its
+     * {@code holders} or named in its message ({@link #named}). Every figure stays as the pool gives it. Where none is
+     * hidden from it, it is as it is without rules, byte for byte.
      */
     static ApiError insufficientMemory(NoRoomException refused) {
-        var e = refused.told();
+        return insufficientMemory(refused, Access.knowing());
+    }
+
+    /**
+     * {@link #insufficientMemory(NoRoomException)}, the holders weighed by {@code mayKnow}, by their pool keys: null
+     * where the caller may know of every model.
+     */
+    static ApiError insufficientMemory(NoRoomException refused, Predicate<String> mayKnow) {
+        return insufficientMemory(refused.told(), poolKeys(refused), mayKnow);
+    }
+
+    /**
+     * {@link #insufficientMemory(NoRoomException, Predicate)} of a refusal told by id, with its holders' pool keys in
+     * its order ({@link #poolKeys}): with {@code mayKnow}, no key for each holder (null, or not one each) hides every
+     * holder, as what can't be weighed isn't told.
+     */
+    static ApiError insufficientMemory(NoRoomException e, List<String> keys, Predicate<String> mayKnow) {
+        boolean[] known = new boolean[e.holders().size()];
+        java.util.Arrays.fill(known, true);
+        if (mayKnow != null) {
+            for (int i = 0; i < known.length; i++)
+                known[i] = keys != null && keys.size() == known.length && mayKnow.test(keys.get(i));
+        }
+        List<NoRoomException.Holder> shown = new ArrayList<>();
+        for (int i = 0; i < known.length; i++) if (known[i]) shown.add(e.holders().get(i));
         List<String> ids = new ArrayList<>();
         ids.add(e.model());
-        for (var h : e.holders()) ids.add(h.id());
+        for (var h : shown) ids.add(h.id());
         ids.sort(Comparator.comparingInt(String::length).reversed());   // an id inside a longer one is replaced after it
-        String message = e.getMessage();
+        String message = named(e.model(), e.getMessage(), e.pinCapBytes() >= 0, e.holders(), shown);
         for (String id : ids) message = message.replace(id, withoutPaths(id));
         List<Object> holders = new ArrayList<>();
-        for (var h : e.holders())
+        for (var h : shown)
             holders.add(Json.obj("id", unloadedAs(h.id()), "resident_bytes", h.bytes(), "pinned", h.pinned(),
                     "in_use", h.inUse()));
         Map<String, Object> extra = Json.obj("needed_bytes", e.needed(), "available_bytes", e.available(),
@@ -165,6 +195,38 @@ final class ApiError extends RuntimeException {
         if (e.pinCapBytes() >= 0) extra.put("pin_cap_bytes", e.pinCapBytes());
         return new ApiError(409, "invalid_request_error", message, "model", "insufficient_memory", null, null, null, extra,
                 null);
+    }
+
+    /**
+     * The pool keys of a refusal's holders, in its order, from the refusal as the pool threw it: one told by id
+     * ({@link NoRoomException#told}) has it for its cause. Null where none in its chain is the pool's.
+     */
+    private static List<String> poolKeys(NoRoomException refused) {
+        for (Throwable t = refused; t != null; t = t.getCause())
+            if (t instanceof NoRoomException n && n.key().equals(n.model()))   // not told: its holders are by key
+                return n.holders().stream().map(org.fornax4j.api.NoRoomException.Holder::id).toList();
+        return null;
+    }
+
+    /**
+     * The refusal's {@code message} as the pool words it, its reason and its figures as they are, naming only the
+     * holders {@code shown} of {@code all}: the part that names them ({@link NoRoomException#held}; for the pin cap's
+     * refusal, only the pinned ones) said again with those alone, so that a hidden holder's name and its own size go.
+     * With every holder shown, the message as it is. Where that part isn't in it (a message worded otherwise), one that
+     * names no holder, rather than risk naming one hidden.
+     */
+    static String named(String model, String message, boolean pinCap, List<NoRoomException.Holder> all,
+                        List<NoRoomException.Holder> shown) {
+        if (shown.size() == all.size()) return message;
+        String held = NoRoomException.held(all.stream().filter(h -> !pinCap || h.pinned()).toList());
+        if (held.isEmpty()) return message;   // it names none (a pin cap's refusal with none pinned)
+        int at = message.indexOf(held);
+        if (at < 0) return model + " doesn't fit in memory just now";
+        String told = NoRoomException.held(shown.stream().filter(h -> !pinCap || h.pinned()).toList());
+        String rest = message.substring(at + held.length());
+        // naming none, what requests hold is said as the pool says it when no model holds any (ModelPool#noRoomFor)
+        if (told.isEmpty() && rest.startsWith(", and ")) rest = ": " + rest.substring(", and ".length());
+        return message.substring(0, at) + told + rest;
     }
 
     /**

@@ -185,6 +185,23 @@ final class Pulls implements ModelDownloads {
     private ModelSet toGet(String name, FornaxHub hub) throws IOException { return toGet(name, List.of(), hub); }
 
     /**
+     * The catalogue set {@code name} names with the optional groups {@code with} among its parts
+     * ({@link ModelSet#including}), as {@code fornax pull <set> --with pup} gets them: FLUX 3 Image Klein's prompt
+     * upsampler (fornax-studio#226). No groups: the set as it is.
+     *
+     * @throws IllegalArgumentException for a name that is no catalogue set this offers, or a group the set hasn't,
+     *                                  naming those it has
+     */
+    ModelSet including(String name, List<String> with) {
+        ModelSet s = named(name == null ? "" : name);
+        if (s == null || !offered(s))
+            throw new IllegalArgumentException("with is for a catalogue set's optional groups ("
+                    + ModelCatalog.pullCommand("<set>", List.of(ModelCatalog.UPSAMPLER)) + "), not "
+                    + (name == null ? "no id" : name.strip()));
+        return s.including(with);
+    }
+
+    /**
      * {@link #toGet(String, FornaxHub)}, a fine-tune with the roles {@code keep} names from its base: the set
      * {@link FornaxHub#fineTune} assembles from its repo's file list and headers, nothing downloaded.
      */
@@ -253,9 +270,14 @@ final class Pulls implements ModelDownloads {
      * nothing is downloaded. The token is for a gated repo.
      */
     @Override public Map<String, Object> plan(String name, String token) throws IOException {
+        return plan(name, List.of(), token);
+    }
+
+    /** {@link #plan(String, String)}, of a catalogue set with the optional groups {@code with} ({@link #including}). */
+    Map<String, Object> plan(String name, List<String> with, String token) throws IOException {
         String id = id(name);
         FornaxHub hub = hubs.apply(tokenFor(token));
-        ModelSet s = toGet(name, hub);
+        ModelSet s = with.isEmpty() ? toGet(name, hub) : including(name, with);
         PullPlan plan = hub.plan(s);
         return Json.obj("id", id, "complete", plan.complete(), "bytesToDownload", plan.bytesToDownload(),
                 "bytesTotal", plan.bytesTotal(), "freeBytes", freeBytes(),
@@ -287,14 +309,25 @@ final class Pulls implements ModelDownloads {
      * ({@link FornaxHub#fineTune}); a second request for a download under way watches it, whatever it keeps.
      */
     @Override public void pull(String name, List<String> keep, String token, Sse sse) {
+        pull(name, keep, List.of(), token, sse);
+    }
+
+    /**
+     * {@link #pull(String, List, String, Sse)}, of a catalogue set with the optional groups {@code with}
+     * ({@link #including}), under the set's id as any pull of it is: its progress, done (the group's files among the
+     * set's, by role) and {@link #cancel} are the set's. A pull of the set under way that is getting the groups too is
+     * watched; one that isn't is this stream's error (reason {@code INVALID}), as it would end without them.
+     */
+    void pull(String name, List<String> keep, List<String> with, String token, Sse sse) {
         String id = id(name);
         List<String> kept = keep == null ? List.of() : List.copyOf(keep);   // a keep without a fine-tune is the route's 400
         FornaxHub hub = hubs.apply(tokenFor(token));
         Pull pull = active.get(id);
         // a reference is resolved against the Hub before the lock, so a slow Hub holds up no other download
-        ModelSet resolved = pull != null ? pull.set : null;
+        // one with groups always (no Hub asked for it), so a download that ends meanwhile isn't begun again without them
+        ModelSet resolved = pull != null && with.isEmpty() ? pull.set : null;
         if (resolved == null) {
-            try { resolved = toGet(name, kept, hub); }
+            try { resolved = with.isEmpty() ? toGet(name, kept, hub) : including(name, with); }
             catch (IOException | IllegalArgumentException e) {   // the Hub's refusal, or a tag that matches several files
                 sse.send("error", failure(id, e));
                 return;
@@ -320,6 +353,13 @@ final class Pulls implements ModelDownloads {
             }
         }
         ModelSet s = pull.set;
+        List<String> missing = with.stream().filter(g -> s.optionalGroup(g).isPresent()).toList();
+        if (attached && !missing.isEmpty()) {   // the groups a set takes in leave its optional ones
+            sse.send("error", failure(id, new IllegalArgumentException(id + " is downloading without "
+                    + String.join(", ", missing) + ": once that download ends, pull it again with "
+                    + String.join(", ", missing) + ", or cancel it first")));
+            return;
+        }
         // start first, then the latest progress, then each as it comes (progress missed meanwhile is soon superseded)
         sse.send("start", Json.obj("id", id, "title", s.title(), "license", s.license(), "gated", s.gated(), "attached", attached));
         PullProgress last = pull.last;

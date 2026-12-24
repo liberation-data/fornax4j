@@ -1117,6 +1117,8 @@ class FornaxTest {
             assertEquals(URI.create(ok), FornaxConfig.builder().server(URI.create(ok), "k").build().server());
         for (String bad : List.of("http://127.0.0.1.evil.com", "http://127.evil.com:8080", "http://localhost.evil.com", "http://127x"))
             assertThrows(IllegalArgumentException.class, () -> FornaxConfig.builder().server(URI.create(bad), "k"), bad);
+        for (String name : List.of("http://127.0.0.01", "http://127.999.0.1"))   // names to look up, not addresses
+            assertThrows(IllegalArgumentException.class, () -> FornaxConfig.builder().server(URI.create(name), "k"), name);
         assertEquals(URI.create("http://LOCALHOST:8080"), FornaxConfig.builder().server(URI.create("http://LOCALHOST:8080"), "k").build().server());
         assertNull(FornaxConfig.fromSettings(Map.of("fornax.api.key", "k")::get).fallback().key(), "a key for no server goes nowhere");
     }

@@ -4,6 +4,7 @@ import org.fornax4j.api.ServerDiscovery.RunningServer;
 import org.fornax4j.api.internal.ChatAssembly;
 import org.fornax4j.api.internal.ContentTokens;
 import org.fornax4j.api.internal.Decisions;
+import org.fornax4j.api.internal.DirectHere;
 import org.fornax4j.api.internal.DownloadFailures;
 import org.fornax4j.api.internal.Json;
 import org.fornax4j.api.internal.Languages;
@@ -244,7 +245,12 @@ final class RemoteServer {
     /** With the default timeouts ({@link FornaxConfig.Timeouts#DEFAULT}) and stream cap ({@link #MAX_EVENT_BYTES}). */
     RemoteServer(URI server, Secret apiKey) { this(server, apiKey, FornaxConfig.Timeouts.DEFAULT, MAX_EVENT_BYTES); }
 
-    /** {@code maxEvent} is the most a stream may send in one event or line, in bytes ({@link #MAX_EVENT_BYTES}). */
+    /**
+     * {@code maxEvent} is the most a stream may send in one event or line, in bytes ({@link #MAX_EVENT_BYTES}). A
+     * server on this machine ({@link DirectHere}), as the shared server always is, is talked to directly, never through
+     * the JVM's proxy selector, as discovery's own checks are made. A server elsewhere may need a proxy, and goes
+     * through the selector.
+     */
     RemoteServer(URI server, Secret apiKey, FornaxConfig.Timeouts timeouts, long maxEvent) {
         this(server, apiKey, timeouts, maxEvent, null);
     }
@@ -256,7 +262,7 @@ final class RemoteServer {
         this.endpoint = Endpoint.of(server, apiKey, rejoin == null ? Endpoint.NO_PID : rejoin.first().pid());
         this.rejoin = rejoin;
         this.timeouts = Objects.requireNonNull(timeouts, "timeouts");
-        this.http = HttpClient.newBuilder().connectTimeout(timeouts.connect()).build();
+        this.http = HttpClient.newBuilder().connectTimeout(timeouts.connect()).proxy(DirectHere.SELECTOR).build();
     }
 
     /**

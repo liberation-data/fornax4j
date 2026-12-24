@@ -105,6 +105,9 @@ public class NoRoomException extends IllegalStateException {
      */
     public long pinCapBytes() { return pinCapBytes; }
 
-    /** The models holding the memory, largest first, pinned ones included; none from a server that didn't say. */
+    /**
+     * The models holding the memory, largest first, pinned ones included; none from a server that didn't say. From a
+     * server with rules about models, only those its caller may see, as its listing has them.
+     */
     public List<Holder> holders() { return List.of(holders); }
 }
