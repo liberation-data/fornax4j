@@ -482,11 +482,15 @@ class DetachTest {
         var shared = new org.fornax4j.api.SharedLocations(Path.of("/home/jb/.local/share/fornax/server"), "the default",
                 Path.of("/home/jb/.cache/huggingface"), "the default", java.util.List.of(), "the default");
         var callers = java.util.Map.of("HF_HOME", "/sandbox/hf", "HF_HUB_CACHE", "/sandbox/hub", "HF_TOKEN", "hf_app",
-                "HF_ENDPOINT", "https://mirror.example", "HF_HUB_OFFLINE", "1", "FORNAX_MODEL_DIRS", "/sandbox/comfy");
+                "HF_ENDPOINT", "https://mirror.example", "HF_HUB_OFFLINE", "1", "FORNAX_MODEL_DIRS", "/sandbox/comfy",
+                "VK_ICD_FILENAMES", "/sandbox/icd.json");   // driver-environment's alone (#1276)
         var env = new java.util.HashMap<>(callers);
         env.put("HOME", "/sandbox");
         Detach.environment(env, null, shared.dataDir(), null, shared);
-        assertEquals(java.util.Map.of("HF_HOME", "/home/jb/.cache/huggingface", "HOME", "/sandbox",
+        // HOME the account's, never this command's (#1276), but on Windows
+        boolean windows = System.getProperty("os.name").startsWith("Windows");
+        String home = windows ? "/sandbox" : org.fornax4j.api.internal.AccountHome.home();
+        assertEquals(java.util.Map.of("HF_HOME", "/home/jb/.cache/huggingface", "HOME", home,
                 ServerDiscovery.DATA_DIR_ENV, shared.dataDir().toString()), env);
         // only what the allowlist passes (#1261): nothing that picks what the launcher runs or moves the server's places;
         // but this command's own key and keys file, its options, which the server would otherwise start without
@@ -495,14 +499,19 @@ class DetachTest {
                 "FORNAX_API_KEY", "sk-env", Keys.ENV, "/keys", "PATH", "/usr/bin");
         var allowed = new java.util.HashMap<>(picks);
         Detach.environment(allowed, Path.of("/l/fornax"), shared.dataDir(), null, shared);
-        assertEquals(java.util.Map.of("HF_HOME", "/home/jb/.cache/huggingface", "PATH", "/usr/bin",
-                "FORNAX_API_KEY", "sk-env", Keys.ENV, "/keys", Detach.CHILD_ENV, "1",
-                ServerDiscovery.DATA_DIR_ENV, shared.dataDir().toString()), allowed);
+        var want = new java.util.HashMap<>(java.util.Map.of("HF_HOME", "/home/jb/.cache/huggingface", "PATH",
+                "/usr/bin", "FORNAX_API_KEY", "sk-env", Keys.ENV, "/keys", Detach.CHILD_ENV, "1",
+                ServerDiscovery.DATA_DIR_ENV, shared.dataDir().toString()));
+        if (!windows) want.put("HOME", home);   // given though this command had none
+        assertEquals(want, allowed);
         var own = new java.util.HashMap<>(callers);
         Detach.environment(own, null, Path.of("/d"), null, null);
         var kept = new java.util.HashMap<>(callers);
         kept.put(ServerDiscovery.DATA_DIR_ENV, "/d");
         assertEquals(kept, own, "a server of its own keeps the caller's token, Hub and model folders");
+        var ownHome = new java.util.HashMap<>(java.util.Map.of("HOME", "/sandbox"));
+        Detach.environment(ownHome, null, Path.of("/d"), null, null);
+        assertEquals("/sandbox", ownHome.get("HOME"), "and its HOME");
     }
 
     /**

@@ -1,12 +1,13 @@
 ---
 title: Shared server config
-description: Where the shared Fornax4j Server keeps its data and finds its models, set for the machine or the account in shared-server.properties.
+description: Where the shared Fornax4j Server keeps its data, finds its models and downloads them from, set for the machine or the account in shared-server.properties.
 ---
 
 The [shared server](/docs/guides/fornax-api/#join-the-shared-server) is one per account on a machine, so where it
 keeps its data (its pins, its `server.json`) and finds its models are settings of the machine and the account, never
 of the app that happens to start it. An app with a home of its own (a sandbox, a per-app `HOME`) starts and finds the
-same server as every other app. `shared-server.properties` sets those places, for the whole machine or for one account.
+same server as every other app. `shared-server.properties` sets those places, and the Hub it downloads models from,
+for the whole machine or for one account.
 
 ## Where the file goes
 
@@ -35,6 +36,11 @@ library-path = /opt/rocm/lib
 # the natives to run, as FORNAX_BACKEND names them, and whether a GPU build may run on the CPU (FORNAX_ALLOW_CPU)
 backend = vulkan
 allow-cpu = false
+# the Hub models are downloaded from, as HF_ENDPOINT names it, and whether to ask it at all (HF_HUB_OFFLINE)
+hub-endpoint = https://hf-mirror.example
+offline = false
+# the GPU drivers' loading variables the server and its workers are given, one key each: never an app's
+driver-environment.VK_ICD_FILENAMES = /usr/share/vulkan/icd.d/radeon_icd.x86_64.json
 # the machine's file only: let each account's file set these instead (default false)
 allow-user-config = true
 ```
@@ -59,7 +65,39 @@ allow-user-config = true
   `hip`, `cuda`, `metal`, `cpu`). By default Fornax4j's own choice. No app's `FORNAX_BACKEND` reaches the shared server.
 - `allow-cpu`: `true` or `false`, as `FORNAX_ALLOW_CPU` and `-Dfornax.allowCpu` say: whether a GPU build may run on
   the CPU when it finds no GPU. By default `false`. With no GPU, the shared server's error names this key and its file.
+- `hub-endpoint`: the Hub the shared server downloads models from, as `HF_ENDPOINT` names it: a mirror, or a Hub
+  inside your network. An `http` or `https` URL with a host, and nothing after its path (no `?`, `#`, user name or
+  password: Fornax4j never sends those). Write a host with letters outside ASCII in its `xn--` (punycode) form. By
+  default `https://huggingface.co`. No app's `HF_ENDPOINT` reaches the shared server. The model cache's token is sent
+  to it, as to `https://huggingface.co`; to an `http` one it goes in the clear, so use `https` unless the mirror is on
+  a network you trust.
+- `offline`: `true` or `false`, as `HF_HUB_OFFLINE` says: `true` asks no Hub at all, for an air-gapped machine, so a
+  model that isn't in the cache or a model folder fails to load at once, saying so, and naming this key and its file.
+  By default `false`. No app's `HF_HUB_OFFLINE` reaches the shared server.
+- `driver-environment.NAME`: a variable that tells a GPU runtime which driver, layer or tool library to load, given
+  to the shared server, its workers and its launcher, as `NAME=value`. One key for each, as a value can hold `:`, `;`,
+  `=`, commas and spaces (a list of Vulkan drivers is separated by `:`), so no separator could be told from the
+  value's own. The value is given as written: `~` isn't expanded, and on Windows write `\` as `\\` or `/`, as for a
+  path (`C:\drivers\x.json` reads as `C:driversx.json`, and fails).
+  `NAME` is one of these, and any other is refused, naming the key and the file:
+  - Vulkan's loader: `VK_ICD_FILENAMES`, `VK_DRIVER_FILES`, `VK_ADD_DRIVER_FILES`, `VK_LOADER_DRIVERS_SELECT`,
+    `VK_LOADER_DRIVERS_DISABLE`, `VK_LAYER_PATH`, `VK_ADD_LAYER_PATH`, `VK_IMPLICIT_LAYER_PATH`,
+    `VK_ADD_IMPLICIT_LAYER_PATH`, `VK_INSTANCE_LAYERS`, `VK_LOADER_LAYERS_ENABLE`, `VK_LOADER_LAYERS_DISABLE`,
+    `VK_LOADER_LAYERS_ALLOW`;
+  - ROCm: `HSA_TOOLS_LIB`, `ROCBLAS_TENSILE_LIBPATH`; CUDA: `CUDA_INJECTION64_PATH`;
+  - OpenCL's ICD loader: `OCL_ICD_VENDORS`, `OCL_ICD_FILENAMES`; Mesa: `LIBGL_DRIVERS_PATH`,
+    `MESA_LOADER_DRIVER_OVERRIDE`.
+
+  No app's own of these reaches the shared server its launcher starts, or any shared server's model workers, even
+  when the file sets none ([one in an app's own JVM](#which-one-wins) loads its own process's): whichever app
+  started the server would otherwise decide which driver libraries it loads for every app that joins it. An app or
+  `fornax server --detach` that has one the file doesn't give the same says once that the server ignores it, and to
+  set it here. By default none: each runtime finds its drivers where it looks without them. The drivers' tuning
+  settings (`RADV_PERFTEST`, `VK_LOADER_DEBUG`, `HIP_VISIBLE_DEVICES`, ...) still come from the caller.
 - `allow-user-config`: only in the machine's file, `true` or `false`.
+
+The shared server's workers (`fornax.isolation=process`) and the server `fornax server --detach` starts are given
+`hub-endpoint` as `HF_ENDPOINT` and `offline = true` as `HF_HUB_OFFLINE=1`, in place of the caller's.
 
 A path, and each of `model-dirs`' and `library-path`'s, is a full one, or starts with `~/`. `~` is the account's home from the OS
 ([below](#the-accounts-home-on-each-os)), never the `HOME` or `user.home` of whatever started the server. A
@@ -73,7 +111,9 @@ For each key, the first of:
 1. **The machine's file.** It wins over the account's, unless it says `allow-user-config = true`. Then the account's
    settings win, and the machine's fill in what the account's leaves out. Without it the account's file isn't read,
    and the shared server says so once at start, naming both files; `fornax info` says so too, on its `Config` line.
-   A `model-dirs` in the account's file replaces the machine's list; the two aren't joined.
+   A `model-dirs` in the account's file replaces the machine's list; the two aren't joined. So do the account's
+   `driver-environment.*` keys, any at all, replace all of the machine's, as the variables go together (Vulkan's
+   loader takes `VK_DRIVER_FILES` over `VK_ICD_FILENAMES`).
 2. **The account's file.**
 3. **The default**, above.
 
@@ -85,17 +125,22 @@ No variable of the caller's moves these places, nor the fine-tune sets
 says once that it ignores one that names another place (`HF_HUB_CACHE`, `HF_HOME`, `XDG_CACHE_HOME`,
 a `FORNAX_MODEL_DIRS` listing a folder that isn't in `model-dirs`), a `FORNAX_HOME` whose `sets/` holds fine-tune sets
 (which aren't the account's: running install.sh again moves them), or a token variable that is set. Nor does the caller's `HF_ENDPOINT` or `HF_HUB_OFFLINE` reach it: the shared server asks
-`https://huggingface.co`, online, as one app's mirror or offline setting shouldn't be every app's.
+its `hub-endpoint`, online unless `offline = true`, as one app's mirror or offline setting shouldn't be every app's.
 
 The launcher is given only an allowlist of the caller's environment: the system's basics (`PATH`, `HOME`, the locale,
 `TMPDIR`, Windows' own), `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` (to start it as a user service), the GPU
-drivers' settings (`VK_*`, `HIP_*`, ...) and `FORNAX_VERBOSE`. Nothing else of an app's reaches it: not what picks what
+drivers' tuning settings (`VK_*`, `HIP_*`, ...) and `FORNAX_VERBOSE`. Nothing else of an app's reaches it: not what picks what
 it runs (`FORNAX_JAVA`, `JAVA_HOME`, `FORNAX_CLI_LIB`, `FORNAX_LIBRARY_PATH`, `JAVA_OPTS`, `FORNAX_OPTS`,
 `FORNAX_SERVER_COMMAND`, `FORNAX_BACKEND`, `FORNAX_ALLOW_CPU`), where its libraries are (`LD_LIBRARY_PATH`, `DYLD_*`),
-the variables above, or an app's secrets. Its Java is the one install.sh found, written into the installed launcher;
-its libraries and backend are the `library-path`, `backend` and `allow-cpu` keys. A launcher with no Java written in
+which driver libraries it loads (`VK_ICD_FILENAMES` and the rest above), the variables above, or an app's secrets.
+Its Java is the one install.sh found, written into the installed launcher; its libraries, drivers and backend are the
+`library-path`, `driver-environment`, `backend` and `allow-cpu` keys. A launcher with no Java written in
 (one installed before 0.4.9, or when install.sh found no Java 22 or newer) is given the caller's `JAVA_HOME`, where it
-finds Java; run install.sh again to write yours in. `fornax server --detach` gives the
+finds Java; run install.sh again to write yours in. On Linux and macOS its `HOME` is the account's home
+([below](#the-accounts-home-on-each-os)), not the caller's: with no `XDG_*` folder passed, the Vulkan loader looks for
+drivers and implicit layers under `~/.local/share/vulkan` and `~/.config/vulkan`, so an app with a `HOME` of its own
+would otherwise choose them; an app or `fornax server --detach` with another `HOME` says once that the server ignores
+it. `fornax server --detach` gives the
 shared server's process the same, with the `FORNAX_API_KEY` or `FORNAX_KEYS_FILE` it was given.
 
 `FORNAX_DATA_DIR`, `--data-dir DIR` and `SharedServer.Options.dataDir(path)` name a server of their own for that
@@ -103,10 +148,35 @@ environment, or that app: it keeps its data there and reads the caller's cache (
 folders (`FORNAX_MODEL_DIRS`), `HF_ENDPOINT` and `HF_HUB_OFFLINE`. Naming the
 shared server's own data directory that way is still the shared server.
 
+So is a `FornaxServer` an app builds itself with `discovery(true)` and the shared server's data directory: its
+`build()` applies this file as `fornax server` does, whoever builds it. Its models are in `model-cache`, with that
+cache's token file, the account's fine-tune sets and `model-dirs`; the Hub is `hub-endpoint`, online unless `offline`
+is `true`; the workers its models run in (`fornax.isolation=process`) are given the same, by the server, so an app's own server in
+the same JVM gives its workers its own. What the app gives its builder wins: a hub built with its own `cacheRoot`,
+`token` or `tokenFile`, `sets` or `home`, `modelFolders`, `endpoint` or `offline` keeps each of those, and the file
+fills in the rest. `Builder.effectiveHub()` returns the hub the server will use, for an app that downloads models
+before it builds the server.
+
+The workers its models run in are given its `driver-environment` in place of the JVM's driver-loading variables, as
+a shared server its launcher started has them. But the drivers it loads in its own process follow that process's
+environment, which no JVM can change, and so does the helper worker that lists the GPUs, which every runtime in the
+JVM shares; as do those of a `fornax server` run in a shell or by a service: when that environment has one
+of those variables that `driver-environment` doesn't give the same, or lacks one it gives, it warns at start. Start the shared server through
+its launcher (`Fornax.shared()`, `fornax server --detach`) for `driver-environment` alone to decide.
+
+`backend` and `allow-cpu` apply to its whole JVM, as natives load once in a JVM: its `start()` sets them, and they
+stay set after the server closes. A build that fails changes nothing. The first engine library a JVM loads fixes its
+backend for the life of the JVM, and once a GPU build has run there without a GPU, running on the CPU stays allowed;
+a shared server started after that refuses to start if its file names another backend or `allow-cpu=false`, saying
+which the JVM runs and which the file asks for, rather than run a second backend's natives beside the first. Natives
+found by `fornax.library.path` with no `fornax.backend` named are of no backend it knows, so a `backend` in the file
+fails the start there too. Start the shared server in its own JVM (`fornax server`), or set the same backend for the app.
+
 ## How strict it is
 
 Nothing else is taken. A key the file doesn't take, one given twice, a value missing, a path that isn't a full one,
-`allow-user-config` in an account's file, or a file someone else could change is a failure that names the file and
+a `hub-endpoint` that isn't an `http` or `https` URL with a host (the message doesn't repeat it, as it might hold a
+password), an `offline` or `allow-cpu` that isn't `true` or `false`, `allow-user-config` in an account's file, or a file someone else could change is a failure that names the file and
 says why. It is never passed over for the next place, as whoever wrote it meant it. Someone else could change the file
 when it, or a folder on its path, isn't root's or the account's, or its group or others may write it, as sshd's
 StrictModes has it: they could move the server's data, where it loads plugins from, to a folder of theirs.
@@ -121,7 +191,12 @@ shared server's, which the file decides, so it fails as well. So do `fornax pull
 `fornax pull`, `fornax list`, `fornax info`, and the commands that load or remove a model, use the shared server's
 places, found as the shared server finds them: its `model-cache` (its token file with it), its `model-dirs`, and the
 account's fine-tune sets, `~/.local/share/fornax/sets`. So a model you pull is one the shared server serves, and
-`fornax list` shows what it sees. `HF_HUB_CACHE`, `HF_HOME`, `XDG_CACHE_HOME`, `HF_TOKEN`, `FORNAX_HOME` and
+`fornax list` shows what it sees. They ask the shared server's `hub-endpoint`, and nothing when `offline = true`, so a
+pull fills the cache from the mirror the shared server uses; a command's own `HF_ENDPOINT` or `HF_HUB_OFFLINE` wins
+over the file, each apart, as it is what that one command was asked to do. That includes `HF_HUB_OFFLINE=0` over the
+machine's `offline = true`: the file keeps the shared server off the network, but not a user's own `fornax pull`, so on
+an air-gapped machine don't rely on the file alone to stop one. `fornax info`'s `Hub` line shows the Hub,
+`offline` when no Hub is asked, and which file set them. `HF_HUB_CACHE`, `HF_HOME`, `XDG_CACHE_HOME`, `HF_TOKEN`, `FORNAX_HOME` and
 `FORNAX_MODEL_DIRS` don't move them: a command warns once when one of them names another place (for `FORNAX_HOME`,
 when its `sets/` holds sets; or a token variable is set), in the shared server's words. Each says which cache and folders it used, and why:
 `shared-server.properties (<file>)` or `the shared server's default`. Only where the shared server's places can't be
@@ -129,6 +204,15 @@ found (a file that isn't taken, an account with no home) do they use the environ
 
 To fill a cache of an app's own, one that isn't the shared server's, use `hf download` with that `HF_HOME`, or the
 app's own `FornaxHub`.
+
+## Upgrading from 0.4.9 or earlier
+
+A GPU driver's loading variable you exported for the shared server (`VK_ICD_FILENAMES`, `HSA_TOOLS_LIB` and the
+others under [`driver-environment`](#the-keys)) no longer reaches it, nor its workers. Put it in the file as a
+`driver-environment.NAME` key instead, such as
+`driver-environment.VK_ICD_FILENAMES = /usr/share/vulkan/icd.d/radeon_icd.x86_64.json`, and start the server again.
+install.sh doesn't write it for you, as it does `HF_HOME` below: a driver variable in the installing shell is often
+set for that session alone (a test, a debugging layer), and the file's applies to every app that joins the server.
 
 ## Upgrading from 0.4.8 or earlier
 
@@ -159,6 +243,19 @@ starts it, and `fornax pull` use it:
 ```properties
 # ~/.config/fornax4j/shared-server.properties
 model-cache = /big/hf
+```
+
+**An air-gapped machine** whose models are copied in, and a machine that downloads through a mirror:
+
+```properties
+# /etc/fornax4j/shared-server.properties on the air-gapped machine
+model-cache = /srv/models/huggingface
+offline = true
+```
+
+```properties
+# /etc/fornax4j/shared-server.properties behind a mirror
+hub-endpoint = https://hf-mirror.internal.example
 ```
 
 **A user whose data directory was under a custom `XDG_DATA_HOME`** (`/data/fornax/server`), which no longer moves it,

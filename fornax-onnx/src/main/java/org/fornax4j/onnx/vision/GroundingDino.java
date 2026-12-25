@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.Function;
+import org.fornax4j.Worker;
 import org.fornax4j.hub.ModelSet;
 import org.fornax4j.onnx.OnnxModel;
 import org.fornax4j.onnx.OrtSession;
@@ -105,9 +106,19 @@ public final class GroundingDino implements AutoCloseable {
      * which may not be the default Hugging Face cache {@link #open(VisionWeights, OrtSession.Options)} reads.
      */
     public static GroundingDino open(ModelSet set, Function<String, Path> files, OrtSession.Options options) {
+        return open(set, files, options, Worker.Options.DEFAULT);
+    }
+
+    /**
+     * {@link #open(ModelSet, Function, OrtSession.Options)}, its session's worker, where {@code fornax.isolation} asks
+     * for one, started with {@code worker}: a runtime's, which gives it the runtime's environment (#1273).
+     */
+    public static GroundingDino open(ModelSet set, Function<String, Path> files, OrtSession.Options options,
+            Worker.Options worker) {
         if (set.kind() != ModelSet.Kind.DETECTION) throw new IllegalArgumentException(set.title() + " isn't a detector");
         var tokenizer = VisionWeights.tokenizer(set, files);
-        return new GroundingDino(OnnxModel.open(VisionWeights.source(set, "model", files), options), tokenizer, set.title());
+        return new GroundingDino(OnnxModel.open(VisionWeights.source(set, "model", files), options, worker), tokenizer,
+                set.title());
     }
 
     /** A model and its tokenizer opened by the caller; {@code title} names it to people. */

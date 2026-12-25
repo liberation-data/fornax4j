@@ -115,6 +115,17 @@ class AccountHomeTest {
         assertEquals(fields[5], AccountHome.find("Linux", List.of(), AccountHome.REAL));
     }
 
+    /** The flag that denies native access is named only on a JDK that has it: 24 and later (#1273). */
+    @Test void deniedNativeAccessNamesTheFlagOnlyWhereItIs() {
+        for (int feature : new int[] {22, 23}) {
+            assertFalse(AccountHome.denied(feature).contains("--illegal-native-access"), AccountHome.denied(feature));
+            assertTrue(AccountHome.denied(feature).contains("--enable-native-access=ALL-UNNAMED"));
+        }
+        for (int feature : new int[] {24, 25})
+            assertTrue(AccountHome.denied(feature).endsWith(", in place of --illegal-native-access=deny)"),
+                    AccountHome.denied(feature));
+    }
+
     /**
      * A JVM that denies native access: what needs no shared place (FORNAX_DATA_DIR named) works without the call, and
      * one that does is told why, never given HOME's.

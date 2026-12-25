@@ -169,6 +169,8 @@ class GpuCheckTest {
     void inTheSharedServerTheRefusalNamesTheConfigsKeys() {
         var l = new org.fornax4j.api.SharedLocations(Path.of("/d"), "the default", Path.of("/c"), "the default",
                 List.of(), "the default", null, List.of(), "the default", null, null,
+                java.net.URI.create("https://huggingface.co"), "the default", false, "the default", java.util.Map.of(),
+                "the default",
                 Path.of("/home/jb/.config/fornax4j/shared-server.properties"));
         String shared = l.libraryPathAdvice() + "\n\n" + l.allowCpuAdvice();
         UnsatisfiedLinkError e = assertThrows(UnsatisfiedLinkError.class, () -> GpuCheck.decide(GpuCheck.Gpu.VULKAN,
@@ -180,11 +182,14 @@ class GpuCheckTest {
         assertTrue(!e.getMessage().contains("FORNAX_ALLOW_CPU"), e.getMessage());
 
         assertEquals(null, NativeLibrary.sharedLibraryAdvice(), "not the shared server: nothing added");
-        org.fornax4j.internal.SharedWorkers.use(l);
+        // a worker of the shared server's is marked so by the -D it is given (#1273), and reads its locations again:
+        // the tests' account's (TestAccountHome); the server itself says what its require recorded (NativesLatchTest)
+        System.setProperty(org.fornax4j.api.SharedLocations.SERVER_PROPERTY, "true");
         try {
-            assertEquals(l.libraryPathAdvice(), NativeLibrary.sharedLibraryAdvice());
+            assertEquals(org.fornax4j.api.SharedLocations.resolve().libraryPathAdvice(),
+                    NativeLibrary.sharedLibraryAdvice());
         } finally {
-            org.fornax4j.internal.SharedWorkers.use(null);
+            System.clearProperty(org.fornax4j.api.SharedLocations.SERVER_PROPERTY);
         }
     }
 
@@ -272,7 +277,7 @@ class GpuCheckTest {
     @Test
     void leavesACpuBuildAlone() throws IOException {
         Path cpu = lib("libfornax_cpu.so", ascii("\0libm.so.6\0libgomp.so.1\0"));
-        assertDoesNotThrow(() -> GpuCheck.requireGpu(cpu));
+        assertDoesNotThrow(() -> GpuCheck.requireGpu(cpu, null));
     }
 
     @Test
@@ -281,18 +286,22 @@ class GpuCheckTest {
         assumeTrue(System.getenv("FORNAX_ALLOW_CPU") == null);
         Path vulkan = lib("libfornax_gpu.so", ascii("\0libvulkan.so.1\0"));
         String before = System.getProperty(GpuCheck.ALLOW_CPU);
+        // the setting read live, as the JVM's latch reads it, but a run on the CPU recorded in a latch of the test's own
+        var latch = new NativesLatch(() -> null, GpuCheck::allowCpu, (k, v) -> {});
         try {
             System.clearProperty(GpuCheck.ALLOW_CPU);
             if (GpuCheck.gpus(GpuCheck.Gpu.VULKAN).equals(OptionalInt.of(0))) {
-                UnsatisfiedLinkError e = assertThrows(UnsatisfiedLinkError.class, () -> GpuCheck.requireGpu(vulkan));
+                UnsatisfiedLinkError e = assertThrows(UnsatisfiedLinkError.class,
+                        () -> GpuCheck.requireGpu(vulkan, latch, null));
                 assertTrue(e.getMessage().contains("Fornax found no GPU for libfornax_gpu.so"), e.getMessage());
             } else {
-                assertDoesNotThrow(() -> GpuCheck.requireGpu(vulkan));
+                assertDoesNotThrow(() -> GpuCheck.requireGpu(vulkan, latch, null));
             }
             System.setProperty(GpuCheck.ALLOW_CPU, "true");
-            assertDoesNotThrow(() -> GpuCheck.requireGpu(vulkan));
+            assertDoesNotThrow(() -> GpuCheck.requireGpu(vulkan, latch, null));
             System.clearProperty(GpuCheck.ALLOW_CPU);
-            assertDoesNotThrow(() -> GpuCheck.requireGpu(vulkan), "a runtime that passed once is not checked again");
+            assertDoesNotThrow(() -> GpuCheck.requireGpu(vulkan, latch, null),
+                    "a runtime that passed once is not checked again");
         } finally {
             if (before == null) System.clearProperty(GpuCheck.ALLOW_CPU);
             else System.setProperty(GpuCheck.ALLOW_CPU, before);

@@ -444,7 +444,7 @@ class PullFineTuneTest {
         assertTrue(out().contains("\n" + REF + ": "), out());
         // another --keep is another set, which offline can't be assembled
         assertEquals(1, run("pull", REF, "--keep", "llm"));
-        assertTrue(err().contains("HF_HUB_OFFLINE"), err());
+        assertTrue(err().contains("offline(true)"), err());
     }
 
     @Test void aPullThatCantKeepItsSetFailsSayingWhere() throws Exception {

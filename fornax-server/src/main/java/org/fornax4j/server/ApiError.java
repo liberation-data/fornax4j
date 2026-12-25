@@ -342,7 +342,8 @@ final class ApiError extends RuntimeException {
      * model that doesn't fit memory is, a conflict that goes away once space is freed; a file the Hub hasn't a 404
      * ({@code model_not_found}); the Hub refusing or failing a 502 ({@code hub_access_denied} for a gated repo the
      * server's token can't read, {@code hub_rate_limited}, {@code checksum_mismatch}, {@code hub_unreachable},
-     * {@code hub_error}); a server started offline ({@code HF_HUB_OFFLINE}) a 503 ({@code hub_offline}); and a cache it
+     * {@code hub_error}); a server whose hub is offline ({@code HF_HUB_OFFLINE}, the shared server's
+     * {@code offline = true}, or its hub's {@code offline(true)}) a 503 ({@code hub_offline}); and a cache it
      * can't write, or anything else, a 500 ({@code cache_not_writable}, {@code download_failed}). The codes are
      * {@link org.fornax4j.Downloads#code}'s. Each message without its local paths: they name the server's
      * cache.

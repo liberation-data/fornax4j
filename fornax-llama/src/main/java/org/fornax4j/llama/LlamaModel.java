@@ -915,8 +915,24 @@ public final class LlamaModel implements FailableModel, GpuWork {
     }
 
     /** The worker fornax.isolation asks for, or null for in-process. */
-    private static Worker defaultWorker(String ggufPath) {
-        return Isolation.configured() == Isolation.PROCESS ? workerFor(ggufPath) : null;
+    private static Worker defaultWorker(String ggufPath) { return defaultWorker(ggufPath, Worker.Options.DEFAULT); }
+
+    /** The worker fornax.isolation asks for, started with {@code options}, or null for in-process. */
+    private static Worker defaultWorker(String ggufPath, Worker.Options options) {
+        return Isolation.configured() == Isolation.PROCESS ? workerFor(ggufPath, options) : null;
+    }
+
+    /**
+     * A model loaded as the constructors load it, with every one of their options (its mmproj or null, its mode, GPU
+     * layers, context, slots, and whether a sliding-window model's window cache is as large as the context): where
+     * {@code fornax.isolation} says, and in a worker, one started with {@code worker}. For a runtime whose workers are
+     * given its own environment ({@link Worker.Options#environmentEdit}, {@code InProcessProvider.workerOptions}, #1273):
+     * a provider's loads, the shared server's. The constructors' worker starts with {@link Worker.Options#DEFAULT}.
+     */
+    public static LlamaModel load(String ggufPath, String mmprojPath, Mode mode, int gpuLayers, int contextSize, int slots,
+                                  boolean fullWindowCache, Worker.Options worker) {
+        return new LlamaModel(ggufPath, mmprojPath, mode, gpuLayers, contextSize,
+                defaultWorker(ggufPath, java.util.Objects.requireNonNull(worker, "worker")), true, slots, fullWindowCache);
     }
 
     /** @param worker where to load it, or null for in-process. @param ownsWorker close the worker with the model */
@@ -1066,8 +1082,10 @@ public final class LlamaModel implements FailableModel, GpuWork {
         kept = true;
     }
 
-    private static Worker workerFor(String ggufPath) {
-        return new Worker(workerName(ggufPath), Worker.Options.DEFAULT);
+    private static Worker workerFor(String ggufPath) { return workerFor(ggufPath, Worker.Options.DEFAULT); }
+
+    private static Worker workerFor(String ggufPath, Worker.Options options) {
+        return new Worker(workerName(ggufPath), options);
     }
 
     /** A worker's name: the file's name, or for a model reference its last segment ("Qwen3-4B-GGUF:Q4_K_M"). */

@@ -241,7 +241,7 @@ public final class MemoryCheck {
 
     /** Whether the library runs on the GPU; empty when that isn't known (no library, or one that may run on the CPU). */
     private static Optional<Boolean> gpu(String library) {
-        Optional<Path> file = NativeLibrary.locate(library).or(() -> BundledNatives.find(library));
+        Optional<Path> file = NativeLibrary.locate(library).or(() -> NativeLibrary.bundled(library));
         if (file.isEmpty()) return Optional.empty();
         boolean gpu = GpuCheck.linksTo(file.get()) != GpuCheck.Gpu.NONE;
         return gpu && (GpuCheck.allowCpu() || mayHideGpu(System.getenv())) ? Optional.empty() : Optional.of(gpu);
