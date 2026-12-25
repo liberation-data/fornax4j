@@ -133,6 +133,19 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
                 null);
     }
 
+    /**
+     * The canonical constructor of 0.4.9, before {@code hubEndpoint} and {@code offline} were components (#1274), kept
+     * so that code compiled against 0.4.9 still links (#1314): these locations with what applies when no config sets
+     * those keys, the default Hub ({@value #DEFAULT_HUB_ENDPOINT}), online, each from {@value #DEFAULT}.
+     */
+    public SharedLocations(Path dataDir, String dataDirFrom, Path modelCache, String modelCacheFrom,
+            List<Path> modelDirs, String modelDirsFrom, String userConfigSkipped, List<Path> libraryPath,
+            String libraryPathFrom, String backend, Boolean allowCpu, Path configFile) {
+        this(dataDir, dataDirFrom, modelCache, modelCacheFrom, modelDirs, modelDirsFrom, userConfigSkipped, libraryPath,
+                libraryPathFrom, backend, allowCpu, java.net.URI.create(DEFAULT_HUB_ENDPOINT), DEFAULT, false, DEFAULT,
+                configFile);
+    }
+
     /** The config file's name, in the machine's folder and in the user's. */
     public static final String FILE = "shared-server.properties";
 
