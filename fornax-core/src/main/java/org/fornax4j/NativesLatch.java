@@ -88,7 +88,8 @@ final class NativesLatch {
      * to what is asked ({@code backend} and {@code allowCpu}, each only when not null), once and for good, as the
      * workers are given them too; and where there is advice, the JVM marked a shared server's
      * ({@link SharedLocations#SERVER_PROPERTY}). Then records them, with the advice. Once something has loaded, or was
-     * required already: nothing, for the same choice; and for another, refused.
+     * required already: nothing, for the same choice; and for another, refused. The CPU opt-in counts only for natives
+     * a GPU check may refuse: not CPU natives, nor Metal's.
      *
      * @throws IllegalStateException naming {@code source}, when this JVM's natives already have another backend or
      *                               CPU opt-in, or a backend is asked of natives whose backend isn't known
@@ -103,7 +104,10 @@ final class NativesLatch {
             return latched = settings(libraryAdvice, allowCpuAdvice);
         }
         boolean otherBackend = b != null && !b.equals(latched.backend());
-        boolean otherCpu = allowCpu != null && allowCpu != latched.allowCpu();
+        // the opt-in is for a GPU build that finds no GPU: CPU natives and Metal's, which no GPU check refuses
+        // (GpuCheck#checked), run the same with it or without
+        boolean otherCpu = allowCpu != null && allowCpu != latched.allowCpu()
+                && !"cpu".equals(latched.backend()) && !"metal".equals(latched.backend());
         if (!otherBackend && !otherCpu) return latched;
         throw new IllegalStateException("This JVM already runs " + describe(latched.backend(), latched.allowCpu())
                 + "; " + source + " asks for " + describe(b != null ? b : latched.backend(),

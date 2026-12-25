@@ -116,7 +116,8 @@ before it builds the server.
 anything loads, and they stay set after the server closes. A build that fails changes nothing. A JVM's natives keep the
 backend and CPU setting they first loaded with, so in a JVM that has loaded any already, with another `backend` or
 `allow-cpu` than the file's, `start()` fails, saying which the JVM runs and which the file asks for, rather than run a
-second backend's natives beside the first. Natives found by `fornax.library.path` with no `fornax.backend` named are of
+second backend's natives beside the first. (`allow-cpu` counts only for GPU natives: CPU and Metal natives run the
+same either way.) Natives found by `fornax.library.path` with no `fornax.backend` named are of
 no backend it knows, so a `backend` in the file fails the start there too. Start the shared server in its own JVM (`fornax server`), or set the same
 backend for the app.
 

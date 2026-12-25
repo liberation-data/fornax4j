@@ -26,9 +26,9 @@ import java.util.Optional;
  *   <li>each directory in env {@code FORNAX_LIBRARY_PATH}</li>
  *   <li>a Fornax natives jar on the classpath ({@code org.fornax4j:fornax-natives-<os>-<arch>-<backend>}), unpacked to
  *   a per-version cache directory ({@link BundledNatives}); with several backends there, {@code -Dfornax.backend} or {@code FORNAX_BACKEND}
- *   picks one, else Metal, CUDA, HIP, Vulkan, CPU in that order; the first library found settles the backend, and
- *   {@code fornax.allowCpu} too, for the JVM's life, as a library loads once a process ({@link #require}). Set
- *   {@code -Dfornax.cache.dir} (or
+ *   picks one, else Metal, CUDA, HIP, Vulkan, CPU in that order; the first of a backend's libraries found (not ONNX
+ *   Runtime's) settles the backend, and {@code fornax.allowCpu} too, for the JVM's life, as a library loads once a
+ *   process ({@link #require}). Set {@code -Dfornax.cache.dir} (or
  *   {@code FORNAX_CACHE_DIR}) to move the cache; by default it is {@code ~/.cache/fornax}, {@code ~/Library/Caches/fornax} or
  *   {@code %LOCALAPPDATA%\fornax\cache}</li>
  * </ol>
@@ -218,7 +218,8 @@ public final class NativeLibrary {
      *   place of the settings' own advice. With advice, the JVM is marked the shared server's
      *   ({@link org.fornax4j.api.SharedLocations#SERVER_PROPERTY}), so that its workers give the same.</li>
      *   <li>Loaded already, or required already, with the same: nothing.</li>
-     *   <li>Loaded already, or required already, with another: refused.</li>
+     *   <li>Loaded already, or required already, with another: refused. Another CPU opt-in is no other for CPU natives
+     *   or Metal's, which no GPU check refuses.</li>
      * </ul>
      *
      * @param backend        the backend's name, as {@code FORNAX_BACKEND} names it; null asks for none

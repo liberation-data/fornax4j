@@ -99,6 +99,22 @@ class NativesLatchTest {
         assertEquals("vulkan", backend.get(), "unchanged");
     }
 
+    /**
+     * The CPU opt-in is for a GPU build that finds no GPU: CPU natives, and Metal's, which no GPU check refuses, run the
+     * same with it or without, so another asked of them is no reason to refuse. Their backend still is.
+     */
+    @Test void anotherCpuOptInOfNativesNoGpuCheckRefusesIsTheSame() {
+        for (String b : List.of("cpu", "metal")) {
+            backend.set(b);
+            var l = new NativesLatch(backend::get, allowCpu::get, (k, v) -> set.add(k + "=" + v));
+            var c = l.first();
+            assertSame(c, l.require(b, true, "the config", "advice", "advice"), b);
+            assertSame(c, l.require(null, true, "the config", null, null), b);
+            assertThrows(IllegalStateException.class, () -> l.require("vulkan", true, "the config", null, null), b);
+        }
+        assertEquals(List.of(), set, "nothing set once latched");
+    }
+
     /** Natives found by a library path, none named: a backend asked of them can't be known to be theirs, so refused. */
     @Test void aBackendAskedOfNativesOfNoKnownBackendIsRefused() {
         latch.first();
