@@ -35,8 +35,8 @@ class WindowsOwnershipTest {
     static final String ME = "S-1-5-21-1004336348-1177238915-682003330-1001", AUTHENTICATED_USERS = "S-1-5-11",
             CREATOR_OWNER = "S-1-3-0";
     static final String COULD = "move the shared server's data and models";
-    static final Path FILE = Path.of("C:\\ProgramData\\fornax4j\\shared-server.properties"),
-            FOLDER = Path.of("C:\\ProgramData\\fornax4j");
+    /** The file within its folder, so that it has one on any OS, where {@code C:\\...} is a single name. */
+    static final Path FOLDER = Path.of("C:\\ProgramData\\fornax4j"), FILE = FOLDER.resolve("shared-server.properties");
     static final int FULL = 0x1F01FF, READ_EXECUTE = 0x1200A9, MODIFY = 0x1301BF;
 
     static Ace allow(String sid, int mask) { return new Ace(ACCESS_ALLOWED, 0, mask, sid); }
@@ -47,6 +47,11 @@ class WindowsOwnershipTest {
     static List<Ace> fixed() {
         return List.of(allow(SYSTEM, FULL), allow(ADMINISTRATORS, FULL), allow(USERS, READ_EXECUTE));
     }
+
+    /** The fixes a refusal names: delete and make again, never icacls (a handle opened before would keep writing). */
+    static final String FOLDER_FIX = "; to fix it, an administrator should delete " + FOLDER + " and re-create it as "
+            + "the docs say (" + DOCS + ")",
+            FILE_FIX = "; to fix it, an administrator should delete " + FILE + " and write it again in " + FOLDER;
 
     static String file(String owner, List<Ace> dacl) { return unsafe(FILE, false, new Security(owner, dacl), COULD); }
 
@@ -63,11 +68,10 @@ class WindowsOwnershipTest {
     @Test void aUsersFolderIsRefused() {
         String why = folder(ME, fixed());
         assertEquals("is in a folder, " + FOLDER + ", that belongs to " + ME + ", not Administrators, SYSTEM or "
-                + "TrustedInstaller: " + ME + " could put a file of their own in its place; as an administrator, run icacls \""
-                + FOLDER + "\" /setowner *S-1-5-32-544", why);
+                + "TrustedInstaller: " + ME + " could put a file of their own in its place" + FOLDER_FIX, why);
         String file = file(ME, fixed());
         assertTrue(file.startsWith("belongs to " + ME + ", not Administrators, SYSTEM or TrustedInstaller: " + ME
-                + " could " + COULD + "; "), file);
+                + " could " + COULD + FILE_FIX), file);
         assertTrue(file(null, fixed()).startsWith("belongs to no one, "), "no owner at all");
     }
 
@@ -78,9 +82,7 @@ class WindowsOwnershipTest {
         dacl.add(new Ace(ACCESS_ALLOWED, INHERITED | INHERIT_ONLY | 0x3, 0x10000000, CREATOR_OWNER));
         String why = folder(ME, dacl);
         assertTrue(why.startsWith("is in a folder, " + FOLDER + ", that belongs to " + ME), why);
-        assertTrue(why.endsWith("as an administrator, run icacls \"" + FOLDER + "\" /setowner *S-1-5-32-544, then icacls \""
-                + FOLDER + "\" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F "
-                + "*S-1-5-32-545:(OI)(CI)RX"), why);
+        assertTrue(why.endsWith(FOLDER_FIX), why);
     }
 
     @Test void aFileOthersCanWriteIsRefused() {
@@ -91,22 +93,17 @@ class WindowsOwnershipTest {
                 dacl.add(inherited(sid, right));
                 String why = file(ADMINISTRATORS, dacl);
                 assertNotNull(why, sid + " " + Integer.toHexString(right));
-                assertTrue(why.startsWith("can be written by " + name(sid) + ", who could " + COULD + ": as an administrator, "
-                        + "run icacls \"" + FILE + "\" /inheritance:r /grant:r *S-1-5-18:F *S-1-5-32-544:F *S-1-5-32-545:RX"),
-                        why);
+                assertEquals("can be written by " + name(sid) + ", who could " + COULD + FILE_FIX, why);
             }
-        assertEquals("can be written by Users (S-1-5-32-545), who could " + COULD + ": as an administrator, run icacls \""
-                + FILE + "\" /inheritance:r /grant:r *S-1-5-18:F *S-1-5-32-544:F *S-1-5-32-545:RX",
+        assertEquals("can be written by Users (S-1-5-32-545), who could " + COULD + FILE_FIX,
                 file(ADMINISTRATORS, List.of(allow(SYSTEM, FULL), inherited(USERS, MODIFY))));
     }
 
-    /** One given to someone on the file itself, not inherited, is removed by name, as /inheritance:r keeps it. */
-    @Test void anExplicitGrantIsRemovedByName() {
+    /** Everyone who can write is named, whether the right is given on the file itself or inherited. */
+    @Test void everyWriterIsNamed() {
         String why = file(ADMINISTRATORS, List.of(allow(SYSTEM, FULL), allow(AUTHENTICATED_USERS, GENERIC_WRITE),
-                allow(ME, DELETE)));
-        assertTrue(why.startsWith("can be written by Authenticated Users (S-1-5-11), " + ME + ", who could"), why);
-        assertTrue(why.endsWith("run icacls \"" + FILE + "\" /remove:g *S-1-5-11 *" + ME + ", then icacls \"" + FILE
-                + "\" /inheritance:r /grant:r *S-1-5-18:F *S-1-5-32-544:F *S-1-5-32-545:RX"), why);
+                inherited(ME, DELETE)));
+        assertEquals("can be written by Authenticated Users (S-1-5-11), " + ME + ", who could " + COULD + FILE_FIX, why);
     }
 
     /** Reading, and what no one may do with a file (attributes, extended attributes), isn't writing it. */
@@ -120,9 +117,8 @@ class WindowsOwnershipTest {
      */
     @Test void writeAttributesCountsOnAFolder() {
         var dacl = List.of(allow(SYSTEM, FULL), allow(USERS, READ_EXECUTE | FILE_WRITE_ATTRIBUTES));
-        assertTrue(folder(ADMINISTRATORS, dacl).startsWith("is in a folder, " + FOLDER + ", that Users (S-1-5-32-545) can "
-                + "write: they could put a file of their own in its place; as an administrator, run icacls"),
-                folder(ADMINISTRATORS, dacl));
+        assertEquals("is in a folder, " + FOLDER + ", that Users (S-1-5-32-545) can write: they could put a file of "
+                + "their own in its place" + FOLDER_FIX, folder(ADMINISTRATORS, dacl));
         assertNull(file(ADMINISTRATORS, dacl));
         // as ProgramData itself gives Users: add a file or folder, write extended attributes and attributes
         var programData = List.of(allow(SYSTEM, FULL), allow(USERS, 0x100 | 0x10 | READ_EXECUTE));
@@ -207,6 +203,60 @@ class WindowsOwnershipTest {
         assertTrue(o.why().startsWith("is in a folder, " + FOLDER + ", that Users (S-1-5-32-545) can write"), o.why());
     }
 
+    /** What ProgramData gives a folder made in it with a plain mkdir: Users may add files and folders to it. */
+    static List<Ace> plainMkdir() {
+        var dacl = new ArrayList<>(fixed());
+        dacl.add(inherited(USERS, FILE_WRITE_DATA | FILE_APPEND_DATA));
+        return dacl;
+    }
+
+    static final String FOLDER_REFUSAL = "is in a folder, " + FOLDER + ", that Users (S-1-5-32-545) can write: they "
+            + "could put a file of their own in its place" + FOLDER_FIX;
+
+    /**
+     * An administrator's folder that Users may add to: whatever is in it is refused for the folder's ACL, the
+     * administrator's own mistake, never for what a user may have put there: a directory or junction under its name, a
+     * file they keep from this user, or one they own, which would otherwise be skipped.
+     */
+    @Test void aFolderOthersCanAddToIsRefusedForItsAclWhateverIsInIt() {
+        var folder = new Security(ADMINISTRATORS, plainMkdir());
+        for (Security file : java.util.Arrays.asList(null, new Security(ME, fixed()), new Security(ADMINISTRATORS, fixed()),
+                new Security(ADMINISTRATORS, List.of(allow(USERS, MODIFY))))) {
+            var o = decide(folder, file);
+            assertFalse(o.read(), String.valueOf(file));
+            assertFalse(o.skip(), String.valueOf(file));
+            assertEquals(FOLDER_REFUSAL, o.why());
+        }
+    }
+
+    /** A folder only an administrator can add to: what is in it that can't be examined is theirs, refused as it is. */
+    @Test void anUnexaminableEntryInAFolderOnlyAnAdministratorCanAddToIsRefused() {
+        var o = decide(new Security(ADMINISTRATORS, fixed()), null);
+        assertFalse(o.read());
+        assertFalse(o.skip());
+        assertEquals("isn't a regular file whose owner and access list this user can read, in a folder only an "
+                + "administrator can add to" + FILE_FIX, o.why());
+    }
+
+    /** No refusal's fix is icacls: whoever could write may hold a handle opened before the ACL is set right. */
+    @Test void noRefusalsFixIsIcacls() {
+        var made = new ArrayList<>(fixed());
+        made.add(inherited(ME, FULL));
+        var refusals = List.of(decide(new Security(ADMINISTRATORS, plainMkdir()), null),
+                decide(new Security(ADMINISTRATORS, fixed()), null),
+                decide(new Security(ADMINISTRATORS, fixed()), new Security(ADMINISTRATORS, made)),
+                decide(new Security(SYSTEM, null), new Security(ADMINISTRATORS, fixed())),
+                decide(new Security(ADMINISTRATORS, fixed()), new Security(ADMINISTRATORS, null)),
+                decide(new Security(ADMINISTRATORS, fixed()), new Security(SYSTEM, List.of(new Ace(0x11, 0, 0, null)))));
+        for (var o : refusals) {
+            assertFalse(o.read() || o.skip(), o.toString());
+            assertFalse(o.why().contains("icacls"), o.why());
+            assertTrue(o.why().endsWith(FOLDER_FIX) || o.why().endsWith(FILE_FIX), o.why());
+        }
+        for (String why : List.of(folder(ME, made), file(ME, made)))
+            assertFalse(why.contains("icacls"), why);
+    }
+
     @Test void anAdministratorsFileAndFolderAreRead() {
         var o = decide(new Security(ADMINISTRATORS, fixed()), new Security(TRUSTED_INSTALLER, fixed()));
         assertTrue(o.read());
@@ -217,9 +267,8 @@ class WindowsOwnershipTest {
     /** FILE_DELETE_CHILD deletes or renames what is in a folder: refused there, meaningless on a file. */
     @Test void deleteChildCountsOnlyOnAFolder() {
         var dacl = List.of(allow(SYSTEM, FULL), allow(USERS, READ_EXECUTE | FILE_DELETE_CHILD));
-        assertTrue(folder(ADMINISTRATORS, dacl).startsWith("is in a folder, " + FOLDER + ", that Users (S-1-5-32-545) can "
-                + "write: they could put a file of their own in its place; as an administrator, run icacls"),
-                folder(ADMINISTRATORS, dacl));
+        assertEquals("is in a folder, " + FOLDER + ", that Users (S-1-5-32-545) can write: they could put a file of "
+                + "their own in its place" + FOLDER_FIX, folder(ADMINISTRATORS, dacl));
         assertNull(file(ADMINISTRATORS, dacl));
     }
 
@@ -236,10 +285,10 @@ class WindowsOwnershipTest {
     }
 
     @Test void aNullDaclIsRefused() {
-        assertEquals("has no access list (a NULL DACL), so anyone can write it: they could " + COULD + "; as an "
-                + "administrator, run icacls \"" + FILE + "\" /inheritance:r /grant:r *S-1-5-18:F *S-1-5-32-544:F "
-                + "*S-1-5-32-545:RX", file(ADMINISTRATORS, null));
-        assertTrue(folder(SYSTEM, null).startsWith("is in a folder, " + FOLDER + ", that has no access list"));
+        assertEquals("has no access list (a NULL DACL), so anyone can write it: they could " + COULD + FILE_FIX,
+                file(ADMINISTRATORS, null));
+        assertEquals("is in a folder, " + FOLDER + ", that has no access list (a NULL DACL), so anyone can write it: they "
+                + "could put a file of their own in its place" + FOLDER_FIX, folder(SYSTEM, null));
     }
 
     /** A deny rule never makes a grant safe, and is no grant itself: the check never weighs rules' order. */
@@ -253,7 +302,7 @@ class WindowsOwnershipTest {
         for (int type : new int[] {ACCESS_ALLOWED_OBJECT, ACCESS_ALLOWED_CALLBACK, ACCESS_ALLOWED_CALLBACK_OBJECT})
             assertNotNull(file(ADMINISTRATORS, List.of(new Ace(type, 0, GENERIC_WRITE, USERS))), "type " + type);
         String why = file(ADMINISTRATORS, List.of(allow(SYSTEM, FULL), new Ace(0x11, 0, 0, null)));
-        assertTrue(why.startsWith("has an access rule of a type Fornax4j doesn't check (0x11): someone else might move"),
+        assertEquals("has an access rule of a type Fornax4j doesn't check (0x11): someone else might " + COULD + FILE_FIX,
                 why);
     }
 
@@ -355,6 +404,92 @@ class WindowsOwnershipTest {
         }
     }
 
+    // ---- check's order, with what Windows would say given in its place ----
+
+    /** A folder of the machine's in {@code tmp}, read as having {@code folder}'s security and {@code file} as the file's. */
+    Path machineFolder() throws IOException { return Files.createDirectories(tmp.resolve("fornax4j")); }
+
+    /** What {@code folder} and its {@code shared-server.properties} say; the file AccessDenied when {@code file} is null. */
+    static SecurityReader reader(Path dir, Security folder, Security file) {
+        return path -> {
+            if (path.equals(dir.toAbsolutePath())) return folder;
+            if (file == null) throw new java.nio.file.AccessDeniedException(path.toString());
+            return file;
+        };
+    }
+
+    Path check(Path f, Security folder, Security file) throws IOException {
+        return WindowsOwnership.check(f, COULD, reader(f.getParent(), folder, file));
+    }
+
+    static String folderRefusal(Path dir) {
+        return "is in a folder, " + dir + ", that Users (S-1-5-32-545) can write: they could put a file of their own in "
+                + "its place; to fix it, an administrator should delete " + dir + " and re-create it as the docs say ("
+                + DOCS + ")";
+    }
+
+    /**
+     * An administrator's folder that Users may add to, as a plain mkdir in ProgramData makes it: a directory a user put
+     * under the file's name is refused for the folder's ACL, not as "isn't a regular file".
+     */
+    @Test void aDirectoryInAFolderOthersCanAddToIsRefusedForTheFolder() throws IOException {
+        Path dir = machineFolder(), f = Files.createDirectory(dir.resolve(SharedLocations.FILE));
+        var x = assertThrows(IllegalArgumentException.class,
+                () -> check(f, new Security(ADMINISTRATORS, plainMkdir()), new Security(ADMINISTRATORS, fixed())));
+        assertFalse(x instanceof TrustedFile.Skipped, x.getMessage());
+        assertEquals(folderRefusal(dir), x.getMessage());
+    }
+
+    /** The same folder, and a file a user keeps from this user (its security can't be read): refused for the folder. */
+    @Test void anUnreadableFileInAFolderOthersCanAddToIsRefusedForTheFolder() throws IOException {
+        Path dir = machineFolder(), f = Files.writeString(dir.resolve(SharedLocations.FILE), "offline = true\n");
+        var x = assertThrows(IllegalArgumentException.class,
+                () -> check(f, new Security(ADMINISTRATORS, plainMkdir()), null));
+        assertFalse(x instanceof TrustedFile.Skipped, x.getMessage());
+        assertEquals(folderRefusal(dir), x.getMessage());
+        // and one a user owns, which in a folder only an administrator can add to would be skipped
+        x = assertThrows(IllegalArgumentException.class,
+                () -> check(f, new Security(ADMINISTRATORS, plainMkdir()), new Security(ME, fixed())));
+        assertFalse(x instanceof TrustedFile.Skipped, x.getMessage());
+        assertEquals(folderRefusal(dir), x.getMessage());
+    }
+
+    /** The same folder with nothing named as the file in it: no machine's config, as with no folder. */
+    @Test void aFolderOthersCanAddToWithNoFileIsNoConfig() throws IOException {
+        Path dir = machineFolder();
+        assertNull(check(dir.resolve(SharedLocations.FILE), new Security(ADMINISTRATORS, plainMkdir()), null));
+    }
+
+    /**
+     * A folder only an administrator can add to: a directory under the file's name, or a file whose security this user
+     * can't read, is the administrator's own doing, refused as it is.
+     */
+    @Test void anEntryInAFolderOnlyAnAdministratorCanAddToIsRefusedAsItIs() throws IOException {
+        Path dir = machineFolder(), d = Files.createDirectory(dir.resolve(SharedLocations.FILE));
+        var x = assertThrows(IllegalArgumentException.class,
+                () -> check(d, new Security(ADMINISTRATORS, fixed()), new Security(ADMINISTRATORS, fixed())));
+        assertFalse(x instanceof TrustedFile.Skipped, x.getMessage());
+        assertEquals("isn't a regular file", x.getMessage());
+        Files.delete(d);
+        Path f = Files.writeString(dir.resolve(SharedLocations.FILE), "offline = true\n");
+        assertThrows(java.nio.file.AccessDeniedException.class, () -> check(f, new Security(ADMINISTRATORS, fixed()), null));
+        assertEquals(f.toAbsolutePath(), check(f, new Security(ADMINISTRATORS, fixed()), new Security(SYSTEM, fixed())));
+        assertNull(check(dir.resolve("none"), new Security(ADMINISTRATORS, fixed()), null), "none there");
+    }
+
+    /** Another account's folder: what is in it, a directory or a file kept from this user, is skipped, never refused. */
+    @Test void anEntryInAnotherAccountsFolderIsSkipped() throws IOException {
+        Path dir = machineFolder(), d = Files.createDirectory(dir.resolve(SharedLocations.FILE));
+        var made = new ArrayList<>(fixed());
+        made.add(inherited(ME, FULL));
+        var x = assertThrows(TrustedFile.Skipped.class, () -> check(d, new Security(ME, made), null));
+        assertTrue(x.getMessage().startsWith("is skipped, as another account made its folder, " + dir), x.getMessage());
+        Files.delete(d);
+        Path f = Files.writeString(dir.resolve(SharedLocations.FILE), "offline = true\n");
+        x = assertThrows(TrustedFile.Skipped.class, () -> check(f, new Security(ME, made), null));
+        assertTrue(x.getMessage().startsWith("is skipped, as another account made its folder, " + dir), x.getMessage());
+    }
+
     // ---- the calls, on Windows ----
 
     /**
@@ -430,18 +565,47 @@ class WindowsOwnershipTest {
         var x = assertThrows(IllegalArgumentException.class, () -> TrustedFile.machine("the config", COULD).check(f));
         assertFalse(x instanceof TrustedFile.Skipped, x.getMessage());
         assertTrue(x.getMessage().startsWith("can be written by Users (S-1-5-32-545), who could"), x.getMessage());
+        assertTrue(x.getMessage().endsWith("; to fix it, an administrator should delete " + f + " and write it again in "
+                + dir), x.getMessage());
+        assertFalse(x.getMessage().contains("icacls"), x.getMessage());
         var refused = assertThrows(IllegalStateException.class, () -> SharedLocations.resolve(dir, tmp.resolve("user"),
                 "Windows 11", tmp.toString()));
         assertTrue(refused.getMessage().startsWith("the Fornax4j shared server's config " + f + " can be written by "),
                 refused.getMessage());
+        // fixed again as the refusal says: deleted, and written again in the folder, whose ACL it inherits
+        Files.delete(f);
+        Files.writeString(f, "offline = true\n");
+        assertEquals(0, icacls(f.toString(), "/setowner", "*S-1-5-32-544"));
+        assertEquals(f, TrustedFile.machine("the config", COULD).check(f), "fixed again: " + security(f));
         // the squat: the folder given to this user, as if they had made it first; the file still Administrators'
-        assertEquals(0, icacls(f.toString(), "/inheritance:r", "/grant:r", "*S-1-5-18:F", "*S-1-5-32-544:F",
-                "*S-1-5-32-545:RX"));
-        assertEquals(f, TrustedFile.machine("the config", COULD).check(f), "fixed again");
+
         assertEquals(0, icacls(dir.toString(), "/setowner", "*" + mySid()));
         var squat = assertThrows(TrustedFile.Skipped.class, () -> TrustedFile.machine("the config", COULD).check(f));
         assertTrue(squat.getMessage().startsWith("is skipped, though an administrator owns it: its folder, " + dir
                 + ", belongs to " + mySid()), squat.getMessage());
+    }
+
+    /**
+     * The docs' folder, then given Users' add-a-file and add-a-folder, as a plain mkdir in ProgramData would leave it: a
+     * folder a user put under the file's name is refused for the folder's ACL, and with nothing there there is no config.
+     * Elevated only, as {@link #aFolderFixedAsTheDocsSayIsTaken}.
+     */
+    @Test @EnabledOnOs(OS.WINDOWS)
+    void anAdministratorsFolderOthersCanAddToIsRefusedForItsAcl() throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("fornax4j"));
+        boolean elevated = elevated();
+        if ("true".equals(System.getenv("CI"))) assertTrue(elevated, "CI's Windows runner isn't elevated: this would skip");
+        assumeTrue(elevated, "not elevated: can't give Administrators a folder");
+        assertEquals(0, icacls(dir.toString(), "/setowner", "*S-1-5-32-544"));
+        assertEquals(0, icacls(dir.toString(), "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F",
+                "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX"));
+        assertEquals(0, icacls(dir.toString(), "/grant", "*" + USERS + ":(WD,AD)"));
+        Path f = dir.resolve(SharedLocations.FILE);
+        assertNull(TrustedFile.machine("the config", COULD).check(f), "nothing there: no config");
+        Files.createDirectory(f);
+        var x = assertThrows(IllegalArgumentException.class, () -> TrustedFile.machine("the config", COULD).check(f));
+        assertFalse(x instanceof TrustedFile.Skipped, x.getMessage());
+        assertEquals(folderRefusal(dir), x.getMessage());
     }
 
     private static int icacls(String... args) throws Exception {

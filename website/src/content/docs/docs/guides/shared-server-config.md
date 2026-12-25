@@ -207,12 +207,19 @@ What happens depends on which of these fails:
 | The file's and folder's owners | Their ACLs | Outcome |
 |---|---|---|
 | Either is another account | any | **Skipped, with a warning.** The shared server runs as if there were no machine's file: the account's file, then the defaults. Nothing in the skipped file is used. |
-| Both an administrator or the system | let someone else write | **Refused**, as on Linux and macOS, with what is wrong and the `icacls` that fixes it. The shared server doesn't start until it is fixed. |
+| Both an administrator or the system | let someone else write | **Refused**, as on Linux and macOS, with what is wrong and the fix ([below](#fixing-a-refusal)). The shared server doesn't start until it is fixed. |
 | Both an administrator or the system | let no one else write | **Read.** |
 
 Any user can make a folder in `ProgramData`, so a folder or file another account owns could be anyone's: refusing it
 would let one user stop every account's shared server, so it is skipped instead. An administrator's file that others
 can write is the administrator's own mistake, so it stops the server until it is fixed.
+
+The folder is judged before what is in it. When an administrator owns the folder but its ACL lets others add to it, as
+a folder made with `mkdir` alone does, anything named `shared-server.properties` in it is refused for the folder's ACL,
+naming the folder and who can write it: a file, a folder, a link, or one this user can't look at. Any user could have
+put it there, so what it is says nothing; the folder's ACL is the mistake. With nothing of that name in it, there is no
+machine's file. Only in a folder no one else can add to is what is there judged itself: one that isn't a regular file,
+or whose owner and ACL can't be read, is refused as it is, as only an administrator could have put it there.
 
 #### Making the folder
 
@@ -238,6 +245,32 @@ If `mkdir` says the folder is there already and you didn't make it, another acco
 (`rmdir /s "%ProgramData%\fornax4j"`), then make it as above. Don't set its owner and ACL right with `icacls`
 instead: whoever made it may still hold it, or a file in it, open, and Windows checks what a program may do only when it
 opens a file, so they could still write it.
+
+#### Fixing a refusal
+
+A refusal's fix is to delete what is wrong and make it again, never to set its ACL right with `icacls`. Whoever the ACL
+let write may already hold the file, or the folder, open with the right to write or add to it, and Windows checks what
+a program may do only when it opens a file, so they could go on writing after the ACL is fixed. A delete while they
+hold it either fails, saying so, or leaves their handle on what was deleted, never on what is made again. The refusal
+names which:
+
+- **The folder's ACL** lets others write: an administrator deletes `%ProgramData%\fornax4j` and makes it again as
+  [above](#making-the-folder), then writes the file again.
+
+  ```text
+  the Fornax4j shared server's config C:\ProgramData\fornax4j\shared-server.properties is in a folder,
+  C:\ProgramData\fornax4j, that Users (S-1-5-32-545) can write: they could put a file of their own in its place; to fix
+  it, an administrator should delete C:\ProgramData\fornax4j and re-create it as the docs say (…)
+  ```
+
+- **Only the file's ACL** lets others write: an administrator deletes the file and writes it again in the folder, from
+  an elevated prompt, and gives it to `Administrators` as above. It takes the folder's ACL.
+
+  ```text
+  the Fornax4j shared server's config C:\ProgramData\fornax4j\shared-server.properties can be written by Users
+  (S-1-5-32-545), who could move the shared server's data and models; to fix it, an administrator should delete
+  C:\ProgramData\fornax4j\shared-server.properties and write it again in C:\ProgramData\fornax4j
+  ```
 
 #### The skip warning
 
