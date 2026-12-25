@@ -5,11 +5,11 @@
 # setup-jdk step runs on is pinned, and nothing else. Platforms: linux-x64, linux-aarch64, mac-aarch64, windows-x64.
 #
 # Where the SHA-256 values come from, and why they can be trusted (checked 2026-12-25, from the GitHub releases, while
-# api.adoptium.net was offline for a security incident):
+# api.adoptium.net was offline):
 # - Each is the .sha256.txt beside its asset in Eclipse Adoptium's GitHub release. For each 25 asset it is also
 #   GitHub's own digest of the uploaded file, which GitHub computes as the file is uploaded.
-# - Every asset and its .sha256.txt was last updated (GitHub's updated_at) well before 2026-12-24, when the
-#   distributor's release secrets may have leaked, so none was replaced since:
+# - Every asset and its .sha256.txt was last updated (GitHub's updated_at) well before 2026-12-24, when the API went
+#   offline, so none was replaced since:
 #     25 linux-x64       2026-11-18T21:05:53Z  digest 760f91b22c3e...  (= the pin)
 #     25 linux-aarch64   2026-11-20T11:09:29Z  digest c37879e0d08e...  (= the pin)
 #     25 mac-aarch64     2026-11-18T19:34:50Z  digest 248353ea41be...  (= the pin)
@@ -19,14 +19,19 @@
 # - Cross-checked against a record outside the distributor: Homebrew's temurin@25 cask at commit f972efcde7d8
 #   (2026-11-20, "temurin@25 25.0.5.1") gives the same release's macOS arm64 .pkg as sha256 c44bf75f0ac5df11..., which
 #   is that .pkg asset's GitHub digest (updated 2026-11-18T19:34:21Z). The release's digests agree with a record made
-#   before the incident. (The cask installs the .pkg, not the .tar.gz pinned here, so it can't vouch for the pin's
-#   file itself.)
+#   before the API went offline. (The cask installs the .pkg, not the .tar.gz pinned here, so it can't vouch for the
+#   pin's file itself.)
+# - Cross-checked against nixpkgs' pkgs/development/compilers/temurin-bin/sources.json at commit 4d01f8aaa153
+#   (2026-11-20): its 25.0.5.1 linux x86_64 and mac aarch64 sha256 are the pins' 760f91b22c3e... and 248353ea41be....
+#   It has no 25.0.5.1 for linux aarch64 or Windows, and no 22.0.2, so those three pins rest on GitHub alone: the
+#   25s on GitHub's digest and updated_at, the 22 on its .sha256.txt and updated_at (2024).
 # To bump a pin, or add one, in a reviewed pull request:
 # 1. Set the line's <build> and <url> to the Temurin release's asset on github.com/adoptium/temurin<major>-binaries.
 # 2. Take <sha256> from the asset's GitHub digest (gh api repos/adoptium/temurin<major>-binaries/releases/tags/<tag>,
 #    .assets[].digest) and check that it equals the .sha256.txt beside it.
 # 3. Record the evidence above: the asset's updated_at, and a record of the hash from outside the distributor where one
-#    exists (Homebrew's temurin cask for macOS). An asset updated after a known incident at the distributor needs more.
+#    exists (Homebrew's temurin cask for macOS, nixpkgs' temurin-bin). An asset updated after a known problem at the
+#    distributor needs more.
 # 4. Run .github/scripts/jdk-pins-check.sh. The pull request runs every pull-request workflow that uses the pins (path
 #    filters, where they have them, name this file), so each platform's pin is fetched and checked before it merges.
 #
