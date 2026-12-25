@@ -368,8 +368,12 @@ class Check:
     # --- the pins file ---
     def read_pins(self):
         have, name = [], os.path.basename(self.pins)
-        with open(self.pins, encoding="utf-8", newline="") as f:
-            text = f.read()
+        try:
+            with open(self.pins, encoding="utf-8", newline="") as f:
+                text = f.read()
+        except (OSError, UnicodeDecodeError) as e:
+            self.err(self.pins, f"{name}: can't read it: {e}")
+            return have
         for n, line in enumerate(text.split("\n"), 1):
             line = line.removesuffix("\r")
             if not line.strip() or line.lstrip().startswith("#"):
@@ -567,7 +571,7 @@ class Check:
         need = {}
         files = sorted(os.listdir(self.workflows))
         for f in files:
-            if f.endswith((".yml", ".yaml")):
+            if f.lower().endswith((".yml", ".yaml")):   # in any case: GitHub may read .YML
                 self.workflow(os.path.join(self.workflows, f), need)
         # every local action, used or not
         if os.path.isdir(self.actions):

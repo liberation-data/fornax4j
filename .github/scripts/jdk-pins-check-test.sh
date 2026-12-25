@@ -14,7 +14,8 @@
 # a runner it can't place (a refused label, a list, a matrix it can't read). The tripwire: apt, sdkman, curl from
 # adoptium, default-jdk, an msys2 install: list. Read as YAML: flow-style steps, a quoted uses: with a comment, a
 # commented job key, CRLF, a matrix's lists, exclude and include; and a name, a description or a run: that only mentions
-# Temurin passes.
+# Temurin passes. A pins file or workflow that isn't UTF-8, or a workflow of the wrong shape, fails with a message, not
+# a traceback; a .YML workflow is read.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 d=$(mktemp -d)
@@ -137,6 +138,24 @@ bad_line "25 linux-x64 25.0.1+8 ${sha:1} ${u25}_x64_linux_hotspot_25.0.1_8.tar.g
 bad_line "25 linux-x64 25.0.1+8 $sha http://example.invalid/OpenJDK25U-jdk_x64_linux_hotspot_25.0.1_8.tar.gz" "the URL is not an https .tar.gz"
 bad_line "25 windows-x64 25.0.1+8 $sha ${u25}_x64_windows_hotspot_25.0.1_8.tar.gz" "the URL is not an https .zip"
 bad_line "25 linux-x64 25.0.1+8 $sha ${u25}_x64_linux_hotspot_25.0.2_7.tar.gz" "the URL's file isn't build 25.0.1+8's"
+# a pins file that isn't UTF-8 fails with a message, not a traceback
+good_pins; printf '\xff\n' >> "$d/pins.txt"
+expect 1 "pins.txt: can't read it"
+[[ $out != *Traceback* ]] || bad "a traceback: $out"
+
+# a workflow it can't read, or one of the wrong shape, fails with a message, not a traceback
+good_pins; good_wf
+x=$'on: push\njobs:\n  x: {runs-on: ubuntu-24.04, steps: '
+for w in '' $'\xff' '- a' 'on: push' $'on: push\njobs: [a]' "${x}run}" "${x}[3]}" "${x}[{uses: 5}]}"; do
+  printf '%s\n' "$w" > "$d/wf/b.yml"
+  expect 1 "b.yml"
+  [[ $out != *Traceback* ]] || bad "a traceback: $out"
+done
+# ... and a workflow file whose extension is in upper case is read too
+job $'  x:\n    runs-on: ubuntu-24.04\n    container: eclipse-temurin:25\n    steps:\n      - run: true'
+mv "$d/wf/b.yml" "$d/wf/b.YML"
+expect 1 "b.YML: job x runs in a container"
+rm "$d/wf/b.YML"
 
 # setup-java used directly, in any case
 good_pins; good_wf
