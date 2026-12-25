@@ -31,7 +31,8 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
  * is built, and applies its locations itself (#1273): {@code shared-server.properties} in the account's home, the
  * tests' stand-in for which is a temporary folder (fornax-core's {@code TestAccountHome}), never the real one. What
  * its builder is given wins over the file; a server for another data directory, or with no discovery, is one of its
- * own and takes nothing of it; and the workers its loads start are given the locations by its runtime.
+ * own and takes nothing of it; the workers its loads start are given the locations by its runtime; and its config's
+ * backend and CPU opt-in are asked of the JVM's natives as it starts, never as it is built.
  */
 @EnabledOnOs(value = {OS.LINUX, OS.MAC}, disabledReason = "the account's config is checked as a POSIX file")
 class SharedLocationsServerTest {
@@ -64,18 +65,24 @@ class SharedLocationsServerTest {
     @AfterEach void restore() throws Exception {
         for (AutoCloseable c : closing.reversed()) c.close();
         if (config != null) Files.deleteIfExists(config);
-        restore("fornax.backend", backend);
-        restore("fornax.allowCpu", allowCpu);
-        System.clearProperty(SharedLocations.SERVER_PROPERTY);
     }
 
-    private static void restore(String key, String value) {
-        if (value == null) System.clearProperty(key);
-        else System.setProperty(key, value);
-    }
+    /** What the servers' starts asked of the JVM's natives ({@code NativeLibrary.require}), each its arguments. */
+    final List<List<Object>> asked = new ArrayList<>();
 
+    /** A server's builder, whose start's ask of the JVM's natives is recorded in {@link #asked}, never made. */
     FornaxServer.Builder builder(Path dataDir) {
-        return FornaxServer.builder().port(0).dataDir(dataDir).discovery(true).log(logged::add);
+        var b = FornaxServer.builder().port(0).dataDir(dataDir).discovery(true).log(logged::add);
+        b.natives = (backend, cpu, source, library, cpuAdvice) ->
+                asked.add(java.util.Arrays.asList(backend, cpu, source, library, cpuAdvice));
+        return b;
+    }
+
+    /** The JVM's natives' settings, and the shared server's mark, as the tests found them: none is changed here. */
+    void assertTheJvmAsItWas() {
+        assertEquals(backend, System.getProperty("fornax.backend"));
+        assertEquals(allowCpu, System.getProperty("fornax.allowCpu"));
+        assertNull(System.getProperty(SharedLocations.SERVER_PROPERTY));
     }
 
     FornaxServer built(FornaxServer.Builder b) throws Exception {
@@ -99,11 +106,43 @@ class SharedLocationsServerTest {
         assertEquals(SharedLocations.accountSets(AccountHome.home()), hub.setsFolder());
         assertTrue(hub.sendsToken(), "the model cache's token file's");
         assertTrue(hub.toString().endsWith(", " + FornaxHub.DEFAULT_ENDPOINT + "]"), hub.toString());
-        assertEquals("testbackend", System.getProperty("fornax.backend"));
-        assertEquals("true", System.getProperty("fornax.allowCpu"));
-        assertEquals("true", System.getProperty(SharedLocations.SERVER_PROPERTY));
-        server.close();
-        assertNull(System.getProperty(SharedLocations.SERVER_PROPERTY), "cleared as it closes");
+        assertEquals(List.of(), asked, "built: its backend is asked for as it starts");
+        assertTheJvmAsItWas();
+    }
+
+    /**
+     * Its start, before anything else, asks the JVM's natives for its config's backend and CPU opt-in, naming the file,
+     * with the advice its natives' failures are to give, made of the locations it applied (#1273); its build asks
+     * nothing. A server of its own asks nothing at all.
+     */
+    @Test void itsStartAsksTheNativesForTheConfigsBackend() throws Exception {
+        FornaxServer server = built(builder(data).engines(new NoEngines(List.of())));
+        assertEquals(List.of(), asked, "built");
+        server.start();
+        var l = SharedLocations.resolve();
+        assertEquals(List.of(java.util.Arrays.asList("testbackend", true, config.toString(), l.libraryPathAdvice(),
+                l.allowCpuAdvice())), asked);
+        assertTrue(l.libraryPathAdvice().contains(config.toString()), l.libraryPathAdvice());
+
+        built(builder(tmp.resolve("its-own")).engines(new NoEngines(List.of()))).start();
+        assertEquals(1, asked.size(), "a server of its own asks nothing");
+    }
+
+    /**
+     * A JVM whose natives load with another backend refuses the shared server's start, with the natives' words, and
+     * the server is closed: it never serves on natives its config didn't ask for.
+     */
+    @Test void aJvmWithOtherNativesRefusesItsStart() throws Exception {
+        var b = builder(data).engines(new NoEngines(List.of()));
+        b.natives = (backend, cpu, source, library, cpuAdvice) -> {
+            throw new IllegalStateException("This JVM already runs vulkan natives (allow-cpu false); " + source
+                    + " asks for " + backend);
+        };
+        FornaxServer server = built(b);
+        var e = assertThrows(IllegalStateException.class, server::start);
+        assertTrue(e.getMessage().contains(config + " asks for testbackend"), e.getMessage());
+        // closed: its data directory's lock let go, for the next server
+        assertDoesNotThrow(() -> built(builder(data).engines(new NoEngines(List.of()))));
     }
 
     /** What the builder's hub was given wins over the file, each setting apart; the rest is the file's. */
@@ -115,7 +154,6 @@ class SharedLocationsServerTest {
         assertTrue(hub.toString().endsWith(", http://127.0.0.1:9]"), "given: the builder's " + hub);
         assertEquals(List.of(comfy), hub.modelFolders().dirs(), "not given: the file's");
         assertEquals(SharedLocations.accountSets(AccountHome.home()), hub.setsFolder(), "not given: the account's");
-        assertEquals("true", System.getProperty(SharedLocations.SERVER_PROPERTY), "the shared server still");
         closing.removeLast().close();
 
         var folders = FornaxHub.builder().modelFolders(new ModelFolders(List.of(folder))).build();
@@ -136,56 +174,15 @@ class SharedLocationsServerTest {
     }
 
     /**
-     * A build that fails once the shared server's settings are applied (its port taken) leaves the JVM as it was: its
-     * backend and CPU opt-in as before, and unmarked.
+     * A build that fails (its port taken) leaves the JVM as it was: its natives' backend and CPU opt-in, and no mark,
+     * as nothing is asked of them until the start (#1273).
      */
     @Test void aFailedBuildLeavesTheJvmAsItWas() throws Exception {
         try (var taken = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
             assertThrows(java.net.BindException.class, () -> builder(data).port(taken.getLocalPort()).build());
         }
-        assertEquals(backend, System.getProperty("fornax.backend"));
-        assertEquals(allowCpu, System.getProperty("fornax.allowCpu"));
-        assertNull(System.getProperty(SharedLocations.SERVER_PROPERTY));
-    }
-
-    /**
-     * Two shared servers in one JVM (one on an address that writes no discovery file, so takes no lock): the mark
-     * stays while either runs, and goes as the last closes; a second's failed build leaves the first's.
-     */
-    @Test @EnabledOnOs(value = OS.LINUX, disabledReason = "127.0.0.2 answers on Linux alone")
-    void theMarkStaysWhileASharedServerRuns() throws Exception {
-        FornaxServer first = built(builder(data));
-        FornaxServer second = built(builder(data).host("127.0.0.2"));
-        second.close();
-        assertEquals("true", System.getProperty(SharedLocations.SERVER_PROPERTY), "the first still runs");
-        try (var taken = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.2"))) {
-            assertThrows(java.net.BindException.class,
-                    () -> builder(data).host("127.0.0.2").port(taken.getLocalPort()).build());
-        }
-        assertEquals("true", System.getProperty(SharedLocations.SERVER_PROPERTY), "the first still runs");
-        assertEquals("testbackend", System.getProperty("fornax.backend"), "the first's");
-        first.close();
-        assertNull(System.getProperty(SharedLocations.SERVER_PROPERTY));
-    }
-
-    /**
-     * Two shared servers built at once (one on an address that takes no lock), the one that read the JVM first failing
-     * after the other has applied its settings: its undo leaves the backend and CPU opt-in the running one set, as it
-     * leaves its mark, rather than put back what it read before the other's.
-     */
-    @Test void aFailedBuildBesideOneRunningLeavesItsSettings() {
-        restore("fornax.backend", null);
-        restore("fornax.allowCpu", null);
-        var shared = new FornaxServer.Shared(new SharedLocations(data, "f", cache, "f", List.of(), "f", null, List.of(),
-                "f", "testbackend", Boolean.TRUE, null), null);
-        Runnable failing = shared.apply();   // read the JVM with neither set
-        shared.apply();                      // the one that runs
-        failing.run();
-        assertEquals("testbackend", System.getProperty("fornax.backend"), "the running one's");
-        assertEquals("true", System.getProperty("fornax.allowCpu"), "the running one's");
-        assertEquals("true", System.getProperty(SharedLocations.SERVER_PROPERTY), "the running one's");
-        FornaxServer.Shared.unmark();        // it closes
-        assertNull(System.getProperty(SharedLocations.SERVER_PROPERTY));
+        assertEquals(List.of(), asked);
+        assertTheJvmAsItWas();
     }
 
     /**
@@ -197,9 +194,7 @@ class SharedLocationsServerTest {
         var b = builder(tmp.resolve("another")).hub(given);
         assertSame(given, b.effectiveHub());
         assertSame(given, runtimeHub(built(b)));
-        assertEquals(backend, System.getProperty("fornax.backend"));
-        assertEquals(allowCpu, System.getProperty("fornax.allowCpu"));
-        assertNull(System.getProperty(SharedLocations.SERVER_PROPERTY));
+        assertTheJvmAsItWas();
 
         Files.writeString(config, "no-such-key = 1\n");   // a config that isn't taken
         var off = FornaxServer.builder().port(0).dataDir(data).discovery(false).hub(given).log(logged::add);
@@ -235,7 +230,8 @@ class SharedLocationsServerTest {
         var engines = new ProviderEngines(settings, FornaxServer.LanguageEngine.LLAMA_CPP,
                 List.of((config, shared) -> { fake.set(new Fake(shared)); return fake.get(); }));
         var worker = new AtomicReference<Worker>();
-        fake.get().loading = f -> worker.set(new Worker("as-an-engine", Worker.Options.DEFAULT));   // as LlamaModel does
+        // as LlamaModel does with what its provider hands it
+        fake.get().loading = (f, options) -> worker.set(new Worker("as-an-engine", options));
         FornaxServer server = built(builder(dataDir).engines(engines));
         server.fornax().load("qwen3-0.6b");
         closing.add(worker.get());

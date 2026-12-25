@@ -116,10 +116,17 @@ public final class Worker implements AutoCloseable {
      *                              the call is cancelled in the worker; what waited is dropped at once. One event always
      *                              fits, however big, when none waits. The worker's other calls, and its pings, never wait
      *                              for a slow caller
+     * @param environmentEdit       what makes each start's environment its own, given it after the variables every
+     *                              worker is passed and before {@code environment}: it may remove variables as well as
+     *                              set them, as {@code environment} can't. How a runtime gives the workers its loads
+     *                              start its own environment ({@code LocalRuntime.workerEnvironment}, #1273): the shared
+     *                              server's model cache and folders, say, in place of its caller's. Each restart after a
+     *                              crash is given the same. Null, the default, for none
      */
     public record Options(List<String> jvmArgs, String classPath, Duration heartbeat, Duration heartbeatTimeout,
                           Duration startTimeout, int sharedMemoryThreshold, Duration backoff, Duration maxBackoff,
-                          boolean echoOutput, Map<String, String> environment, int maxPayload, long eventBacklog) {
+                          boolean echoOutput, Map<String, String> environment, int maxPayload, long eventBacklog,
+                          Consumer<Map<String, String>> environmentEdit) {
         /** {@link #maxPayload}'s default: 1 GiB, more than any engine's result or event. */
         public static final int DEFAULT_MAX_PAYLOAD = 1 << 30;
         /** {@link #eventBacklog}'s default: 256 MiB. */
@@ -127,7 +134,7 @@ public final class Worker implements AutoCloseable {
 
         public static final Options DEFAULT = new Options(List.of(), null, Duration.ofSeconds(2), Duration.ofSeconds(30),
                 Duration.ofSeconds(60), 64 << 10, Duration.ofMillis(250), Duration.ofSeconds(30), true, Map.of(),
-                DEFAULT_MAX_PAYLOAD, DEFAULT_EVENT_BACKLOG);
+                DEFAULT_MAX_PAYLOAD, DEFAULT_EVENT_BACKLOG, null);
 
         public Options {
             jvmArgs = List.copyOf(jvmArgs);
@@ -151,17 +158,31 @@ public final class Worker implements AutoCloseable {
             if (eventBacklog < 1) throw new IllegalArgumentException("eventBacklog must be at least 1 byte");
         }
 
-        public Options withJvmArgs(String... args) { return new Options(List.of(args), classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment, maxPayload, eventBacklog); }
-        public Options withClassPath(String cp) { return new Options(jvmArgs, cp, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment, maxPayload, eventBacklog); }
-        public Options withHeartbeat(Duration every, Duration timeout) { return new Options(jvmArgs, classPath, every, timeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment, maxPayload, eventBacklog); }
-        public Options withSharedMemoryThreshold(int bytes) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, bytes, backoff, maxBackoff, echoOutput, environment, maxPayload, eventBacklog); }
-        public Options withBackoff(Duration first, Duration max) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, first, max, echoOutput, environment, maxPayload, eventBacklog); }
-        public Options withEchoOutput(boolean echo) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echo, environment, maxPayload, eventBacklog); }
-        public Options withEnvironment(Map<String, String> variables) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, variables, maxPayload, eventBacklog); }
+        public Options withJvmArgs(String... args) { return new Options(List.of(args), classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment, maxPayload, eventBacklog, environmentEdit); }
+        public Options withClassPath(String cp) { return new Options(jvmArgs, cp, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment, maxPayload, eventBacklog, environmentEdit); }
+        public Options withHeartbeat(Duration every, Duration timeout) { return new Options(jvmArgs, classPath, every, timeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment, maxPayload, eventBacklog, environmentEdit); }
+        public Options withSharedMemoryThreshold(int bytes) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, bytes, backoff, maxBackoff, echoOutput, environment, maxPayload, eventBacklog, environmentEdit); }
+        public Options withBackoff(Duration first, Duration max) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, first, max, echoOutput, environment, maxPayload, eventBacklog, environmentEdit); }
+        public Options withEchoOutput(boolean echo) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echo, environment, maxPayload, eventBacklog, environmentEdit); }
+        public Options withEnvironment(Map<String, String> variables) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, variables, maxPayload, eventBacklog, environmentEdit); }
         /** With {@link #maxPayload} of {@code bytes}. */
-        public Options withMaxPayload(int bytes) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment, bytes, eventBacklog); }
+        public Options withMaxPayload(int bytes) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment, bytes, eventBacklog, environmentEdit); }
         /** With {@link #eventBacklog} of {@code bytes}. */
-        public Options withEventBacklog(long bytes) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment, maxPayload, bytes); }
+        public Options withEventBacklog(long bytes) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment, maxPayload, bytes, environmentEdit); }
+
+        /**
+         * With {@link #environmentEdit} {@code edit}, in place of any it had: null for none. A runtime's loads start
+         * their workers with its own ({@code LocalRuntime.workerEnvironment}, #1273).
+         */
+        public Options withEnvironmentEdit(Consumer<Map<String, String>> edit) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment, maxPayload, eventBacklog, edit); }
+
+        /** With no {@link #environmentEdit}: as before it was one of the options. */
+        public Options(List<String> jvmArgs, String classPath, Duration heartbeat, Duration heartbeatTimeout, Duration startTimeout,
+                       int sharedMemoryThreshold, Duration backoff, Duration maxBackoff, boolean echoOutput, Map<String, String> environment,
+                       int maxPayload, long eventBacklog) {
+            this(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment,
+                    maxPayload, eventBacklog, null);
+        }
 
         /** With the default {@link #maxPayload} and {@link #eventBacklog}. */
         public Options(List<String> jvmArgs, String classPath, Duration heartbeat, Duration heartbeatTimeout, Duration startTimeout,
@@ -181,7 +202,8 @@ public final class Worker implements AutoCloseable {
             return "Options[jvmArgs=" + jvmArgs + ", classPath=" + classPath + ", heartbeat=" + heartbeat + ", heartbeatTimeout=" + heartbeatTimeout
                     + ", startTimeout=" + startTimeout + ", sharedMemoryThreshold=" + sharedMemoryThreshold + ", backoff=" + backoff
                     + ", maxBackoff=" + maxBackoff + ", echoOutput=" + echoOutput + ", environment=" + environment.keySet()
-                    + ", maxPayload=" + maxPayload + ", eventBacklog=" + eventBacklog + "]";
+                    + ", maxPayload=" + maxPayload + ", eventBacklog=" + eventBacklog
+                    + (environmentEdit != null ? ", environmentEdit" : "") + "]";
         }
     }
 
@@ -318,37 +340,6 @@ public final class Worker implements AutoCloseable {
         this.name = Objects.requireNonNull(name);
         this.options = Objects.requireNonNull(options);
         this.launcher = launcher;
-        this.startedFor = STARTED_FOR.get();
-    }
-
-    /**
-     * What a runtime that loads models into workers gives them ({@link #startedFor(Consumer, Supplier)}): what makes
-     * each start's environment its own, after the allowlist ({@link WorkerEnvironment}) and before
-     * {@link Options#environment}; null for nothing. Taken as the worker is made, so each restart is given the same.
-     */
-    private final Consumer<Map<String, String>> startedFor;
-
-    /**
-     * The environment edit of the runtime whose load is running on this thread, while it runs: not a setting of the
-     * JVM's, but of the one load that makes a worker, so that a shared server's workers are given its locations and an
-     * app's own server's, in the same JVM, its own (#1273).
-     */
-    private static final ThreadLocal<Consumer<Map<String, String>>> STARTED_FOR = new ThreadLocal<>();
-
-    /**
-     * Runs {@code body}, a runtime's load, with every worker made in it, on this thread, given {@code environment}: its
-     * edit of each start's environment ({@link #startedFor}). Null runs it as it is.
-     */
-    static <T> T startedFor(Consumer<Map<String, String>> environment, Supplier<T> body) {
-        if (environment == null) return body.get();
-        Consumer<Map<String, String>> before = STARTED_FOR.get();
-        STARTED_FOR.set(environment);
-        try {
-            return body.get();
-        } finally {
-            if (before == null) STARTED_FOR.remove();
-            else STARTED_FOR.set(before);
-        }
     }
 
     /**
@@ -642,7 +633,8 @@ public final class Worker implements AutoCloseable {
                     server.bind(UnixDomainSocketAddress.of(sock));
                     ProcessBuilder b = new ProcessBuilder(command(sock, shared)).redirectErrorStream(true);
                     b.environment().keySet().removeIf(v -> !WorkerEnvironment.passes(v));
-                    if (startedFor != null) startedFor.accept(b.environment());   // a shared server's: its cache's (#1273)
+                    // a runtime's: the shared server's model cache and folders (#1273); each restart the same
+                    if (options.environmentEdit != null) options.environmentEdit.accept(b.environment());
                     b.environment().putAll(options.environment);
                     WorkerEnvironment.warn(System.getenv().keySet(), options.environment.keySet());
                     p = b.start();

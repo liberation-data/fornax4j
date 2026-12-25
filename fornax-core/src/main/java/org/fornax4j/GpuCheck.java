@@ -144,15 +144,17 @@ final class GpuCheck {
         return windows ? gpu.dll != null : isLinux() && gpu != Gpu.METAL;
     }
 
-    /** After the library at {@code lib} loads: refuses (or, if allowed, warns) when it is a GPU build with no GPU. */
-    static synchronized void requireGpu(Path lib) {
+    /**
+     * After the library at {@code lib} loads: refuses (or, if allowed, warns) when it is a GPU build with no GPU, by
+     * {@code allowCpu}, the CPU opt-in this JVM's natives first loaded with ({@link NativesLatch}), and with
+     * {@code shared}, the shared server's advice, said in place of the setting's ({@link #decide}); null elsewhere.
+     */
+    static synchronized void requireGpu(Path lib, boolean allowCpu, String shared) {
         if (!isLinux() && !isWindows()) return;
         Gpu gpu = linksTo(lib);
         if (gpu == Gpu.NONE || !checked(gpu, isWindows()) || passed.contains(gpu)) return;
-        var shared = NativeLibrary.sharedServer();
-        decide(gpu, lib.getFileName().toString(), gpus(gpu), allowCpu(), message ->
-                System.getLogger(GpuCheck.class.getName()).log(System.Logger.Level.WARNING, message),
-                shared == null ? null : shared.libraryPathAdvice() + "\n\n" + shared.allowCpuAdvice());
+        decide(gpu, lib.getFileName().toString(), gpus(gpu), allowCpu, message ->
+                System.getLogger(GpuCheck.class.getName()).log(System.Logger.Level.WARNING, message), shared);
         passed.add(gpu);
     }
 

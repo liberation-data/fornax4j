@@ -7,6 +7,7 @@ import org.fornax4j.InProcessProvider;
 import org.fornax4j.LocalModels;
 import org.fornax4j.LocalModels.Found;
 import org.fornax4j.LocalRuntime;
+import org.fornax4j.Worker;
 import org.fornax4j.api.Capability;
 import org.fornax4j.api.Chat;
 import org.fornax4j.api.ChatDelta;
@@ -148,12 +149,15 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
         String gguf = f.file("gguf").toString();
         int context = c.size();
         int slots = slots(f);
-        if (slots > 1) return new LlamaModel(gguf, null, -1, context, slots, chatSlots.fullWindowCache());
+        // its worker, where fornax.isolation asks for one, given the runtime's environment (#1273)
+        Worker.Options worker = workerOptions();
+        if (slots > 1) return LlamaModel.load(gguf, null, LlamaModel.Mode.CHAT, -1, context, slots,
+                chatSlots.fullWindowCache(), worker);
         return switch (f.use()) {
-            case CHAT -> new LlamaModel(gguf, vision(f) ? f.file("mmproj").toString() : null, -1, context, 1,
-                    chatSlots.fullWindowCache());
-            case EMBEDDING -> new LlamaModel(gguf, -1, context, LlamaModel.Mode.EMBED);
-            case RERANK -> new LlamaModel(gguf, -1, context, LlamaModel.Mode.RERANK);
+            case CHAT -> LlamaModel.load(gguf, vision(f) ? f.file("mmproj").toString() : null, LlamaModel.Mode.CHAT, -1,
+                    context, 1, chatSlots.fullWindowCache(), worker);
+            case EMBEDDING -> LlamaModel.load(gguf, null, LlamaModel.Mode.EMBED, -1, context, 1, true, worker);
+            case RERANK -> LlamaModel.load(gguf, null, LlamaModel.Mode.RERANK, -1, context, 1, true, worker);
             default -> throw new IllegalStateException(f.id() + ": llama.cpp loads no model for " + f.use() + " here");
         };
     }

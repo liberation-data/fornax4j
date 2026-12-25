@@ -264,8 +264,13 @@ public final class FornaxServer implements AutoCloseable {
     private final Consumer<String> log;
     /** The discovery file's lock, token and file ({@link Builder#discovery}); null without one. */
     private final Discovery discovery;
-    /** Whether this is the shared server ({@link Builder#effectiveHub}), which clears its mark as it closes. */
-    private final boolean sharedServer;
+    /**
+     * The shared server's locations and hub when this is the shared server ({@link Builder#effectiveHub}), whose start
+     * makes this JVM's natives the backend its config names ({@link Shared#requireNatives}); null for a server of its own.
+     */
+    private final Shared shared;
+    /** How {@link #start} asks the shared server's natives of this JVM: {@link org.fornax4j.NativeLibrary#require}. */
+    private final NativesRequirement natives;
     /** Whether a discovery file that can't be written stops the start ({@link Builder#requireDiscovery}). */
     private final boolean discoveryRequired;
     /** How it was installed, as {@code GET /v1/info} says it ({@link Builder#installed}). */
@@ -313,7 +318,8 @@ public final class FornaxServer implements AutoCloseable {
         InetAddress address = InetAddress.getByName(b.host);
         this.log = b.log;
         this.discovery = discovery;
-        this.sharedServer = shared != null;
+        this.shared = shared;
+        this.natives = b.natives;
         this.discoveryRequired = b.requireDiscovery;
         this.installed = b.installed;
         this.clock = b.clock;
@@ -518,10 +524,16 @@ public final class FornaxServer implements AutoCloseable {
      * @throws IllegalStateException naming the plugin, for one whose {@code start} throws (the server is closed then,
      *                               the plugins started before it stopped); and, with
      *                               {@link Builder#requireDiscovery}, for a discovery file it couldn't write (the
-     *                               server is closed then too)
+     *                               server is closed then too); and for the shared server, first, where this JVM's
+     *                               natives already load with another backend or CPU opt-in than its config sets
+     *                               ({@link org.fornax4j.NativeLibrary#require}; closed then too)
      */
     public FornaxServer start() {
         try {
+            // before anything here touches the natives, which load once a JVM: the shared server's backend and CPU
+            // opt-in, from its config, for good, or refused where the JVM's natives already have others (#1273). Here,
+            // not in build(), so that a build that fails changes nothing
+            if (shared != null) shared.requireNatives(natives);
             // first: listing the devices loads the engine library, which takes a while, so alongside the models' loads,
             // and never on a request's time: /health and the voice routes answer from this listing
             listing.start();
@@ -725,7 +737,6 @@ public final class FornaxServer implements AutoCloseable {
                     // last, once the models are unloaded: the next server for the data directory starts with their
                     // memory free
                     if (discovery != null) discovery.release();
-                    if (sharedServer) Shared.unmark();
                 }
             }
             synchronized (stopped) { running = false; stopped.notifyAll(); }
@@ -2801,6 +2812,12 @@ public final class FornaxServer implements AutoCloseable {
         }
     }
 
+    /** {@link org.fornax4j.NativeLibrary#require}'s shape: a test's stand-in records what a start asks of the natives. */
+    @FunctionalInterface
+    interface NativesRequirement {
+        void require(String backend, Boolean allowCpu, String source, String libraryAdvice, String allowCpuAdvice);
+    }
+
     /**
      * The shared server's locations ({@link org.fornax4j.api.SharedLocations}) and the hub made of them
      * ({@link Builder#effectiveHub}), for a server built for the shared server's data directory (#1273).
@@ -2822,53 +2839,18 @@ public final class FornaxServer implements AutoCloseable {
         }
 
         /**
-         * What the shared server does as it is built, once its data directory's lock is taken: makes this JVM run on
-         * the backend and CPU opt-in its config sets, over the environment's, as the system properties Fornax reads
-         * first, which its workers are given too: natives load once a JVM. Nothing for a key the config doesn't set.
-         * And marks this JVM the shared server's ({@link org.fornax4j.api.SharedLocations#SERVER_PROPERTY}), for a GPU
-         * library's failure's advice, until the last shared server built in it closes ({@link #unmark}).
-         *
-         * @return what undoes it, for a build that fails: the two properties as they were and the mark cleared, unless
-         *         another shared server here still runs, whose they then are
+         * Makes this JVM's natives load with the backend and CPU opt-in the shared server's config sets, through
+         * {@code natives} ({@link org.fornax4j.NativeLibrary#require}), over the environment's, as the system properties
+         * Fornax reads first, which its workers are given too: natives load once a JVM, so set once and never undone,
+         * and refused, naming the config, where the JVM's natives already load with others. Nothing for a key the
+         * config doesn't set. With them, the advice its natives' failures give, from these locations, and the JVM
+         * marked the shared server's ({@link org.fornax4j.api.SharedLocations#SERVER_PROPERTY}) for its workers'.
          */
-        Runnable apply() {
-            String backend, allowCpu;
-            synchronized (MARKED) {
-                backend = System.getProperty("fornax.backend");
-                allowCpu = System.getProperty("fornax.allowCpu");
-                if (locations.backend() != null) System.setProperty("fornax.backend", locations.backend());
-                if (locations.allowCpu() != null) System.setProperty("fornax.allowCpu", locations.allowCpu().toString());
-                MARKED[0]++;
-                System.setProperty(org.fornax4j.api.SharedLocations.SERVER_PROPERTY, "true");
-            }
-            return () -> {
-                synchronized (MARKED) {
-                    if (unmark()) {
-                        restore("fornax.backend", backend);
-                        restore("fornax.allowCpu", allowCpu);
-                    }
-                }
-            };
-        }
-
-        /**
-         * How many shared servers built in this JVM haven't closed: two can run, one on an address that takes no lock
-         * ({@link Builder#discovery}), and the mark is cleared only as the last of them closes. Guards the mark.
-         */
-        private static final int[] MARKED = {0};
-
-        /** One shared server closed, or its build failed: the mark cleared if it was the last, and whether it was. */
-        static boolean unmark() {
-            synchronized (MARKED) {
-                if (--MARKED[0] > 0) return false;
-                System.clearProperty(org.fornax4j.api.SharedLocations.SERVER_PROPERTY);
-                return true;
-            }
-        }
-
-        private static void restore(String key, String value) {
-            if (value == null) System.clearProperty(key);
-            else System.setProperty(key, value);
+        void requireNatives(NativesRequirement natives) {
+            natives.require(locations.backend(), locations.allowCpu(),
+                    String.valueOf(locations.configFile() != null ? locations.configFile()
+                            : org.fornax4j.api.SharedLocations.FILE),
+                    locations.libraryPathAdvice(), locations.allowCpuAdvice());
         }
 
         private boolean cacheIsTheConfigs() {
@@ -2954,6 +2936,8 @@ public final class FornaxServer implements AutoCloseable {
         /** What {@link #shared()} found, null for a server of its own, and the settings it was found for. */
         private Shared shared;
         private List<Object> sharedFor;
+        /** How the shared server's start asks its natives of this JVM: {@link org.fornax4j.NativeLibrary#require}; a test's. */
+        NativesRequirement natives = org.fornax4j.NativeLibrary::require;
 
         private Builder() {}
 
@@ -3031,7 +3015,9 @@ public final class FornaxServer implements AutoCloseable {
          * <p>With it, a server whose {@link #dataDir} is the shared server's
          * ({@link org.fornax4j.api.SharedLocations}: {@code data-dir} in {@code shared-server.properties}, else the
          * account's default) is the shared server, and {@link #build} applies its locations (#1273), whoever builds it:
-         * see {@link #effectiveHub}.
+         * see {@link #effectiveHub}. Its config's {@code backend} and {@code allow-cpu} are applied to the JVM by
+         * {@link FornaxServer#start}, for good, as natives load once a JVM: a JVM whose natives already load with
+         * others refuses the start, rather than mix backends.
          *
          * @throws IllegalArgumentException at {@link #build}, when there is no {@link #dataDir}
          */
@@ -3545,11 +3531,9 @@ public final class FornaxServer implements AutoCloseable {
             // said before the lock makes the data directory, so an older one is told apart from it; as fornax server did
             if (shared != null) shared.notes(log);
             Discovery found = discovery();
-            Runnable undo = shared != null ? shared.apply() : () -> {};
             try { return new FornaxServer(this, found, shared); }
             catch (IOException | RuntimeException | Error e) {
                 if (found != null) found.release();
-                undo.run();
                 throw e;
             }
         }

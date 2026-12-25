@@ -51,14 +51,26 @@ final class BundledNatives {
 
     private BundledNatives() {}
 
-    /** The extracted file for library {@code name} from a natives jar on the classpath, or empty if there is none. */
-    static Optional<Path> find(String name) {
+    /**
+     * The extracted file for library {@code name} from a natives jar on the classpath, of the backend this JVM's
+     * settings name now, or empty if there is none.
+     */
+    static Optional<Path> find(String name) { return find(name, requestedBackend(), backend -> {}); }
+
+    /**
+     * {@link #find(String)} of the backend {@code requested} (null for the first of {@link #BACKENDS} there is), told
+     * to {@code chose} when the library is a per-backend build: the backend it was taken from. {@link NativeLibrary}'s
+     * loads ask for the backend this JVM's natives first loaded with, and record the one chosen, so that every library
+     * of a JVM comes from one backend's natives (#1273).
+     */
+    static Optional<Path> find(String name, String requested, java.util.function.Consumer<String> chose) {
         String file = System.mapLibraryName(name);
         String platform = platform(System.getProperty("os.name"), System.getProperty("os.arch"));
-        Natives natives = natives(loaders(), platform, file, requestedBackend(), expected());
+        Natives natives = natives(loaders(), platform, file, requested, expected());
         if (natives == null) return Optional.empty();
         ClassLoader loader = natives.loader();
         String dir = natives.dir();
+        if (!dir.equals(platform)) chose.accept(dir.substring(platform.length() + 1));
         try {
             // whoever can write to the directories above could put another in this one's place
             Path root = cacheRoot();

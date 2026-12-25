@@ -893,11 +893,13 @@ public abstract class InProcessProvider implements LocalProvider {
     }
 
     /**
-     * {@code load}, a model a call makes beside the one it leases (a set's prompt upsampler), made as the runtime's
-     * loads are: each worker it starts given the runtime's environment ({@link LocalRuntime#workerEnvironment}), as the
-     * shared server gives its workers its locations (#1273).
+     * The options a worker this provider's engine loads a model in starts with (where {@code fornax.isolation=process}
+     * asks for one): the defaults, with the runtime's environment as their {@link Worker.Options#environmentEdit}
+     * ({@link LocalRuntime#workerEnvironment}), as the shared server gives its workers its locations (#1273). A load
+     * hands them to its engine, as does a model a call makes beside the one it leases (a set's prompt upsampler). A
+     * worker the JVM shares among runtimes (the GGUF header reader's) takes the defaults instead.
      */
-    protected final <T> T loading(java.util.function.Supplier<T> load) { return runtime.loading(load); }
+    protected final Worker.Options workerOptions() { return runtime.workerOptions(); }
 
     /**
      * {@code bytes} of the pool's budget held for work on the model by this name until the hold is closed, admitted as
@@ -1071,8 +1073,7 @@ public abstract class InProcessProvider implements LocalProvider {
         return f -> {
             loads.loading();
             long t0 = System.nanoTime();
-            // its workers, where the engine runs it in one, given the runtime's environment (#1273)
-            AutoCloseable model = runtime.loading(() -> load(f, context));
+            AutoCloseable model = load(f, context);
             took[0] = System.nanoTime() - t0;
             return model;
         };

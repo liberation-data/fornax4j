@@ -26,7 +26,9 @@ import java.util.Optional;
  *   <li>each directory in env {@code FORNAX_LIBRARY_PATH}</li>
  *   <li>a Fornax natives jar on the classpath ({@code org.fornax4j:fornax-natives-<os>-<arch>-<backend>}), unpacked to
  *   a per-version cache directory ({@link BundledNatives}); with several backends there, {@code -Dfornax.backend} or {@code FORNAX_BACKEND}
- *   picks one, else Metal, CUDA, HIP, Vulkan, CPU in that order. Set {@code -Dfornax.cache.dir} (or
+ *   picks one, else Metal, CUDA, HIP, Vulkan, CPU in that order; the first library found settles the backend, and
+ *   {@code fornax.allowCpu} too, for the JVM's life, as a library loads once a process ({@link #require}). Set
+ *   {@code -Dfornax.cache.dir} (or
  *   {@code FORNAX_CACHE_DIR}) to move the cache; by default it is {@code ~/.cache/fornax}, {@code ~/Library/Caches/fornax} or
  *   {@code %LOCALAPPDATA%\fornax\cache}</li>
  * </ol>
@@ -120,12 +122,35 @@ public final class NativeLibrary {
      * @throws UnsatisfiedLinkError if it is nowhere, saying where it was looked for
      */
     public static Path find(String name) {
+        // the first library's backend and CPU opt-in are this JVM's for good: a library loads once a process (#1273)
+        NativesLatch.Choice choice = NativesLatch.JVM.first();
         Optional<Path> found = locate(name);
         if (found.isPresent()) return found.get();
-        Optional<Path> bundled = BundledNatives.find(name);
+        Optional<Path> bundled;
+        try {
+            bundled = BundledNatives.find(name, choice.backend(), NativesLatch.JVM::chose);
+        } catch (UnsatisfiedLinkError e) {
+            if (choice.named() || choice.backend() == null) throw e;
+            UnsatisfiedLinkError u = new UnsatisfiedLinkError(e.getMessage() + " This JVM's natives are "
+                    + choice.backend() + "'s, the backend its first library was taken from: natives load once per "
+                    + "JVM, so its others are taken from the same backend.");
+            u.initCause(e);
+            throw u;
+        }
         if (bundled.isPresent()) return bundled.get();
         throw new UnsatisfiedLinkError(notFound(name, System.mapLibraryName(name), searchDirs(),
                 BundledNatives.platform(System.getProperty("os.name"), System.getProperty("os.arch"))));
+    }
+
+    /**
+     * The file a natives jar on the classpath has of library {@code name}, extracted to the cache, of the backend this
+     * JVM's natives load with ({@link NativesLatch}): the one they first loaded with, or before any has loaded, the one
+     * its settings name now. For a look at the file, as {@link MemoryCheck} takes, rather than a load: nothing is
+     * recorded. Empty when no jar has it.
+     */
+    static Optional<Path> bundled(String name) {
+        NativesLatch.Choice choice = NativesLatch.JVM.recorded();
+        return choice == null ? BundledNatives.find(name) : BundledNatives.find(name, choice.backend(), backend -> {});
     }
 
     /**
@@ -160,11 +185,46 @@ public final class NativeLibrary {
                 + "-Dfornax.library.path=<dir> (or FORNAX_LIBRARY_PATH) or -Dfornax." + name + ".lib=<file> to a full path.";
     }
 
-    /** Opens the library file at {@code path}, and makes sure a GPU build has a GPU ({@link GpuCheck}). */
+    /**
+     * Opens the library file at {@code path}, and makes sure a GPU build has a GPU ({@link GpuCheck}), by the CPU
+     * opt-in this JVM's natives first loaded with ({@link NativesLatch}).
+     */
     private static NativeLibrary open(String name, Path path) {
         NativeLibrary lib = openUnchecked(name, path);
-        GpuCheck.requireGpu(path);
+        NativesLatch.Choice choice = NativesLatch.JVM.first();
+        GpuCheck.requireGpu(path, choice.allowCpu(), sharedAdvice(choice));
         return lib;
+    }
+
+    /**
+     * Makes this JVM's natives load with {@code backend} and {@code allowCpu}, as a config asks of it ({@code source},
+     * named in a refusal): the shared server's ({@code shared-server.properties}), before its engines first touch the
+     * natives. Natives load once a process, so their backend and CPU opt-in are recorded by the first library loaded
+     * and kept, and every later library follows them (#1273).
+     *
+     * <ul>
+     *   <li>Nothing loaded yet: sets {@code fornax.backend} and {@code fornax.allowCpu} to them, once and for good, as
+     *   the system properties Fornax reads before {@code FORNAX_BACKEND} and {@code FORNAX_ALLOW_CPU}, which its
+     *   workers are given with its other {@code fornax.*} properties; and records them, with {@code libraryAdvice} and
+     *   {@code allowCpuAdvice}, which a library's failure to load, and a GPU build that finds no GPU, then say in
+     *   place of the settings' own advice. With advice, the JVM is marked the shared server's
+     *   ({@link org.fornax4j.api.SharedLocations#SERVER_PROPERTY}), so that its workers give the same.</li>
+     *   <li>Loaded already, or required already, with the same: nothing.</li>
+     *   <li>Loaded already, or required already, with another: refused.</li>
+     * </ul>
+     *
+     * @param backend        the backend's name, as {@code FORNAX_BACKEND} names it; null asks for none
+     * @param allowCpu       whether a GPU build may run on the CPU; null asks for neither
+     * @param source         what asks, for a refusal: the config file, say
+     * @param libraryAdvice  what a library that fails to load adds; null for nothing
+     * @param allowCpuAdvice what a GPU build that finds no GPU says to run on the CPU anyway; null for the setting's own
+     * @throws IllegalStateException when this JVM's natives already load with another backend or CPU opt-in, saying
+     *                               which, and what {@code source} asks for
+     */
+    public static void require(String backend, Boolean allowCpu, String source, String libraryAdvice,
+            String allowCpuAdvice) {
+        NativesLatch.JVM.require(backend, allowCpu, java.util.Objects.requireNonNull(source, "source"), libraryAdvice,
+                allowCpuAdvice);
     }
 
     /** Opens the library file at {@code path}, explaining a load failure ({@link GpuCheck#explainLoadFailure}). */
@@ -193,17 +253,31 @@ public final class NativeLibrary {
      * its config sets, named with the file, never an app's {@code LD_LIBRARY_PATH} (#1261). Null elsewhere.
      */
     static String sharedLibraryAdvice() {
-        var shared = sharedServer();
+        NativesLatch.Choice choice = NativesLatch.JVM.recorded();
+        if (choice != null && choice.libraryAdvice() != null) return choice.libraryAdvice();
+        var shared = workerOfSharedServer();
         return shared == null ? null : shared.libraryPathAdvice();
     }
 
     /**
-     * The shared server's locations when this JVM is the shared server, or a worker of its
-     * ({@link org.fornax4j.api.SharedLocations#SERVER_PROPERTY}, which a worker is given with this JVM's other
-     * {@code fornax.*} properties), read again now, for a failure's advice; else null, and null too where they can't
-     * be read now.
+     * What a GPU build that finds no GPU says in place of the setting's advice, in the shared server: the advice its
+     * {@link #require} recorded, built from the locations it applied; in a worker of its, the config's, read again
+     * ({@link #workerOfSharedServer}). Null elsewhere.
      */
-    static org.fornax4j.api.SharedLocations sharedServer() {
+    static String sharedAdvice(NativesLatch.Choice choice) {
+        if (choice.libraryAdvice() != null || choice.allowCpuAdvice() != null)
+            return java.util.stream.Stream.of(choice.libraryAdvice(), choice.allowCpuAdvice())
+                    .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.joining("\n\n"));
+        var shared = workerOfSharedServer();
+        return shared == null ? null : shared.libraryPathAdvice() + "\n\n" + shared.allowCpuAdvice();
+    }
+
+    /**
+     * The shared server's locations, read again now, in a worker of the shared server's, which is given the mark its
+     * {@link #require} set ({@link org.fornax4j.api.SharedLocations#SERVER_PROPERTY}) with its other {@code fornax.*}
+     * properties but none of its advice; null elsewhere, and where they can't be read now.
+     */
+    static org.fornax4j.api.SharedLocations workerOfSharedServer() {
         if (!Boolean.getBoolean(org.fornax4j.api.SharedLocations.SERVER_PROPERTY)) return null;
         try {
             return org.fornax4j.api.SharedLocations.resolve();

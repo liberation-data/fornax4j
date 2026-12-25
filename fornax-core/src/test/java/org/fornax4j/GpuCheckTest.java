@@ -180,8 +180,8 @@ class GpuCheckTest {
         assertTrue(!e.getMessage().contains("FORNAX_ALLOW_CPU"), e.getMessage());
 
         assertEquals(null, NativeLibrary.sharedLibraryAdvice(), "not the shared server: nothing added");
-        // a shared server's JVM, or a worker of its, is marked so (#1273), and its locations read again: the tests'
-        // account's (TestAccountHome)
+        // a worker of the shared server's is marked so by the -D it is given (#1273), and reads its locations again:
+        // the tests' account's (TestAccountHome); the server itself says what its require recorded (NativesLatchTest)
         System.setProperty(org.fornax4j.api.SharedLocations.SERVER_PROPERTY, "true");
         try {
             assertEquals(org.fornax4j.api.SharedLocations.resolve().libraryPathAdvice(),
@@ -275,7 +275,7 @@ class GpuCheckTest {
     @Test
     void leavesACpuBuildAlone() throws IOException {
         Path cpu = lib("libfornax_cpu.so", ascii("\0libm.so.6\0libgomp.so.1\0"));
-        assertDoesNotThrow(() -> GpuCheck.requireGpu(cpu));
+        assertDoesNotThrow(() -> GpuCheck.requireGpu(cpu, GpuCheck.allowCpu(), null));
     }
 
     @Test
@@ -287,15 +287,17 @@ class GpuCheckTest {
         try {
             System.clearProperty(GpuCheck.ALLOW_CPU);
             if (GpuCheck.gpus(GpuCheck.Gpu.VULKAN).equals(OptionalInt.of(0))) {
-                UnsatisfiedLinkError e = assertThrows(UnsatisfiedLinkError.class, () -> GpuCheck.requireGpu(vulkan));
+                UnsatisfiedLinkError e = assertThrows(UnsatisfiedLinkError.class,
+                        () -> GpuCheck.requireGpu(vulkan, GpuCheck.allowCpu(), null));
                 assertTrue(e.getMessage().contains("Fornax found no GPU for libfornax_gpu.so"), e.getMessage());
             } else {
-                assertDoesNotThrow(() -> GpuCheck.requireGpu(vulkan));
+                assertDoesNotThrow(() -> GpuCheck.requireGpu(vulkan, GpuCheck.allowCpu(), null));
             }
             System.setProperty(GpuCheck.ALLOW_CPU, "true");
-            assertDoesNotThrow(() -> GpuCheck.requireGpu(vulkan));
+            assertDoesNotThrow(() -> GpuCheck.requireGpu(vulkan, GpuCheck.allowCpu(), null));
             System.clearProperty(GpuCheck.ALLOW_CPU);
-            assertDoesNotThrow(() -> GpuCheck.requireGpu(vulkan), "a runtime that passed once is not checked again");
+            assertDoesNotThrow(() -> GpuCheck.requireGpu(vulkan, GpuCheck.allowCpu(), null),
+                    "a runtime that passed once is not checked again");
         } finally {
             if (before == null) System.clearProperty(GpuCheck.ALLOW_CPU);
             else System.setProperty(GpuCheck.ALLOW_CPU, before);

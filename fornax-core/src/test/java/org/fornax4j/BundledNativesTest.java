@@ -342,6 +342,51 @@ class BundledNativesTest {
     }
 
     /**
+     * A JVM's natives keep the backend they first loaded with (#1273): a library found after {@code fornax.backend}
+     * changed comes from the first one's backend, never beside it from another; a later require of another backend is
+     * refused, naming what asks and both backends, and one of the same changes nothing. A require before any library
+     * sets the properties, marks the JVM, and the libraries and their failures' advice follow it. Each in a JVM of its
+     * own, as the latch is for the JVM's life.
+     */
+    @Test
+    void aJvmsNativesKeepTheBackendTheyFirstLoadedWith() throws Exception {
+        String platform = BundledNatives.platform(System.getProperty("os.name"), System.getProperty("os.arch"));
+        String a = System.mapLibraryName("fornax_a"), b = System.mapLibraryName("fornax_b");
+        Path jar = jar("natives.jar", Map.of(BundledNatives.ROOT + platform + "-cpu/" + a, "cpu a",
+                BundledNatives.ROOT + platform + "-cpu/" + b, "cpu b", BundledNatives.ROOT + platform + "-vulkan/" + a,
+                "vulkan a", BundledNatives.ROOT + platform + "-vulkan/" + b, "vulkan b"));
+
+        List<String> out = latched(jar, "load-first");
+        assertEquals("cpu a", Files.readString(Path.of(out.get(0))));
+        assertEquals("cpu b", Files.readString(Path.of(out.get(1))), "the first library's backend, not the one now");
+        assertEquals("This JVM already runs cpu natives (allow-cpu false); the config asks for vulkan natives (allow-cpu "
+                + "false). Natives load once per JVM: start the server in its own JVM, or set the same backend.",
+                out.get(2));
+        assertEquals("not refused", out.get(3), "the same: nothing");
+        assertEquals("null", out.get(4), "a load chose: no shared server's mark");
+
+        out = latched(jar, "require-first");
+        assertEquals("cpu true true", out.get(0));
+        assertEquals("cpu a", Files.readString(Path.of(out.get(1))), "cpu, though vulkan comes first by preference");
+        assertEquals("the config's library-path", out.get(2), "the advice recorded, not the config read again");
+        assertTrue(out.get(3).startsWith("This JVM already runs cpu natives (allow-cpu true); another asks for vulkan"),
+                out.get(3));
+    }
+
+    /** {@link ForkedMains.LatchedNatives} in {@code mode}, over {@code jar}, with no library path: its lines. */
+    private List<String> latched(Path jar, String mode) throws Exception {
+        String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        String cp = System.getProperty("java.class.path") + java.io.File.pathSeparator + jar;
+        var pb = new ProcessBuilder(javaBin, "--enable-native-access=ALL-UNNAMED",
+                "-Dfornax.cache.dir=" + tmp.resolve("cache"), "-cp", cp, ForkedMains.LatchedNatives.class.getName(), mode).redirectErrorStream(true);
+        for (String v : List.of("FORNAX_LIBRARY_PATH", "FORNAX_BACKEND", "FORNAX_ALLOW_CPU")) pb.environment().remove(v);
+        Process p = pb.start();
+        String text = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, p.waitFor(), text);
+        return text.lines().toList();
+    }
+
+    /**
      * A class loader of fornax-core's classes (this test's class path, so BundledNatives is loaded anew in it) that also
      * sees {@code natives}: one whose own loader has a natives jar, as an app's class path does.
      */

@@ -1471,11 +1471,11 @@ class WorkerTest {
     /**
      * A shared server's workers (#1261) are given its model cache as HF_HOME and its model folders as FORNAX_MODEL_DIRS,
      * and none of the cache, Hub or folder variables of the environment it was started with, as a detached one's are:
-     * by its runtime, for the workers its loads make, never by a setting of the JVM's (#1273). A worker made outside
-     * such a load, on this thread after it or on another thread during it, is given the environment as it is; one made
-     * in it is given the same again when it restarts after a crash.
+     * through the options its runtime starts them with ({@link Worker.Options#environmentEdit}), never a setting of the
+     * JVM's (#1273). The edit comes before the worker's own variables, is kept by the options' other withs, and is
+     * given again to a worker that restarts after a crash; a worker with none is given the environment as it is.
      */
-    @Test void aWorkerMadeInASharedServersLoadIsGivenItsEnvironment() throws Exception {
+    @Test void aWorkerIsGivenItsOptionsEnvironmentEdit() throws Exception {
         var l = new org.fornax4j.api.SharedLocations(java.nio.file.Path.of("/srv/data"), "f",
                 java.nio.file.Path.of("/srv/models"), "f", List.of(java.nio.file.Path.of("/srv/comfy")), "f");
         var env = new java.util.HashMap<>(java.util.Map.of("HF_HOME", "/app/hf", "HF_HUB_CACHE", "/app/hub",
@@ -1485,26 +1485,48 @@ class WorkerTest {
         assertEquals(java.util.Map.of("HF_HOME", "/srv/models", "FORNAX_MODEL_DIRS", "/srv/comfy", "PATH", "/usr/bin"),
                 env);
 
-        var elsewhere = new java.util.concurrent.atomic.AtomicReference<Worker>();
-        Worker made = Worker.startedFor(l::cacheEnvironment, () -> {
-            var t = Thread.ofPlatform().start(() -> elsewhere.set(worker(FAST)));
-            try { t.join(); }
-            catch (InterruptedException e) { throw new IllegalStateException(e); }
-            return worker(FAST);
-        });
-        var svc = made.open(SERVICE, null);
+        var edited = FAST.withEnvironmentEdit(l::cacheEnvironment).withEchoOutput(false)
+                .withEnvironment(java.util.Map.of("MY_SETTING", "mine"));
+        assertTrue(edited.toString().endsWith(", environmentEdit]"), edited.toString());
+        var svc = worker(edited).open(SERVICE, null);
         assertEquals("/srv/models", new Wire.In(svc.invoke("var", str("HF_HOME"))).string());
         assertEquals("/srv/comfy", new Wire.In(svc.invoke("var", str("FORNAX_MODEL_DIRS"))).string());
+        assertEquals("mine", new Wire.In(svc.invoke("var", str("MY_SETTING"))).string());
         var names = List.of(new Wire.In(svc.invoke("env", null)).string().split("\n"));
         for (String n : List.of("HF_HUB_CACHE", "HF_ENDPOINT", "HF_HUB_OFFLINE", "HF_TOKEN"))
             assertFalse(names.contains(n), n + " " + names);
         assertThrows(WorkerCrashedException.class, () -> svc.invoke("exit", null));
         assertEquals("/srv/models", new Wire.In(svc.invoke("var", str("HF_HOME"))).string(), "restarted: the same");
 
-        for (Worker w : List.of(worker(FAST), elsewhere.get())) {
-            var own = w.open(SERVICE, null);
-            assertEquals(String.valueOf(System.getenv("HF_HOME")), String.valueOf(new Wire.In(own.invoke("var",
-                    str("HF_HOME"))).string()), "not made in the load: the environment's");
+        // the worker's own variables after the edit: a model's settings win over a runtime's
+        var own = worker(FAST.withEnvironmentEdit(e -> e.put("MY_SETTING", "the runtime's"))
+                .withEnvironment(java.util.Map.of("MY_SETTING", "the engine's"))).open(SERVICE, null);
+        assertEquals("the engine's", new Wire.In(own.invoke("var", str("MY_SETTING"))).string());
+
+        var none = worker(FAST).open(SERVICE, null);
+        assertEquals(String.valueOf(System.getenv("HF_HOME")), String.valueOf(new Wire.In(none.invoke("var",
+                str("HF_HOME"))).string()), "no edit: the environment's");
+    }
+
+    /**
+     * Two runtimes in one JVM give the workers their loads start each its own environment (#1273): what their
+     * providers hand their engines ({@code InProcessProvider.workerOptions}) carries the runtime's edit, so an app's
+     * own server beside the shared one, and a runtime with none, give theirs none of the other's.
+     */
+    @Test void twoRuntimesGiveTheirWorkersTheirOwnEnvironment() throws Exception {
+        var hub = org.fornax4j.hub.FornaxHub.builder().cacheRoot(java.nio.file.Path.of("/nowhere"))
+                .modelFolders(org.fornax4j.hub.ModelFolders.none()).offline(true).build();
+        try (var shared = new LocalRuntime(LocalRuntime.Settings.defaults(hub));
+             var app = new LocalRuntime(LocalRuntime.Settings.defaults(hub));
+             var plain = new LocalRuntime(LocalRuntime.Settings.defaults(hub))) {
+            shared.workerEnvironment(e -> e.put("HF_HOME", "/srv/models"));
+            app.workerEnvironment(e -> e.put("HF_HOME", "/app/models"));
+            assertNull(plain.workerOptions().environmentEdit(), "none set: none");
+            List<String> seen = new ArrayList<>();
+            for (var r : List.of(shared, app, plain))
+                seen.add(String.valueOf(new Wire.In(worker(r.workerOptions().withBackoff(Duration.ofMillis(50),
+                        Duration.ofSeconds(1))).open(SERVICE, null).invoke("var", str("HF_HOME"))).string()));
+            assertEquals(List.of("/srv/models", "/app/models", String.valueOf(System.getenv("HF_HOME"))), seen);
         }
     }
 

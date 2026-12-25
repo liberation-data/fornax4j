@@ -556,9 +556,10 @@ class DiffusionProviderTest {
 
     /**
      * The prompt upsampler, loaded beside the set rather than as a model of the pool, is still one of the runtime's
-     * loads: a worker it makes (llama.cpp's, as {@code fornax.isolation=process} asks) is given the runtime's
-     * environment, as the shared server gives its workers its locations (#1273). The worker's start is stopped by a
-     * JVM argument no process can have, after its environment is made and before any process starts.
+     * loads: the worker it makes (llama.cpp's, as {@code fornax.isolation=process} asks) is started with the options the
+     * provider hands it, which give it the runtime's environment, as the shared server gives its workers its locations
+     * (#1273). The worker's start is stopped by a JVM argument no process can have, after its environment is made and
+     * before any process starts.
      */
     @Test
     void theUpsamplersWorkerIsGivenTheRuntimesEnvironment() throws Exception {
@@ -568,8 +569,11 @@ class DiffusionProviderTest {
         List<String> given = new java.util.concurrent.CopyOnWriteArrayList<>();
         PromptUpsampler.Loader loader = new PromptUpsampler.Loader() {
             @Override public PromptUpsampler.Model load(Path gguf, Path mmproj) {
-                var unstartable = org.fornax4j.Worker.Options.DEFAULT.withJvmArgs("no\0argument");
-                try (var w = new org.fornax4j.Worker("upsampler", unstartable)) {
+                throw new AssertionError("loaded without the runtime's worker options");
+            }
+
+            @Override public PromptUpsampler.Model load(Path gguf, Path mmproj, org.fornax4j.Worker.Options worker) {
+                try (var w = new org.fornax4j.Worker("upsampler", worker.withJvmArgs("no\0argument"))) {
                     assertThrows(RuntimeException.class, () -> w.open("none", null));
                 }
                 return model.loader().load(gguf, mmproj);

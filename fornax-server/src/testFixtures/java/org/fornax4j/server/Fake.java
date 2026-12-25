@@ -117,11 +117,14 @@ final class Fake extends InProcessProvider implements Transcripts, JsonChat, Sep
 
     @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
 
-    /** Told of each load as it begins, on its thread: a test's, to do there what an engine does as it loads. */
-    volatile Consumer<Found> loading = f -> {};
+    /**
+     * Told of each load as it begins, with the options its engine's worker would start with ({@link #workerOptions}): a
+     * test's, to do there what an engine does as it loads.
+     */
+    volatile java.util.function.BiConsumer<Found, org.fornax4j.Worker.Options> loading = (f, worker) -> {};
 
     @Override protected AutoCloseable load(Found f) {
-        loading.accept(f);
+        loading.accept(f, workerOptions());
         CountDownLatch gate = loadGate;
         if (gate != null) {
             loadStarted.countDown();

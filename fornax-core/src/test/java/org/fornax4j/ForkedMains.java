@@ -123,6 +123,43 @@ final class ForkedMains {
 
     private ForkedMains() {}
 
+    /**
+     * The natives' latch (#1273) in a JVM of its own, as nothing can undo it in the tests' one, over a natives jar on
+     * the classpath with fornax_a and fornax_b for two backends. "load-first": fornax_a found with cpu asked for, then
+     * fornax_b with vulkan asked for, then a require of vulkan and one of cpu. "require-first": a config's require of
+     * cpu with the CPU allowed, then fornax_a found, then a require of vulkan. Prints each file, property and refusal,
+     * a line each.
+     */
+    static final class LatchedNatives {
+        public static void main(String[] args) {
+            if (args[0].equals("load-first")) {
+                System.setProperty("fornax.backend", "cpu");
+                System.out.println(NativeLibrary.find("fornax_a"));
+                System.setProperty("fornax.backend", "vulkan");
+                System.out.println(NativeLibrary.find("fornax_b"));
+                System.out.println(refusal(() -> NativeLibrary.require("vulkan", null, "the config", "lib", "cpu")));
+                System.out.println(refusal(() -> NativeLibrary.require("cpu", null, "the config", "lib", "cpu")));
+                System.out.println(System.getProperty(org.fornax4j.api.SharedLocations.SERVER_PROPERTY));
+            } else {
+                NativeLibrary.require("cpu", true, "the config", "the config's library-path", "the config's allow-cpu");
+                System.out.println(System.getProperty("fornax.backend") + " " + System.getProperty("fornax.allowCpu")
+                        + " " + System.getProperty(org.fornax4j.api.SharedLocations.SERVER_PROPERTY));
+                System.out.println(NativeLibrary.find("fornax_a"));
+                System.out.println(NativeLibrary.sharedLibraryAdvice());
+                System.out.println(refusal(() -> NativeLibrary.require("vulkan", true, "another", null, null)));
+            }
+        }
+
+        private static String refusal(Runnable r) {
+            try {
+                r.run();
+                return "not refused";
+            } catch (IllegalStateException e) {
+                return e.getMessage();
+            }
+        }
+    }
+
     /** BundledNatives.find for the library named, from a natives jar on the classpath; prints the file it gives. */
     static final class FindNatives {
         public static void main(String[] args) {

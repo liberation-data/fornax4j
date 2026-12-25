@@ -140,11 +140,11 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
     public static final String ALLOW_USER_CONFIG = "allow-user-config";
 
     /**
-     * The system property, {@code true}, that a {@code FornaxServer} built as the shared server sets in its JVM, which
-     * its workers are given with its other {@code fornax.*} properties: so that a GPU library that fails to load there,
-     * as natives load once a JVM, says where the shared server's {@value #LIBRARY_PATH} and {@value #ALLOW_CPU} are set.
-     * Only messages read it; it is cleared as the last such server in the JVM closes, or its build fails. Not a
-     * setting.
+     * The system property, {@code true}, that a {@code FornaxServer} started as the shared server sets in its JVM as it
+     * fixes the JVM's natives to its config's {@value #BACKEND} and {@value #ALLOW_CPU} ({@code NativeLibrary.require}),
+     * which its workers are given with its other {@code fornax.*} properties: so that a GPU library that fails to load
+     * in one of them says where the shared server's {@value #LIBRARY_PATH} and {@value #ALLOW_CPU} are set. Set once
+     * and never cleared, as the natives' backend is kept for the JVM's life. Only messages read it. Not a setting.
      */
     public static final String SERVER_PROPERTY = "fornax.sharedServer";
 
