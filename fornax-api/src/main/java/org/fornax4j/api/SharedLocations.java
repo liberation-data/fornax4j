@@ -307,8 +307,17 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
      * {@code FORNAX_CLI_LIB}, {@code FORNAX_LIBRARY_PATH}, {@code JAVA_OPTS}, {@code FORNAX_OPTS},
      * {@code FORNAX_SERVER_COMMAND}, {@code XDG_DATA_HOME}, {@code FORNAX_HOME}, the Hugging Face variables,
      * {@code FORNAX_MODEL_DIRS} or the GPU drivers' loading variables ({@link #DRIVER_VARIABLES}: the
-     * {@value #DRIVER_ENVIRONMENT} keys' in their place, {@link #driverEnvironmentTo}); and none of its secrets. Say
-     * what is ignored ({@link #ignoredVariables}, {@link #ignoredDriverVariables}) first, from the caller's environment.
+     * {@value #DRIVER_ENVIRONMENT} keys' in their place, {@link #driverEnvironmentTo}); and none of its secrets. On
+     * Linux and macOS its {@code HOME} is the account's home from the OS ({@link AccountHome#home}), never the caller's
+     * (#1276): with no {@code XDG_*} folder passed, the Vulkan loader finds drivers and implicit layers under
+     * {@code $HOME/.local/share/vulkan} and {@code $HOME/.config/vulkan}, so an app with a {@code HOME} of its own (a
+     * sandbox's) would otherwise decide them for every app that joins. On Windows the caller's {@code USERPROFILE} and
+     * the rest pass as before: the shared server's places come from the profile's known folder there (#1261), and the
+     * Vulkan loader finds drivers and layers in the registry. Say what is ignored ({@link #ignoredVariables},
+     * {@link #ignoredDriverVariables}) first, from the caller's environment.
+     *
+     * @throws AccountHome.Unknown on Linux and macOS, when the OS can't give the account's home: there is no fallback
+     *                             to the caller's {@code HOME}
      */
     public void serverEnvironment(Map<String, String> env) { serverEnvironment(env, null); }
 
@@ -319,6 +328,8 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
      * starts. On macOS the {@value #LIBRARY_PATH} is given as {@value #MAC_LIBRARY_PATH_VARIABLE} as well, which the
      * launcher exports as {@code DYLD_LIBRARY_PATH} before it runs java: macOS takes {@code DYLD_*} out of the
      * environment of a protected program such as {@code /bin/sh}, the launcher's shell.
+     *
+     * @throws AccountHome.Unknown on Linux and macOS, when the OS can't give the account's home
      */
     public void serverEnvironment(Map<String, String> env, Path launcher) {
         serverEnvironment(env, launcher, System.getProperty("os.name"));
@@ -326,8 +337,18 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
 
     /** {@link #serverEnvironment(Map, Path)} on the OS {@code osName} names. */
     void serverEnvironment(Map<String, String> env, Path launcher, String osName) {
+        serverEnvironment(env, launcher, osName, AccountHome::home);
+    }
+
+    /**
+     * {@link #serverEnvironment(Map, Path)} on the OS {@code osName} names, with {@code accountHome} the account's
+     * home, asked for on Linux and macOS alone.
+     */
+    void serverEnvironment(Map<String, String> env, Path launcher, String osName,
+            java.util.function.Supplier<String> accountHome) {
         String javaHome = env.get(JAVA_HOME);
         SERVER_ENVIRONMENT.keep(env);
+        if (!windows(osName)) env.put(HOME, accountHome.get());
         if (javaHome != null && launcher != null && findsJavaInJavaHome(launcher)) env.put(JAVA_HOME, javaHome);
         cacheEnvironment(env);
         driverEnvironmentTo(env);
@@ -342,6 +363,9 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
     }
 
     private static final String JAVA_HOME = "JAVA_HOME";
+
+    /** The variable the shared server is given the account's home as, on Linux and macOS ({@link #serverEnvironment}). */
+    private static final String HOME = "HOME";
 
     /**
      * Sets {@code env}, the environment of the shared server or of a worker it starts, to load the GPU drivers its
@@ -364,8 +388,9 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
      * server isn't given, as its {@value #DRIVER_ENVIRONMENT} keys don't say the same: each set, not blank, with a value
      * other than {@link #driverEnvironment}'s; null for none. {@code thisProcess} for a shared server that runs in the
      * process whose environment {@code env} is (a {@code FornaxServer} an app builds, {@code fornax server} run
-     * in a shell or an installed service), whose workers are given {@link #driverEnvironment}, but whose own process
-     * loads the drivers its environment says; else for an app or command that starts it through the launcher, which
+     * in a shell or an installed service), whose model workers are given {@link #driverEnvironment}, but whose own
+     * process, and the helper worker every runtime in its JVM shares (which lists the GPUs), load the drivers its
+     * environment says; else for an app or command that starts it through the launcher, which
      * gives it {@link #driverEnvironment} alone.
      */
     public String ignoredDriverVariables(java.util.function.UnaryOperator<String> env, boolean thisProcess) {
@@ -381,9 +406,9 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
                 keys = String.join(", ", ignored.stream().map(i -> DRIVER_PREFIX + i.substring(0, i.indexOf('='))).toList());
         String which = String.join(", ", ignored), are = ignored.size() == 1 ? "it" : "them";
         return thisProcess
-                ? "this shared server's process has " + which + ": its workers aren't given " + are + ", only the "
+                ? "this shared server's process has " + which + ": its model workers aren't given " + are + ", only the "
                         + DRIVER_ENVIRONMENT + " keys in " + file + " (" + set + "), but the drivers it loads in this "
-                        + "process follow its own environment. Set " + keys + " there, and start the shared server "
+                        + "process, and in the helper that lists the GPUs, follow its own environment. Set " + keys + " there, and start the shared server "
                         + "through its launcher (an app's Fornax.shared(), fornax server --detach), which gives it those "
                         + "keys alone"
                 : "ignoring " + which + ": the shared server loads its GPU drivers as the " + DRIVER_ENVIRONMENT
@@ -462,7 +487,8 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
      * and one app's would
      * order the GPUs differently from the next's. Not the drivers' loading variables either ({@link #DRIVER_VARIABLES},
      * excluded from their families, #1276): which driver libraries the shared server loads, for every app that joins
-     * it, are the {@value #DRIVER_ENVIRONMENT} keys'.
+     * it, are the {@value #DRIVER_ENVIRONMENT} keys'. The caller's {@code HOME} passes on Windows alone: on Linux and
+     * macOS {@link #serverEnvironment} gives the account's in its place.
      */
     static final org.fornax4j.api.internal.EnvironmentAllowlist SERVER_ENVIRONMENT =
             new org.fornax4j.api.internal.EnvironmentAllowlist(Set.of(

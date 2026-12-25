@@ -447,6 +447,29 @@ class DetachRouteTest {
         }
     }
 
+    /**
+     * Through systemd-run the shared server's HOME is the account's, as through a session of its own (#1276): the
+     * child's environment ({@link Detach#environment}) has it, and --setenv=HOME takes it from there, never this
+     * command's HOME.
+     */
+    @Test
+    @EnabledOnOs(value = {OS.LINUX, OS.MAC}, disabledReason = "the account's HOME is given on Linux and macOS")
+    void throughSystemdRunTheSharedServersHomeIsTheAccounts() throws IOException {
+        var shared = new org.fornax4j.api.SharedLocations(Path.of("/home/jb/.local/share/fornax/server"), "the default",
+                Path.of("/home/jb/.cache/huggingface"), "the default", List.of(), "the default");
+        var env = new HashMap<>(Map.of("HOME", "/some/other", "PATH", "/usr/bin"));
+        Detach.environment(env, null, shared.dataDir(), null, shared);
+        String account = org.fornax4j.api.internal.AccountHome.home();
+        assertEquals(account, env.get("HOME"));
+        var h = FakeHost.systemd(262);
+        var r = new DetachRoute.Route(DetachRoute.Kind.SYSTEMD_RUN, "fornax4j-0.4-0123abcd.service");
+        DetachRoute.start(r, List.of("/opt/fornax/bin/fornax", "server"), env, shared.dataDir(),
+                shared.dataDir().resolve("server.log"), 0, h);
+        var pb = h.startedWith.getFirst();
+        assertTrue(pb.command().contains("--setenv=HOME"), pb.command().toString());
+        assertEquals(account, pb.environment().get("HOME"), "the value its --setenv=HOME takes");
+    }
+
     @Test
     void aSystemdRunRefusedForATakenNameJoinsTheUnitThatHasIt() {
         var h = FakeHost.systemd(262);

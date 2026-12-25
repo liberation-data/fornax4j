@@ -2831,8 +2831,9 @@ public final class FornaxServer implements AutoCloseable {
          * {@link org.fornax4j.api.SharedLocations#startNotes}; with a cache its builder was given, only a user's config
          * passed over, as the rest is said of the config's cache. Then, either way, the GPU drivers' loading variables of
          * this process's that aren't its {@code driver-environment}'s
-         * ({@link org.fornax4j.api.SharedLocations#ignoredDriverVariables}, #1276): its workers aren't given them, but
-         * what it loads in this process is, as no JVM can change its own environment.
+         * ({@link org.fornax4j.api.SharedLocations#ignoredDriverVariables}, #1276): its model workers aren't given them,
+         * but what it loads in this process is, as no JVM can change its own environment, and so is what the helper
+         * worker that lists the GPUs loads, which every runtime in the JVM shares.
          */
         void notes(Consumer<String> log) { notes(log, System::getenv); }
 

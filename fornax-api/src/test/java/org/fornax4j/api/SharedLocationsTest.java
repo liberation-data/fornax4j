@@ -362,12 +362,45 @@ class SharedLocationsTest {
         Map<String, String> env = new HashMap<>(passing);
         env.putAll(dropped);
         env.put("HF_HOME", "/sandbox/hf");
-        l.serverEnvironment(env);
+        l.serverEnvironment(env, null, "Linux", this::home);
         Map<String, String> want = new HashMap<>(passing);
         want.put("HF_HOME", l.modelCache().toString());
+        want.put("HOME", home());   // the account's, not the caller's /sandbox (#1276)
         assertEquals(want, env);
         for (String name : dropped.keySet())
             assertFalse(SharedLocations.SERVER_ENVIRONMENT.passes(name, false, false), name);
+    }
+
+    /**
+     * On Linux and macOS the launcher's HOME is the account's home, never the caller's (#1276): the Vulkan loader finds
+     * drivers and implicit layers under it. It is given even to a caller with none, and a home the OS can't give fails
+     * with no fallback to the caller's. On Windows the caller's HOME and USERPROFILE pass as before, and the account's
+     * home isn't asked for.
+     */
+    @Test void theLaunchersHomeIsTheAccountsOnLinuxAndMac() {
+        var l = resolve();
+        Map<String, String> app = Map.of("HOME", "/some/other", "USERPROFILE", "C:\\Users\\other", "PATH", "/usr/bin");
+        for (String os : List.of("Linux", "Mac OS X")) {
+            var env = new HashMap<>(app);
+            l.serverEnvironment(env, null, os, () -> "/home/account");
+            assertEquals("/home/account", env.get("HOME"), os);
+            var none = new HashMap<>(Map.of("PATH", "/usr/bin"));
+            l.serverEnvironment(none, null, os, () -> "/home/account");
+            assertEquals("/home/account", none.get("HOME"), os + ", given though the caller had none");
+            var unknown = new org.fornax4j.api.internal.AccountHome.Unknown("no passwd entry for uid 4242", null);
+            assertSame(unknown, assertThrows(org.fornax4j.api.internal.AccountHome.Unknown.class,
+                    () -> l.serverEnvironment(new HashMap<>(app), null, os, () -> { throw unknown; })), os);
+        }
+        var windows = new HashMap<>(app);
+        l.serverEnvironment(windows, null, "Windows 11", () -> { throw new AssertionError("not asked on Windows"); });
+        assertEquals("/some/other", windows.get("HOME"));
+        assertEquals("C:\\Users\\other", windows.get("USERPROFILE"));
+
+        // this process's own, by the public method: the account's from the OS, on Linux and macOS
+        var env = new HashMap<>(app);
+        l.serverEnvironment(env);
+        boolean onWindows = System.getProperty("os.name").startsWith("Windows");
+        assertEquals(onWindows ? "/some/other" : org.fornax4j.api.internal.AccountHome.home(), env.get("HOME"));
     }
 
     /** Windows' names have no case; macOS's text encoding passes there alone, as a worker's does. */
@@ -730,8 +763,9 @@ class SharedLocationsTest {
                 + "driver-environment.HSA_TOOLS_LIB there instead", l.ignoredDriverVariables(env::get, false));
         String own = l.ignoredDriverVariables(env::get, true);
         assertTrue(own.startsWith("this shared server's process has VK_ICD_FILENAMES=/app/icd.json, "
-                + "HSA_TOOLS_LIB=/app/tools.so: its workers aren't given them"), own);
-        assertTrue(own.contains("the drivers it loads in this process follow its own environment"), own);
+                + "HSA_TOOLS_LIB=/app/tools.so: its model workers aren't given them"), own);
+        assertTrue(own.contains("the drivers it loads in this process, and in the helper that lists the GPUs, follow "
+                + "its own environment"), own);
         assertTrue(own.contains("Set driver-environment.VK_ICD_FILENAMES, driver-environment.HSA_TOOLS_LIB there"), own);
     }
 }

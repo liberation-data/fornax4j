@@ -65,8 +65,8 @@ import java.util.function.Supplier;
  *       {@code --detach} chooses how the server leaves this process (a
  *       systemd user unit, {@code systemd-run --user}, a launchd agent, or a session of its own), waits until it
  *       serves, and says how it went by its exit code. For the shared server's data directory the launcher is given
- *       only an allowlist of this app's environment, with the shared server's model cache as {@code HF_HOME}
- *       ({@link SharedLocations#serverEnvironment}), so the server reads the account's models and runs as the
+ *       only an allowlist of this app's environment, with the shared server's model cache as {@code HF_HOME} and,
+ *       on Linux and macOS, the account's home as {@code HOME} ({@link SharedLocations#serverEnvironment}), so the server reads the account's models and runs as the
  *       account's install says, never as this app's environment would have it; what that environment names that the
  *       server ignores is logged once, as a warning. The server it starts is then found again, as in 1, rather than
  *       taken from what the command printed, and its version checked.
@@ -587,11 +587,12 @@ public final class SharedServer {
      * ({@link SharedLocations#serverEnvironment(Map, Path)}). Before that, what this app's environment says that the
      * shared server ignores ({@link SharedLocations#ignoredVariables}, its fine-tune sets {@code sets}; and
      * {@link SharedLocations#ignoredDriverVariables}, the GPU drivers' loading variables, #1276) is said on
-     * {@code warn}, as one message. Null {@code shared} for a server of the app's own data directory, whose locations
-     * are the app's environment's.
+     * {@code warn}, as one message. On Linux and macOS its {@code HOME} is {@code accountHome}'s, the account's home,
+     * never this app's (#1276). Null {@code shared} for a server of the app's own data directory, whose locations are
+     * the app's environment's, and whose {@code HOME} is the app's.
      */
     static Map<String, String> childEnvironment(Map<String, String> env, SharedLocations shared, Path sets,
-            Path launcher, Consumer<String> warn) {
+            Path launcher, Supplier<String> accountHome, Consumer<String> warn) {
         Map<String, String> child = new HashMap<>(env);
         child.keySet().removeAll(CLEARED);
         if (shared != null) {
@@ -599,15 +600,18 @@ public final class SharedServer {
                     shared.ignoredDriverVariables(env::get, false)).filter(java.util.Objects::nonNull)
                     .collect(java.util.stream.Collectors.joining("; "));
             if (!ignored.isEmpty()) warn.accept(ignored);
-            shared.serverEnvironment(child, launcher);
+            shared.serverEnvironment(child, launcher, System.getProperty("os.name"), accountHome);
         }
         return child;
     }
 
-    /** {@link #childEnvironment(Map, SharedLocations, Path, Path, Consumer)}, said once in this JVM, as a warning. */
+    /**
+     * {@link #childEnvironment(Map, SharedLocations, Path, Path, Supplier, Consumer)} with {@code env}'s account home,
+     * said once in this JVM, as a warning.
+     */
     static Map<String, String> childEnvironment(Environment env, SharedLocations shared, Path launcher) {
         return childEnvironment(env.variables(), shared, shared == null ? null : SharedLocations.accountSets(env.home()),
-                launcher, m -> {
+                launcher, env::home, m -> {
                     if (IGNORED_WARNED.compareAndSet(false, true))
                         System.getLogger(SharedServer.class.getName()).log(System.Logger.Level.WARNING, m);
                 });

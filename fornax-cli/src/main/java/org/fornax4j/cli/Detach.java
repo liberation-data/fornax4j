@@ -387,7 +387,8 @@ final class Detach {
      * started through the launcher {@code throughLauncher} (null for none), {@link #CHILD_ENV}. For a server of its
      * own data directory ({@code shared} null), the rest as it is, so the launcher reads the same {@code FORNAX_JAVA}, {@code FORNAX_CLI_LIB},
      * {@code JAVA_OPTS} and {@code FORNAX_OPTS} this command's did, but {@link #CLEARED}. For the shared server, only
-     * the allowlist passes, with its model cache and model folders ({@link SharedLocations#serverEnvironment}), as an
+     * the allowlist passes, with its model cache and model folders, and on Linux and macOS the account's home as
+     * {@code HOME} ({@link SharedLocations#serverEnvironment}), as an
      * app's start gives it, so it runs and keeps its data as the
      * account's install says, whoever starts it; but for this command's own {@code FORNAX_API_KEY} and
      * {@code FORNAX_KEYS_FILE}, which are this server's options, given here, and which the server would otherwise

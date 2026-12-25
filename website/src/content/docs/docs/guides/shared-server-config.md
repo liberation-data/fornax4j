@@ -119,7 +119,10 @@ which driver libraries it loads (`VK_ICD_FILENAMES` and the rest above), the var
 Its Java is the one install.sh found, written into the installed launcher; its libraries, drivers and backend are the
 `library-path`, `driver-environment`, `backend` and `allow-cpu` keys. A launcher with no Java written in
 (one installed before 0.4.9, or when install.sh found no Java 22 or newer) is given the caller's `JAVA_HOME`, where it
-finds Java; run install.sh again to write yours in. `fornax server --detach` gives the
+finds Java; run install.sh again to write yours in. On Linux and macOS its `HOME` is the account's home
+([below](#the-accounts-home-on-each-os)), not the caller's: with no `XDG_*` folder passed, the Vulkan loader looks for
+drivers and implicit layers under `~/.local/share/vulkan` and `~/.config/vulkan`, so an app with a `HOME` of its own
+would otherwise choose them. `fornax server --detach` gives the
 shared server's process the same, with the `FORNAX_API_KEY` or `FORNAX_KEYS_FILE` it was given.
 
 `FORNAX_DATA_DIR`, `--data-dir DIR` and `SharedServer.Options.dataDir(path)` name a server of their own for that
@@ -136,9 +139,10 @@ the same JVM gives its workers its own. What the app gives its builder wins: a h
 fills in the rest. `Builder.effectiveHub()` returns the hub the server will use, for an app that downloads models
 before it builds the server.
 
-Its workers are given its `driver-environment` in place of the JVM's driver-loading variables, as a shared server
-its launcher started has them. But the drivers it loads in its own process follow that process's environment, which
-no JVM can change, as do those of a `fornax server` run in a shell or by a service: when that environment has one
+The workers its models run in are given its `driver-environment` in place of the JVM's driver-loading variables, as
+a shared server its launcher started has them. But the drivers it loads in its own process follow that process's
+environment, which no JVM can change, and so does the helper worker that lists the GPUs, which every runtime in the
+JVM shares; as do those of a `fornax server` run in a shell or by a service: when that environment has one
 of those variables that `driver-environment` doesn't give the same, it warns at start. Start the shared server through
 its launcher (`Fornax.shared()`, `fornax server --detach`) for `driver-environment` alone to decide.
 
