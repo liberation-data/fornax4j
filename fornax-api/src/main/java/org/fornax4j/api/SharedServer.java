@@ -585,17 +585,20 @@ public final class SharedServer {
      * the account's whatever this app's environment says, a launcher of a version from before {@link SharedLocations}
      * included; {@code JAVA_HOME} too when {@code launcher} has no Java written in
      * ({@link SharedLocations#serverEnvironment(Map, Path)}). Before that, what this app's environment says that the
-     * shared server ignores ({@link SharedLocations#ignoredVariables}, its fine-tune sets {@code sets}) is said on
-     * {@code warn}. Null {@code shared} for a server of the app's own data directory, whose locations are the app's
-     * environment's.
+     * shared server ignores ({@link SharedLocations#ignoredVariables}, its fine-tune sets {@code sets}; and
+     * {@link SharedLocations#ignoredDriverVariables}, the GPU drivers' loading variables, #1276) is said on
+     * {@code warn}, as one message. Null {@code shared} for a server of the app's own data directory, whose locations
+     * are the app's environment's.
      */
     static Map<String, String> childEnvironment(Map<String, String> env, SharedLocations shared, Path sets,
             Path launcher, Consumer<String> warn) {
         Map<String, String> child = new HashMap<>(env);
         child.keySet().removeAll(CLEARED);
         if (shared != null) {
-            String ignored = shared.ignoredVariables(env::get, sets);
-            if (ignored != null) warn.accept(ignored);
+            String ignored = java.util.stream.Stream.of(shared.ignoredVariables(env::get, sets),
+                    shared.ignoredDriverVariables(env::get, false)).filter(java.util.Objects::nonNull)
+                    .collect(java.util.stream.Collectors.joining("; "));
+            if (!ignored.isEmpty()) warn.accept(ignored);
             shared.serverEnvironment(child, launcher);
         }
         return child;

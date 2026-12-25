@@ -35,6 +35,8 @@ library-path = /opt/rocm/lib
 # the natives to run, as FORNAX_BACKEND names them, and whether a GPU build may run on the CPU (FORNAX_ALLOW_CPU)
 backend = vulkan
 allow-cpu = false
+# the GPU drivers' loading variables the server and its workers are given, one key each: never an app's
+driver-environment.VK_ICD_FILENAMES = /usr/share/vulkan/icd.d/radeon_icd.x86_64.json
 # the machine's file only: let each account's file set these instead (default false)
 allow-user-config = true
 ```
@@ -59,6 +61,24 @@ allow-user-config = true
   `hip`, `cuda`, `metal`, `cpu`). By default Fornax4j's own choice. No app's `FORNAX_BACKEND` reaches the shared server.
 - `allow-cpu`: `true` or `false`, as `FORNAX_ALLOW_CPU` and `-Dfornax.allowCpu` say: whether a GPU build may run on
   the CPU when it finds no GPU. By default `false`. With no GPU, the shared server's error names this key and its file.
+- `driver-environment.NAME`: a variable that tells a GPU runtime which driver, layer or tool library to load, given
+  to the shared server, its workers and its launcher, as `NAME=value`. One key for each, as a value can hold `:`, `;`,
+  `=`, commas and spaces (a list of Vulkan drivers is separated by `:`), so no separator could be told from the
+  value's own. The value is given as written: `~` isn't expanded, and on Windows write `\` as `\\`, as for a path.
+  `NAME` is one of these, and any other is refused, naming the key and the file:
+  - Vulkan's loader: `VK_ICD_FILENAMES`, `VK_DRIVER_FILES`, `VK_ADD_DRIVER_FILES`, `VK_LOADER_DRIVERS_SELECT`,
+    `VK_LOADER_DRIVERS_DISABLE`, `VK_LAYER_PATH`, `VK_ADD_LAYER_PATH`, `VK_IMPLICIT_LAYER_PATH`,
+    `VK_ADD_IMPLICIT_LAYER_PATH`, `VK_INSTANCE_LAYERS`, `VK_LOADER_LAYERS_ENABLE`, `VK_LOADER_LAYERS_DISABLE`,
+    `VK_LOADER_LAYERS_ALLOW`;
+  - ROCm: `HSA_TOOLS_LIB`, `ROCBLAS_TENSILE_LIBPATH`; CUDA: `CUDA_INJECTION64_PATH`;
+  - OpenCL's ICD loader: `OCL_ICD_VENDORS`, `OCL_ICD_FILENAMES`; Mesa: `LIBGL_DRIVERS_PATH`,
+    `MESA_LOADER_DRIVER_OVERRIDE`.
+
+  No app's own of these reaches the shared server or its workers, even when the file sets none: whichever app
+  started the server would otherwise decide which driver libraries it loads for every app that joins it. An app or
+  `fornax server --detach` that has one the file doesn't give the same says once that the server ignores it, and to
+  set it here. By default none: each runtime finds its drivers where it looks without them. The drivers' tuning
+  settings (`RADV_PERFTEST`, `VK_LOADER_DEBUG`, `HIP_VISIBLE_DEVICES`, ...) still come from the caller.
 - `allow-user-config`: only in the machine's file, `true` or `false`.
 
 A path, and each of `model-dirs`' and `library-path`'s, is a full one, or starts with `~/`. `~` is the account's home from the OS
@@ -73,7 +93,9 @@ For each key, the first of:
 1. **The machine's file.** It wins over the account's, unless it says `allow-user-config = true`. Then the account's
    settings win, and the machine's fill in what the account's leaves out. Without it the account's file isn't read,
    and the shared server says so once at start, naming both files; `fornax info` says so too, on its `Config` line.
-   A `model-dirs` in the account's file replaces the machine's list; the two aren't joined.
+   A `model-dirs` in the account's file replaces the machine's list; the two aren't joined. So do the account's
+   `driver-environment.*` keys, any at all, replace all of the machine's, as the variables go together (Vulkan's
+   loader takes `VK_DRIVER_FILES` over `VK_ICD_FILENAMES`).
 2. **The account's file.**
 3. **The default**, above.
 
@@ -89,11 +111,12 @@ a `FORNAX_MODEL_DIRS` listing a folder that isn't in `model-dirs`), a `FORNAX_HO
 
 The launcher is given only an allowlist of the caller's environment: the system's basics (`PATH`, `HOME`, the locale,
 `TMPDIR`, Windows' own), `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` (to start it as a user service), the GPU
-drivers' settings (`VK_*`, `HIP_*`, ...) and `FORNAX_VERBOSE`. Nothing else of an app's reaches it: not what picks what
+drivers' tuning settings (`VK_*`, `HIP_*`, ...) and `FORNAX_VERBOSE`. Nothing else of an app's reaches it: not what picks what
 it runs (`FORNAX_JAVA`, `JAVA_HOME`, `FORNAX_CLI_LIB`, `FORNAX_LIBRARY_PATH`, `JAVA_OPTS`, `FORNAX_OPTS`,
 `FORNAX_SERVER_COMMAND`, `FORNAX_BACKEND`, `FORNAX_ALLOW_CPU`), where its libraries are (`LD_LIBRARY_PATH`, `DYLD_*`),
-the variables above, or an app's secrets. Its Java is the one install.sh found, written into the installed launcher;
-its libraries and backend are the `library-path`, `backend` and `allow-cpu` keys. A launcher with no Java written in
+which driver libraries it loads (`VK_ICD_FILENAMES` and the rest above), the variables above, or an app's secrets.
+Its Java is the one install.sh found, written into the installed launcher; its libraries, drivers and backend are the
+`library-path`, `driver-environment`, `backend` and `allow-cpu` keys. A launcher with no Java written in
 (one installed before 0.4.9, or when install.sh found no Java 22 or newer) is given the caller's `JAVA_HOME`, where it
 finds Java; run install.sh again to write yours in. `fornax server --detach` gives the
 shared server's process the same, with the `FORNAX_API_KEY` or `FORNAX_KEYS_FILE` it was given.
@@ -111,6 +134,12 @@ the same JVM gives its workers its own. What the app gives its builder wins: a h
 `token` or `tokenFile`, `sets` or `home`, `modelFolders`, `endpoint` or `offline` keeps each of those, and the file
 fills in the rest. `Builder.effectiveHub()` returns the hub the server will use, for an app that downloads models
 before it builds the server.
+
+Its workers are given its `driver-environment` in place of the JVM's driver-loading variables, as a shared server
+its launcher started has them. But the drivers it loads in its own process follow that process's environment, which
+no JVM can change, as do those of a `fornax server` run in a shell or by a service: when that environment has one
+of those variables that `driver-environment` doesn't give the same, it warns at start. Start the shared server through
+its launcher (`Fornax.shared()`, `fornax server --detach`) for `driver-environment` alone to decide.
 
 `backend` and `allow-cpu` apply to its whole JVM, as natives load once in a JVM: its `start()` sets them, and they
 stay set after the server closes. A build that fails changes nothing. The first engine library a JVM loads fixes its
@@ -146,6 +175,15 @@ found (a file that isn't taken, an account with no home) do they use the environ
 
 To fill a cache of an app's own, one that isn't the shared server's, use `hf download` with that `HF_HOME`, or the
 app's own `FornaxHub`.
+
+## Upgrading from 0.4.9 or earlier
+
+A GPU driver's loading variable you exported for the shared server (`VK_ICD_FILENAMES`, `HSA_TOOLS_LIB` and the
+others under [`driver-environment`](#the-keys)) no longer reaches it, nor its workers. Put it in the file as a
+`driver-environment.NAME` key instead, such as
+`driver-environment.VK_ICD_FILENAMES = /usr/share/vulkan/icd.d/radeon_icd.x86_64.json`, and start the server again.
+install.sh doesn't write it for you, as it does `HF_HOME` below: a driver variable in the installing shell is often
+set for that session alone (a test, a debugging layer), and the file's applies to every app that joins the server.
 
 ## Upgrading from 0.4.8 or earlier
 

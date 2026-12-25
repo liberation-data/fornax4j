@@ -2829,15 +2829,22 @@ public final class FornaxServer implements AutoCloseable {
          * Says to {@code log} what the shared server says of its locations at start, before its data directory is
          * made: an older one left behind ({@link org.fornax4j.api.SharedLocations#formerDataDir}), and
          * {@link org.fornax4j.api.SharedLocations#startNotes}; with a cache its builder was given, only a user's config
-         * passed over, as the rest is said of the config's cache.
+         * passed over, as the rest is said of the config's cache. Then, either way, the GPU drivers' loading variables of
+         * this process's that aren't its {@code driver-environment}'s
+         * ({@link org.fornax4j.api.SharedLocations#ignoredDriverVariables}, #1276): its workers aren't given them, but
+         * what it loads in this process is, as no JVM can change its own environment.
          */
-        void notes(Consumer<String> log) {
+        void notes(Consumer<String> log) { notes(log, System::getenv); }
+
+        /** {@link #notes(Consumer)}, with the process's environment {@code env}. */
+        void notes(Consumer<String> log, java.util.function.UnaryOperator<String> env) {
             String os = System.getProperty("os.name");
-            String former = locations.formerDataDir(System::getenv, os, org.fornax4j.api.internal.AccountHome.home());
+            String former = locations.formerDataDir(env, os, org.fornax4j.api.internal.AccountHome.home());
             if (former != null) log.accept(former);
-            if (cacheIsTheConfigs()) locations.startNotes(System::getenv, org.fornax4j.hub.FornaxHome.accountSets())
-                    .forEach(log);
+            if (cacheIsTheConfigs()) locations.startNotes(env, org.fornax4j.hub.FornaxHome.accountSets()).forEach(log);
             else if (locations.userConfigSkipped() != null) log.accept(locations.userConfigSkipped());
+            String drivers = locations.ignoredDriverVariables(env, true);
+            if (drivers != null) log.accept("warning: " + drivers);
         }
 
         /**
@@ -2865,10 +2872,13 @@ public final class FornaxServer implements AutoCloseable {
          * launcher makes a detached one's ({@link org.fornax4j.api.SharedLocations#cacheEnvironment}): its model cache
          * as {@code HF_HOME}, its model folders as {@code FORNAX_MODEL_DIRS}, and none of the cache, token, Hub or
          * folder variables of the environment it was started with; a cache or folders its builder was given in their
-         * place ({@code HF_HUB_CACHE}, which wins over {@code HF_HOME}).
+         * place ({@code HF_HUB_CACHE}, which wins over {@code HF_HOME}). And its {@code driver-environment}, in place of
+         * any GPU driver's loading variable of that environment's
+         * ({@link org.fornax4j.api.SharedLocations#driverEnvironmentTo}, #1276).
          */
         void workerEnvironment(Map<String, String> env) {
             locations.cacheEnvironment(env);
+            locations.driverEnvironmentTo(env);
             if (!cacheIsTheConfigs()) env.put(org.fornax4j.api.SharedLocations.HF_CACHE_VARIABLES.getFirst(),
                     hub.cacheRoot().toString());
             List<java.nio.file.Path> dirs = hub.modelFolders().dirs();

@@ -482,7 +482,8 @@ class DetachTest {
         var shared = new org.fornax4j.api.SharedLocations(Path.of("/home/jb/.local/share/fornax/server"), "the default",
                 Path.of("/home/jb/.cache/huggingface"), "the default", java.util.List.of(), "the default");
         var callers = java.util.Map.of("HF_HOME", "/sandbox/hf", "HF_HUB_CACHE", "/sandbox/hub", "HF_TOKEN", "hf_app",
-                "HF_ENDPOINT", "https://mirror.example", "HF_HUB_OFFLINE", "1", "FORNAX_MODEL_DIRS", "/sandbox/comfy");
+                "HF_ENDPOINT", "https://mirror.example", "HF_HUB_OFFLINE", "1", "FORNAX_MODEL_DIRS", "/sandbox/comfy",
+                "VK_ICD_FILENAMES", "/sandbox/icd.json");   // driver-environment's alone (#1276)
         var env = new java.util.HashMap<>(callers);
         env.put("HOME", "/sandbox");
         Detach.environment(env, null, shared.dataDir(), null, shared);

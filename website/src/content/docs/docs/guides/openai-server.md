@@ -1677,7 +1677,8 @@ is the allowlist an app's start gives it, with the account's settings in place o
 `FORNAX_CLI_LIB`, `JAVA_OPTS` and `FORNAX_OPTS` don't reach it. A unit or agent installed for the first route runs
 with its own environment, so the `library-path` of `shared-server.properties` reaches its server only if the unit
 sets it itself: as `LD_LIBRARY_PATH` on Linux, and on macOS as `FORNAX_DYLD_LIBRARY_PATH`, which the launcher
-exports as `DYLD_LIBRARY_PATH`.
+exports as `DYLD_LIBRARY_PATH`. Its `driver-environment` reaches the server's workers, which the server gives it, but
+the server's own process only if the unit sets those variables too; the server warns at start when its own differ.
 
 A detached server must be found by its `server.json`, as nobody else is told its URL: it fails rather than serves
 when it can't write it, or when its `--host` is one it writes none for (one but `127.0.0.1`, `::1` or `0.0.0.0`).

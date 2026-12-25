@@ -168,7 +168,7 @@ class GpuCheckTest {
     @Test
     void inTheSharedServerTheRefusalNamesTheConfigsKeys() {
         var l = new org.fornax4j.api.SharedLocations(Path.of("/d"), "the default", Path.of("/c"), "the default",
-                List.of(), "the default", null, List.of(), "the default", null, null,
+                List.of(), "the default", null, List.of(), "the default", null, null, java.util.Map.of(), "the default",
                 Path.of("/home/jb/.config/fornax4j/shared-server.properties"));
         String shared = l.libraryPathAdvice() + "\n\n" + l.allowCpuAdvice();
         UnsatisfiedLinkError e = assertThrows(UnsatisfiedLinkError.class, () -> GpuCheck.decide(GpuCheck.Gpu.VULKAN,

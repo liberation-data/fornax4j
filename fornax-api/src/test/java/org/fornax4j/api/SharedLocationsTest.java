@@ -182,7 +182,8 @@ class SharedLocationsTest {
     @Test void aMalformedConfigFailsWithWhy() throws IOException {
         Map<String, String> user = new java.util.LinkedHashMap<>();
         user.put("cache = /x\n",
-                "has the key cache, which it doesn't take (it takes allow-cpu, backend, data-dir, library-path, model-cache, model-dirs)");
+                "has the key cache, which it doesn't take (it takes allow-cpu, backend, data-dir, driver-environment.NAME, "
+                        + "library-path, model-cache, model-dirs)");
         user.put("model-dirs = /a:models\n",
                 "gives model-dirs models, which isn't a full path or one that starts with ~/");
         user.put("model-dirs = /a::/b\n", "gives model-dirs an empty entry (they are separated by :)");
@@ -205,7 +206,8 @@ class SharedLocationsTest {
                 x.getMessage());
         Files.writeString(m, "model-cache = /a\nfoo = 1\n");
         x = assertThrows(IllegalStateException.class, this::resolve);
-        assertTrue(x.getMessage().contains("it takes allow-cpu, allow-user-config, backend, data-dir, library-path, model-cache, model-dirs"),
+        assertTrue(x.getMessage().contains("it takes allow-cpu, allow-user-config, backend, data-dir, driver-environment.NAME, "
+                + "library-path, model-cache, model-dirs"),
                 x.getMessage());
     }
 
@@ -329,7 +331,8 @@ class SharedLocationsTest {
                 Map.entry("USER", "jb"), Map.entry("LANG", "en_AU.UTF-8"), Map.entry("LC_ALL", "C.UTF-8"),
                 Map.entry("TMPDIR", "/tmp/x"), Map.entry("TZ", "UTC"),
                 Map.entry("XDG_RUNTIME_DIR", "/run/user/1000"), Map.entry("DBUS_SESSION_BUS_ADDRESS", "unix:path=/b"),
-                Map.entry("VK_ICD_FILENAMES", "/icd.json"), Map.entry("HIP_VISIBLE_DEVICES", "0"),
+                Map.entry("VK_LOADER_DEBUG", "error"), Map.entry("RADV_PERFTEST", "sam"),
+                Map.entry("HIP_VISIBLE_DEVICES", "0"),
                 Map.entry("FORNAX_VERBOSE", "1"));
         // each, named here rather than read from the list, so one let through is caught
         Map<String, String> dropped = Map.ofEntries(Map.entry("FORNAX_SERVER_COMMAND", "/evil/fornax"),
@@ -348,7 +351,14 @@ class SharedLocationsTest {
                 Map.entry("LD_LIBRARY_PATH", "/app/lib"), Map.entry("DYLD_LIBRARY_PATH", "/app/lib"),
                 Map.entry("DYLD_FALLBACK_LIBRARY_PATH", "/app/lib"), Map.entry("FORNAX_DYLD_LIBRARY_PATH", "/app/lib"),
                 Map.entry("FORNAX_BACKEND", "vulkan"),
-                Map.entry("FORNAX_ALLOW_CPU", "true"));
+                Map.entry("FORNAX_ALLOW_CPU", "true"),
+                // the drivers' loading variables, though their families pass (#1276): driver-environment's instead
+                Map.entry("VK_ICD_FILENAMES", "/app/icd.json"), Map.entry("VK_DRIVER_FILES", "/app/icd.json"),
+                Map.entry("VK_ADD_DRIVER_FILES", "/app/icd.json"), Map.entry("VK_LAYER_PATH", "/app/layers"),
+                Map.entry("VK_ADD_LAYER_PATH", "/app/layers"), Map.entry("VK_INSTANCE_LAYERS", "VK_LAYER_app"),
+                Map.entry("HSA_TOOLS_LIB", "/app/tools.so"), Map.entry("CUDA_INJECTION64_PATH", "/app/inject.so"),
+                Map.entry("ROCBLAS_TENSILE_LIBPATH", "/app/tensile"), Map.entry("OCL_ICD_VENDORS", "/app/vendors"),
+                Map.entry("LIBGL_DRIVERS_PATH", "/app/dri"));
         Map<String, String> env = new HashMap<>(passing);
         env.putAll(dropped);
         env.put("HF_HOME", "/sandbox/hf");
@@ -557,5 +567,150 @@ class SharedLocationsTest {
                 resolve().libraryPathAdvice());
         assertEquals("To run the shared server on the CPU anyway, set allow-cpu = true in " + u + " (or backend = cpu "
                 + "for its CPU natives).", resolve().allowCpuAdvice());
+    }
+
+    // ---- driver-environment: the GPU drivers' loading variables, from config alone (#1276) ----
+
+    /**
+     * Each driver variable is a key of its own, driver-environment.NAME = value, so a value may hold : ; = , and spaces
+     * as it is; none by default.
+     */
+    @Test void driverEnvironmentGivesEachVariableAKeyOfItsOwn() throws IOException {
+        var none = resolve();
+        assertEquals(Map.of(), none.driverEnvironment());
+        assertEquals(SharedLocations.DEFAULT, none.driverEnvironmentFrom());
+
+        Path u = write(user(), "driver-environment.VK_ICD_FILENAMES = /usr/share/vulkan/icd.d/radeon_icd.x86_64.json:"
+                + "/opt/my icd/a=b;c.json\n"
+                + "driver-environment.HSA_TOOLS_LIB = /opt/rocm/lib/libtools.so\n"
+                + "driver-environment.VK_INSTANCE_LAYERS = VK_LAYER_KHRONOS_validation:VK_LAYER_MESA_overlay\n"
+                + "model-cache = /big/hf\n");
+        var l = resolve();
+        assertEquals(Map.of("VK_ICD_FILENAMES", "/usr/share/vulkan/icd.d/radeon_icd.x86_64.json:/opt/my icd/a=b;c.json",
+                "HSA_TOOLS_LIB", "/opt/rocm/lib/libtools.so",
+                "VK_INSTANCE_LAYERS", "VK_LAYER_KHRONOS_validation:VK_LAYER_MESA_overlay"), l.driverEnvironment());
+        assertEquals(u.toString(), l.driverEnvironmentFrom());
+        assertEquals(Path.of("/big/hf"), l.modelCache(), "beside the other keys");
+        // every name it takes is taken
+        StringBuilder all = new StringBuilder();
+        for (String n : SharedLocations.DRIVER_VARIABLES) all.append("driver-environment.").append(n).append(" = x\n");
+        write(user(), all.toString());
+        assertEquals(java.util.Set.copyOf(SharedLocations.DRIVER_VARIABLES), resolve().driverEnvironment().keySet());
+    }
+
+    /** A name that isn't a driver-loading variable, the key bare, an empty value or a control character: refused. */
+    @Test void aMalformedDriverEnvironmentFailsWithWhy() throws IOException {
+        String names = String.join(", ", SharedLocations.DRIVER_VARIABLES);
+        Map<String, String> cases = new java.util.LinkedHashMap<>();
+        cases.put("driver-environment.LD_PRELOAD = /evil.so\n", "has the key driver-environment.LD_PRELOAD, but "
+                + "LD_PRELOAD isn't one of the driver-loading variables driver-environment sets (" + names + ")");
+        cases.put("driver-environment.RADV_PERFTEST = sam\n", "has the key driver-environment.RADV_PERFTEST, but "
+                + "RADV_PERFTEST isn't one of");
+        cases.put("driver-environment.vk_icd_filenames = /a.json\n", "has the key driver-environment.vk_icd_filenames, "
+                + "but vk_icd_filenames isn't one of");
+        cases.put("driver-environment. = /a.json\n", "has the key driver-environment., but names no variable");
+        cases.put("driver-environment = VK_ICD_FILENAMES=/a.json\n", "has the key driver-environment, but each "
+                + "variable is a key of its own: driver-environment.NAME = value, such as driver-environment."
+                + "VK_ICD_FILENAMES = /usr/share/vulkan/icd.d/radeon_icd.x86_64.json");
+        cases.put("driver-environment.VK_ICD_FILENAMES =\n", "gives driver-environment.VK_ICD_FILENAMES no value");
+        cases.put("driver-environment.VK_ICD_FILENAMES = /a.json\\n/b.json\n",
+                "gives driver-environment.VK_ICD_FILENAMES a value with a control character");
+        cases.put("driver-environment.VK_ICD_FILENAMES = /a.json\ndriver-environment.VK_ICD_FILENAMES = /b.json\n",
+                "gives driver-environment.VK_ICD_FILENAMES twice");
+        for (var e : cases.entrySet()) {
+            Path f = write(user(), e.getKey());
+            var x = assertThrows(IllegalStateException.class, this::resolve, e.getKey());
+            assertTrue(x.getMessage().startsWith("the Fornax4j shared server's config " + f + " " + e.getValue()),
+                    x.getMessage());
+        }
+    }
+
+    /**
+     * The machine's driver-environment wins; where it allows the user's, any of the user's keys replace all of the
+     * machine's, as one list, as model-dirs does: never merged, as the variables go together (VK_DRIVER_FILES wins
+     * over VK_ICD_FILENAMES in the loader).
+     */
+    @Test void theUsersDriverEnvironmentReplacesTheMachinesWhole() throws IOException {
+        Path m = write(machine(), "driver-environment.VK_ICD_FILENAMES = /srv/icd.json\n"
+                + "driver-environment.HSA_TOOLS_LIB = /srv/tools.so\n");
+        Path u = write(user(), "driver-environment.VK_DRIVER_FILES = /mine/icd.json\n");
+        assertEquals(Map.of("VK_ICD_FILENAMES", "/srv/icd.json", "HSA_TOOLS_LIB", "/srv/tools.so"),
+                resolve().driverEnvironment(), "the machine's wins: the user's isn't read");
+        assertEquals(m.toString(), resolve().driverEnvironmentFrom());
+
+        write(machine(), "driver-environment.VK_ICD_FILENAMES = /srv/icd.json\nallow-user-config = true\n");
+        assertEquals(Map.of("VK_DRIVER_FILES", "/mine/icd.json"), resolve().driverEnvironment(),
+                "the user's, whole: not joined to the machine's");
+        assertEquals(u.toString(), resolve().driverEnvironmentFrom());
+
+        write(user(), "model-cache = /mine/hf\n");
+        assertEquals(Map.of("VK_ICD_FILENAMES", "/srv/icd.json"), resolve().driverEnvironment(),
+                "the user's sets none: the machine's");
+        assertEquals(m.toString(), resolve().driverEnvironmentFrom());
+    }
+
+    /**
+     * The shared server's launcher is given the config's driver variables, and none of the caller's, set or not in the
+     * config; the allowlist passes none of them, in any case on Windows, though their families pass.
+     */
+    @Test void theConfigsDriverEnvironmentReachesTheLauncherAndTheCallersDoesnt() throws IOException {
+        Map<String, String> app = Map.of("PATH", "/usr/bin", "VK_ICD_FILENAMES", "/app/icd.json",
+                "HSA_TOOLS_LIB", "/app/tools.so", "VK_LOADER_DEBUG", "error");
+        var env = new HashMap<>(app);
+        resolve().serverEnvironment(env);
+        assertFalse(env.containsKey("VK_ICD_FILENAMES"), env.toString());
+        assertFalse(env.containsKey("HSA_TOOLS_LIB"), env.toString());
+        assertEquals("error", env.get("VK_LOADER_DEBUG"), "the family's tuning passes");
+
+        write(user(), "driver-environment.VK_ICD_FILENAMES = /srv/a.json:/srv/b.json\n");
+        var configured = new HashMap<>(app);
+        resolve().serverEnvironment(configured);
+        assertEquals("/srv/a.json:/srv/b.json", configured.get("VK_ICD_FILENAMES"));
+        assertFalse(configured.containsKey("HSA_TOOLS_LIB"), "the config's, whole: not the caller's beside it");
+
+        for (String n : SharedLocations.DRIVER_VARIABLES) {
+            assertFalse(SharedLocations.SERVER_ENVIRONMENT.passes(n, false, false), n);
+            assertFalse(SharedLocations.SERVER_ENVIRONMENT.passes(n, false, true), n + " on macOS");
+            assertFalse(SharedLocations.SERVER_ENVIRONMENT.passes(n.toLowerCase(java.util.Locale.ROOT), true, false),
+                    n + " on Windows, in any case");
+        }
+        // a worker's, or a runtime's, edit: in any case, the config's in place of each
+        var worker = new HashMap<>(Map.of("vk_icd_filenames", "/app/icd.json", "OCL_ICD_VENDORS", "/app/v",
+                "PATH", "/usr/bin"));
+        resolve().driverEnvironmentTo(worker);
+        assertEquals(Map.of("VK_ICD_FILENAMES", "/srv/a.json:/srv/b.json", "PATH", "/usr/bin"), worker);
+    }
+
+    /**
+     * Whoever starts the shared server is told, once, which of its driver variables the server isn't given, and to
+     * set driver-environment in the file; nothing when the config gives the same. A server that runs in the process
+     * that has them says its workers aren't given them, but its own loads follow them.
+     */
+    @Test void theDriverVariablesItIgnoresAreSaid() throws IOException {
+        var none = resolve();
+        assertNull(none.ignoredDriverVariables(Map.<String, String>of()::get, false));
+        assertNull(none.ignoredDriverVariables(Map.of("VK_LOADER_DEBUG", "all", "VK_ICD_FILENAMES", " ")::get, false),
+                "tuning, or blank: nothing");
+        String file = user().resolve(SharedLocations.FILE).toString();
+        assertEquals("ignoring VK_ICD_FILENAMES=/app/icd.json: the shared server loads its GPU drivers as the "
+                + "driver-environment keys in " + file + " say (none set now), never as an app's environment does; "
+                + "set driver-environment.VK_ICD_FILENAMES there instead",
+                none.ignoredDriverVariables(Map.of("VK_ICD_FILENAMES", "/app/icd.json")::get, false));
+
+        Path u = write(user(), "driver-environment.VK_ICD_FILENAMES = /srv/icd.json\n");
+        var l = resolve();
+        assertNull(l.ignoredDriverVariables(Map.of("VK_ICD_FILENAMES", "/srv/icd.json")::get, false),
+                "the config's own value: nothing ignored (a server its launcher started sees it so)");
+        Map<String, String> env = new java.util.TreeMap<>(Map.of("VK_ICD_FILENAMES", "/app/icd.json",
+                "HSA_TOOLS_LIB", "/app/tools.so"));
+        assertEquals("ignoring VK_ICD_FILENAMES=/app/icd.json, HSA_TOOLS_LIB=/app/tools.so: the shared server loads "
+                + "its GPU drivers as the driver-environment keys in " + u + " say (now VK_ICD_FILENAMES, from "
+                + u + "), never as an app's environment does; set driver-environment.VK_ICD_FILENAMES, "
+                + "driver-environment.HSA_TOOLS_LIB there instead", l.ignoredDriverVariables(env::get, false));
+        String own = l.ignoredDriverVariables(env::get, true);
+        assertTrue(own.startsWith("this shared server's process has VK_ICD_FILENAMES=/app/icd.json, "
+                + "HSA_TOOLS_LIB=/app/tools.so: its workers aren't given them"), own);
+        assertTrue(own.contains("the drivers it loads in this process follow its own environment"), own);
+        assertTrue(own.contains("Set driver-environment.VK_ICD_FILENAMES, driver-environment.HSA_TOOLS_LIB there"), own);
     }
 }

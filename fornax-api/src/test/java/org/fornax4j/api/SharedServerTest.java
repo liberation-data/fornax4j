@@ -352,6 +352,19 @@ class SharedServerTest {
         said.clear();
         SharedServer.childEnvironment(vars, null, null, null, said::add);
         assertEquals(List.of(), said, "an app's own server ignores nothing of its environment");
+
+        // the app's GPU driver variables (#1276): not given to the server, and said in the same one message
+        vars.put("VK_ICD_FILENAMES", "/app/icd.json");
+        said.clear();
+        child = SharedServer.childEnvironment(vars, shared, SharedLocations.accountSets(home().toString()), null,
+                said::add);
+        assertFalse(child.containsKey("VK_ICD_FILENAMES"), child.toString());
+        assertEquals(List.of(shared.ignoredVariables(vars::get, SharedLocations.accountSets(home().toString())) + "; "
+                + shared.ignoredDriverVariables(vars::get, false)), said);
+        said.clear();
+        SharedServer.childEnvironment(Map.of("VK_ICD_FILENAMES", "/app/icd.json"), shared, null, null, said::add);
+        assertEquals(List.of(shared.ignoredDriverVariables(Map.of("VK_ICD_FILENAMES", "/app/icd.json")::get, false)),
+                said, "alone");
     }
 
     /**

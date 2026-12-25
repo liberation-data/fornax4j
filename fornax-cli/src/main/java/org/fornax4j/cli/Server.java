@@ -225,9 +225,16 @@ final class Server {
         return shared.formerDataDir(env, os, home);
     }
 
-    /** {@link SharedLocations#startNotes}: what the shared server says at start, here said before it is detached. */
+    /**
+     * {@link SharedLocations#startNotes}: what the shared server says at start, here said before it is detached; and
+     * the GPU drivers' loading variables of this command's that the detached server isn't given
+     * ({@link SharedLocations#ignoredDriverVariables}, #1276), which it can't say, as it never sees them.
+     */
     static List<String> sharedNotes(SharedLocations shared, java.util.function.UnaryOperator<String> env, Path sets) {
-        return shared.startNotes(env, sets);
+        List<String> notes = new java.util.ArrayList<>(shared.startNotes(env, sets));
+        String drivers = shared.ignoredDriverVariables(env, false);
+        if (drivers != null) notes.add(drivers);
+        return notes;
     }
 
     /** The default data directory, as the usage says it for this platform. */

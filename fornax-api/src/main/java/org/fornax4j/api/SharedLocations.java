@@ -60,11 +60,14 @@ import java.util.TreeMap;
  * # the natives to run on, as FORNAX_BACKEND names them, and whether a GPU build may run on the CPU (FORNAX_ALLOW_CPU)
  * backend = vulkan
  * allow-cpu = false
+ * # the GPU drivers' loading variables the shared server and its workers are given, one key each, as NAME = value
+ * driver-environment.VK_ICD_FILENAMES = /usr/share/vulkan/icd.d/radeon_icd.x86_64.json
  * # the machine's config only: whether a user's config may set these instead (default false)
  * allow-user-config = true
  * </pre>
  * A path, each of {@code model-dirs}' too, is a full one, or starts with {@code ~/}. A key the user's file gives
- * replaces the machine's, where the machine's allows it: {@code model-dirs} too, as a whole list, never merged. On
+ * replaces the machine's, where the machine's allows it: {@code model-dirs} too, as a whole list, never merged; and
+ * the user's {@value #DRIVER_ENVIRONMENT} keys, any at all, replace all of the machine's, as one list. On
  * POSIX a file is taken only as an install record is: it and every
  * folder on its path root's or this user's and written by no one else, as sshd's StrictModes has it, as whoever else
  * could write it could move the server's data, where it loads plugins from, to a folder of theirs. A file that breaks
@@ -89,24 +92,29 @@ import java.util.TreeMap;
  *                       them; null for Fornax4j's own choice
  * @param allowCpu       whether a GPU build of the shared server may run on the CPU ({@value #ALLOW_CPU}), as
  *                       {@code FORNAX_ALLOW_CPU} says; null for unset (no)
+ * @param driverEnvironment the GPU drivers' loading variables the shared server and its workers are given
+ *                       ({@value #DRIVER_ENVIRONMENT}), by name, each one of {@link #DRIVER_VARIABLES}; empty for none
+ * @param driverEnvironmentFrom where those came from, as {@code dataDirFrom}
  * @param configFile     the file these are set in for this account: the user's, or the machine's when that doesn't
  *                       allow the user's; for a message that says where to set one; null when not known
  */
 public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache, String modelCacheFrom,
         List<Path> modelDirs, String modelDirsFrom, String userConfigSkipped, List<Path> libraryPath,
-        String libraryPathFrom, String backend, Boolean allowCpu, Path configFile) {
+        String libraryPathFrom, String backend, Boolean allowCpu, Map<String, String> driverEnvironment,
+        String driverEnvironmentFrom, Path configFile) {
     public SharedLocations {
         Objects.requireNonNull(dataDir, "dataDir");
         Objects.requireNonNull(modelCache, "modelCache");
         modelDirs = List.copyOf(modelDirs);
         libraryPath = List.copyOf(libraryPath);
+        driverEnvironment = java.util.Collections.unmodifiableMap(new TreeMap<>(driverEnvironment));
     }
 
-    /** These locations, with no user's config passed over, no library path, backend or CPU setting. */
+    /** These locations, with no user's config passed over, no library path, backend, CPU setting or driver variable. */
     public SharedLocations(Path dataDir, String dataDirFrom, Path modelCache, String modelCacheFrom,
             List<Path> modelDirs, String modelDirsFrom) {
         this(dataDir, dataDirFrom, modelCache, modelCacheFrom, modelDirs, modelDirsFrom, null, List.of(), DEFAULT,
-                null, null, null);
+                null, null, Map.of(), DEFAULT, null);
     }
 
     /** The config file's name, in the machine's folder and in the user's. */
@@ -135,6 +143,38 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
 
     /** The key that lets a GPU build run on the CPU, {@code true} or {@code false}: what {@code FORNAX_ALLOW_CPU} says. */
     public static final String ALLOW_CPU = "allow-cpu";
+
+    /**
+     * The prefix of the keys that give the shared server, its workers and its launcher a GPU driver's loading variable:
+     * {@code driver-environment.NAME = value}, one key for each, {@code NAME} one of {@link #DRIVER_VARIABLES}. One key
+     * a variable, rather than one key holding a list, as a value may hold any of {@code : ; , =} and spaces (a Vulkan
+     * driver list is separated by {@code :}), so no separator could be told from a value's own. The value is given as
+     * written: no {@code ~} is expanded, as it may be a list. The caller's own of these never reaches the shared server
+     * (#1276): whichever app started it would decide which driver libraries it loads for every app that joins.
+     */
+    public static final String DRIVER_ENVIRONMENT = "driver-environment";
+
+    /**
+     * The variables {@value #DRIVER_ENVIRONMENT} sets: those that tell a GPU runtime which driver, layer or tool library
+     * to load, or where to find its kernels, rather than tune one. Vulkan's loader's drivers and layers, ROCm's tools
+     * library and rocBLAS's kernels, CUDA's injection library, the OpenCL ICD loader's vendors, and Mesa's GL drivers.
+     * The shared server's launcher is given none of the caller's ({@link #SERVER_ENVIRONMENT} excludes them).
+     */
+    public static final List<String> DRIVER_VARIABLES = List.of(
+            // Vulkan's loader: which drivers it loads
+            "VK_ICD_FILENAMES", "VK_DRIVER_FILES", "VK_ADD_DRIVER_FILES", "VK_LOADER_DRIVERS_SELECT",
+            "VK_LOADER_DRIVERS_DISABLE",
+            // and which layers, from where
+            "VK_LAYER_PATH", "VK_ADD_LAYER_PATH", "VK_IMPLICIT_LAYER_PATH", "VK_ADD_IMPLICIT_LAYER_PATH",
+            "VK_INSTANCE_LAYERS", "VK_LOADER_LAYERS_ENABLE", "VK_LOADER_LAYERS_DISABLE", "VK_LOADER_LAYERS_ALLOW",
+            // ROCm: the tools library the HSA runtime loads, and rocBLAS's kernels
+            "HSA_TOOLS_LIB", "ROCBLAS_TENSILE_LIBPATH",
+            // CUDA: the library the driver loads into each process
+            "CUDA_INJECTION64_PATH",
+            // OpenCL's ICD loader
+            "OCL_ICD_VENDORS", "OCL_ICD_FILENAMES",
+            // Mesa's GL drivers
+            "LIBGL_DRIVERS_PATH", "MESA_LOADER_DRIVER_OVERRIDE");
 
     /** The machine's config's key that lets a user's config set the others instead: {@code true} or {@code false}. */
     public static final String ALLOW_USER_CONFIG = "allow-user-config";
@@ -190,7 +230,7 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
                 + ", decides, as it doesn't say " + ALLOW_USER_CONFIG + " = true" : null;
         var l = new SharedLocations(ServerDiscovery.defaultDataDir(osName, n -> null, home), DEFAULT,
                 Path.of(home, ".cache", "huggingface"), DEFAULT, List.of(), DEFAULT, skippedNote, List.of(), DEFAULT,
-                null, null, skipped ? machineFile : userFile);
+                null, null, Map.of(), DEFAULT, skipped ? machineFile : userFile);
         // the machine's, then the user's over it: read only when the machine's allows it, or there is none
         return l.over(machine, machineFile, home, separator).over(user, userFile, home, separator);
     }
@@ -204,14 +244,22 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
         String d = config.get(DATA_DIR), c = config.get(MODEL_CACHE), m = config.get(MODEL_DIRS),
                 lp = config.get(LIBRARY_PATH), b = config.get(BACKEND), cpu = config.get(ALLOW_CPU);
         String from = String.valueOf(file);
+        Map<String, String> drivers = new TreeMap<>();
+        config.forEach((k, v) -> { if (k.startsWith(DRIVER_PREFIX)) drivers.put(k.substring(DRIVER_PREFIX.length()), v); });
         return new SharedLocations(d != null ? path(d, home) : dataDir, d != null ? from : dataDirFrom,
                 c != null ? path(c, home) : modelCache, c != null ? from : modelCacheFrom,
                 m != null ? entries(m, separator).stream().map(e -> path(e, home)).toList() : modelDirs,
                 m != null ? from : modelDirsFrom, userConfigSkipped,
                 lp != null ? entries(lp, separator).stream().map(e -> path(e, home)).toList() : libraryPath,
                 lp != null ? from : libraryPathFrom, b != null ? b : backend,
-                cpu != null ? Boolean.valueOf(cpu) : allowCpu, configFile);
+                cpu != null ? Boolean.valueOf(cpu) : allowCpu,
+                // any of the file's replace all of those before, as one list, as model-dirs' do: never merged
+                drivers.isEmpty() ? driverEnvironment : drivers, drivers.isEmpty() ? driverEnvironmentFrom : from,
+                configFile);
     }
+
+    /** What starts each {@value #DRIVER_ENVIRONMENT} key: the key, then a dot, then the variable's name. */
+    private static final String DRIVER_PREFIX = DRIVER_ENVIRONMENT + ".";
 
     /** How a list of paths is separated on {@code osName}: as {@code FORNAX_MODEL_DIRS} is, {@code ;} on Windows. */
     private static String pathSeparator(String osName) { return windows(osName) ? ";" : ":"; }
@@ -257,9 +305,10 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
      * {@link #SERVER_ENVIRONMENT} passes, then the account's model cache and model folders ({@link #cacheEnvironment}).
      * So nothing of one app's moves the shared server's locations or picks what it runs: not {@code FORNAX_JAVA},
      * {@code FORNAX_CLI_LIB}, {@code FORNAX_LIBRARY_PATH}, {@code JAVA_OPTS}, {@code FORNAX_OPTS},
-     * {@code FORNAX_SERVER_COMMAND}, {@code XDG_DATA_HOME}, {@code FORNAX_HOME}, the Hugging Face variables or
-     * {@code FORNAX_MODEL_DIRS}; and none of its secrets. Say what is ignored ({@link #ignoredVariables}) first, from
-     * the caller's environment.
+     * {@code FORNAX_SERVER_COMMAND}, {@code XDG_DATA_HOME}, {@code FORNAX_HOME}, the Hugging Face variables,
+     * {@code FORNAX_MODEL_DIRS} or the GPU drivers' loading variables ({@link #DRIVER_VARIABLES}: the
+     * {@value #DRIVER_ENVIRONMENT} keys' in their place, {@link #driverEnvironmentTo}); and none of its secrets. Say
+     * what is ignored ({@link #ignoredVariables}, {@link #ignoredDriverVariables}) first, from the caller's environment.
      */
     public void serverEnvironment(Map<String, String> env) { serverEnvironment(env, null); }
 
@@ -281,6 +330,7 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
         SERVER_ENVIRONMENT.keep(env);
         if (javaHome != null && launcher != null && findsJavaInJavaHome(launcher)) env.put(JAVA_HOME, javaHome);
         cacheEnvironment(env);
+        driverEnvironmentTo(env);
         if (backend != null) env.put(BACKEND_VARIABLE, backend);
         if (allowCpu != null) env.put(ALLOW_CPU_VARIABLE, allowCpu.toString());
         if (!libraryPath.isEmpty()) {
@@ -292,6 +342,54 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
     }
 
     private static final String JAVA_HOME = "JAVA_HOME";
+
+    /**
+     * Sets {@code env}, the environment of the shared server or of a worker it starts, to load the GPU drivers its
+     * config says: none of {@link #DRIVER_VARIABLES} that {@code env} has (in any case, for Windows' sake), then each of
+     * {@link #driverEnvironment}. How the launcher starts the shared server ({@link #serverEnvironment}), and how a
+     * shared server's runtime starts its workers, on the account's drivers whatever the caller's environment says.
+     */
+    public void driverEnvironmentTo(Map<String, String> env) {
+        env.keySet().removeIf(SharedLocations::isDriverVariable);
+        env.putAll(driverEnvironment);
+    }
+
+    /** Whether {@code name} is one of {@link #DRIVER_VARIABLES}, in any case. */
+    private static boolean isDriverVariable(String name) {
+        return DRIVER_VARIABLES.contains(name.toUpperCase(Locale.ROOT));
+    }
+
+    /**
+     * What to say of the GPU drivers' loading variables ({@link #DRIVER_VARIABLES}) {@code env} sets that the shared
+     * server isn't given, as its {@value #DRIVER_ENVIRONMENT} keys don't say the same: each set, not blank, with a value
+     * other than {@link #driverEnvironment}'s; null for none. {@code thisProcess} for a shared server that runs in the
+     * process whose environment {@code env} is (a {@code FornaxServer} an app builds, {@code fornax server} run
+     * in a shell or an installed service), whose workers are given {@link #driverEnvironment}, but whose own process
+     * loads the drivers its environment says; else for an app or command that starts it through the launcher, which
+     * gives it {@link #driverEnvironment} alone.
+     */
+    public String ignoredDriverVariables(java.util.function.UnaryOperator<String> env, boolean thisProcess) {
+        List<String> ignored = new ArrayList<>();
+        for (String name : DRIVER_VARIABLES) {
+            String v = blankAsNone(env.apply(name));
+            if (v != null && !v.equals(driverEnvironment.get(name))) ignored.add(name + "=" + v);
+        }
+        if (ignored.isEmpty()) return null;
+        String file = String.valueOf(configFile != null ? configFile : FILE),
+                set = driverEnvironment.isEmpty() ? "none set now" : "now " + String.join(", ",
+                        driverEnvironment.keySet()) + ", from " + driverEnvironmentFrom,
+                keys = String.join(", ", ignored.stream().map(i -> DRIVER_PREFIX + i.substring(0, i.indexOf('='))).toList());
+        String which = String.join(", ", ignored), are = ignored.size() == 1 ? "it" : "them";
+        return thisProcess
+                ? "this shared server's process has " + which + ": its workers aren't given " + are + ", only the "
+                        + DRIVER_ENVIRONMENT + " keys in " + file + " (" + set + "), but the drivers it loads in this "
+                        + "process follow its own environment. Set " + keys + " there, and start the shared server "
+                        + "through its launcher (an app's Fornax.shared(), fornax server --detach), which gives it those "
+                        + "keys alone"
+                : "ignoring " + which + ": the shared server loads its GPU drivers as the " + DRIVER_ENVIRONMENT
+                        + " keys in " + file + " say (" + set + "), never as an app's environment does; set " + keys
+                        + " there instead";
+    }
 
     /**
      * The variable the macOS launcher exports as {@code DYLD_LIBRARY_PATH} just before it runs java, which macOS keeps
@@ -362,7 +460,9 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
      * {@code FORNAX_ALLOW_CPU}: the {@value #BACKEND} and {@value #ALLOW_CPU} keys), each set from config alone
      * ({@link #serverEnvironment}). Not the display's ({@code DISPLAY}, {@code WAYLAND_DISPLAY}): a server has none,
      * and one app's would
-     * order the GPUs differently from the next's.
+     * order the GPUs differently from the next's. Not the drivers' loading variables either ({@link #DRIVER_VARIABLES},
+     * excluded from their families, #1276): which driver libraries the shared server loads, for every app that joins
+     * it, are the {@value #DRIVER_ENVIRONMENT} keys'.
      */
     static final org.fornax4j.api.internal.EnvironmentAllowlist SERVER_ENVIRONMENT =
             new org.fornax4j.api.internal.EnvironmentAllowlist(Set.of(
@@ -381,7 +481,8 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
                             "EGL_", "RADV_", "ACO_", "AMDVLK_", "ANV_", "INTEL_", "NVK_", "AMD_", "AMDGPU_", "HSA_",
                             "ROCR_", "ROCM_", "ROC_", "HIP_", "ROCBLAS_", "TENSILE_", "GPU_", "CUDA_", "NVIDIA_",
                             "__GL_", "__NV_", "__VK_", "METAL_", "MTL_", "OCL_", "ZE_", "ONEAPI_", "SYCL_", "GGML_",
-                            "LLAMA_", "MTMD_", "STEMS_", "OMP_", "GOMP_", "KMP_", "MKL_", "OPENBLAS_", "MALLOC_"));
+                            "LLAMA_", "MTMD_", "STEMS_", "OMP_", "GOMP_", "KMP_", "MKL_", "OPENBLAS_", "MALLOC_"),
+                    Set.copyOf(DRIVER_VARIABLES));
 
     /** The variables that give a Hugging Face token: ignored by the shared server, which reads {@link #tokenFile}. */
     private static final List<String> TOKEN_VALUES = List.of("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN");
@@ -685,7 +786,8 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
     /**
      * A config's settings from its text: only the keys it may have, each once, each with a value; a path a full one
      * or {@code ~/...}, as is each of {@value #MODEL_DIRS}' (separated by {@code separator}, none empty);
-     * {@value #ALLOW_USER_CONFIG} {@code true} or {@code false}.
+     * {@value #ALLOW_USER_CONFIG} {@code true} or {@code false}; a {@value #DRIVER_ENVIRONMENT} key's name one of
+     * {@link #DRIVER_VARIABLES}, its value any but one with a control character, which no variable could hold.
      *
      * @throws IllegalArgumentException for anything else: why, as a phrase after the file's name
      */
@@ -705,11 +807,30 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
         Set<String> keys = machine ? MACHINE_KEYS : USER_KEYS;
         Map<String, String> m = new TreeMap<>();
         for (String key : p.stringPropertyNames()) {
+            if (key.startsWith(DRIVER_PREFIX)) {
+                String name = key.substring(DRIVER_PREFIX.length());
+                if (!DRIVER_VARIABLES.contains(name))
+                    throw new IllegalArgumentException("has the key " + key + ", but " + (name.isEmpty() ? "names no "
+                            + "variable" : name + " isn't") + " one of the driver-loading variables " + DRIVER_ENVIRONMENT
+                            + " sets (" + String.join(", ", DRIVER_VARIABLES) + ")");
+                String v = p.getProperty(key).strip();
+                if (v.isEmpty()) throw new IllegalArgumentException("gives " + key + " no value");
+                if (v.chars().anyMatch(c -> c < 0x20 || c == 0x7f))
+                    throw new IllegalArgumentException("gives " + key + " a value with a control character");
+                m.put(key, v);
+                continue;
+            }
+            if (key.equals(DRIVER_ENVIRONMENT)) {
+                throw new IllegalArgumentException("has the key " + DRIVER_ENVIRONMENT + ", but each variable is a key of "
+                        + "its own: " + DRIVER_PREFIX + "NAME = value, such as " + DRIVER_PREFIX
+                        + "VK_ICD_FILENAMES = /usr/share/vulkan/icd.d/radeon_icd.x86_64.json");
+            }
             if (!keys.contains(key)) {
                 throw new IllegalArgumentException(key.equals(ALLOW_USER_CONFIG)
                         ? "has " + ALLOW_USER_CONFIG + ", which only the machine's config may have"
                         : "has " + (key.isEmpty() ? "a line with no key" : "the key " + key) + ", which it doesn't take "
-                        + "(it takes " + String.join(", ", keys.stream().sorted().toList()) + ")");
+                        + "(it takes " + String.join(", ", java.util.stream.Stream.concat(keys.stream(),
+                        java.util.stream.Stream.of(DRIVER_PREFIX + "NAME")).sorted().toList()) + ")");
             }
             String v = p.getProperty(key).strip();
             if (v.isEmpty()) throw new IllegalArgumentException("gives " + key + " no value");
