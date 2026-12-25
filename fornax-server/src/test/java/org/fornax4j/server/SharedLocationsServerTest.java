@@ -272,6 +272,66 @@ class SharedLocationsServerTest {
         assertTrue(said.getFirst().contains("has VK_ICD_FILENAMES unset"), said.getFirst());
     }
 
+    /** The file's hub-endpoint and offline (#1274), the server's Hub and setting where its builder gave neither. */
+    @Test void theFilesHubAndOfflineAreTheServersUnlessTheBuilderGivesThem() throws Exception {
+        Files.writeString(config, "hub-endpoint = https://mirror.example/hf\noffline = true\n", java.nio.file.StandardOpenOption.APPEND);
+        FornaxHub hub = runtimeHub(built(builder(data)));
+        assertEquals(URI.create("https://mirror.example/hf"), hub.endpoint(), "the file's");
+        assertTrue(hub.offline(), "the file's");
+        FornaxHub files = hub;
+        String refused = assertThrows(org.fornax4j.hub.HubException.class, () -> files.index().info("o/m", "main")).getMessage();
+        assertTrue(refused.contains("offline = true in " + config), "the refusal names the file: " + refused);
+        closing.removeLast().close();
+
+        var given = FornaxHub.builder().endpoint(URI.create("http://127.0.0.1:9")).offline(false).build();
+        hub = runtimeHub(built(builder(data).hub(given)));
+        assertEquals(URI.create("http://127.0.0.1:9"), hub.endpoint(), "given: the builder's");
+        assertFalse(hub.offline(), "given: the builder's");
+        closing.removeLast().close();
+
+        // one that isn't taken is said, and the server, whose data directory is named, starts as one of its own
+        Files.writeString(config, SharedLocations.DATA_DIR + " = " + data + "\nhub-endpoint = ftp://mirror.example\n");
+        hub = runtimeHub(built(builder(data)));
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("warning: ") && l.contains(config + " gives hub-endpoint "
+                + "a value that isn't an http or https URL with a host, such as https://huggingface.co")), logged.toString());
+        assertFalse(hub.toString().contains("mirror.example"), hub.toString());
+    }
+
+    /**
+     * A download through its API from the file's hub-endpoint, which can't be reached, is refused naming that Hub, with
+     * how to make the shared server offline, its file's offline, as hub_unreachable (#1274): never as a bare
+     * java.net.ConnectException.
+     */
+    @Test void aDownloadFromTheFilesHubItCantReachNamesIt() throws Exception {
+        int port;
+        try (var s = new java.net.ServerSocket(0)) { port = s.getLocalPort(); }   // closed again: nothing listens
+        Files.writeString(config, "hub-endpoint = http://127.0.0.1:" + port + "\n", java.nio.file.StandardOpenOption.APPEND);
+        FornaxServer server = built(builder(data));
+        var e = assertThrows(ApiError.class, () -> server.engines().download("acme/unknown-GGUF:Q4_K_M"));
+        assertEquals("hub_unreachable", e.code, e.getMessage());
+        assertEquals(502, e.status, e.getMessage());
+        assertTrue(e.getMessage().startsWith("couldn't reach http://127.0.0.1:" + port + " ("), e.getMessage());
+        // its path cut to the file's name, as every download refusal's is for a caller of the API
+        assertTrue(e.getMessage().contains("with offline = true in " + SharedLocations.FILE + ", "), e.getMessage());
+        assertFalse(e.getMessage().contains("java.net."), e.getMessage());
+    }
+
+    /**
+     * Its workers are given its Hub as HF_ENDPOINT and its offline setting as HF_HUB_OFFLINE=1 (#1274): the file's, or
+     * the builder's where it gave them; neither for the default Hub, online, whatever the JVM's environment says.
+     */
+    @Test void theWorkersAreGivenItsHubAndOfflineSetting() throws Exception {
+        String[] names = {"HF_ENDPOINT", "HF_HUB_OFFLINE"};
+        assertEquals(List.of("null", "null"), workerSees(data, null, names), "the default Hub, online");
+        Files.writeString(config, "hub-endpoint = https://mirror.example/\noffline = true\n",
+                java.nio.file.StandardOpenOption.APPEND);
+        assertEquals(List.of("https://mirror.example", "1"), workerSees(data, null, names), "the file's");
+        var given = FornaxHub.builder().endpoint(URI.create("http://127.0.0.1:9")).offline(false).build();
+        assertEquals(List.of("http://127.0.0.1:9", "null"), workerSees(data, given, names), "the builder's");
+        var unusable = FornaxHub.builder().endpoint(URI.create("someone:pw@hub.example")).build();
+        assertEquals(List.of("null", "1"), workerSees(data, unusable, names), "one it can't use: asked nothing");
+    }
+
     /** HF_HOME and FORNAX_MODEL_DIRS of a worker that a load on a server for {@code dataDir} starts. */
     private List<String> workerSees(Path dataDir) throws Exception {
         return workerSees(dataDir, null, "HF_HOME", "FORNAX_MODEL_DIRS");

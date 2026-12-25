@@ -425,7 +425,8 @@ final class Pulls implements ModelDownloads {
     }
 
     /**
-     * A failure, in words: its {@code message}, {@code reason} (a {@link HubException.Reason}, or {@code IO}) and, for
+     * A failure, in words: its {@code message}, {@code reason} (a {@link HubException.Reason}, such as
+     * {@code UNREACHABLE} for a Hub that couldn't be reached, or {@code IO} for another I/O failure) and, for
      * {@code ACCESS_DENIED}, the {@code termsUrl} to accept.
      */
     Map<String, Object> failure(String id, Throwable t) {

@@ -1369,8 +1369,8 @@ their turn, listed as downloading from what is on disk already. Before it starts
 
 The Hub's refusals are its codes: a reference the Hub hasn't is a `404` (`model_not_found`); a gated repo the server's
 token can't read, a rate limit, a hash that doesn't match, or a Hub that can't be reached is a `502`
-(`hub_access_denied`, `hub_rate_limited`, `checksum_mismatch`, `hub_unreachable`, `hub_error`); a server with
-`HF_HUB_OFFLINE` set is a `503` (`hub_offline`); and a cache it can't write a `500` (`cache_not_writable`). A failure
+(`hub_access_denied`, `hub_rate_limited`, `checksum_mismatch`, `hub_unreachable`, `hub_error`); a server that is
+offline (`HF_HUB_OFFLINE`, or the shared server's `offline = true`) is a `503` (`hub_offline`); and a cache it can't write a `500` (`cache_not_writable`). A failure
 after it started gives the same code in `state.error`. Messages never name the server's directories.
 
 `DELETE /v1/models/{id}/download` stops the download and deletes its partial files (those a failed download left

@@ -183,7 +183,7 @@ class SharedLocationsTest {
         Map<String, String> user = new java.util.LinkedHashMap<>();
         user.put("cache = /x\n",
                 "has the key cache, which it doesn't take (it takes allow-cpu, backend, data-dir, driver-environment.NAME, "
-                        + "library-path, model-cache, model-dirs)");
+                        + "hub-endpoint, library-path, model-cache, model-dirs, offline)");
         user.put("model-dirs = /a:models\n",
                 "gives model-dirs models, which isn't a full path or one that starts with ~/");
         user.put("model-dirs = /a::/b\n", "gives model-dirs an empty entry (they are separated by :)");
@@ -207,7 +207,7 @@ class SharedLocationsTest {
         Files.writeString(m, "model-cache = /a\nfoo = 1\n");
         x = assertThrows(IllegalStateException.class, this::resolve);
         assertTrue(x.getMessage().contains("it takes allow-cpu, allow-user-config, backend, data-dir, driver-environment.NAME, "
-                + "library-path, model-cache, model-dirs"),
+                + "hub-endpoint, library-path, model-cache, model-dirs, offline"),
                 x.getMessage());
     }
 
@@ -796,5 +796,98 @@ class SharedLocationsTest {
         assertNull(SharedLocations.ignoredHome(Map.of("HOME", " ")::get, "Linux", () -> "/home/account"));
         assertNull(SharedLocations.ignoredHome(Map.of("HOME", "/sandbox")::get, "Windows 11",
                 () -> { throw new AssertionError("not asked on Windows"); }));
+    }
+
+    // ---- hub-endpoint and offline (#1274) ----
+
+    /**
+     * The Hub and offline setting resolve as the other keys do: the machine's file, then the user's where the machine's
+     * allows it (as every key but allow-user-config, the user's may set them), else the default Hub, online.
+     */
+    @Test void hubEndpointAndOfflineResolveAsTheOthers() throws IOException {
+        var none = resolve();
+        assertEquals(java.net.URI.create("https://huggingface.co"), none.hubEndpoint());
+        assertEquals(SharedLocations.DEFAULT, none.hubEndpointFrom());
+        assertFalse(none.offline());
+        assertEquals(SharedLocations.DEFAULT, none.offlineFrom());
+
+        Path m = write(machine(), "hub-endpoint = https://mirror.example/hf/\noffline = true\n");
+        Path u = write(user(), "hub-endpoint = http://127.0.0.1:8080\noffline = false\n");
+        var l = resolve();
+        assertEquals(java.net.URI.create("https://mirror.example/hf"), l.hubEndpoint(), "without its trailing /");
+        assertEquals(m.toString(), l.hubEndpointFrom());
+        assertTrue(l.offline(), "the machine's wins: the user's isn't read");
+        assertEquals(m.toString(), l.offlineFrom());
+        assertEquals("offline = true in " + m, l.offlineWhy(), "what its refusals say made it offline");
+        assertNull(none.offlineWhy(), "online");
+
+        write(machine(), "hub-endpoint = https://mirror.example\noffline = true\nallow-user-config = true\n");
+        var allowed = resolve();
+        assertEquals(java.net.URI.create("http://127.0.0.1:8080"), allowed.hubEndpoint(), "the user's, allowed");
+        assertEquals(u.toString(), allowed.hubEndpointFrom());
+        assertFalse(allowed.offline(), "the user's false over the machine's true");
+        assertEquals(u.toString(), allowed.offlineFrom());
+
+        write(user(), "model-cache = ~/mine\n");
+        var filled = resolve();
+        assertEquals(java.net.URI.create("https://mirror.example"), filled.hubEndpoint(), "the machine's fills in");
+        assertEquals(m.toString(), filled.hubEndpointFrom());
+        assertTrue(filled.offline());
+    }
+
+    /**
+     * A hub-endpoint that isn't an http or https URL with a host, or that has a user name or password or more than an
+     * address, and an offline that isn't true or false, fail naming the file and the key; the endpoint never repeated,
+     * as it may hold a password.
+     */
+    @Test void aBadHubEndpointOrOfflineFailsWithWhy() throws IOException {
+        String notAUrl = "gives hub-endpoint a value that isn't an http or https URL with a host, such as "
+                + "https://huggingface.co";
+        for (String bad : List.of("mirror.example", "ftp://mirror.example", "https://", "https:///hf", "/srv/hf",
+                "https://mirror example", "file:/srv/hf", "mailto:hub@mirror.example", "https://mirror.example:65536",
+                "https://bücher.example")) {
+            Path u = write(user(), "hub-endpoint = " + bad + "\n");
+            var e = assertThrows(IllegalStateException.class, this::resolve, bad);
+            assertEquals("the Fornax4j shared server's config " + u + " " + notAUrl, e.getMessage(), bad);
+        }
+        write(user(), "hub-endpoint = https://someone:s3cret@mirror.example\n");
+        var e = assertThrows(IllegalStateException.class, this::resolve);
+        assertTrue(e.getMessage().endsWith("gives hub-endpoint a URL with a user name or password, which Fornax4j never "
+                + "sends: give the Hub's address alone"), e.getMessage());
+        assertFalse(e.getMessage().contains("s3cret"), e.getMessage());
+        for (String more : List.of("https://mirror.example/?a=b", "https://mirror.example/#x", "https://m.example/a@b")) {
+            write(user(), "hub-endpoint = " + more + "\n");
+            assertTrue(assertThrows(IllegalStateException.class, this::resolve, more).getMessage().endsWith(
+                    "gives hub-endpoint a URL with more than a Hub's address (a ?, # or @ after its host): give the "
+                    + "address alone, such as https://huggingface.co"), more);
+        }
+        write(user(), "offline = 1\n");
+        assertTrue(assertThrows(IllegalStateException.class, this::resolve).getMessage()
+                .endsWith("gives offline 1, not true or false"));
+        write(user(), "hub-endpoint = HTTPS://Mirror.Example:8443/hf\n");
+        assertEquals(java.net.URI.create("HTTPS://Mirror.Example:8443/hf"), resolve().hubEndpoint(), "taken");
+        write(user(), "hub-endpoint = http://[::1]:8080/hf/\n");
+        assertEquals(java.net.URI.create("http://[::1]:8080/hf"), resolve().hubEndpoint(), "an IPv6 host and port");
+    }
+
+    /**
+     * The shared server's processes are given the config's Hub as HF_ENDPOINT and its offline setting as
+     * HF_HUB_OFFLINE=1, in place of the caller's; with none set, neither (the default Hub, online), and an offline
+     * false takes away the caller's HF_HUB_OFFLINE.
+     */
+    @Test void theConfigsHubAndOfflineReachTheSharedServerInPlaceOfTheCallers() throws IOException {
+        Map<String, String> caller = Map.of("HF_ENDPOINT", "https://app-mirror.example", "HF_HUB_OFFLINE", "1",
+                "PATH", "/usr/bin");
+        write(user(), "hub-endpoint = https://mirror.example/\noffline = true\n");
+        var env = new HashMap<>(caller);
+        resolve().cacheEnvironment(env);
+        assertEquals("https://mirror.example", env.get("HF_ENDPOINT"));
+        assertEquals("1", env.get("HF_HUB_OFFLINE"));
+
+        write(user(), "offline = false\n");
+        var online = new HashMap<>(caller);
+        resolve().serverEnvironment(online);
+        assertFalse(online.containsKey("HF_ENDPOINT"), "the default Hub: " + online);
+        assertFalse(online.containsKey("HF_HUB_OFFLINE"), "online: " + online);
     }
 }

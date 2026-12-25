@@ -105,6 +105,72 @@ class SharedServerForegroundTest {
         }
     }
 
+    /**
+     * A model the shared server can't download from its config's hub-endpoint (#1274) fails naming that Hub, the one
+     * it asked, not HF_ENDPOINT's, which it didn't, and saying to set offline in its config, as HF_HUB_OFFLINE doesn't
+     * reach it.
+     */
+    @Test void aModelItCantDownloadNamesTheConfigsHub() throws Exception {
+        cantReachTheConfigsHub("qwen3-0.6b");
+    }
+
+    /** So does a Hub reference the catalogue doesn't know, which the server resolves as it loads it (#1274). */
+    @Test void aReferenceItCantDownloadNamesTheConfigsHub() throws Exception {
+        cantReachTheConfigsHub("acme/unknown-GGUF:Q4_K_M");
+    }
+
+    private void cantReachTheConfigsHub(String model) throws Exception {
+        int port;
+        try (var s = new java.net.ServerSocket(0)) { port = s.getLocalPort(); }   // closed again: nothing listens
+        var pb = server(true);
+        pb.command().addAll(java.util.List.of("-m", model));
+        pb.environment().put("HF_ENDPOINT", "http://127.0.0.1:1");
+        Path config = Files.createDirectories(SharedLocations.userConfigDir(System.getProperty("os.name"),
+                account().toString())).resolve(SharedLocations.FILE);
+        Files.writeString(config, "hub-endpoint = http://127.0.0.1:" + port + "\n");
+
+        Process p = pb.start();
+        var out = new StringBuffer();
+        Thread reader = ChildJvm.read(p, out, null, new CompletableFuture<>());
+        try {
+            assertTrue(p.waitFor(2, TimeUnit.MINUTES), out::toString);
+            reader.join();
+            assertEquals(1, p.exitValue(), out::toString);
+            assertTrue(out.toString().contains("couldn't reach http://127.0.0.1:" + port + " ("), out::toString);
+            assertTrue(out.toString().contains("with offline = true in " + config + ", Fornax4j uses only what is "
+                    + "already downloaded"), out::toString);
+            assertFalse(out.toString().contains("HF_HUB_OFFLINE"), out::toString);
+            assertFalse(out.toString().contains("java.net."), out::toString);
+        } finally {
+            p.destroyForcibly();
+        }
+    }
+
+    /**
+     * A model the shared server can't download because its config says offline = true (#1274) fails with the Hub's
+     * refusal as it is worded, naming the file, not as an exception's class and message.
+     */
+    @Test void aModelItCantDownloadOfflineSaysWhyInWords() throws Exception {
+        var pb = server(true);
+        pb.command().addAll(java.util.List.of("-m", "qwen3-0.6b"));
+        Path config = Files.createDirectories(SharedLocations.userConfigDir(System.getProperty("os.name"),
+                account().toString())).resolve(SharedLocations.FILE);
+        Files.writeString(config, "offline = true\n");
+
+        Process p = pb.start();
+        var out = new StringBuffer();
+        Thread reader = ChildJvm.read(p, out, null, new CompletableFuture<>());
+        try {
+            assertTrue(p.waitFor(2, TimeUnit.MINUTES), out::toString);
+            reader.join();
+            assertEquals(1, p.exitValue(), out::toString);
+            assertTrue(out.toString().contains("offline = true in " + config), out::toString);
+            assertFalse(out.toString().contains("HubException"), out::toString);
+        } finally {
+            p.destroyForcibly();
+        }
+    }
+
     @Test void aMalformedConfigFailsTheSharedServerAndWarnsOneOfItsOwn() throws Exception {
         Path config = Files.createDirectories(SharedLocations.userConfigDir(System.getProperty("os.name"),
                 account().toString())).resolve(SharedLocations.FILE);
