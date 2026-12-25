@@ -100,9 +100,8 @@ jobs:
             echo "VERSION=${version%-SNAPSHOT}"
           } >> "$GITHUB_ENV"
 
-      - uses: ./.github/actions/setup-jdk
-        with:
-          version: 22
+      # 25 only, as gradle-deps: release.yml's publish restores what this saves, and no job it restores from has the
+      # Java 22 under test on disk.
       - uses: ./.github/actions/setup-jdk
         with:
           version: 25

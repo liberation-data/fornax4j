@@ -476,10 +476,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # As java22 sets them up (publish only 25): Gradle's toolchains read both.
-      - uses: ./.github/actions/setup-jdk
-        with:
-          version: 22
+      # 25 only, as publish: no job whose output publish restores ever has the Java 22 under test on disk. The fetch
+      # never asks for 22 (only java22's test passes -Pfornax.testJdk=22), so the cache holds the same without it.
       - uses: ./.github/actions/setup-jdk
         with:
           version: 25

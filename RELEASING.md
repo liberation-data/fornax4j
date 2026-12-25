@@ -41,13 +41,14 @@ run again on the same tag.
 **Before the approval,** the release workflow's `gradle-deps` job fetches every plugin and dependency the upload job
 builds with and caches them for the run; the upload job builds from that cache offline. So does `java22`, which runs
 the tests on Java 22 in a job of its own, with no secrets and outside the `release` environment, so that a JDK under
-test never shares a runner with the signing key or the publishing tokens. The upload job needs it: a failed Java 22
+test never shares a runner with the signing key or the publishing tokens; nor do the jobs whose caches the upload job
+restores (`gradle-deps`, and `release-deps.yml` below) install Java 22, only 25. The upload job needs `java22`: a failed Java 22
 test stops a dry run or a release before anything is signed, and before a maintainer is asked to approve. When `gradle-deps` fails, a
 repository (Maven Central and its mirror, the Gradle Plugin Portal, or Gradle's own downloads) refused or stalled the
 runner on every try (as many as fit in 40 minutes: seven when each fails at once, fewer when they stall; each
 stopped after 8 minutes, with waits of 60, 120, 240 and then 480 s between them), or the cache couldn't be saved; its
 log shows which. Re-run it, which costs no approval. GitHub deletes the cache after 7 days unused, or sooner when the
-repository's caches pass 10 GB (the least recently used go first). When the upload job then fails at once on a missing cache, "Re-run failed jobs" fails the same
+repository's caches pass 10 GB (the least recently used go first). When `java22` or the upload job then fails at once on a missing cache, "Re-run failed jobs" fails the same
 way: re-run `gradle-deps` instead, which runs `java22` and the upload job again after it.
 
 **The warm dependency cache** (#1165). `gradle-deps` doesn't start empty: it first restores a cache that the
