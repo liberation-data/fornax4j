@@ -191,6 +191,8 @@ public final class WindowsOwnership {
         Security folderSecurity;
         try {
             folderSecurity = security.read(folder);
+        } catch (NoSuchFileException e) {   // gone since the look: no config, never a refusal
+            return null;
         } catch (AccessDeniedException e) {   // the docs' folder lets Users read it: this one isn't that
             throw new TrustedFile.Skipped("is skipped: who owns its folder, " + folder + ", can't be read by this "
                     + "user, as it could be if an administrator had made it as the docs say, so another account may "
@@ -208,8 +210,9 @@ public final class WindowsOwnership {
             if (!folderOwned) {
                 try {
                     if (TrustedFile.regular(at) != null) fileSecurity = security.read(at);
-                } catch (AccessDeniedException | IllegalArgumentException e) {
-                    // what another account's folder holds, or keeps from this user, is theirs too: skipped, as it is
+                } catch (IOException | IllegalArgumentException e) {
+                    // what another account's folder holds, keeps from this user or deletes while looked at, is theirs
+                    // too: skipped, as it is, as a refusal here would let them stop every account's shared server
                 }
             }
         }

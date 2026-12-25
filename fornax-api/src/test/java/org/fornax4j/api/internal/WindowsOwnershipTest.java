@@ -490,6 +490,24 @@ class WindowsOwnershipTest {
         assertTrue(x.getMessage().startsWith("is skipped, as another account made its folder, " + dir), x.getMessage());
     }
 
+    /**
+     * Another account's folder, whose maker deletes the file, or the folder, between the look and the security read:
+     * skipped, or no config, never a refusal that would stop every account's shared server.
+     */
+    @Test void aRaceInAnotherAccountsFolderIsNeverARefusal() throws IOException {
+        Path dir = machineFolder(), f = Files.writeString(dir.resolve(SharedLocations.FILE), "offline = true\n");
+        var made = new ArrayList<>(fixed());
+        made.add(inherited(ME, FULL));
+        SecurityReader fileGone = path -> {
+            if (path.equals(dir.toAbsolutePath())) return new Security(ME, made);
+            throw new java.nio.file.NoSuchFileException(path.toString());
+        };
+        var x = assertThrows(TrustedFile.Skipped.class, () -> WindowsOwnership.check(f, COULD, fileGone));
+        assertTrue(x.getMessage().startsWith("is skipped, as another account made its folder, " + dir), x.getMessage());
+        SecurityReader folderGone = path -> { throw new java.nio.file.NoSuchFileException(path.toString()); };
+        assertNull(WindowsOwnership.check(f, COULD, folderGone), "the folder gone: no config");
+    }
+
     // ---- the calls, on Windows ----
 
     /**
@@ -555,7 +573,8 @@ class WindowsOwnershipTest {
                 "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX"));
         Path f = Files.writeString(dir.resolve(SharedLocations.FILE), "offline = true\n");
         assertEquals(0, icacls(f.toString(), "/setowner", "*S-1-5-32-544"));
-        assertEquals(f, TrustedFile.machine("the config", COULD).check(f), String.valueOf(security(f)));
+        assertEquals(f, assertDoesNotThrow(() -> TrustedFile.machine("the config", COULD).check(f),
+                () -> said(dir, f)), () -> said(dir, f));
         var l = SharedLocations.resolve(dir, tmp.resolve("user"), "Windows 11", tmp.toString());
         assertTrue(l.offline());
         assertEquals(f.toString(), l.offlineFrom());
@@ -605,7 +624,28 @@ class WindowsOwnershipTest {
         Files.createDirectory(f);
         var x = assertThrows(IllegalArgumentException.class, () -> TrustedFile.machine("the config", COULD).check(f));
         assertFalse(x instanceof TrustedFile.Skipped, x.getMessage());
-        assertEquals(folderRefusal(dir), x.getMessage());
+        assertEquals(folderRefusal(dir), x.getMessage(), () -> said(dir, f));
+    }
+
+    /** What Windows says of {@code dir} and {@code f}, and the check's refusal, printed for CI's log. */
+    private static String said(Path dir, Path f) {
+        StringBuilder s = new StringBuilder();
+        for (Path p : List.of(dir, f)) {
+            s.append(p).append(": ");
+            try {
+                s.append(security(p));
+            } catch (IOException e) {
+                s.append(e);
+            }
+            s.append("; ");
+        }
+        try {
+            TrustedFile.machine("the config", COULD).check(f);
+        } catch (Exception e) {
+            s.append("check: ").append(e);
+        }
+        System.err.println(s);   // shown in CI's log (showStandardStreams), where the failure's message isn't
+        return s.toString();
     }
 
     private static int icacls(String... args) throws Exception {
