@@ -259,6 +259,25 @@ class SharedLocationsServerTest {
     }
 
     /**
+     * A download through its API from the file's hub-endpoint, which can't be reached, is refused naming that Hub, with
+     * how to make the shared server offline, its file's offline, as hub_unreachable (#1274): never as a bare
+     * java.net.ConnectException.
+     */
+    @Test void aDownloadFromTheFilesHubItCantReachNamesIt() throws Exception {
+        int port;
+        try (var s = new java.net.ServerSocket(0)) { port = s.getLocalPort(); }   // closed again: nothing listens
+        Files.writeString(config, "hub-endpoint = http://127.0.0.1:" + port + "\n", java.nio.file.StandardOpenOption.APPEND);
+        FornaxServer server = built(builder(data));
+        var e = assertThrows(ApiError.class, () -> server.engines().download("acme/unknown-GGUF:Q4_K_M"));
+        assertEquals("hub_unreachable", e.code, e.getMessage());
+        assertEquals(502, e.status, e.getMessage());
+        assertTrue(e.getMessage().startsWith("couldn't reach http://127.0.0.1:" + port + " ("), e.getMessage());
+        // its path cut to the file's name, as every download refusal's is for a caller of the API
+        assertTrue(e.getMessage().contains("with offline = true in " + SharedLocations.FILE + ", "), e.getMessage());
+        assertFalse(e.getMessage().contains("java.net."), e.getMessage());
+    }
+
+    /**
      * Its workers are given its Hub as HF_ENDPOINT and its offline setting as HF_HUB_OFFLINE=1 (#1274): the file's, or
      * the builder's where it gave them; neither for the default Hub, online, whatever the JVM's environment says.
      */

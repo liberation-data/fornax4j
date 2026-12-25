@@ -173,6 +173,23 @@ class RepoIndexTest {
         assertFalse(e.getMessage().contains("fornax "), e.getMessage());
     }
 
+    /**
+     * A Hub that can't be reached is named, with how this index is made offline, as a {@link HubException} of
+     * {@code UNREACHABLE} whose cause is the connection's failure (#1274), never a bare ConnectException.
+     */
+    @Test void aHubItCantReachIsNamed() throws IOException {
+        int port;
+        try (var s = new java.net.ServerSocket(0)) { port = s.getLocalPort(); }   // closed again: nothing listens
+        var e = assertThrows(HubException.class, () -> new RepoIndex(URI.create("http://127.0.0.1:" + port), null)
+                .info("a/b", "main"));
+        assertEquals(HubException.Reason.UNREACHABLE, e.reason());
+        assertEquals("a/b", e.repo());
+        assertInstanceOf(java.net.ConnectException.class, e.getCause());
+        assertTrue(e.getMessage().startsWith("couldn't reach http://127.0.0.1:" + port + " ("), e.getMessage());
+        assertTrue(e.getMessage().endsWith("). Check the network connection; with the app's index made offline, "
+                + "Fornax4j uses only what is already downloaded."), e.getMessage());
+    }
+
     /** A listing nested a million deep is refused as JSON is, not a StackOverflowError. */
     @Test void aDeeplyNestedListingIsRefused() {
         hub.createContext("/api/models/deep/Name/", x -> send(x, 200, "{\"siblings\":" + "[".repeat(1_000_000)));
@@ -311,8 +328,9 @@ class RepoIndexTest {
             x.close();
         });
         try {
-            assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> assertThrows(java.net.http.HttpTimeoutException.class,
+            var e = assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> assertThrows(HubException.class,
                     () -> index().ggufMetadata("slow/m", "main", "m.gguf", k -> false, java.time.Duration.ofMillis(300))));
+            assertTimedOut(e);
         } finally {
             released.countDown();
         }
@@ -339,17 +357,26 @@ class RepoIndexTest {
             x.close();
         });
         try {
-            assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> assertThrows(java.net.http.HttpTimeoutException.class,
+            var e = assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> assertThrows(HubException.class,
                     () -> index().ggufMetadata("trickle/m", "main", "m.gguf", k -> false, java.time.Duration.ofMillis(500))));
+            assertTimedOut(e);
         } finally {
             released.countDown();
         }
     }
 
+    /** A Hub that didn't answer in time: unreachable, naming it, with the client's timeout as the cause (#1274). */
+    private void assertTimedOut(HubException e) {
+        assertEquals(HubException.Reason.UNREACHABLE, e.reason(), e.getMessage());
+        assertInstanceOf(java.net.http.HttpTimeoutException.class, e.getCause());
+        assertTrue(e.getMessage().startsWith("couldn't reach http://127.0.0.1:" + hub.getAddress().getPort() + " ("),
+                e.getMessage());
+    }
+
     /** A token that changes is read once for each listing, its redirects included, and the next listing sends the new one. */
     @Test void aTokenThatChangesIsReadOnceForEachRequest() throws IOException {
         var asked = new java.util.concurrent.atomic.AtomicInteger();
-        var index = new RepoIndex(RepoIndex.Endpoint.of(() -> URI.create("http://127.0.0.1:" + hub.getAddress().getPort())),
+        var index = new RepoIndex(RepoIndex.Endpoint.of(() -> URI.create("http://127.0.0.1:" + hub.getAddress().getPort()), RepoIndex.GO_OFFLINE_ENV),
                 () -> new HubToken.Found("hf_" + asked.incrementAndGet(), null), null, HubHttp.defaultClient());
         index.info("old/Name", "main");
         index.info("old/Name", "main");

@@ -133,19 +133,28 @@ public final class RepoIndex {
 
     /**
      * {@code offline}: {@link #info} fails at once, as {@code FornaxHub} does for a missing file under HF_HUB_OFFLINE,
-     * saying the app made it offline ({@link #OFFLINE_GIVEN}). An endpoint {@link #endpoint(URI)} refuses is refused by
+     * saying the app made it offline ({@link #OFFLINE_INDEX}). An endpoint {@link #endpoint(URI)} refuses is refused by
      * {@link #info}, not here.
      */
     public RepoIndex(URI endpoint, String token, boolean offline) {
-        this(Endpoint.of(() -> endpoint(endpoint)), HubToken.fixed(token, null), offline ? OFFLINE_GIVEN : null,
-                HubHttp.defaultClient());
+        this(Endpoint.of(() -> endpoint(endpoint), GO_OFFLINE_INDEX), HubToken.fixed(token, null),
+                offline ? OFFLINE_INDEX : null, HubHttp.defaultClient());
     }
 
     /** What makes an index or hub offline when {@code HF_HUB_OFFLINE} does, as a refusal says it. */
     static final String OFFLINE_ENV = "HF_HUB_OFFLINE is set";
 
-    /** What makes an index or hub offline when its app says so without saying why, as a refusal says it. */
+    /** What makes a hub offline when its app built it {@code offline(true)} without saying why, as a refusal says it. */
     static final String OFFLINE_GIVEN = "the app's hub is offline (offline(true))";
+
+    /** What makes an index offline when its app made it so ({@link #RepoIndex(URI, String, boolean)}), as a refusal says it. */
+    static final String OFFLINE_INDEX = "the app made its index offline";
+
+    /** How an index or hub that reads the environment is made offline, as a Hub it can't reach says it. */
+    static final String GO_OFFLINE_ENV = "with HF_HUB_OFFLINE=1";
+
+    /** How an index made with {@link #RepoIndex(URI, String, boolean)} is made offline, as a Hub it can't reach says it. */
+    static final String GO_OFFLINE_INDEX = "with the app's index made offline";
 
     /**
      * {@code http} must not follow redirects ({@link FornaxHub.Builder#httpClient}): they're followed by hand.
@@ -163,7 +172,7 @@ public final class RepoIndex {
         String off = System.getenv("HF_HUB_OFFLINE");
         boolean offline = off != null && java.util.Set.of("1", "true", "yes", "on").contains(off.trim().toLowerCase(java.util.Locale.ROOT));
         HubToken.Found found = HubToken.found().orElse(null);
-        return new RepoIndex(Endpoint.of(RepoIndex::endpoint), () -> found, offline ? OFFLINE_ENV : null,
+        return new RepoIndex(Endpoint.of(RepoIndex::endpoint, GO_OFFLINE_ENV), () -> found, offline ? OFFLINE_ENV : null,
                 HubHttp.defaultClient());
     }
 
@@ -228,7 +237,8 @@ public final class RepoIndex {
 
     /**
      * The repo's files at {@code revision} (a branch, tag or commit). The Hub's list is read to 4 MiB at most: one
-     * longer is refused ({@link Reason#PROTOCOL}), not parsed cut short.
+     * longer is refused ({@link Reason#PROTOCOL}), not parsed cut short. A Hub that can't be reached is a
+     * {@link HubException} of {@link Reason#UNREACHABLE}, naming it ({@link HubHttp#unreachable}).
      *
      * @throws IllegalArgumentException when the endpoint is one {@link #endpoint(URI)} refuses, with its message
      */
@@ -343,9 +353,10 @@ public final class RepoIndex {
      * or the metadata does.
      *
      * @throws HubException             as the Hub refuses the file ({@code NOT_FOUND}, {@code ACCESS_DENIED}, ...),
-     *                                  and offline
-     * @throws IOException              when the Hub can't be reached, or it or the CDN doesn't answer, or send the
-     *                                  bytes, within {@link #HEADER_TIMEOUT} ({@link HttpTimeoutException})
+     *                                  and offline; {@link Reason#UNREACHABLE} when the Hub can't be reached, or it or
+     *                                  the CDN doesn't answer, or send the bytes, within {@link #HEADER_TIMEOUT} (an
+     *                                  {@link HttpTimeoutException} its cause)
+     * @throws IOException              as the connection fails otherwise
      * @throws IllegalArgumentException when the endpoint is one {@link #endpoint(URI)} refuses, with its message, or a
      *                                  redirect is to an address the client can't ask (not HTTP, or not an address)
      */
@@ -433,7 +444,8 @@ public final class RepoIndex {
             try { return read.read(new Capped(in, max)); }
             finally { deadline.cancel(false); }
         } catch (IOException e) {
-            if (late.get()) throw new HttpTimeoutException(repo + ": " + path + "'s header didn't arrive within " + timeout);
+            if (late.get()) throw HubHttp.unreachable(endpoint, repo,
+                    new HttpTimeoutException(repo + ": " + path + "'s header didn't arrive within " + timeout));
             throw e;
         }
     }
@@ -484,6 +496,7 @@ public final class RepoIndex {
             HttpResponse<InputStream> r;
             try { r = http.send(req.build(), HttpResponse.BodyHandlers.ofInputStream()); }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("interrupted", e); }
+            catch (IOException e) { throw HubHttp.unreachable(this.endpoint, repo, e); }
             if (r.statusCode() < 300 || r.statusCode() >= 400) return r;
             r.body().close();
             String loc = r.headers().firstValue("Location").orElseThrow(() ->
@@ -512,12 +525,14 @@ public final class RepoIndex {
 
     /**
      * A Hub's address as {@link #endpoint(URI)} has it or, for one it refuses, the refusal, which {@link #get()} throws
-     * at each use of the Hub, so that a hub with an unusable HF_ENDPOINT still serves what is on disk.
+     * at each use of the Hub, so that a hub with an unusable HF_ENDPOINT still serves what is on disk; and how the hub
+     * or index that asks it is made offline ({@code goOffline}), as a Hub it can't reach says it
+     * ({@link HubHttp#unreachable}): decided once, as the hub is built ({@link #GO_OFFLINE_ENV}, say).
      */
-    record Endpoint(URI uri, String refusal) {
-        static Endpoint of(java.util.function.Supplier<URI> address) {
-            try { return new Endpoint(address.get(), null); }
-            catch (IllegalArgumentException e) { return new Endpoint(null, e.getMessage()); }
+    record Endpoint(URI uri, String refusal, String goOffline) {
+        static Endpoint of(java.util.function.Supplier<URI> address, String goOffline) {
+            try { return new Endpoint(address.get(), null, goOffline); }
+            catch (IllegalArgumentException e) { return new Endpoint(null, e.getMessage(), goOffline); }
         }
 
         /** The address, or the refusal, thrown again (its message never holds the address). */

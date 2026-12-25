@@ -3588,8 +3588,7 @@ public final class FornaxServer implements AutoCloseable {
             org.fornax4j.api.SharedLocations l = discovery && dataDir != null
                     ? org.fornax4j.api.SharedLocations.forServer(dataDir, org.fornax4j.api.SharedLocations::resolve, log) : null;
             shared = l == null ? null : new Shared(l, (hub != null ? hub : FornaxHub.standard()).forSharedUnlessGiven(
-                    l.hubCache(), l.tokenFile(), org.fornax4j.hub.FornaxHome.accountSets(),
-                    new org.fornax4j.hub.ModelFolders(l.modelDirs()), l.hubEndpoint(), l.offlineWhy()));
+                    l, org.fornax4j.hub.FornaxHome.accountSets()));
             sharedFor = key;
             return shared;
         }

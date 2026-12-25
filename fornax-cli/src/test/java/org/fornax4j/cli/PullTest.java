@@ -302,7 +302,7 @@ class PullTest {
     void offlineListsNothingFromTheHub() {
         var e = assertThrows(HubException.class, () -> new RepoIndex(endpoint(), null, true).info(REPO, "main"));
         assertEquals(HubException.Reason.OFFLINE, e.reason());
-        assertTrue(e.getMessage().contains("offline(true)"), e.getMessage());
+        assertTrue(e.getMessage().contains("the app made its index offline"), e.getMessage());
         assertEquals(List.of(), requests);
     }
 

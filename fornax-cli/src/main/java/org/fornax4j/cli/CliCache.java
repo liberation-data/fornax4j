@@ -120,7 +120,9 @@ record CliCache(Path root, String why, Path tokenFile, List<Path> folders, Strin
         if (sets != null) b.sets(sets);
         if (folders != null) b.modelFolders(new ModelFolders(folders));
         if (endpoint != null) b.endpoint(endpoint);
-        if (offline != null) b.offline(offline, offlineWhy);
+        // offline only as the config says so: otherwise HF_HUB_OFFLINE, unset, is the hub's, which a Hub it can't
+        // reach says to set, as this command's environment wins over the config
+        if (Boolean.TRUE.equals(offline)) b.offline(true, offlineWhy);
         return b.build();
     }
 

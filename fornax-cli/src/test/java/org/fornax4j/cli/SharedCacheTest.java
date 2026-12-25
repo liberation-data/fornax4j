@@ -170,8 +170,9 @@ class SharedCacheTest {
         var l = configured("hub-endpoint = http://127.0.0.1:" + port + "\n");
         FornaxHub hub = choose(() -> l, Map.<String, String>of()::get, err).hub();
         var e = assertThrows(java.io.IOException.class, () -> hub.index().info("org/repo", "main"));
-        String m = Main.describe(e, hub);
+        String m = Main.describe(e);
         assertTrue(m.startsWith("couldn't reach http://127.0.0.1:" + port + " "), m);
+        assertTrue(m.contains("with HF_HUB_OFFLINE=1"), "the command's environment wins over the config: " + m);
     }
 
     /** A user's config the machine's passes over is in fornax info, said once. */
