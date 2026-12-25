@@ -120,6 +120,9 @@ class SharedCacheTest {
         var hub = c.hub();
         assertEquals(URI.create("https://mirror.example/hf"), hub.endpoint());
         assertTrue(hub.offline());
+        String refused = assertThrows(org.fornax4j.hub.HubException.class, () -> hub.index().info("o/m", "main")).getMessage();
+        assertTrue(refused.contains("offline = true in " + tmp.resolve("account/.config/fornax4j/shared-server.properties")),
+                "the refusal names the file that made it offline: " + refused);
         assertEquals("hub-endpoint from " + file + "; offline = true from " + file, c.hubWhy());
         assertEquals("Hub       https://mirror.example/hf, offline (hub-endpoint from " + file + "; offline = true from " + file
                 + ")", Info.hubLine(hub, c.hubWhy()));

@@ -105,6 +105,34 @@ class SharedServerForegroundTest {
         }
     }
 
+    /**
+     * A model the shared server can't download from its config's hub-endpoint (#1274) fails naming that Hub, the one
+     * it asked, not HF_ENDPOINT's, which it didn't.
+     */
+    @Test void aModelItCantDownloadNamesTheConfigsHub() throws Exception {
+        int port;
+        try (var s = new java.net.ServerSocket(0)) { port = s.getLocalPort(); }   // closed again: nothing listens
+        var pb = server(true);
+        pb.command().addAll(java.util.List.of("-m", "qwen3-0.6b"));
+        pb.environment().put("HF_ENDPOINT", "http://127.0.0.1:1");
+        Path config = Files.createDirectories(SharedLocations.userConfigDir(System.getProperty("os.name"),
+                account().toString())).resolve(SharedLocations.FILE);
+        Files.writeString(config, "hub-endpoint = http://127.0.0.1:" + port + "\n");
+
+        Process p = pb.start();
+        var out = new StringBuffer();
+        Thread reader = ChildJvm.read(p, out, null, new CompletableFuture<>());
+        try {
+            assertTrue(p.waitFor(2, TimeUnit.MINUTES), out::toString);
+            reader.join();
+            assertEquals(1, p.exitValue(), out::toString);
+            assertTrue(out.toString().contains("fornax server: couldn't reach http://127.0.0.1:" + port + " ("),
+                    out::toString);
+        } finally {
+            p.destroyForcibly();
+        }
+    }
+
     @Test void aMalformedConfigFailsTheSharedServerAndWarnsOneOfItsOwn() throws Exception {
         Path config = Files.createDirectories(SharedLocations.userConfigDir(System.getProperty("os.name"),
                 account().toString())).resolve(SharedLocations.FILE);

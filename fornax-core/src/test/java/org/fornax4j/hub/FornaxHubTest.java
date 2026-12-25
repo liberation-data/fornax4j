@@ -121,19 +121,19 @@ class FornaxHubTest {
         var mirror = java.net.URI.create("https://mirror.example");
         var none = FornaxHub.builder().cacheRoot(dir.resolve("a")).build()
                 .forSharedUnlessGiven(dir.resolve("hub"), dir.resolve("token"), dir.resolve("sets"), ModelFolders.none(),
-                        mirror, true);
+                        mirror, "offline = true in /f");
         assertEquals(mirror, none.endpoint(), "not given: the one handed");
         assertTrue(none.offline(), "not given: the one handed");
         assertTrue(none.toString().endsWith(", https://mirror.example]"), none.toString());
 
         var given = FornaxHub.builder().endpoint(java.net.URI.create("http://127.0.0.1:9/")).offline(false).build()
                 .forSharedUnlessGiven(dir.resolve("hub"), dir.resolve("token"), dir.resolve("sets"), ModelFolders.none(),
-                        mirror, true);
+                        mirror, "offline = true in /f");
         assertEquals(java.net.URI.create("http://127.0.0.1:9"), given.endpoint(), "given: the builder's");
         assertFalse(given.offline(), "given false: the builder's, over the true handed");
 
         var offlineOnly = FornaxHub.builder().offline(true).build().forSharedUnlessGiven(dir.resolve("hub"),
-                dir.resolve("token"), dir.resolve("sets"), ModelFolders.none(), URI_DEFAULT, false);
+                dir.resolve("token"), dir.resolve("sets"), ModelFolders.none(), URI_DEFAULT, null);
         assertTrue(offlineOnly.offline(), "given true: the builder's, over the false handed");
         assertEquals(URI_DEFAULT, offlineOnly.endpoint(), "the endpoint not given: the one handed");
 
@@ -483,6 +483,31 @@ class FornaxHubTest {
         var e = assertThrows(HubException.class, () -> hub(null).offline(true).build()
                 .pull(set("one", Part.of("m", REPO, "model.gguf")), PullListener.NONE));
         assertEquals(Reason.OFFLINE, e.reason());
+        assertEquals(0, fake.heads.get());
+    }
+
+    /**
+     * An offline refusal names what made the hub offline (#1274): the app's offline(true), or what the hub was handed
+     * with it, such as shared-server.properties' offline; never HF_HUB_OFFLINE, which didn't.
+     */
+    @Test void anOfflineRefusalNamesWhatMadeItOffline() {
+        fake.add(REPO, "model.gguf", 10, true);
+        var s = set("one", Part.of("m", REPO, "model.gguf"));
+        var app = hub(null).offline(true).build();
+        String why = "offline = true in /etc/fornax4j/shared-server.properties";
+        var shared = FornaxHub.builder().catalogue(List.of()).build().forSharedUnlessGiven(dir.resolve("hub"), dir.resolve("token"), dir.resolve("sets"),
+                ModelFolders.none(), URI_DEFAULT, why);
+        var given = hub(null).offline(true, why).build();
+        for (var c : List.of(Map.entry(app, "the app's hub is offline (offline(true))"), Map.entry(shared, why),
+                Map.entry(given, why))) {
+            FornaxHub h = c.getKey();
+            for (Executable e : List.<Executable>of(() -> h.pull(s, PullListener.NONE), () -> h.index().info(REPO, "main"),
+                    () -> h.index().derived(REPO, null, 5))) {
+                String m = assertThrows(HubException.class, e).getMessage();
+                assertTrue(m.contains(c.getValue()), m);
+                assertFalse(m.contains("HF_HUB_OFFLINE"), m);
+            }
+        }
         assertEquals(0, fake.heads.get());
     }
 

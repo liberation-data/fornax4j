@@ -350,7 +350,7 @@ class RepoIndexTest {
     @Test void aTokenThatChangesIsReadOnceForEachRequest() throws IOException {
         var asked = new java.util.concurrent.atomic.AtomicInteger();
         var index = new RepoIndex(RepoIndex.Endpoint.of(() -> URI.create("http://127.0.0.1:" + hub.getAddress().getPort())),
-                () -> new HubToken.Found("hf_" + asked.incrementAndGet(), null), false, HubHttp.defaultClient());
+                () -> new HubToken.Found("hf_" + asked.incrementAndGet(), null), null, HubHttp.defaultClient());
         index.info("old/Name", "main");
         index.info("old/Name", "main");
         assertEquals(List.of("/api/models/old/Name/revision/main Bearer hf_1", "/api/models/new/Name/revision/main Bearer hf_1",

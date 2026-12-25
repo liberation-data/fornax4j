@@ -120,7 +120,8 @@ public final class RepoIndex {
     private final Endpoint endpoint;
     /** The token now and where it came from, or null for none: read as each request is made, so it may change. */
     private final java.util.function.Supplier<HubToken.Found> token;
-    private final boolean offline;
+    /** What makes this index offline, as a refusal says it ({@link #OFFLINE_ENV}, say); null for online. */
+    private final String offline;
     // redirects are followed by hand, so the token goes to the endpoint only (Java 22's client forwards it anywhere)
     private final HttpClient http;
 
@@ -131,15 +132,26 @@ public final class RepoIndex {
     public RepoIndex(URI endpoint, String token) { this(endpoint, token, false); }
 
     /**
-     * {@code offline}: {@link #info} fails at once, as {@code FornaxHub} does for a missing file under HF_HUB_OFFLINE.
-     * An endpoint {@link #endpoint(URI)} refuses is refused by {@link #info}, not here.
+     * {@code offline}: {@link #info} fails at once, as {@code FornaxHub} does for a missing file under HF_HUB_OFFLINE,
+     * saying the app made it offline ({@link #OFFLINE_GIVEN}). An endpoint {@link #endpoint(URI)} refuses is refused by
+     * {@link #info}, not here.
      */
     public RepoIndex(URI endpoint, String token, boolean offline) {
-        this(Endpoint.of(() -> endpoint(endpoint)), HubToken.fixed(token, null), offline, HubHttp.defaultClient());
+        this(Endpoint.of(() -> endpoint(endpoint)), HubToken.fixed(token, null), offline ? OFFLINE_GIVEN : null,
+                HubHttp.defaultClient());
     }
 
-    /** {@code http} must not follow redirects ({@link FornaxHub.Builder#httpClient}): they're followed by hand. */
-    RepoIndex(Endpoint endpoint, java.util.function.Supplier<HubToken.Found> token, boolean offline, HttpClient http) {
+    /** What makes an index or hub offline when {@code HF_HUB_OFFLINE} does, as a refusal says it. */
+    static final String OFFLINE_ENV = "HF_HUB_OFFLINE is set";
+
+    /** What makes an index or hub offline when its app says so without saying why, as a refusal says it. */
+    static final String OFFLINE_GIVEN = "the app's hub is offline (offline(true))";
+
+    /**
+     * {@code http} must not follow redirects ({@link FornaxHub.Builder#httpClient}): they're followed by hand.
+     * {@code offline}: what makes it offline, as a refusal says it; null for online.
+     */
+    RepoIndex(Endpoint endpoint, java.util.function.Supplier<HubToken.Found> token, String offline, HttpClient http) {
         this.http = http;
         this.endpoint = endpoint;
         this.token = token;
@@ -151,7 +163,8 @@ public final class RepoIndex {
         String off = System.getenv("HF_HUB_OFFLINE");
         boolean offline = off != null && java.util.Set.of("1", "true", "yes", "on").contains(off.trim().toLowerCase(java.util.Locale.ROOT));
         HubToken.Found found = HubToken.found().orElse(null);
-        return new RepoIndex(Endpoint.of(RepoIndex::endpoint), () -> found, offline, HubHttp.defaultClient());
+        return new RepoIndex(Endpoint.of(RepoIndex::endpoint), () -> found, offline ? OFFLINE_ENV : null,
+                HubHttp.defaultClient());
     }
 
     /**
@@ -220,8 +233,9 @@ public final class RepoIndex {
      * @throws IllegalArgumentException when the endpoint is one {@link #endpoint(URI)} refuses, with its message
      */
     public RepoInfo info(String repo, String revision) throws IOException {
-        if (offline) throw new HubException(Reason.OFFLINE, repo, repo + ": listing its files needs the Hub, and HF_HUB_OFFLINE "
-                + "is set. Unset it to download from " + repo + "; a model already in the cache is used without the Hub.");
+        if (offline != null) throw new HubException(Reason.OFFLINE, repo, repo + ": listing its files needs the Hub, and "
+                + offline + ". Turn that off to download from " + repo + "; a model already in the cache is used without "
+                + "the Hub.");
         HubToken.Found token = this.token.get();   // once: each hop, and a refusal's message, have the same one
         HttpResponse<InputStream> r = get(URI.create(this.endpoint.get() + "/api/models/" + repo + "/revision/" + encode(revision)
                 + "?blobs=true"), repo, null, null, token);
@@ -270,8 +284,8 @@ public final class RepoIndex {
      * @throws IllegalArgumentException when the endpoint is one {@link #endpoint(URI)} refuses, with its message
      */
     public List<Derived> derived(String base, String search, int limit) throws IOException {
-        if (offline) throw new HubException(Reason.OFFLINE, base, "Finding what is made from " + base + " needs the Hub, and "
-                + "HF_HUB_OFFLINE is set. Unset it to search the Hub.");
+        if (offline != null) throw new HubException(Reason.OFFLINE, base, "Finding what is made from " + base
+                + " needs the Hub, and " + offline + ". Turn that off to search the Hub.");
         int n = Math.max(1, Math.min(MAX_DERIVED, limit));
         String q = "filter=" + encode("base_model:" + base) + (search == null || search.isBlank() ? "" : "&search=" + encode(search.strip()))
                 + "&sort=downloads&direction=-1&limit=" + n
@@ -405,7 +419,7 @@ public final class RepoIndex {
      */
     private <T> T head(String repo, String commit, String path, long max, Duration timeout, HeadReader<T> read)
             throws IOException {
-        if (offline) throw new HubException(Reason.OFFLINE, repo, repo + ": reading " + path + "'s header needs the Hub, and HF_HUB_OFFLINE is set.");
+        if (offline != null) throw new HubException(Reason.OFFLINE, repo, repo + ": reading " + path + "'s header needs the Hub, and " + offline + ".");
         HubToken.Found token = this.token.get();   // once: each hop, and a refusal's message, have the same one
         HttpResponse<InputStream> r = get(URI.create(this.endpoint.get() + "/" + repo + "/resolve/" + encode(commit) + "/"
                 + HubHttp.encodePath(path)), repo, "bytes=0-" + (max - 1), timeout, token);

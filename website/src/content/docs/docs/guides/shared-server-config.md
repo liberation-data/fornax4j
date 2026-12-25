@@ -65,11 +65,13 @@ allow-user-config = true
   the CPU when it finds no GPU. By default `false`. With no GPU, the shared server's error names this key and its file.
 - `hub-endpoint`: the Hub the shared server downloads models from, as `HF_ENDPOINT` names it: a mirror, or a Hub
   inside your network. An `http` or `https` URL with a host, and nothing after its path (no `?`, `#`, user name or
-  password: Fornax4j never sends those). By default `https://huggingface.co`. No app's `HF_ENDPOINT` reaches the
-  shared server. The model cache's token is sent to it, as to `https://huggingface.co`.
+  password: Fornax4j never sends those). Write a host with letters outside ASCII in its `xn--` (punycode) form. By
+  default `https://huggingface.co`. No app's `HF_ENDPOINT` reaches the shared server. The model cache's token is sent
+  to it, as to `https://huggingface.co`; to an `http` one it goes in the clear, so use `https` unless the mirror is on
+  a network you trust.
 - `offline`: `true` or `false`, as `HF_HUB_OFFLINE` says: `true` asks no Hub at all, for an air-gapped machine, so a
-  model that isn't in the cache or a model folder fails to load at once, saying so. By default `false`. No app's
-  `HF_HUB_OFFLINE` reaches the shared server.
+  model that isn't in the cache or a model folder fails to load at once, saying so, and naming this key and its file.
+  By default `false`. No app's `HF_HUB_OFFLINE` reaches the shared server.
 - `allow-user-config`: only in the machine's file, `true` or `false`.
 
 The shared server's workers (`fornax.isolation=process`) and the server `fornax server --detach` starts are given
@@ -155,7 +157,9 @@ places, found as the shared server finds them: its `model-cache` (its token file
 account's fine-tune sets, `~/.local/share/fornax/sets`. So a model you pull is one the shared server serves, and
 `fornax list` shows what it sees. They ask the shared server's `hub-endpoint`, and nothing when `offline = true`, so a
 pull fills the cache from the mirror the shared server uses; a command's own `HF_ENDPOINT` or `HF_HUB_OFFLINE` wins
-over the file, each apart, as it is what that one command was asked to do. `fornax info`'s `Hub` line shows the Hub,
+over the file, each apart, as it is what that one command was asked to do. That includes `HF_HUB_OFFLINE=0` over the
+machine's `offline = true`: the file keeps the shared server off the network, but not a user's own `fornax pull`, so on
+an air-gapped machine don't rely on the file alone to stop one. `fornax info`'s `Hub` line shows the Hub,
 `offline` when no Hub is asked, and which file set them. `HF_HUB_CACHE`, `HF_HOME`, `XDG_CACHE_HOME`, `HF_TOKEN`, `FORNAX_HOME` and
 `FORNAX_MODEL_DIRS` don't move them: a command warns once when one of them names another place (for `FORNAX_HOME`,
 when its `sets/` holds sets; or a token variable is set), in the shared server's words. Each says which cache and folders it used, and why:

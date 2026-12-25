@@ -579,6 +579,8 @@ class SharedLocationsTest {
         assertEquals(m.toString(), l.hubEndpointFrom());
         assertTrue(l.offline(), "the machine's wins: the user's isn't read");
         assertEquals(m.toString(), l.offlineFrom());
+        assertEquals("offline = true in " + m, l.offlineWhy(), "what its refusals say made it offline");
+        assertNull(none.offlineWhy(), "online");
 
         write(machine(), "hub-endpoint = https://mirror.example\noffline = true\nallow-user-config = true\n");
         var allowed = resolve();

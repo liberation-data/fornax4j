@@ -407,7 +407,10 @@ final class Server {
                     Models.fetch(spec, set.get().kind(), "server", set.get().kind() != Kind.IMAGE, hub, err, terminal,
                             progress == null ? org.fornax4j.hub.PullListener.NONE : progress.download(set.get()));
             }
-        } catch (IOException | RuntimeException e) { server.close(); throw e; }
+        } catch (IOException e) {   // said here, naming the Hub the effective hub asks (#1274), which Main's isn't
+            server.close();
+            throw new Main.Failure(Main.describe(e, hub));
+        } catch (RuntimeException e) { server.close(); throw e; }
         try { server.start(); }
         finally { if (progress != null) progress.stop(); }
         // "Shutdown in progress" when stdin ended just as it started: the exit under way ends the server, and this

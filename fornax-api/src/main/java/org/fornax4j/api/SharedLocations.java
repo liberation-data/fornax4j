@@ -550,6 +550,12 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
     public Path hubCache() { return modelCache.resolve("hub"); }
 
     /**
+     * What makes the shared server offline, as its refusals say it: {@code offline = true in <file>}; null when
+     * {@link #offline} is false.
+     */
+    public String offlineWhy() { return offline ? OFFLINE + " = true in " + offlineFrom : null; }
+
+    /**
      * Whether {@code dir} is {@link #dataDir}, the shared server's: compared as full, normalised paths, and by their
      * real paths too when both are there, so a link to it is it. A server for it is the shared server, whose model
      * cache is {@link #modelCache}; a server for any other is an app's own.

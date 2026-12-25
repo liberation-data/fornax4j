@@ -838,9 +838,9 @@ class LocalModelsTest {
     @Test void offlineADownloadIsAnIoFailure() {
         var m = models(true);
         var set = assertThrows(UncheckedIOException.class, () -> m.find("qwen3-4b", Capability.CHAT, true));
-        assertTrue(set.getMessage().startsWith("qwen3-4b: ") && set.getMessage().contains("HF_HUB_OFFLINE"), set.getMessage());
+        assertTrue(set.getMessage().startsWith("qwen3-4b: ") && set.getMessage().contains("offline(true)"), set.getMessage());
         var ref = assertThrows(UncheckedIOException.class, () -> m.find(REF, Capability.CHAT, true));
-        assertTrue(ref.getMessage().startsWith(REF + ": ") && ref.getMessage().contains("HF_HUB_OFFLINE"), ref.getMessage());
+        assertTrue(ref.getMessage().startsWith(REF + ": ") && ref.getMessage().contains("offline(true)"), ref.getMessage());
         assertTrue(logged.contains("downloading qwen3-4b: " + ModelCatalog.require("qwen3-4b").title()), logged.toString());
     }
 

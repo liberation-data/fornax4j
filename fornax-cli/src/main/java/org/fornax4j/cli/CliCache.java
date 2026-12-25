@@ -50,12 +50,14 @@ import java.util.function.Supplier;
  *                   none, or where the environment's {@code HF_HUB_OFFLINE} wins, as it is set
  * @param hubWhy     where {@code endpoint} and {@code offline} came from, as {@code fornax info} says it; null for
  *                   neither
+ * @param offlineWhy what makes {@code offline} true, as a refusal says it ({@link SharedLocations#offlineWhy}); null
+ *                   when it isn't
  */
 record CliCache(Path root, String why, Path tokenFile, List<Path> folders, String foldersWhy, Path sets, String note,
-        java.net.URI endpoint, Boolean offline, String hubWhy) {
+        java.net.URI endpoint, Boolean offline, String hubWhy, String offlineWhy) {
     /** The cache, its folders, sets and note, with the Hub and offline setting the environment's. */
     CliCache(Path root, String why, Path tokenFile, List<Path> folders, String foldersWhy, Path sets, String note) {
-        this(root, why, tokenFile, folders, foldersWhy, sets, note, null, null, null);
+        this(root, why, tokenFile, folders, foldersWhy, sets, note, null, null, null, null);
     }
 
     /** Where a shared location that no config names came from, as the commands say it. */
@@ -93,7 +95,8 @@ record CliCache(Path root, String why, Path tokenFile, List<Path> folders, Strin
         if (offline) hubWhy.add(SharedLocations.OFFLINE + " = " + l.offline() + " from " + from(l.offlineFrom()));
         return new CliCache(l.hubCache(), from(l.modelCacheFrom()), l.tokenFile(), l.modelDirs(),
                 from(l.modelDirsFrom()), s, l.userConfigSkipped(), endpoint ? l.hubEndpoint() : null,
-                offline ? l.offline() : null, hubWhy.isEmpty() ? null : String.join("; ", hubWhy));
+                offline ? l.offline() : null, hubWhy.isEmpty() ? null : String.join("; ", hubWhy),
+                offline ? l.offlineWhy() : null);
     }
 
     /** Whether {@code env} leaves {@code name} unset (or blank), so that a config's setting applies in its place. */
@@ -117,7 +120,7 @@ record CliCache(Path root, String why, Path tokenFile, List<Path> folders, Strin
         if (sets != null) b.sets(sets);
         if (folders != null) b.modelFolders(new ModelFolders(folders));
         if (endpoint != null) b.endpoint(endpoint);
-        if (offline != null) b.offline(offline);
+        if (offline != null) b.offline(offline, offlineWhy);
         return b.build();
     }
 

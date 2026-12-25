@@ -88,6 +88,8 @@ public final class FornaxHub {
     private final HubHttp http;
     private final long reserveBytes;
     private final boolean offline;
+    /** What makes this hub offline, as a refusal says it; null for online. */
+    private final String offlineWhy;
     private final List<ModelSet> catalogue;
     private final RepoIndex index;
     /** The fine-tunes pulls have kept ({@link FineTunes}), in {@code sets/} of the builder's {@link Builder#home}. */
@@ -110,8 +112,10 @@ public final class FornaxHub {
         this.http = new HubHttp(endpoint, token, client, b.retryDelay);
         this.reserveBytes = b.reserveBytes;
         this.offline = b.offline != null ? b.offline : envFlag("HF_HUB_OFFLINE");
+        this.offlineWhy = !offline ? null : b.offline == null ? RepoIndex.OFFLINE_ENV
+                : b.offlineWhy != null ? b.offlineWhy : RepoIndex.OFFLINE_GIVEN;
         this.catalogue = b.catalogue != null ? List.copyOf(b.catalogue) : ModelCatalog.all();
-        this.index = new RepoIndex(endpoint, token, offline, client);   // one client: the builder's, if given
+        this.index = new RepoIndex(endpoint, token, offlineWhy, client);   // one client: the builder's, if given
         this.fineTunes = new FineTunes(b.sets != null ? b.sets : b.home != null ? b.home.resolve("sets") : FornaxHome.sets());
     }
 
@@ -142,7 +146,7 @@ public final class FornaxHub {
      * {@code HF_ENDPOINT} and {@code HF_HUB_OFFLINE}.
      */
     public FornaxHub forShared(Path cacheRoot, Path tokenFile, Path sets, ModelFolders folders) {
-        return shared(cacheRoot, tokenFile, sets, folders, URI.create(DEFAULT_ENDPOINT), false, false);
+        return shared(cacheRoot, tokenFile, sets, folders, URI.create(DEFAULT_ENDPOINT), null, false);
     }
 
     /**
@@ -150,18 +154,20 @@ public final class FornaxHub {
      * offline setting this hub's builder was given ({@link Builder#cacheRoot}, {@link Builder#token(String)} or
      * {@link Builder#tokenFile}, {@link Builder#sets} or {@link Builder#home}, {@link Builder#modelFolders},
      * {@link Builder#endpoint}, {@link Builder#offline}) is kept: the shared server's locations take the place of only
-     * what its app left to the defaults, which would be the environment's, with the Hub at {@code endpoint} and asked
-     * nothing when {@code offline}. How a {@code FornaxServer} built for the shared server's data directory takes them
-     * (#1273, #1274): what its builder was given, then {@code shared-server.properties}, then the account's defaults.
+     * what its app left to the defaults, which would be the environment's, with the Hub at {@code endpoint}, and asked
+     * nothing where {@code offline} says what makes it offline, as a refusal says it
+     * ({@link org.fornax4j.api.SharedLocations#offlineWhy}); null for online. How a {@code FornaxServer} built for the
+     * shared server's data directory takes them (#1273, #1274): what its builder was given, then
+     * {@code shared-server.properties}, then the account's defaults.
      */
     public FornaxHub forSharedUnlessGiven(Path cacheRoot, Path tokenFile, Path sets, ModelFolders folders, URI endpoint,
-            boolean offline) {
+            String offline) {
         return shared(cacheRoot, tokenFile, sets, folders, java.util.Objects.requireNonNull(endpoint, "endpoint"),
                 offline, true);
     }
 
     private FornaxHub shared(Path cacheRoot, Path tokenFile, Path sets, ModelFolders folders, URI endpoint,
-            boolean offline, boolean keepGiven) {
+            String offline, boolean keepGiven) {
         java.util.Objects.requireNonNull(folders, "folders");
         Builder b = settings.copy();
         if (!keepGiven || b.cacheRoot == null) b.cacheRoot(cacheRoot);
@@ -169,7 +175,7 @@ public final class FornaxHub {
         if (!keepGiven || b.sets == null && b.home == null) b.sets(sets);
         if (!keepGiven || b.folders == null) b.modelFolders(folders);
         if (b.endpoint == null) b.endpoint(endpoint);
-        if (b.offline == null) b.offline(offline);
+        if (b.offline == null) b.offline(offline != null, offline);
         return b.build();
     }
 
@@ -761,7 +767,7 @@ public final class FornaxHub {
                 continue;
             }
             if (offline) throw new HubException(Reason.OFFLINE, s.repo(), set.id() + ": " + s.repo() + " " + s.file()
-                    + " is not on disk, and HF_HUB_OFFLINE is set." + folders.whereToPut(s));
+                    + " is not on disk, and " + offlineWhy + "." + folders.whereToPut(s));
             listener.progress(new PullProgress(set, p, i, parts.size(), Phase.CHECKING, 0, -1, 0, -1, 0));
             RemoteFile rf = http.head(s, cancel);
             if (s.sha256() != null && !s.sha256().equals(rf.etag()))   // the download is checked against rf's etag: so, this
@@ -1589,6 +1595,7 @@ public final class FornaxHub {
         private HttpClient httpClient;
         private long reserveBytes = 1_000_000_000L;
         private Boolean offline;
+        private String offlineWhy;
         private Duration retryDelay = Duration.ofSeconds(1);
         private Collection<ModelSet> catalogue;
         private Path home;
@@ -1606,6 +1613,7 @@ public final class FornaxHub {
             c.httpClient = httpClient;
             c.reserveBytes = reserveBytes;
             c.offline = offline;
+            c.offlineWhy = offlineWhy;
             c.retryDelay = retryDelay;
             c.catalogue = catalogue;
             c.home = home;
@@ -1684,7 +1692,18 @@ public final class FornaxHub {
         public Builder reserveBytes(long bytes) { this.reserveBytes = bytes; return this; }
 
         /** No network: a pull of a missing part fails at once (default: whether {@code HF_HUB_OFFLINE} is set). */
-        public Builder offline(boolean offline) { this.offline = offline; return this; }
+        public Builder offline(boolean offline) { return offline(offline, null); }
+
+        /**
+         * {@link #offline(boolean)}, with what makes it offline in words, such as
+         * {@code offline = true in /etc/fornax4j/shared-server.properties}: a refusal for being offline says it, after
+         * "needs the Hub, and", so that the user knows what to change. Null for the app's own setting, said as such.
+         */
+        public Builder offline(boolean offline, String why) {
+            this.offline = offline;
+            this.offlineWhy = why;
+            return this;
+        }
 
         /** The pause before retrying a dropped connection, growing with each try in a row that adds no bytes (default 1 s). */
         public Builder retryDelay(Duration delay) { this.retryDelay = delay; return this; }

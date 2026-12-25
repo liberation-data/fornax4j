@@ -239,6 +239,9 @@ class SharedLocationsServerTest {
         FornaxHub hub = runtimeHub(built(builder(data)));
         assertEquals(URI.create("https://mirror.example/hf"), hub.endpoint(), "the file's");
         assertTrue(hub.offline(), "the file's");
+        FornaxHub files = hub;
+        String refused = assertThrows(org.fornax4j.hub.HubException.class, () -> files.index().info("o/m", "main")).getMessage();
+        assertTrue(refused.contains("offline = true in " + config), "the refusal names the file: " + refused);
         closing.removeLast().close();
 
         var given = FornaxHub.builder().endpoint(URI.create("http://127.0.0.1:9")).offline(false).build();
