@@ -487,20 +487,22 @@ class SharedLocationsTest {
      * 0.4.9's canonical constructor is still there, so code compiled against 0.4.9 links (#1314): it keeps what it is
      * given and takes the Hub settings that apply when no config sets them, as {@link SharedLocations#resolve} does.
      */
-    @Test void the049ConstructorDefaultsTheHubAndOffline() {
+    @Test void the049ConstructorDefaultsTheHubOfflineAndDrivers() {
         Path data = Path.of("/srv/fornax"), cache = Path.of("/srv/hf"), config = Path.of("/etc/fornax4j/x");
         var l = new SharedLocations(data, "a", cache, "b", List.of(Path.of("/models")), "c", "skipped",
                 List.of(Path.of("/opt/rocm/lib")), "d", "hip", Boolean.TRUE, config);
         assertEquals(new SharedLocations(data, "a", cache, "b", List.of(Path.of("/models")), "c", "skipped",
                 List.of(Path.of("/opt/rocm/lib")), "d", "hip", Boolean.TRUE,
                 java.net.URI.create(SharedLocations.DEFAULT_HUB_ENDPOINT), SharedLocations.DEFAULT, false,
-                SharedLocations.DEFAULT, config), l);
+                SharedLocations.DEFAULT, java.util.Map.of(), SharedLocations.DEFAULT, config), l);
         var none = resolve();
         assertEquals(none.hubEndpoint(), l.hubEndpoint(), "the Hub resolve() gives with no config");
         assertEquals(none.hubEndpointFrom(), l.hubEndpointFrom());
         assertEquals(none.offline(), l.offline(), "online");
         assertEquals(none.offlineFrom(), l.offlineFrom());
         assertNull(l.offlineWhy());
+        assertEquals(none.driverEnvironment(), l.driverEnvironment(), "no driver variables");
+        assertEquals(none.driverEnvironmentFrom(), l.driverEnvironmentFrom());
     }
 
     // ---- library-path, backend and allow-cpu: from config alone (#1261) ----
