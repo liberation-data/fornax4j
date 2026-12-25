@@ -44,7 +44,7 @@ jobs:
           [ "$n" = 1 ] || fail "zizmor for $platform: $pins has $n lines for it, not 1. Pin it there (see the file's header)."
           read -r _ version _ sha url extra <<< "$lines"
           [ -z "$extra" ] && [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ $sha =~ ^[0-9a-f]{64}$ ]] \
-              && [[ $url =~ ^https://github\.com/zizmorcore/zizmor/releases/download/v$version/[^/[:space:]]+\.tar\.gz$ ]] \
+              && [[ $url =~ ^https://github\.com/zizmorcore/zizmor/releases/download/v"$version"/[^/[:space:]]+\.tar\.gz$ ]] \
               || fail "zizmor for $platform: malformed pin: $lines"
           dir=$RUNNER_TEMP/zizmor
           file=$dir/${url##*/}
@@ -59,7 +59,8 @@ jobs:
             fail "zizmor: SHA-256 mismatch for $url: expected $sha ($pins), got $got. Deleted, not run."
           fi
           echo "SHA-256 $got matches the pin"
-          tar -xzf "$file" -C "$dir/bin" zizmor
+          tar -xzf "$file" --no-same-owner -C "$dir/bin" zizmor
+          [ -f "$dir/bin/zizmor" ] && [ ! -L "$dir/bin/zizmor" ] || fail "zizmor: the tarball's zizmor isn't a regular file"
           got=$("$dir/bin/zizmor" --version)
           [ "$got" = "zizmor $version" ] || fail "zizmor: --version says '$got', not 'zizmor $version'"
           echo "bin=$dir/bin/zizmor" >> "$GITHUB_OUTPUT"
