@@ -62,8 +62,9 @@ fixes for fornax-av streams, plugins' model loads and proxies.
   ([#1261](https://github.com/liberation-data/fornax4j/issues/1261)).
 - **If you ran install.sh with `HOME` set to another folder** (to keep a trial install apart, say), it now installs
   under your account's real home instead, where every app finds it. To put it elsewhere, set `FORNAX_HOME` and
-  `FORNAX_BIN_DIR`; the install record still goes in the account's `~/.local/share/fornax`
-  ([#1261](https://github.com/liberation-data/fornax4j/issues/1261)).
+  `FORNAX_BIN_DIR`; the install record still goes in the account's `~/.local/share/fornax`. The install under that
+  `HOME` is left as it is, and install.sh doesn't name it: remove its `.local/share/fornax` and `.local/bin/fornax`
+  when you no longer want it ([#1261](https://github.com/liberation-data/fornax4j/issues/1261)).
 - **If you installed with `FORNAX_HOME`**, run install.sh again with the same `FORNAX_HOME`: it writes the account's
   install record naming your install ([#1261](https://github.com/liberation-data/fornax4j/issues/1261)).
 - **If you relied on `JAVA_HOME`, `LD_LIBRARY_PATH` or `FORNAX_BACKEND` (or `FORNAX_ALLOW_CPU`) for the shared
