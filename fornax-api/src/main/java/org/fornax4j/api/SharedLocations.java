@@ -780,6 +780,9 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
             ALLOW_CPU, ALLOW_USER_CONFIG),
             USER_KEYS = Set.of(DATA_DIR, MODEL_CACHE, MODEL_DIRS, LIBRARY_PATH, BACKEND, ALLOW_CPU);
 
+    /** A Windows path on a drive but not from its root, {@code C:x.json}: what {@code C:\\x.json} reads as unescaped. */
+    private static final java.util.regex.Pattern DRIVE_RELATIVE = java.util.regex.Pattern.compile("[A-Za-z]:(?![\\\\/]).*");
+
     /** What {@value #BACKEND} takes: a natives jar's backend's name, as {@code FORNAX_BACKEND} does. */
     private static final java.util.regex.Pattern BACKEND_NAME = java.util.regex.Pattern.compile("[a-z][a-z0-9]*");
 
@@ -787,7 +790,8 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
      * A config's settings from its text: only the keys it may have, each once, each with a value; a path a full one
      * or {@code ~/...}, as is each of {@value #MODEL_DIRS}' (separated by {@code separator}, none empty);
      * {@value #ALLOW_USER_CONFIG} {@code true} or {@code false}; a {@value #DRIVER_ENVIRONMENT} key's name one of
-     * {@link #DRIVER_VARIABLES}, its value any but one with a control character, which no variable could hold.
+     * {@link #DRIVER_VARIABLES}, its value any but one with a control character, which no variable could hold, or on
+     * Windows a path on a drive not from its root ({@code C:x.json}, as {@code C:\x.json} unescaped reads).
      *
      * @throws IllegalArgumentException for anything else: why, as a phrase after the file's name
      */
@@ -817,6 +821,11 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
                 if (v.isEmpty()) throw new IllegalArgumentException("gives " + key + " no value");
                 if (v.chars().anyMatch(c -> c < 0x20 || c == 0x7f))
                     throw new IllegalArgumentException("gives " + key + " a value with a control character");
+                // on Windows (; separates a list there), C:\\x.json written C:\x.json reads as C:x.json: not the path written
+                if (separator.equals(";")) for (String e : entries(v, separator))
+                    if (DRIVE_RELATIVE.matcher(e).matches())
+                        throw new IllegalArgumentException("gives " + key + " " + e + ", which isn't a full path: a "
+                                + "properties file reads \\ as an escape, so write \\ as \\\\ or /");
                 m.put(key, v);
                 continue;
             }

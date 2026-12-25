@@ -64,7 +64,8 @@ allow-user-config = true
 - `driver-environment.NAME`: a variable that tells a GPU runtime which driver, layer or tool library to load, given
   to the shared server, its workers and its launcher, as `NAME=value`. One key for each, as a value can hold `:`, `;`,
   `=`, commas and spaces (a list of Vulkan drivers is separated by `:`), so no separator could be told from the
-  value's own. The value is given as written: `~` isn't expanded, and on Windows write `\` as `\\`, as for a path.
+  value's own. The value is given as written: `~` isn't expanded, and on Windows write `\` as `\\` or `/`, as for a
+  path (`C:\drivers\x.json` reads as `C:driversx.json`, and fails).
   `NAME` is one of these, and any other is refused, naming the key and the file:
   - Vulkan's loader: `VK_ICD_FILENAMES`, `VK_DRIVER_FILES`, `VK_ADD_DRIVER_FILES`, `VK_LOADER_DRIVERS_SELECT`,
     `VK_LOADER_DRIVERS_DISABLE`, `VK_LAYER_PATH`, `VK_ADD_LAYER_PATH`, `VK_IMPLICIT_LAYER_PATH`,

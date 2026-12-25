@@ -626,6 +626,27 @@ class SharedLocationsTest {
     }
 
     /**
+     * On Windows a properties file reads \ as an escape, so C:\drivers\x.json reads as C:driversx.json: refused, as a
+     * path key's is, rather than given to the drivers as a path that isn't the one written. \\ and / are taken.
+     */
+    @Test void aWindowsDriverPathWithSingleBackslashesFailsWithWhy() throws IOException {
+        Path h = tmp.resolve("Users/jb");
+        Path dir = SharedLocations.userConfigDir("Windows 11", h.toString());
+        java.util.function.Supplier<SharedLocations> windows = () -> SharedLocations.resolve(null, dir, "Windows 11",
+                h.toString());
+        Path f = write(dir, "driver-environment.VK_DRIVER_FILES = C:\\\\drivers\\\\a.json;D:/b.json\n");
+        assertEquals(Map.of("VK_DRIVER_FILES", "C:\\drivers\\a.json;D:/b.json"), windows.get().driverEnvironment());
+        write(dir, "driver-environment.VK_DRIVER_FILES = D:/b.json;C:\\drivers\\a.json\n");
+        var x = assertThrows(IllegalStateException.class, windows::get);
+        assertTrue(x.getMessage().startsWith("the Fornax4j shared server's config " + f + " gives "
+                + "driver-environment.VK_DRIVER_FILES C:driversa.json, which isn't a full path: a properties file reads "
+                + "\\ as an escape, so write \\ as \\\\ or /"), x.getMessage());
+        write(user(), "driver-environment.VK_INSTANCE_LAYERS = VK_LAYER_A:VK_LAYER_B\n");
+        assertEquals("VK_LAYER_A:VK_LAYER_B", resolve().driverEnvironment().get("VK_INSTANCE_LAYERS"),
+                "a : elsewhere is no drive");
+    }
+
+    /**
      * The machine's driver-environment wins; where it allows the user's, any of the user's keys replace all of the
      * machine's, as one list, as model-dirs does: never merged, as the variables go together (VK_DRIVER_FILES wins
      * over VK_ICD_FILENAMES in the loader).
