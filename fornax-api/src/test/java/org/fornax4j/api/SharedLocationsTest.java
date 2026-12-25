@@ -246,6 +246,13 @@ class SharedLocationsTest {
         Files.setPosixFilePermissions(f, PosixFilePermissions.fromString("rw-r--r--"));
         Files.setPosixFilePermissions(user(), PosixFilePermissions.fromString("rwxrwxrwx"));
         assertThrows(IllegalStateException.class, this::resolve, "a folder on its path others may write");
+
+        // the machine's too: refused, never skipped as Windows skips one another account made (#1269)
+        Files.setPosixFilePermissions(user(), PosixFilePermissions.fromString("rwx------"));
+        Path m = write(machine(), "model-cache = /srv\n");
+        Files.setPosixFilePermissions(m, PosixFilePermissions.fromString("rw-rw-rw-"));
+        x = assertThrows(IllegalStateException.class, this::resolve);
+        assertTrue(x.getMessage().startsWith("the Fornax4j shared server's config " + m), x.getMessage());
     }
 
     @Test void aFolderInPlaceOfTheFileIsRefused() throws IOException {
@@ -330,6 +337,56 @@ class SharedLocationsTest {
         assertNull(resolve().userConfigSkipped(), "read: nothing to say");
         Files.delete(m);
         assertNull(resolve().userConfigSkipped(), "no machine's config: the user's is read");
+    }
+
+    // ---- a machine's config skipped, on Windows (#1269) ----
+
+    /** What WindowsOwnership's check throws for a file another account made, stood in for here. */
+    static final String SKIP = "is skipped, as another account made it: it belongs to S-1-5-21-1-2-3-1001, not "
+            + "Administrators, SYSTEM or TrustedInstaller, so nothing in it is used";
+
+    SharedLocations skipping(Path machineDir, Path userDir) {
+        return SharedLocations.resolve(machineDir, userDir, "Windows 11", home(), file -> {
+            if (!Files.exists(file)) return null;
+            throw new org.fornax4j.api.internal.TrustedFile.Skipped(SKIP);
+        });
+    }
+
+    /**
+     * A machine's config the check skips (another account made it, on Windows) is as if there were none: the user's
+     * config is read, else the defaults, nothing of the skipped file is used, and the skip is said, naming the file.
+     */
+    @Test void aMachinesConfigSkippedFallsBackToTheUsersThenTheDefaults() throws IOException {
+        Path m = write(machine(), "model-cache = /srv/models\noffline = true\nallow-user-config = false\n");
+        var l = skipping(machine(), user());
+        assertEquals(Path.of(home(), ".cache/huggingface"), l.modelCache(), "the default");
+        assertEquals(SharedLocations.DEFAULT, l.modelCacheFrom());
+        assertFalse(l.offline(), "nothing of the skipped file");
+        String said = "the Fornax4j shared server's config " + m + " " + SKIP;
+        assertEquals(said, l.machineConfigSkipped());
+        assertNull(l.userConfigSkipped(), "the user's isn't passed over: there is no machine's");
+        assertEquals(List.of(said), l.startNotes(Map.<String, String>of()::get, tmp.resolve("sets")));
+        Path u = write(user(), "model-cache = /mine/models\n");
+        l = skipping(machine(), user());
+        assertEquals(Path.of("/mine/models"), l.modelCache(), "the user's, though the machine's says allow-user-config = false");
+        assertEquals(u.toString(), l.modelCacheFrom());
+        assertEquals(u, l.configFile(), "set in the user's");
+        assertEquals(said, l.machineConfigSkipped());
+        assertFalse(l.offline());
+        Files.delete(m);
+        assertNull(skipping(machine(), user()).machineConfigSkipped(), "no file: nothing to say");
+    }
+
+    /**
+     * Only a skip is passed over: a refusal from the check (an administrator's file others can write) still stops it.
+     * POSIX's StrictModes never skips (aConfigOthersCanWriteIsRefused).
+     */
+    @Test void aMachinesConfigRefusedIsStillRefused() throws IOException {
+        Path m = write(machine(), "offline = true\n");
+        var x = assertThrows(IllegalStateException.class, () -> SharedLocations.resolve(machine(), user(), "Windows 11",
+                home(), file -> { throw new IllegalArgumentException("can be written by Users (S-1-5-32-545)"); }));
+        assertEquals("the Fornax4j shared server's config " + m + " can be written by Users (S-1-5-32-545)",
+                x.getMessage());
     }
 
     // ---- what the shared server's launcher is given (#1261) ----
@@ -466,7 +523,9 @@ class SharedLocationsTest {
         assertEquals(new SharedLocations(data, "a", cache, "b", List.of(Path.of("/models")), "c", "skipped",
                 List.of(Path.of("/opt/rocm/lib")), "d", "hip", Boolean.TRUE,
                 java.net.URI.create(SharedLocations.DEFAULT_HUB_ENDPOINT), SharedLocations.DEFAULT, false,
-                SharedLocations.DEFAULT, config), l);
+                SharedLocations.DEFAULT, null, config), l);
+        assertNull(l.machineConfigSkipped(), "no machine's config skipped");
+        assertNull(new SharedLocations(data, "a", cache, "b", List.of(), "c").machineConfigSkipped());
         var none = resolve();
         assertEquals(none.hubEndpoint(), l.hubEndpoint(), "the Hub resolve() gives with no config");
         assertEquals(none.hubEndpointFrom(), l.hubEndpointFrom());

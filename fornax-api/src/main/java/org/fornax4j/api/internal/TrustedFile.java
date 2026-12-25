@@ -18,7 +18,10 @@ import java.util.Set;
  *       account's profile, which its own ACL keeps to the account.</li>
  *   <li>{@link #machine}: a file of the machine's, an administrator's, such as the shared server's machine-wide config.
  *       On POSIX the same StrictModes; on Windows its owner and ACL, and its folder's, by SID
- *       ({@link WindowsOwnership}); on any other file system it is refused, as nothing there says who wrote it.</li>
+ *       ({@link WindowsOwnership}); on any other file system it is refused, as nothing there says who wrote it. On
+ *       Windows alone one another account made, or whose folder another account made, is {@link Skipped} rather than
+ *       refused: any user can make a folder in {@code %ProgramData%}, so a refusal would let one user stop what reads
+ *       it for every account. On POSIX no user can write in {@code /etc}, so a file there that fails is refused.</li>
  * </ul>
  * Which applies is the file's file system's: the {@code unix} attributes, or Windows' {@code acl} ones.
  *
@@ -30,6 +33,8 @@ public interface TrustedFile {
      * The path to read {@code file} at, once it is taken: on POSIX its real path. It is a regular file.
      *
      * @return the path, or null when there is no file there
+     * @throws Skipped                  when it is passed over, as another account made it (on Windows only): why, as a
+     *                                  phrase after the file's name
      * @throws IllegalArgumentException when it isn't taken: why, as a phrase after the file's name
      * @throws IOException when it couldn't be checked
      */
@@ -48,7 +53,8 @@ public interface TrustedFile {
     /**
      * A file of the machine's, which an administrator writes: on POSIX taken as {@link #account} is; on Windows only
      * once it and its folder are an administrator's or the system's, and written by no one else
-     * ({@link WindowsOwnership#check}); elsewhere refused.
+     * ({@link WindowsOwnership#check}): {@link Skipped} when another account owns either, refused when only the ACL
+     * is wrong; elsewhere refused.
      *
      * @param could as {@link #account}'s
      */
@@ -61,6 +67,17 @@ public interface TrustedFile {
             throw new IllegalArgumentException("is on a file system that can't say who may write it, so it isn't taken as "
                     + "the machine's");
         };
+    }
+
+    /**
+     * A machine's file that is passed over rather than refused ({@link #machine}): another account made it or its
+     * folder, on Windows. Its message says so, who owns what, that nothing in it is used, and the fix, as a phrase after
+     * the file's name. A reader that doesn't know it takes it as the refusal it extends.
+     */
+    final class Skipped extends IllegalArgumentException {
+        private static final long serialVersionUID = 1L;
+
+        public Skipped(String why) { super(why); }
     }
 
     private static Set<String> views(Path file) { return file.getFileSystem().supportedFileAttributeViews(); }

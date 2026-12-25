@@ -31,7 +31,15 @@ import java.util.Set;
  * Whether a machine-wide file on Windows is an administrator's word (#1269), as {@link StrictModes} decides it on
  * POSIX: the file, and the folder it is in, are owned by an administrator or the system, and no one else may write
  * either. Whoever else could would decide, for every account, what the file says. Checked by well-known SID, never by
- * name, as Windows names these accounts in the machine's language:
+ * name, as Windows names these accounts in the machine's language. What follows when they aren't ({@link #decide}):
+ * <ul>
+ *   <li>the file's or its folder's owner is someone else: another account made it, which any user can, as
+ *       {@code %ProgramData%} lets them make a folder in it. It is skipped ({@link TrustedFile.Skipped}), with a
+ *       warning, and nothing in it is used: refusing it would let any user stop every account's shared server;</li>
+ *   <li>both owners are right, but the ACL lets someone else write: an administrator's own mistake, refused, with the
+ *       {@code icacls} that fixes it, as on POSIX.</li>
+ * </ul>
+ * The rules:
  * <ul>
  *   <li>owned by {@code BUILTIN\Administrators} ({@value #ADMINISTRATORS}), {@code LocalSystem} ({@value #SYSTEM}) or
  *       {@code TrustedInstaller} ({@value #TRUSTED_INSTALLER});</li>
@@ -40,7 +48,8 @@ import java.util.Set;
  *       ({@code FILE_WRITE_DATA}, {@code FILE_APPEND_DATA}, which on a folder are adding a file or a folder), to delete
  *       or rename it ({@code DELETE}), to change its ACL or owner ({@code WRITE_DAC}, {@code WRITE_OWNER}),
  *       {@code GENERIC_WRITE} or {@code GENERIC_ALL}; nor, on the folder, {@code FILE_DELETE_CHILD}, which deletes or
- *       renames what is in it. Deny rules are passed over rather than weighed: a grant is refused even where a deny
+ *       renames what is in it, or {@code FILE_WRITE_ATTRIBUTES}, which lets them make it a reparse point, a link to a
+ *       folder of theirs. Deny rules are passed over rather than weighed: a grant is refused even where a deny
  *       before it would stop it, so the check never depends on their order;</li>
  *   <li>a DACL at all: none (a NULL DACL) lets everyone do anything.</li>
  * </ul>
@@ -81,11 +90,21 @@ public final class WindowsOwnership {
     static final int INHERIT_ONLY = 0x08, INHERITED = 0x10;
 
     // access rights (winnt.h): FILE_WRITE_DATA is FILE_ADD_FILE on a folder, FILE_APPEND_DATA FILE_ADD_SUBDIRECTORY
-    static final int FILE_WRITE_DATA = 0x2, FILE_APPEND_DATA = 0x4, FILE_DELETE_CHILD = 0x40, DELETE = 0x10000,
-            WRITE_DAC = 0x40000, WRITE_OWNER = 0x80000, GENERIC_ALL = 0x10000000, GENERIC_WRITE = 0x40000000;
+    static final int FILE_WRITE_DATA = 0x2, FILE_APPEND_DATA = 0x4, FILE_DELETE_CHILD = 0x40,
+            FILE_WRITE_ATTRIBUTES = 0x100, DELETE = 0x10000, WRITE_DAC = 0x40000, WRITE_OWNER = 0x80000,
+            GENERIC_ALL = 0x10000000, GENERIC_WRITE = 0x40000000;
 
     private static final int WRITES = FILE_WRITE_DATA | FILE_APPEND_DATA | DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_ALL
             | GENERIC_WRITE;
+
+    /**
+     * What writes a folder besides {@link #WRITES}: {@code FILE_DELETE_CHILD}, deleting or renaming what is in it, and
+     * {@code FILE_WRITE_ATTRIBUTES}, with which its reparse point can be set, making it a link to a folder of theirs.
+     */
+    private static final int FOLDER_WRITES = WRITES | FILE_DELETE_CHILD | FILE_WRITE_ATTRIBUTES;
+
+    /** Where the docs say how an administrator makes the folder. */
+    static final String DOCS = "https://fornax4j.org/docs/guides/shared-server-config/#on-windows";
 
     /**
      * One rule of a DACL, as Windows has it.
@@ -108,26 +127,130 @@ public final class WindowsOwnership {
     }
 
     /**
+     * What to do with a machine's file on Windows ({@link #decide}).
+     *
+     * @param read whether it is read: its owners and ACLs are right
+     * @param why  when it isn't, why, as a phrase after the file's name: for a skip, who made what, that nothing in it
+     *             is used, and the fix; for a refusal, what is wrong and the {@code icacls} that fixes it
+     * @param skip whether, not read, it is skipped (another account made it or its folder) rather than refused
+     */
+    public record Outcome(boolean read, String why, boolean skip) {
+        static final Outcome READ = new Outcome(true, null, false);
+
+        static Outcome skip(String why) { return new Outcome(false, why, true); }
+
+        static Outcome refuse(String why) { return new Outcome(false, why, false); }
+    }
+
+    /**
      * {@code file}, a full path, once it and its folder are taken as the machine's; null when there is no file.
+     * The folder is looked at first, so that what another account put there, and what it keeps this user from seeing,
+     * is skipped, never refused ({@link #decide}).
      *
      * @param could what someone else who could write it could then do, as "move the shared server's data and models"
+     * @throws TrustedFile.Skipped      when another account made it or its folder: why, who, and the fix
      * @throws IllegalArgumentException when it isn't taken: why, and the {@code icacls} that fixes it, as a phrase
      *                                  after the file's name
      * @throws IOException when Windows can't say who owns it
      */
     static Path check(Path file, String could) throws IOException {
         Path at = file.toAbsolutePath();
-        if (TrustedFile.regular(at) == null) return null;
         Path folder = at.getParent();
-        // a link or junction: its owner says nothing of where it leads
-        var f = Files.readAttributes(folder, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        if (!f.isDirectory() || f.isSymbolicLink() || f.isOther())
-            throw new IllegalArgumentException("is in a folder, " + folder + ", that is a link or junction, not a folder of "
-                    + "its own: keep it in a plain folder");
-        String why = unsafe(folder, true, security(folder), could);
-        if (why == null) why = unsafe(at, false, security(at), could);
-        if (why != null) throw new IllegalArgumentException(why);
-        return at;
+        BasicFileAttributes f;
+        try {
+            f = Files.readAttributes(folder, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        } catch (NoSuchFileException e) {
+            return null;
+        }
+        // a link or junction: its owner says nothing of where it leads, and any user could have made it
+        if (f.isSymbolicLink() || f.isOther())
+            throw new TrustedFile.Skipped("is skipped: its folder, " + folder + ", is a link or junction, not a folder "
+                    + "of its own, which another account could have made" + NOT_USED + fix(folder, List.of()));
+        if (!f.isDirectory()) return null;
+        Security folderSecurity;
+        try {
+            folderSecurity = security(folder);
+        } catch (AccessDeniedException e) {   // the docs' folder lets Users read it: this one isn't that
+            throw new TrustedFile.Skipped("is skipped: who owns its folder, " + folder + ", can't be read by this "
+                    + "user, as it could be if an administrator had made it as the docs say, so another account may "
+                    + "have made it" + NOT_USED + fix(folder, List.of()));
+        }
+        boolean folderOwned = owned(folderSecurity);
+        Security fileSecurity = null;
+        try {
+            if (TrustedFile.regular(at) == null) return null;
+            fileSecurity = security(at);
+        } catch (AccessDeniedException | IllegalArgumentException e) {
+            // what another account's folder holds, or keeps from this user, is theirs too: skipped, as the folder is
+            if (folderOwned) throw e;
+        }
+        Outcome o = decide(folder, folderSecurity, at, fileSecurity, could);
+        if (o.read()) return at;
+        if (o.skip()) throw new TrustedFile.Skipped(o.why());
+        throw new IllegalArgumentException(o.why());
+    }
+
+    private static boolean owned(Security s) { return s != null && s.owner() != null && TRUSTED.contains(s.owner()); }
+
+    /** What a skip says after who made what: that nothing is used, and the start of its fix. */
+    private static final String NOT_USED = ", so nothing in it is used: the shared server runs as if there were no "
+            + "machine's config";
+
+    /**
+     * The fix a skip names: an administrator deletes {@code folder} and makes it again as the docs say, or runs
+     * {@code fixes}, the {@code icacls} that set what is wrong right, if any.
+     */
+    private static String fix(Path folder, List<String> fixes) {
+        return "; to fix it, an administrator should delete " + folder + " and re-create it as the docs say (" + DOCS
+                + ")" + (fixes.isEmpty() ? "" : ", or run " + String.join(", then ", fixes));
+    }
+
+    /**
+     * What to do with the machine's file {@code file} in {@code folder}, from what Windows says of each, decided in
+     * plain Java so that it is tested on any OS:
+     * <ol>
+     *   <li>either's owner isn't Administrators, SYSTEM or TrustedInstaller: skipped. Another account made it, and
+     *       any user can make the folder, so a refusal would let one user stop every account's shared server. The
+     *       warning names the path, the owner found and the fix. When only the folder's owner is wrong, a user made
+     *       the folder and an administrator wrote the file in it later: the warning says so, as the file itself is an
+     *       administrator's;</li>
+     *   <li>both owners right, but an ACL lets someone else write ({@link #unsafe}): refused, as an administrator's own
+     *       mistake, with the {@code icacls} that fixes it;</li>
+     *   <li>both right: read.</li>
+     * </ol>
+     *
+     * @param fileSecurity what Windows says of the file; null when it couldn't be read, which only a folder another
+     *                     account owns may keep from this user
+     * @param could        what someone else who could write the file could then do
+     */
+    public static Outcome decide(Path folder, Security folderSecurity, Path file, Security fileSecurity, String could) {
+        boolean folderOwned = owned(folderSecurity), fileOwned = owned(fileSecurity);
+        if (!folderOwned || !fileOwned) {
+            List<String> fixes = new ArrayList<>(fixes(folder, true, folderSecurity));
+            if (fileSecurity != null) fixes.addAll(fixes(file, false, fileSecurity));
+            String why;
+            if (fileOwned)
+                why = "is skipped, though an administrator owns it: its folder, " + folder + ", belongs to "
+                        + owner(folderSecurity) + ", not Administrators, SYSTEM or TrustedInstaller, so another account "
+                        + "made the folder and an administrator wrote the file into it later; whoever made the folder "
+                        + "could put a file of their own in its place";
+            else if (fileSecurity == null)
+                why = "is skipped, as another account made its folder, " + folder + ": the folder belongs to "
+                        + owner(folderSecurity) + ", not Administrators, SYSTEM or TrustedInstaller";
+            else
+                why = "is skipped, as another account made it: it belongs to " + owner(fileSecurity)
+                        + (folderOwned ? "" : ", and its folder, " + folder + ", to " + owner(folderSecurity))
+                        + ", not Administrators, SYSTEM or TrustedInstaller";
+            return Outcome.skip(why + NOT_USED + fix(folder, fixes));
+        }
+        String why = unsafe(folder, true, folderSecurity, could);
+        if (why == null) why = unsafe(file, false, fileSecurity, could);
+        return why == null ? Outcome.READ : Outcome.refuse(why);
+    }
+
+    /** {@code security}'s owner as a warning names it: its SID, with its name when it is a well-known one. */
+    private static String owner(Security security) {
+        return security.owner() == null ? "no one" : name(security.owner());
     }
 
     /**
@@ -140,12 +263,45 @@ public final class WindowsOwnership {
      * @param could what someone else who could write the file could then do
      */
     public static String unsafe(Path path, boolean folder, Security security, String could) {
-        boolean owned = security.owner() != null && TRUSTED.contains(security.owner());
+        Rules r = rules(folder, security);
+        if (r.owned() && !r.nullDacl() && r.writers().isEmpty() && r.unknownRule() == null) return null;
+        String fix = "as an administrator, run " + String.join(", then ", fixes(path, folder, r));
+
+        String what = folder ? "is in a folder, " + path + ", that " : "";
+        String done = folder ? "could put a file of their own in its place" : "could " + could;
+        if (!r.owned()) {
+            String owner = owner(security);
+            return what + "belongs to " + owner + ", not Administrators, SYSTEM or TrustedInstaller: "
+                    + (security.owner() == null ? "anyone with the right to take it" : owner) + " " + done + "; " + fix;
+        }
+        if (r.nullDacl())
+            return what + "has no access list (a NULL DACL), so anyone can write it: they " + done + "; " + fix;
+        if (!r.writers().isEmpty()) {
+            String who = String.join(", ", r.writers().stream().map(WindowsOwnership::name).toList());
+            return folder ? what + who + " can write: they " + done + "; " + fix
+                    : "can be written by " + who + ", who " + done + ": " + fix;
+        }
+        return what + "has an access rule of a type Fornax4j doesn't check (" + r.unknownRule() + "): someone else might "
+                + done.replace("could ", "") + "; " + fix;
+    }
+
+    /**
+     * What is wrong with {@code security}, a file's or, when {@code folder}, its folder's.
+     *
+     * @param owned       whether its owner is Administrators, SYSTEM or TrustedInstaller
+     * @param nullDacl    whether it has no DACL
+     * @param writers     whom its allow rules let write it, in order
+     * @param explicit    those of {@code writers} given the right on it, not by inheritance
+     * @param unknownRule the first rule of a type not checked, as {@code 0x..}; null for none
+     */
+    private record Rules(boolean owned, boolean nullDacl, Set<String> writers, Set<String> explicit, String unknownRule) {}
+
+    private static Rules rules(boolean folder, Security security) {
         boolean nullDacl = security.dacl() == null;
         Set<String> writers = new LinkedHashSet<>(), explicit = new LinkedHashSet<>();
         String unknownRule = null;
         if (!nullDacl) {
-            int writes = folder ? WRITES | FILE_DELETE_CHILD : WRITES;
+            int writes = folder ? FOLDER_WRITES : WRITES;
             for (Ace a : security.dacl()) {
                 if ((a.flags() & INHERIT_ONLY) != 0) continue;   // for what is made in it, not for itself
                 switch (a.type()) {
@@ -160,36 +316,26 @@ public final class WindowsOwnership {
                 }
             }
         }
-        if (owned && !nullDacl && writers.isEmpty() && unknownRule == null) return null;
+        return new Rules(owned(security), nullDacl, writers, explicit, unknownRule);
+    }
 
+    /** The {@code icacls} that set right all that is wrong with {@code security}, at {@code path}; none when nothing is. */
+    private static List<String> fixes(Path path, boolean folder, Security security) {
+        return fixes(path, folder, rules(folder, security));
+    }
+
+    private static List<String> fixes(Path path, boolean folder, Rules r) {
         List<String> fixes = new ArrayList<>();
         String quoted = "\"" + path + "\"";
-        if (!owned) fixes.add("icacls " + quoted + " /setowner *" + ADMINISTRATORS);
-        if (!explicit.isEmpty())
-            fixes.add("icacls " + quoted + " /remove:g " + String.join(" ", explicit.stream().map(s -> "*" + s).toList()));
-        if (nullDacl || !writers.isEmpty() || unknownRule != null) {
+        if (!r.owned()) fixes.add("icacls " + quoted + " /setowner *" + ADMINISTRATORS);
+        if (!r.explicit().isEmpty())
+            fixes.add("icacls " + quoted + " /remove:g " + String.join(" ", r.explicit().stream().map(s -> "*" + s).toList()));
+        if (r.nullDacl() || !r.writers().isEmpty() || r.unknownRule() != null) {
             String inherit = folder ? "(OI)(CI)" : "";
             fixes.add("icacls " + quoted + " /inheritance:r /grant:r *" + SYSTEM + ":" + inherit + "F *" + ADMINISTRATORS
                     + ":" + inherit + "F *" + USERS + ":" + inherit + "RX");
         }
-        String fix = "as an administrator, run " + String.join(", then ", fixes);
-
-        String what = folder ? "is in a folder, " + path + ", that " : "";
-        String done = folder ? "could put a file of their own in its place" : "could " + could;
-        if (!owned) {
-            String owner = security.owner() == null ? "no one" : name(security.owner());
-            return what + "belongs to " + owner + ", not Administrators, SYSTEM or TrustedInstaller: "
-                    + (security.owner() == null ? "anyone with the right to take it" : owner) + " " + done + "; " + fix;
-        }
-        if (nullDacl)
-            return what + "has no access list (a NULL DACL), so anyone can write it: they " + done + "; " + fix;
-        if (!writers.isEmpty()) {
-            String who = String.join(", ", writers.stream().map(WindowsOwnership::name).toList());
-            return folder ? what + who + " can write: they " + done + "; " + fix
-                    : "can be written by " + who + ", who " + done + ": " + fix;
-        }
-        return what + "has an access rule of a type Fornax4j doesn't check (" + unknownRule + "): someone else might "
-                + done.replace("could ", "") + "; " + fix;
+        return fixes;
     }
 
     /** {@code sid} with its English name when it is a well-known one: "Users (S-1-5-32-545)". */

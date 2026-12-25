@@ -141,7 +141,8 @@ fails the start there too. Start the shared server in its own JVM (`fornax serve
 Nothing else is taken. A key the file doesn't take, one given twice, a value missing, a path that isn't a full one,
 a `hub-endpoint` that isn't an `http` or `https` URL with a host (the message doesn't repeat it, as it might hold a
 password), an `offline` or `allow-cpu` that isn't `true` or `false`, `allow-user-config` in an account's file, or a file someone else could change is a failure that names the file and
-says why. It is never passed over for the next place, as whoever wrote it meant it. On Linux and macOS someone else
+says why. It is never passed over for the next place, as whoever wrote it meant it. The one exception is a machine's
+file on Windows that another account made ([below](#on-windows)): it is skipped with a warning. On Linux and macOS someone else
 could change the file when it, or a folder on its path, isn't root's or the account's, or its group or others may write it, as sshd's
 StrictModes has it: they could move the server's data, where it loads plugins from, to a folder of theirs.
 
@@ -160,13 +161,29 @@ checks them by their well-known SIDs:
   (`S-1-5-80-956008885-3425870120-2394578227-3539581890-3437007066`).
 - **No rule of the ACL** that applies to the file or folder itself gives anyone else a right that writes: write or
   append data (on the folder, add a file or folder), delete, change permissions, take ownership, generic write or
-  full control, and on the folder, delete what is in it. Read and execute are fine. A rule that is only inherited by
-  what is made in the folder, such as `CREATOR OWNER`'s, isn't counted. Deny rules aren't weighed: a right granted is
-  refused even where a deny would stop it.
+  full control, and on the folder, delete what is in it or write its attributes (which can make it a link elsewhere).
+  Read and execute are fine. A rule that is only inherited by what is made in the folder, such as `CREATOR OWNER`'s,
+  isn't counted. Deny rules aren't weighed: a right granted is refused even where a deny would stop it.
 - **The file has an ACL.** One with none (a NULL DACL) lets everyone do anything.
 
+What happens depends on which of these fails:
+
+| The file's and folder's owners | Their ACLs | Outcome |
+|---|---|---|
+| Either is another account | any | **Skipped, with a warning.** The shared server runs as if there were no machine's file: the account's file, then the defaults. Nothing in the skipped file is used. |
+| Both an administrator or the system | let someone else write | **Refused**, as on Linux and macOS, with what is wrong and the `icacls` that fixes it. The shared server doesn't start until it is fixed. |
+| Both an administrator or the system | let no one else write | **Read.** |
+
+Any user can make a folder in `ProgramData`, so a folder or file another account owns could be anyone's: refusing it
+would let one user stop every account's shared server, so it is skipped instead. An administrator's file that others
+can write is the administrator's own mistake, so it stops the server until it is fixed.
+
+#### Making the folder
+
 `ProgramData` lets every user make a folder in it, and a folder made there inherits a rule that lets every user add
-files to it, so a folder made with `mkdir` alone is refused. Make the folder, as an administrator, once:
+files to it, so a folder made with `mkdir` alone isn't enough. Make the folder from an elevated prompt (Run as
+administrator) once, even if you leave it empty: until an administrator makes it, any user can, and a folder another
+account made means the file in it is skipped.
 
 ```bat
 mkdir "%ProgramData%\fornax4j"
@@ -175,17 +192,41 @@ icacls "%ProgramData%\fornax4j" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1
 ```
 
 That leaves `SYSTEM` and `Administrators` in full control, and `Users` (`S-1-5-32-545`) reading. Then write
-`shared-server.properties` in it from an elevated prompt, and give it to `Administrators`:
+`shared-server.properties` in it from the elevated prompt, and give it to `Administrators`:
 
 ```bat
 icacls "%ProgramData%\fornax4j\shared-server.properties" /setowner *S-1-5-32-544
 ```
 
-A file that fails the check is refused with what is wrong and the `icacls` that fixes it.
+If `mkdir` says the folder is there already and you didn't make it, another account may have: delete it first
+(`rmdir /s "%ProgramData%\fornax4j"`), then make it as above.
 
-Until an administrator makes the folder, any user could make it, and a file of theirs in it. That file is refused, so
-every account's shared server is refused until an administrator fixes or removes it: make the folder as above even if
-you leave it empty.
+#### The skip warning
+
+A skipped file is said in the shared server's log at start, by `fornax server --detach`, and on the `Config` line of
+`fornax info`. It names the file, the owner it found (by SID), and the fix. When the file's owner is wrong:
+
+```text
+the Fornax4j shared server's config C:\ProgramData\fornax4j\shared-server.properties is skipped, as another account
+made it: it belongs to S-1-5-21-…-1001, not Administrators, SYSTEM or TrustedInstaller, so nothing in it is used: the
+shared server runs as if there were no machine's config; to fix it, an administrator should delete
+C:\ProgramData\fornax4j and re-create it as the docs say (…), or run icacls "…" /setowner *S-1-5-32-544, then …
+```
+
+When an administrator owns the file but another account made the folder, a user made the folder before an
+administrator did, and the administrator later wrote the file into it. Whoever made the folder can still replace the
+file, so it is skipped too, and the warning says so:
+
+```text
+the Fornax4j shared server's config C:\ProgramData\fornax4j\shared-server.properties is skipped, though an
+administrator owns it: its folder, C:\ProgramData\fornax4j, belongs to S-1-5-21-…-1001, not Administrators, SYSTEM
+or TrustedInstaller, so another account made the folder and an administrator wrote the file into it later; …
+```
+
+To fix either, an administrator deletes `%ProgramData%\fornax4j` and makes it again as [above](#making-the-folder),
+then writes the file again; or runs the `icacls` commands the warning lists, which give the folder and the file to
+`Administrators` and replace their ACLs with the one above. Both drop the rules that let the other account write.
+Deleting and re-creating is surer: it also removes anything else the other account put in the folder.
 
 ## The CLI's own commands
 

@@ -52,8 +52,8 @@ final class Info {
     }
 
     /**
-     * {@link #run(FornaxHub, String, Path, String, PrintStream)}, and {@code note}, a user's shared-server config that
-     * isn't read ({@link CliCache#note}), on a line of its own after the cache's; null for none.
+     * {@link #run(FornaxHub, String, Path, String, PrintStream)}, and {@code note}, a shared-server config that isn't
+     * read ({@link CliCache#note}), on a line of its own after the cache's; null for none.
      */
     static int run(FornaxHub hub, String cacheWhy, Path tokenFile, String foldersWhy, String note, PrintStream out) {
         return run(hub, cacheWhy, tokenFile, foldersWhy, note, null, out);
@@ -118,7 +118,7 @@ final class Info {
         return "Hub       " + endpoint + (hub.offline() ? ", offline" : "") + (hubWhy != null ? " (" + hubWhy + ")" : "");
     }
 
-    /** The Config line: a user's shared-server config that isn't read, and why ({@link CliCache#note}). */
+    /** The Config line: a shared-server config that isn't read, and why ({@link CliCache#note}). */
     static String configLine(String note) { return "Config    " + note; }
 
     /** The Folders line: the hub's model folders and where they came from ({@code foldersWhy}); null for none. */

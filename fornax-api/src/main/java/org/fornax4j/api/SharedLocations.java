@@ -74,7 +74,10 @@ import java.util.TreeMap;
  * machine's is taken only when it and its folder are owned by Administrators, SYSTEM or TrustedInstaller, and their
  * ACLs let no one else write them, by SID ({@link WindowsOwnership}). A file that breaks
  * any of this is a failure that names it and says why ({@link IllegalStateException}), never passed over: whoever
- * wrote it meant it. An account whose home the OS can't give is an {@link AccountHome.Unknown}.
+ * wrote it meant it. Except on Windows, where any user can make the machine's folder: a machine's file that another
+ * account made, or whose folder another account made, is skipped, as if there were none, and said
+ * ({@link #machineConfigSkipped}); one an administrator owns but others can write is refused. An account whose home
+ * the OS can't give is an {@link AccountHome.Unknown}.
  *
  * @param dataDir        the shared server's data directory
  * @param dataDirFrom    where that came from: a config file's path, or {@code "the default"}
@@ -100,13 +103,16 @@ import java.util.TreeMap;
  * @param offline        whether the shared server asks the Hub nothing ({@value #OFFLINE}), as {@code HF_HUB_OFFLINE}
  *                       says: by default false
  * @param offlineFrom    where that came from, as {@code dataDirFrom}
+ * @param machineConfigSkipped what to say, once, when the machine's config is there but skipped, on Windows, as
+ *                       another account made it or its folder (#1269): the file, who owns what, and the fix; null when
+ *                       there is nothing to say. Nothing in a skipped file is used
  * @param configFile     the file these are set in for this account: the user's, or the machine's when that doesn't
  *                       allow the user's; for a message that says where to set one; null when not known
  */
 public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache, String modelCacheFrom,
         List<Path> modelDirs, String modelDirsFrom, String userConfigSkipped, List<Path> libraryPath,
         String libraryPathFrom, String backend, Boolean allowCpu, java.net.URI hubEndpoint, String hubEndpointFrom,
-        boolean offline, String offlineFrom, Path configFile) {
+        boolean offline, String offlineFrom, String machineConfigSkipped, Path configFile) {
     public SharedLocations {
         Objects.requireNonNull(dataDir, "dataDir");
         Objects.requireNonNull(modelCache, "modelCache");
@@ -122,20 +128,21 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
     public SharedLocations(Path dataDir, String dataDirFrom, Path modelCache, String modelCacheFrom,
             List<Path> modelDirs, String modelDirsFrom) {
         this(dataDir, dataDirFrom, modelCache, modelCacheFrom, modelDirs, modelDirsFrom, null, List.of(), DEFAULT,
-                null, null, java.net.URI.create(DEFAULT_HUB_ENDPOINT), DEFAULT, false, DEFAULT, null);
+                null, null, java.net.URI.create(DEFAULT_HUB_ENDPOINT), DEFAULT, false, DEFAULT, null, null);
     }
 
     /**
      * The canonical constructor of 0.4.9, before {@code hubEndpoint} and {@code offline} were components (#1274), kept
      * so that code compiled against 0.4.9 still links (#1314): these locations with what applies when no config sets
-     * those keys, the default Hub ({@value #DEFAULT_HUB_ENDPOINT}), online, each from {@value #DEFAULT}.
+     * those keys, the default Hub ({@value #DEFAULT_HUB_ENDPOINT}), online, each from {@value #DEFAULT}, and no
+     * machine's config skipped.
      */
     public SharedLocations(Path dataDir, String dataDirFrom, Path modelCache, String modelCacheFrom,
             List<Path> modelDirs, String modelDirsFrom, String userConfigSkipped, List<Path> libraryPath,
             String libraryPathFrom, String backend, Boolean allowCpu, Path configFile) {
         this(dataDir, dataDirFrom, modelCache, modelCacheFrom, modelDirs, modelDirsFrom, userConfigSkipped, libraryPath,
                 libraryPathFrom, backend, allowCpu, java.net.URI.create(DEFAULT_HUB_ENDPOINT), DEFAULT, false, DEFAULT,
-                configFile);
+                null, configFile);
     }
 
     /** The config file's name, in the machine's folder and in the user's. */
@@ -222,11 +229,28 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
      * @throws IllegalStateException for a config there that isn't taken, naming it and saying why
      */
     public static SharedLocations resolve(Path machineDir, Path userDir, String osName, String home) {
+        return resolve(machineDir, userDir, osName, home, MACHINE);
+    }
+
+    /**
+     * {@link #resolve(Path, Path, String, String)} with the machine's config checked by {@code machineCheck}: a
+     * {@link TrustedFile.Skipped} from it passes the file over, said in {@link #machineConfigSkipped}, and the user's
+     * config is read, then the defaults, as if there were no machine's.
+     */
+    static SharedLocations resolve(Path machineDir, Path userDir, String osName, String home, TrustedFile machineCheck) {
         Objects.requireNonNull(home, "home");
         Path machineFile = machineDir == null ? null : machineDir.resolve(FILE),
                 userFile = userDir.resolve(FILE);
         String separator = pathSeparator(osName);
-        Map<String, String> machine = machineFile == null ? null : read(machineFile, home, true, separator);
+        Map<String, String> machine = null;
+        String machineSkipped = null;
+        if (machineFile != null) {
+            try {
+                machine = read(machineFile, machineCheck, home, true, separator);
+            } catch (TrustedFile.Skipped e) {
+                machineSkipped = CONFIG_FILE + " " + machineFile + " " + e.getMessage();
+            }
+        }
         boolean skipped = machine != null && !"true".equals(machine.get(ALLOW_USER_CONFIG));
         Map<String, String> user = skipped ? null : read(userFile, home, false, separator);
         String skippedNote = skipped && Files.exists(userFile, LinkOption.NOFOLLOW_LINKS)
@@ -234,7 +258,7 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
                 + ", decides, as it doesn't say " + ALLOW_USER_CONFIG + " = true" : null;
         var l = new SharedLocations(ServerDiscovery.defaultDataDir(osName, n -> null, home), DEFAULT,
                 Path.of(home, ".cache", "huggingface"), DEFAULT, List.of(), DEFAULT, skippedNote, List.of(), DEFAULT,
-                null, null, java.net.URI.create(DEFAULT_HUB_ENDPOINT), DEFAULT, false, DEFAULT,
+                null, null, java.net.URI.create(DEFAULT_HUB_ENDPOINT), DEFAULT, false, DEFAULT, machineSkipped,
                 skipped ? machineFile : userFile);
         // the machine's, then the user's over it: read only when the machine's allows it, or there is none
         return l.over(machine, machineFile, home, separator).over(user, userFile, home, separator);
@@ -258,7 +282,7 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
                 lp != null ? from : libraryPathFrom, b != null ? b : backend,
                 cpu != null ? Boolean.valueOf(cpu) : allowCpu, hub != null ? hubUri(hub) : hubEndpoint,
                 hub != null ? from : hubEndpointFrom, off != null ? Boolean.parseBoolean(off) : offline,
-                off != null ? from : offlineFrom, configFile);
+                off != null ? from : offlineFrom, machineConfigSkipped, configFile);
     }
 
     /** How a list of paths is separated on {@code osName}: as {@code FORNAX_MODEL_DIRS} is, {@code ;} on Windows. */
@@ -618,11 +642,13 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
     /**
      * What the shared server says at start of its locations, besides an older data directory ({@link #formerDataDir}):
      * a user's config the machine's passes over ({@link #userConfigSkipped}), which would otherwise be ignored unsaid,
-     * and what {@code env} says that it ignores ({@link #ignoredVariables}, its fine-tune sets {@code sets}). Each once,
-     * as the server starts once.
+     * a machine's config skipped as another account made it ({@link #machineConfigSkipped}), and what {@code env}
+     * says that it ignores ({@link #ignoredVariables}, its fine-tune sets {@code sets}). Each once, as the server
+     * starts once.
      */
     public List<String> startNotes(java.util.function.UnaryOperator<String> env, Path sets) {
         List<String> notes = new ArrayList<>();
+        if (machineConfigSkipped != null) notes.add(machineConfigSkipped);
         if (userConfigSkipped != null) notes.add(userConfigSkipped);
         String ignored = ignoredVariables(env, sets);
         if (ignored != null) notes.add(ignored);
@@ -678,9 +704,22 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
      * @throws IllegalStateException for one there that isn't taken
      */
     static Map<String, String> read(Path file, String home, boolean machine, String separator) {
+        return read(file, machine ? MACHINE : ACCOUNT, home, machine, separator);
+    }
+
+    /**
+     * {@link #read(Path, String, boolean, String)}, the file checked by {@code check}.
+     *
+     * @throws TrustedFile.Skipped   for one {@code check} passes over: as it says, a phrase after the file's name
+     * @throws IllegalStateException for one there that isn't taken
+     */
+    private static Map<String, String> read(Path file, TrustedFile check, String home, boolean machine,
+            String separator) {
         String text;
         try {
-            text = content(file, machine);
+            text = content(file, check);
+        } catch (TrustedFile.Skipped e) {
+            throw e;
         } catch (IllegalArgumentException e) {
             throw refused(file, e.getMessage());
         } catch (AccessDeniedException e) {
@@ -712,12 +751,12 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
 
     /**
      * The text at {@code file}, or null for none there; read as {@code InstallRecord.read} reads a record, once
-     * {@link TrustedFile} takes it: the machine's ({@code machine}) or the user's. At most {@link #MAX_BYTES}, in UTF-8.
+     * {@code check} takes it ({@link TrustedFile}). At most {@link #MAX_BYTES}, in UTF-8.
      *
      * @throws IllegalArgumentException for a file there that isn't taken: why, as a phrase after its name
      */
-    private static String content(Path file, boolean machine) throws IOException {
-        Path at = (machine ? MACHINE : ACCOUNT).check(file);
+    private static String content(Path file, TrustedFile check) throws IOException {
+        Path at = check.check(file);
         if (at == null) return null;
         byte[] bytes;
         try (InputStream in = Files.newInputStream(at, LinkOption.NOFOLLOW_LINKS)) { bytes = in.readNBytes(MAX_BYTES + 1); }

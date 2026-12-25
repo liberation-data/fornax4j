@@ -114,6 +114,94 @@ class WindowsOwnershipTest {
         assertNull(file(ADMINISTRATORS, List.of(allow(USERS, READ_EXECUTE), allow(AUTHENTICATED_USERS, 0x100 | 0x10))));
     }
 
+    /**
+     * FILE_WRITE_ATTRIBUTES on a folder lets its reparse point be set, making it a link to a folder of theirs: a write
+     * there. On a file it changes only its times and read-only flag (readingIsNotWriting).
+     */
+    @Test void writeAttributesCountsOnAFolder() {
+        var dacl = List.of(allow(SYSTEM, FULL), allow(USERS, READ_EXECUTE | FILE_WRITE_ATTRIBUTES));
+        assertTrue(folder(ADMINISTRATORS, dacl).startsWith("is in a folder, " + FOLDER + ", that Users (S-1-5-32-545) can "
+                + "write: they could put a file of their own in its place; as an administrator, run icacls"),
+                folder(ADMINISTRATORS, dacl));
+        assertNull(file(ADMINISTRATORS, dacl));
+        // as ProgramData itself gives Users: add a file or folder, write extended attributes and attributes
+        var programData = List.of(allow(SYSTEM, FULL), allow(USERS, 0x100 | 0x10 | READ_EXECUTE));
+        assertNotNull(folder(ADMINISTRATORS, programData));
+    }
+
+    // ---- what follows: skip, refuse or read (decide) ----
+
+    static final String SKIP_FIX = "; to fix it, an administrator should delete " + FOLDER + " and re-create it as the "
+            + "docs say (" + DOCS + "), or run ";
+    static final String NOT_USED = ", so nothing in it is used: the shared server runs as if there were no machine's config";
+
+    static Outcome decide(Security folder, Security file) { return WindowsOwnership.decide(FOLDER, folder, FILE, file, COULD); }
+
+    /** A file another account owns is skipped, never refused: any user can make the folder and put one in it. */
+    @Test void aFileAnotherAccountOwnsIsSkipped() {
+        var o = decide(new Security(ADMINISTRATORS, fixed()), new Security(ME, fixed()));
+        assertFalse(o.read());
+        assertTrue(o.skip());
+        assertEquals("is skipped, as another account made it: it belongs to " + ME + ", not Administrators, SYSTEM or "
+                + "TrustedInstaller" + NOT_USED + SKIP_FIX + "icacls \"" + FILE + "\" /setowner *S-1-5-32-544", o.why());
+        // a file in the folder of a user who made it: CREATOR OWNER's rule became one for them, set right too
+        var made = new ArrayList<>(fixed());
+        made.add(inherited(ME, FULL));
+        o = decide(new Security(ME, made), new Security(ME, made));
+        assertTrue(o.skip());
+        assertEquals("is skipped, as another account made it: it belongs to " + ME + ", and its folder, " + FOLDER
+                + ", to " + ME + ", not Administrators, SYSTEM or TrustedInstaller" + NOT_USED + SKIP_FIX + "icacls \""
+                + FOLDER + "\" /setowner *S-1-5-32-544, then icacls \"" + FOLDER + "\" /inheritance:r /grant:r "
+                + "*S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX, then icacls \"" + FILE
+                + "\" /setowner *S-1-5-32-544, then icacls \"" + FILE + "\" /inheritance:r /grant:r *S-1-5-18:F "
+                + "*S-1-5-32-544:F *S-1-5-32-545:RX", o.why());
+        assertTrue(decide(new Security(ADMINISTRATORS, fixed()), new Security(null, fixed())).why()
+                .startsWith("is skipped, as another account made it: it belongs to no one, "), "no owner at all");
+    }
+
+    /**
+     * The squat: a user made the folder before an administrator did, and an administrator later wrote the file into it.
+     * The file is an administrator's, but whoever made the folder could swap it: skipped, saying so.
+     */
+    @Test void aFolderAnotherAccountMadeIsSkippedThoughAnAdministratorOwnsTheFile() {
+        var made = new ArrayList<>(fixed());
+        made.add(inherited(ME, FULL));
+        var o = decide(new Security(ME, made), new Security(ADMINISTRATORS, fixed()));
+        assertTrue(o.skip());
+        assertEquals("is skipped, though an administrator owns it: its folder, " + FOLDER + ", belongs to " + ME
+                + ", not Administrators, SYSTEM or TrustedInstaller, so another account made the folder and an "
+                + "administrator wrote the file into it later; whoever made the folder could put a file of their own in "
+                + "its place" + NOT_USED + SKIP_FIX + "icacls \"" + FOLDER + "\" /setowner *S-1-5-32-544, then icacls \""
+                + FOLDER + "\" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F "
+                + "*S-1-5-32-545:(OI)(CI)RX", o.why());
+        // a file the folder's maker keeps from this user: skipped by the folder alone
+        o = decide(new Security(ME, made), null);
+        assertTrue(o.skip());
+        assertTrue(o.why().startsWith("is skipped, as another account made its folder, " + FOLDER + ": the folder belongs to "
+                + ME + ", not Administrators"), o.why());
+    }
+
+    /** Both owners right, but an ACL lets others write: an administrator's own mistake, refused with its fix. */
+    @Test void anAdministratorsFileOthersCanWriteIsRefused() {
+        var dacl = new ArrayList<>(fixed());
+        dacl.add(inherited(USERS, MODIFY));
+        var o = decide(new Security(ADMINISTRATORS, fixed()), new Security(ADMINISTRATORS, dacl));
+        assertFalse(o.read());
+        assertFalse(o.skip());
+        assertEquals(file(ADMINISTRATORS, dacl), o.why());
+        assertTrue(o.why().startsWith("can be written by Users (S-1-5-32-545), who could " + COULD), o.why());
+        o = decide(new Security(SYSTEM, dacl), new Security(ADMINISTRATORS, fixed()));
+        assertFalse(o.skip(), "the folder's ACL: refused too");
+        assertTrue(o.why().startsWith("is in a folder, " + FOLDER + ", that Users (S-1-5-32-545) can write"), o.why());
+    }
+
+    @Test void anAdministratorsFileAndFolderAreRead() {
+        var o = decide(new Security(ADMINISTRATORS, fixed()), new Security(TRUSTED_INSTALLER, fixed()));
+        assertTrue(o.read());
+        assertNull(o.why());
+        assertFalse(o.skip());
+    }
+
     /** FILE_DELETE_CHILD deletes or renames what is in a folder: refused there, meaningless on a file. */
     @Test void deleteChildCountsOnlyOnAFolder() {
         var dacl = List.of(allow(SYSTEM, FULL), allow(USERS, READ_EXECUTE | FILE_DELETE_CHILD));
@@ -280,20 +368,28 @@ class WindowsOwnershipTest {
         assertFalse(why.contains("CREATOR OWNER"), why);
     }
 
-    /** A file in a folder of this user's (a temp folder) is refused: this user owns or may write the folder. */
+    /**
+     * A file in a folder of this user's (a temp folder, given to this user's own SID, as an elevated process's would
+     * otherwise be Administrators') is skipped, never refused: another account made it, as a user could make
+     * {@code %ProgramData%\fornax4j}. The shared server runs as if there were none, saying so.
+     */
     @Test @EnabledOnOs(OS.WINDOWS)
-    void aFileInAUsersFolderIsRefused() throws IOException {
+    void aFileInAUsersFolderIsSkipped() throws Exception {
         Path dir = Files.createDirectories(tmp.resolve("fornax4j"));
         Path f = Files.writeString(dir.resolve(SharedLocations.FILE), "offline = true\n");
-        var x = assertThrows(IllegalArgumentException.class, () -> TrustedFile.machine("the config", COULD).check(f));
-        assertTrue(x.getMessage().startsWith("is in a folder, " + dir + ", that "), x.getMessage());
-        assertTrue(x.getMessage().contains("as an administrator, run icacls \"" + dir + "\""), x.getMessage());
+        String me = mySid();
+        assertEquals(0, icacls(dir.toString(), "/setowner", "*" + me));
+        assertEquals(0, icacls(f.toString(), "/setowner", "*" + me));
+        var x = assertThrows(TrustedFile.Skipped.class, () -> TrustedFile.machine("the config", COULD).check(f));
+        assertTrue(x.getMessage().startsWith("is skipped, as another account made it: it belongs to " + me + ", and its "
+                + "folder, " + dir + ", to " + me + ", not Administrators"), x.getMessage());
+        assertTrue(x.getMessage().contains("an administrator should delete " + dir + " and re-create it"), x.getMessage());
         assertNull(TrustedFile.machine("the config", COULD).check(dir.resolve("none")), "none there");
-        // and through SharedLocations, as the shared server reads it
-        var refused = assertThrows(IllegalStateException.class, () -> SharedLocations.resolve(dir, tmp.resolve("user"),
-                "Windows 11", tmp.toString()));
-        assertTrue(refused.getMessage().startsWith("the Fornax4j shared server's config " + f + " is in a folder, "),
-                refused.getMessage());
+        // and through SharedLocations, as the shared server reads it: the defaults, and the warning
+        var l = SharedLocations.resolve(dir, tmp.resolve("user"), "Windows 11", tmp.toString());
+        assertFalse(l.offline(), "nothing in it is used");
+        assertEquals(SharedLocations.DEFAULT, l.offlineFrom());
+        assertEquals("the Fornax4j shared server's config " + f + " " + x.getMessage(), l.machineConfigSkipped());
     }
 
     /**
@@ -316,10 +412,24 @@ class WindowsOwnershipTest {
         var l = SharedLocations.resolve(dir, tmp.resolve("user"), "Windows 11", tmp.toString());
         assertTrue(l.offline());
         assertEquals(f.toString(), l.offlineFrom());
-        // a grant to this user's own SID, as a user could be given one, is refused again
-        assertEquals(0, icacls(f.toString(), "/grant", "*" + mySid() + ":(M)"));
+        assertNull(l.machineConfigSkipped());
+        // Users given Modify on it: an administrator's own mistake, refused, never skipped
+        assertEquals(0, icacls(f.toString(), "/grant", "*" + USERS + ":(M)"));
         var x = assertThrows(IllegalArgumentException.class, () -> TrustedFile.machine("the config", COULD).check(f));
-        assertTrue(x.getMessage().startsWith("can be written by " + mySid() + ", who could"), x.getMessage());
+        assertFalse(x instanceof TrustedFile.Skipped, x.getMessage());
+        assertTrue(x.getMessage().startsWith("can be written by Users (S-1-5-32-545), who could"), x.getMessage());
+        var refused = assertThrows(IllegalStateException.class, () -> SharedLocations.resolve(dir, tmp.resolve("user"),
+                "Windows 11", tmp.toString()));
+        assertTrue(refused.getMessage().startsWith("the Fornax4j shared server's config " + f + " can be written by "),
+                refused.getMessage());
+        // the squat: the folder given to this user, as if they had made it first; the file still Administrators'
+        assertEquals(0, icacls(f.toString(), "/inheritance:r", "/grant:r", "*S-1-5-18:F", "*S-1-5-32-544:F",
+                "*S-1-5-32-545:RX"));
+        assertEquals(f, TrustedFile.machine("the config", COULD).check(f), "fixed again");
+        assertEquals(0, icacls(dir.toString(), "/setowner", "*" + mySid()));
+        var squat = assertThrows(TrustedFile.Skipped.class, () -> TrustedFile.machine("the config", COULD).check(f));
+        assertTrue(squat.getMessage().startsWith("is skipped, though an administrator owns it: its folder, " + dir
+                + ", belongs to " + mySid()), squat.getMessage());
     }
 
     private static int icacls(String... args) throws Exception {

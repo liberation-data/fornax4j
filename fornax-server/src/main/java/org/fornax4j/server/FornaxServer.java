@@ -2828,8 +2828,8 @@ public final class FornaxServer implements AutoCloseable {
         /**
          * Says to {@code log} what the shared server says of its locations at start, before its data directory is
          * made: an older one left behind ({@link org.fornax4j.api.SharedLocations#formerDataDir}), and
-         * {@link org.fornax4j.api.SharedLocations#startNotes}; with a cache its builder was given, only a user's config
-         * passed over, as the rest is said of the config's cache.
+         * {@link org.fornax4j.api.SharedLocations#startNotes}; with a cache its builder was given, only a machine's
+         * config skipped and a user's config passed over, as the rest is said of the config's cache.
          */
         void notes(Consumer<String> log) {
             String os = System.getProperty("os.name");
@@ -2837,7 +2837,10 @@ public final class FornaxServer implements AutoCloseable {
             if (former != null) log.accept(former);
             if (cacheIsTheConfigs()) locations.startNotes(System::getenv, org.fornax4j.hub.FornaxHome.accountSets())
                     .forEach(log);
-            else if (locations.userConfigSkipped() != null) log.accept(locations.userConfigSkipped());
+            else {
+                if (locations.machineConfigSkipped() != null) log.accept(locations.machineConfigSkipped());
+                if (locations.userConfigSkipped() != null) log.accept(locations.userConfigSkipped());
+            }
         }
 
         /**

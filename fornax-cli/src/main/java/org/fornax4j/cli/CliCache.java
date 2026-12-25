@@ -42,8 +42,8 @@ import java.util.function.Supplier;
  *                   {@code the shared server's default} or {@code FORNAX_MODEL_DIRS}
  * @param sets       the account's fine-tune sets; null for {@link FornaxHome#sets()}'s (the account's too, or
  *                   {@code user.home}'s where the OS can't give the account's home)
- * @param note       what {@code fornax info} says of a user's config that isn't read
- *                   ({@link SharedLocations#userConfigSkipped}); null for none
+ * @param note       what {@code fornax info} says of a config that isn't read ({@link #note}): the machine's,
+ *                   skipped as another account made it, or a user's the machine's passes over; null for none
  * @param endpoint   the Hub a config names ({@link SharedLocations#hubEndpoint}); null for none, or where the
  *                   environment's {@code HF_ENDPOINT} wins, as it is set
  * @param offline    whether to ask the Hub nothing, as a config says it ({@link SharedLocations#offline}); null for
@@ -94,12 +94,21 @@ record CliCache(Path root, String why, Path tokenFile, List<Path> folders, Strin
         if (endpoint) hubWhy.add(SharedLocations.HUB_ENDPOINT + " from " + from(l.hubEndpointFrom()));
         if (offline) hubWhy.add(SharedLocations.OFFLINE + " = " + l.offline() + " from " + from(l.offlineFrom()));
         return new CliCache(l.hubCache(), from(l.modelCacheFrom()), l.tokenFile(), l.modelDirs(),
-                from(l.modelDirsFrom()), s, l.userConfigSkipped(), endpoint ? l.hubEndpoint() : null,
+                from(l.modelDirsFrom()), s, note(l), endpoint ? l.hubEndpoint() : null,
                 offline ? l.offline() : null, hubWhy.isEmpty() ? null : String.join("; ", hubWhy),
                 offline ? l.offlineWhy() : null);
     }
 
-    /** Whether {@code env} leaves {@code name} unset (or blank), so that a config's setting applies in its place. */
+    /**
+     * What {@code fornax info} says of the configs {@code l} passes over: the machine's, skipped as another account made
+     * it ({@link SharedLocations#machineConfigSkipped}), else the user's ({@link SharedLocations#userConfigSkipped}).
+     * Never both: with the machine's skipped, the user's is read.
+     */
+    static String note(SharedLocations l) {
+        return l.machineConfigSkipped() != null ? l.machineConfigSkipped() : l.userConfigSkipped();
+    }
+
+        /** Whether {@code env} leaves {@code name} unset (or blank), so that a config's setting applies in its place. */
     private static boolean unset(Function<String, String> env, String name) {
         String v = env.apply(name);
         return v == null || v.isBlank();
