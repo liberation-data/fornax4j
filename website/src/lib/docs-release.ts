@@ -1,13 +1,16 @@
 /**
- * The docs the site serves at /docs.zip and /fornax4j-docs.md: the latest Fornax4j release's own, taken from its GitHub
- * release when the site is built (scripts/docs-markdown.ts `site`), not built from main's pages. The release is the one
+ * The docs the site serves at /docs.zip and /fornax4j-docs.md: a Fornax4j release's own, taken from its GitHub release
+ * when the site is built (scripts/docs-markdown.ts `site`), not built from main's pages. The release is the one
  * FORNAX_DOCS_TAG names, which scripts/docs-from-release.sh exports with the tag whose pages it put in place, so the
- * pages and the downloads are one release's; without it (a pull request's build, `npm run dev`), GitHub's latest
- * (`releases/latest`: published, not a draft or pre-release, as cliRelease in github.ts asks). The release gives
+ * pages and the downloads are one release's; that tag or nothing. Without it (a pull request's build, `npm run dev`),
+ * the release docs-from-release.sh would pick too (newestWithDocs): the newest by version of GitHub's list that is
+ * published (not a draft or pre-release) and has its docs, which release.yml's docs-assets attaches only once Maven
+ * Central serves it (RELEASING.md step 5). Until then the release before it, saying so. The release gives
  * fornax4j-docs-<version>.zip, checked against the release's SHA256SUMS and its .sha256, and its index.json must name
- * that version. Its fornax4j-docs-<version>.md is taken the same way; a release that has none (0.4.2 and earlier) gets
- * one made from the zip's pages (fullTextOfZip). Asked once per build; a failure is an error, never quietly the
- * working tree's pages: only `npm run dev`, away from CI, may fall back to those, labelled unreleased (siteDocs).
+ * that version. Its fornax4j-docs-<version>.md is taken the same way; a release that has none (0.4.2 and earlier, only
+ * ever named by FORNAX_DOCS_TAG) gets one made from the zip's pages (fullTextOfZip). Asked once per build; a failure
+ * is an error, never quietly the working tree's pages: only `npm run dev`, away from CI, may fall back to those,
+ * labelled unreleased (siteDocs).
  */
 import { createHash } from 'node:crypto';
 import { FORNAX_REPO, githubJson, type Asset } from './github.ts';
@@ -16,7 +19,7 @@ import { summarizeZip } from './downloads.ts';
 
 export class DocsReleaseError extends Error {}
 
-/** The latest release's docs: its version and release page, and the two files, checked. */
+/** A release's docs: its version and release page, and the two files, checked. */
 export interface DocsRelease {
     version: string;
     url: string;
@@ -86,12 +89,94 @@ const download = async (asset: Asset): Promise<Buffer> => {
 
 const sha256 = (data: Buffer): string => createHash('sha256').update(data).digest('hex');
 
-async function fetchDocsRelease(tag: string | undefined): Promise<DocsRelease> {
+/**
+ * The files release.yml's docs-assets attaches to a release in one upload (RELEASING.md step 5): a release has its docs
+ * once it has every one.
+ */
+export const docsAssetsOf = (version: string): string[] => {
+    const zip = `fornax4j-docs-${version}.zip`;
+    const md = `fornax4j-docs-${version}.md`;
+    return [zip, `${zip}.sha256`, md, `${md}.sha256`];
+};
+
+/**
+ * Two versions' order (isVersion's): by major, minor and patch as numbers, then a `-` suffix (0.5.0-rc.1) before none,
+ * and a `.` one (0.5.0.1) after; suffixes of one kind by text.
+ */
+export const compareVersions = (a: string, b: string): number => {
+    const parts = (v: string) => {
+        const m = /^(\d+)\.(\d+)\.(\d+)(.*)$/.exec(v);
+        if (!m || !isVersion(v)) {
+            throw new RangeError(`not a version: ${v}`);
+        }
+        const suffix = m[4];
+        return { numbers: [Number(m[1]), Number(m[2]), Number(m[3])], rank: suffix === '' ? 1 : suffix.startsWith('-') ? 0 : 2, suffix };
+    };
+    const [x, y] = [parts(a), parts(b)];
+    for (let i = 0; i < 3; i++) {
+        if (x.numbers[i] !== y.numbers[i]) {
+            return x.numbers[i] - y.numbers[i];
+        }
+    }
+    return x.rank !== y.rank ? x.rank - y.rank : x.suffix < y.suffix ? -1 : x.suffix > y.suffix ? 1 : 0;
+};
+
+/** The newest release that has its docs (the one picked), and, when that isn't the newest published release, why. */
+export interface NewestWithDocs {
+    release: any;
+    /** Set when the newest published release was passed over for lacking its docs: one line naming both. */
+    skipped?: string;
+}
+
+/**
+ * The release the site's docs come from without FORNAX_DOCS_TAG, of `releases`, GitHub's list of them
+ * (`releases?per_page=100`, the newest by creation first): the newest by version (compareVersions, so neither the
+ * list's order nor a date can put an old release first) that is published, not a draft or a pre-release, and has its
+ * docs (docsAssetsOf). docs-from-release.sh picks with this too (docs-markdown.ts `docs-tag`), so the deploy's pages
+ * and downloads are the release a pull request's build takes. None is an error, saying so.
+ */
+export const newestWithDocs = (releases: unknown): NewestWithDocs => {
+    if (!Array.isArray(releases)) {
+        throw new DocsReleaseError(`GitHub's list of ${FORNAX_REPO}'s releases isn't a list`);
+    }
+    const versionOf = (r: any): string => r.tag_name.slice(1);
+    const published = releases
+        .filter((r) => r?.draft === false && r?.prerelease === false && typeof r.tag_name === 'string'
+            && r.tag_name.startsWith('v') && isVersion(r.tag_name.slice(1)))
+        .sort((a, b) => compareVersions(versionOf(b), versionOf(a)));
+    const missing = (r: any): string[] => {
+        const names = new Set((Array.isArray(r.assets) ? r.assets : []).map((a: Asset) => a?.name));
+        return docsAssetsOf(versionOf(r)).filter((n) => !names.has(n));
+    };
+    const release = published.find((r) => missing(r).length === 0);
+    if (!release) {
+        throw new DocsReleaseError(`no published release of ${FORNAX_REPO} (not a draft or pre-release; ${published.length} `
+            + `in GitHub's list) has its docs zip and single file with their .sha256 files (${docsAssetsOf('<version>').join(', ')})`);
+    }
+    const newest = published[0];
+    return newest === release ? { release } : {
+        release,
+        skipped: `Fornax4j ${versionOf(newest)}'s release hasn't its docs yet (no ${missing(newest).join(', ')}: release.yml's `
+            + 'docs-assets attaches them once Maven Central serves the release, RELEASING.md step 5), so the site\'s docs are '
+            + `Fornax4j ${versionOf(release)}'s, the newest release that has them`,
+    };
+};
+
+async function fetchDocsRelease(tag: string | undefined, log: (line: string) => void): Promise<DocsRelease> {
     if (tag !== undefined && !(tag.startsWith('v') && isVersion(tag.slice(1)))) {
         throw new DocsReleaseError(`FORNAX_DOCS_TAG is ${JSON.stringify(tag)}, not a release tag (v<version>)`);
     }
-    const which = tag ? `${FORNAX_REPO}'s release ${tag}` : `GitHub's latest release of ${FORNAX_REPO}`;
-    const release = await githubJson(`repos/${FORNAX_REPO}/releases/${tag ? `tags/${tag}` : 'latest'}`);
+    let release: any;
+    if (tag) {
+        release = await githubJson(`repos/${FORNAX_REPO}/releases/tags/${tag}`);
+    } else {
+        const picked = newestWithDocs(await githubJson(`repos/${FORNAX_REPO}/releases?per_page=100`));
+        if (picked.skipped) {
+            log(picked.skipped);
+        }
+        release = picked.release;
+    }
+    const which = tag ? `${FORNAX_REPO}'s release ${tag}` : `${FORNAX_REPO}'s newest release with its docs`;
     const version = typeof release?.tag_name === 'string' ? release.tag_name.replace(/^v/, '') : '';
     if (!isVersion(version) || typeof release.html_url !== 'string' || (tag && release.tag_name !== tag)) {
         throw new DocsReleaseError(`${which} has no version tag or page${tag ? ' of its own' : ''}`);
@@ -152,11 +237,11 @@ async function fetchDocsRelease(tag: string | undefined): Promise<DocsRelease> {
 let docs: Promise<DocsRelease> | undefined;
 
 /**
- * The release's docs (FORNAX_DOCS_TAG's, or the latest's), fetched and checked once per build; rejected, saying why, if
- * they can't be.
+ * The release's docs (FORNAX_DOCS_TAG's, or the newest release's that has them, saying on stderr when that isn't the
+ * newest release), fetched and checked once per build; rejected, saying why, if they can't be.
  */
 export function docsRelease(): Promise<DocsRelease> {
-    docs ??= fetchDocsRelease(process.env.FORNAX_DOCS_TAG || undefined);
+    docs ??= fetchDocsRelease(process.env.FORNAX_DOCS_TAG || undefined, (line) => console.warn(line));
     return docs;
 }
 
@@ -171,7 +256,7 @@ export interface SiteDocs {
 }
 
 /**
- * The site's docs downloads: the latest release's (docsRelease). If they can't be had, the build fails, saying why,
+ * The site's docs downloads: a release's (docsRelease). If they can't be had, the build fails, saying why,
  * unless `allowUnreleased` (`npm run dev`) and not `ci`: then the working tree's pages (`fromTree`), labelled
  * unreleased, with a warning. A CI build never falls back, so the published site never serves them.
  */
@@ -186,7 +271,7 @@ export const siteDocs = async (options: {
         const r = await options.release();
         return { version: r.version, unreleased: false, url: r.url, zip: r.zip, markdown: r.markdown };
     } catch (e) {
-        const why = `Can't take the latest Fornax4j release's docs from GitHub (${(e as Error).message})`;
+        const why = `Can't take a Fornax4j release's docs from GitHub (${(e as Error).message})`;
         if (!options.allowUnreleased || options.ci) {
             throw new DocsReleaseError(`${why}. The site serves a release's docs at /docs.zip and /fornax4j-docs.md, `
                 + `never the working tree's${options.ci ? ', and a CI build never falls back to them' : ''}.`);
