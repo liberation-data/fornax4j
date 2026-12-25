@@ -407,6 +407,9 @@ final class Server {
                     Models.fetch(spec, set.get().kind(), "server", set.get().kind() != Kind.IMAGE, hub, err, terminal,
                             progress == null ? org.fornax4j.hub.PullListener.NONE : progress.download(set.get()));
             }
+        } catch (org.fornax4j.hub.HubException e) {   // the Hub's own refusal (offline, denied): Main says it in words
+            server.close();
+            throw e;
         } catch (IOException e) {   // said here, naming the Hub the effective hub asks (#1274), which Main's isn't
             server.close();
             throw new Main.Failure(Main.describe(e, hub));

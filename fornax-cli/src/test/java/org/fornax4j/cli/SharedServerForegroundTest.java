@@ -133,6 +133,31 @@ class SharedServerForegroundTest {
         }
     }
 
+    /**
+     * A model the shared server can't download because its config says offline = true (#1274) fails with the Hub's
+     * refusal as it is worded, naming the file, not as an exception's class and message.
+     */
+    @Test void aModelItCantDownloadOfflineSaysWhyInWords() throws Exception {
+        var pb = server(true);
+        pb.command().addAll(java.util.List.of("-m", "qwen3-0.6b"));
+        Path config = Files.createDirectories(SharedLocations.userConfigDir(System.getProperty("os.name"),
+                account().toString())).resolve(SharedLocations.FILE);
+        Files.writeString(config, "offline = true\n");
+
+        Process p = pb.start();
+        var out = new StringBuffer();
+        Thread reader = ChildJvm.read(p, out, null, new CompletableFuture<>());
+        try {
+            assertTrue(p.waitFor(2, TimeUnit.MINUTES), out::toString);
+            reader.join();
+            assertEquals(1, p.exitValue(), out::toString);
+            assertTrue(out.toString().contains("offline = true in " + config), out::toString);
+            assertFalse(out.toString().contains("HubException"), out::toString);
+        } finally {
+            p.destroyForcibly();
+        }
+    }
+
     @Test void aMalformedConfigFailsTheSharedServerAndWarnsOneOfItsOwn() throws Exception {
         Path config = Files.createDirectories(SharedLocations.userConfigDir(System.getProperty("os.name"),
                 account().toString())).resolve(SharedLocations.FILE);

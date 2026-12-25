@@ -143,7 +143,8 @@ public final class FornaxHub {
      * given them, the Hub at {@value #DEFAULT_ENDPOINT}, online. How the shared server reads the account's cache,
      * token, sets and folders, and asks the one Hub, whatever the environment that started it says, rather than
      * {@link HfCache#root()}'s, {@code HF_TOKEN}, {@link FornaxHome#sets()}, {@code FORNAX_MODEL_DIRS},
-     * {@code HF_ENDPOINT} and {@code HF_HUB_OFFLINE}.
+     * {@code HF_ENDPOINT} and {@code HF_HUB_OFFLINE}. Not the Hub or offline setting its config names
+     * ({@code hub-endpoint}, {@code offline}): {@link #forSharedUnlessGiven} takes those (#1274).
      */
     public FornaxHub forShared(Path cacheRoot, Path tokenFile, Path sets, ModelFolders folders) {
         return shared(cacheRoot, tokenFile, sets, folders, URI.create(DEFAULT_ENDPOINT), null, false);
