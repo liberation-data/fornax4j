@@ -9,18 +9,17 @@ import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.StructLayout;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AccessDeniedException;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -31,15 +30,22 @@ import java.util.Set;
  * Whether a machine-wide file on Windows is an administrator's word (#1269), as {@link StrictModes} decides it on
  * POSIX: the file, and the folder it is in, are owned by an administrator or the system, and no one else may write
  * either. Whoever else could would decide, for every account, what the file says. Checked by well-known SID, never by
- * name, as Windows names these accounts in the machine's language. What follows when they aren't ({@link #decide}):
+ * name, as Windows names these accounts in the machine's language. The file's keys bind every account's shared server,
+ * so an administrator's word is never dropped quietly. What follows when they aren't ({@link #decide}):
  * <ul>
- *   <li>the file's or its folder's owner is someone else: another account made it, which any user can, as
- *       {@code %ProgramData%} lets them make a folder in it. It is skipped ({@link TrustedFile.Skipped}), with a
- *       warning, and nothing in it is used: refusing it would let any user stop every account's shared server;</li>
- *   <li>both owners are right, but the ACL lets someone else write: an administrator's own mistake, refused, as on
- *       POSIX. Its fix is to delete what is wrong and make it again, never an {@code icacls} that sets the ACL right:
- *       whoever could write may hold a handle opened before, and Windows checks access only when a handle is opened.
- *       A delete with such a handle open fails, saying so, or leaves the handle on what was deleted.</li>
+ *   <li>the folder's owner is someone else, and the file isn't an administrator's (or isn't there, or can't be
+ *       examined): another account made the folder, which any user can, as {@code %ProgramData%} lets them make a
+ *       folder in it. It is skipped ({@link TrustedFile.Skipped}), with a warning, and nothing in it is used: refusing
+ *       it would let any user stop every account's shared server;</li>
+ *   <li>the folder's owner is someone else, and the file an administrator's: refused. An administrator meant to set
+ *       the machine's config, but whoever owns the folder could swap the file;</li>
+ *   <li>the folder's owner right, but anything else wrong (an ACL that lets someone else write, the file's owner):
+ *       an administrator's own mistake, refused, as on POSIX. Its fix is to delete what is wrong and make it again,
+ *       never an {@code icacls} that sets the ACL right: whoever could write may hold a handle opened before, and
+ *       Windows checks access only when a handle is opened. A delete with such a handle open fails, saying so, or
+ *       leaves the handle on what was deleted;</li>
+ *   <li>the file right but held open, or locked, by another program, which any user who can read it can do: tried
+ *       again for about two seconds, then refused ({@link #HELD}).</li>
  * </ul>
  * The rules:
  * <ul>
@@ -58,9 +64,11 @@ import java.util.Set;
  * Only the file's own folder is checked, not the ones above it: {@code %ProgramData%} lets any user make a folder in
  * it, but not delete or rename one that isn't theirs, so a folder an administrator made stays where it is.
  *
- * <p>The owner and DACL come from {@code GetNamedSecurityInfoW}, through the FFM API (a restricted method, as
- * {@link AccountHome}'s calls are); what they say is decided by {@link #unsafe}, plain Java over {@link Security}, so
- * that the rules are tested on any OS.
+ * <p>The folder and the file are each opened once, and judged and read through that handle ({@link #read}): the file
+ * opened relative to the folder's handle, so what is judged is what is read, whatever is renamed, deleted or swapped
+ * meanwhile. The owners and DACLs come from {@code GetSecurityInfo} on those handles, through the FFM API (restricted
+ * methods, as {@link AccountHome}'s calls are); what they say is decided by {@link #decide}, plain Java over
+ * {@link Security}, so that the rules, and the order of the calls ({@link Handles}), are tested on any OS.
  *
  * <p>Internal: it is public only so Fornax's own modules can share it, and may change in any release.
  */
@@ -134,7 +142,8 @@ public final class WindowsOwnership {
      * @param read whether it is read: its owners and ACLs are right
      * @param why  when it isn't, why, as a phrase after the file's name: for a skip, who made what, that nothing in it
      *             is used, and the fix; for a refusal, what is wrong and the fix
-     * @param skip whether, not read, it is skipped (another account made it or its folder) rather than refused
+     * @param skip whether, not read, it is skipped (another account made its folder, and nothing in it shows an
+     *             administrator's word) rather than refused
      */
     public record Outcome(boolean read, String why, boolean skip) {
         static final Outcome READ = new Outcome(true, null, false);
@@ -145,96 +154,165 @@ public final class WindowsOwnership {
     }
 
     /**
-     * {@code file}, a full path, once it and its folder are taken as the machine's; null when there is no file.
-     * The folder is looked at first, then what is in it, in this order:
+     * The content of {@code file}, a full path, at most {@code max} bytes and one more (so that a longer one shows),
+     * once it and its folder are taken as the machine's; null when there is no file. Checked and read through one
+     * handle each ({@link Handles}), so that what is judged is what is read:
      * <ol>
-     *   <li>the folder's owner, wrong: whatever is in it is another account's too, and is skipped, never refused, even
-     *       what it keeps this user from seeing or isn't a regular file;</li>
-     *   <li>its owner right, but its ACL lets others add to it: anything named {@code file}, a file, a folder, a link or
-     *       one this user can't look at, is refused for the folder's ACL, an administrator's own mistake, not for what
-     *       someone else may have put there;</li>
-     *   <li>the folder right in both: no one else can add to it, so what is there is an administrator's doing, and one
-     *       that isn't a regular file, or whose owner and ACL this user can't read, is refused as it is.</li>
+     *   <li>the folder is opened, not followed if a link, and kept open to the end. A link or junction there is
+     *       skipped; nothing, or something that isn't a folder, is no config;</li>
+     *   <li>its owner and DACL come from that handle. Unreadable: skipped;</li>
+     *   <li>the file is opened relative to that handle, by its name in it, never by its path again, so it is in the
+     *       folder that was judged whatever is renamed meanwhile. Not followed if a link, and shared for reading only,
+     *       so that no one writes it while it is read;</li>
+     *   <li>its owner and DACL come from that handle, and {@link #decide} decides from the two;</li>
+     *   <li>when it is read, its content comes from the same handle.</li>
      * </ol>
-     * Then {@link #decide}.
+     * In a folder another account owns, any failure with what is in it (gone, kept from this user, held open, not a
+     * regular file, a hard link to a file elsewhere) is a skip: it showed nothing of an administrator's. In an
+     * administrator's folder only an administrator can add to, a file held open or locked by another program, which any
+     * user who can read it can do, is tried again for about two seconds, then refused ({@link #HELD}), never skipped:
+     * the file's keys bind every account's shared server, so a skip would let any user drop them.
      *
      * @param could what someone else who could write it could then do, as "move the shared server's data and models"
-     * @throws TrustedFile.Skipped      when another account made it or its folder: why, who, and the fix
+     * @throws TrustedFile.Skipped      when another account made its folder, and the file isn't an administrator's: why,
+     *                                  who, and the fix
      * @throws IllegalArgumentException when it isn't taken: why, and the fix, as a phrase after the file's name
      * @throws IOException when Windows can't say who owns it
      */
-    static Path check(Path file, String could) throws IOException {
-        return check(file, could, WindowsOwnership::security);
+    static byte[] read(Path file, String could, int max) throws IOException {
+        return read(file.toAbsolutePath(), could, max, Native.handles(), Thread::sleep);
     }
 
-    /** What Windows says of a path ({@link #security}); another in tests, so {@link #check}'s order runs anywhere. */
+    /** How long to wait before each try again, in milliseconds, for a file held open: about two seconds in all. */
+    static final long[] RETRIES = {100, 200, 300, 600, 800};
+
+    /** What a refusal says, after the file's name, of a file still held open or locked after {@link #RETRIES}. */
+    static final String HELD = "is held open, or locked, by another program, so it couldn't be read: only a shared "
+            + "server starting while it is held is affected; try again, or have an administrator find what holds it";
+
+    /** Waits, between tries of a file held open; another in tests. */
     @FunctionalInterface
-    interface SecurityReader {
-        Security read(Path path) throws IOException;
+    interface Sleeper {
+        void sleep(long millis) throws InterruptedException;
     }
 
-    /** {@link #check(Path, String)}, with what Windows says of each path from {@code security}. */
-    static Path check(Path file, String could, SecurityReader security) throws IOException {
-        Path at = file.toAbsolutePath();
-        Path folder = at.getParent();
-        BasicFileAttributes f;
-        try {
-            f = Files.readAttributes(folder, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        } catch (NoSuchFileException e) {
-            return null;
-        }
-        // a link or junction: its owner says nothing of where it leads, and any user could have made it
-        if (f.isSymbolicLink() || f.isOther())
-            throw new TrustedFile.Skipped("is skipped: its folder, " + folder + ", is a link or junction, not a folder "
-                    + "of its own, which another account could have made" + NOT_USED + fix(folder));
-        if (!f.isDirectory()) return null;
-        Security folderSecurity;
-        try {
-            folderSecurity = security.read(folder);
-        } catch (NoSuchFileException e) {   // gone since the look: no config, never a refusal
-            return null;
-        } catch (AccessDeniedException e) {   // the docs' folder lets Users read it: this one isn't that
-            throw new TrustedFile.Skipped("is skipped: who owns its folder, " + folder + ", can't be read by this "
-                    + "user, as it could be if an administrator had made it as the docs say, so another account may "
-                    + "have made it, or an administrator kept Users from reading it" + NOT_USED + fix(folder));
-        }
-        boolean folderOwned = owned(folderSecurity);
-        Security fileSecurity = null;
-        if (folderOwned && unsafe(folder, true, folderSecurity, could) == null) {
-            // no one else can add to the folder: what is in it is an administrator's doing, refused as it is
-            if (TrustedFile.regular(at) == null) return null;
-            fileSecurity = security.read(at);
-        } else {
-            // whoever else could add to the folder may have put anything there: decided by the folder, never the entry
-            if (!there(at)) return null;
-            if (!folderOwned) {
+    /** {@link #read(Path, String, int)} of {@code at}, a full path, through {@code handles}, waiting with {@code sleeper}. */
+    static byte[] read(Path at, String could, int max, Handles handles, Sleeper sleeper) throws IOException {
+        for (int i = 0; ; i++) {
+            try {
+                return once(at, could, max, handles);
+            } catch (Held e) {
+                if (i == RETRIES.length) throw new IllegalArgumentException(HELD);
                 try {
-                    if (TrustedFile.regular(at) != null) fileSecurity = security.read(at);
-                } catch (IOException | IllegalArgumentException e) {
-                    // what another account's folder holds, keeps from this user or deletes while looked at, is theirs
-                    // too: skipped, as it is, as a refusal here would let them stop every account's shared server
+                    sleeper.sleep(RETRIES[i]);
+                } catch (InterruptedException x) {
+                    Thread.currentThread().interrupt();
+                    throw new java.io.InterruptedIOException("interrupted while waiting for " + at + " to be let go");
                 }
             }
         }
-        Outcome o = decide(folder, folderSecurity, at, fileSecurity, could);
-        if (o.read()) return at;
+    }
+
+    /** {@code FILE_ATTRIBUTE_DIRECTORY}, {@code FILE_ATTRIBUTE_REPARSE_POINT}. */
+    static final int DIRECTORY = 0x10, REPARSE_POINT = 0x400;
+
+    /** One try of {@link #read(Path, String, int, Handles, Sleeper)}. */
+    private static byte[] once(Path at, String could, int max, Handles h) throws IOException {
+        Path folder = at.getParent();
+        Handle dir;
+        try {
+            dir = h.openFolder(folder);
+        } catch (NoSuchFileException e) {
+            return null;
+        } catch (AccessDeniedException e) {   // the docs' folder lets Users read it: this one isn't that
+            throw new TrustedFile.Skipped(decide(folder, null, at, null, could).why());
+        }
+        try (dir) {
+            // a link or junction: its owner says nothing of where it leads, and any user could have made it
+            if ((dir.attributes() & REPARSE_POINT) != 0)
+                throw new TrustedFile.Skipped("is skipped: its folder, " + folder + ", is a link or junction, not a "
+                        + "folder of its own, which another account could have made" + NOT_USED + fix(folder));
+            if ((dir.attributes() & DIRECTORY) == 0) return null;
+            Security folderSecurity;
+            try {
+                folderSecurity = h.security(dir);
+            } catch (AccessDeniedException e) {
+                folderSecurity = null;
+            }
+            if (folderSecurity == null) throw new TrustedFile.Skipped(decide(folder, null, at, null, could).why());
+            boolean owned = owned(folderSecurity), right = owned && unsafe(folder, true, folderSecurity, could) == null;
+            Handle file;
+            try {
+                file = h.openEntry(dir, at.getFileName().toString());
+            } catch (NoSuchFileException e) {
+                if (owned) return null;   // no file in an administrator's folder: no config
+                return outcome(decide(folder, folderSecurity, at, null, could));   // a skip
+            } catch (IOException e) {
+                // in an administrator's right folder, what is there is theirs: held open is tried again, then refused
+                if (right && !(e instanceof AccessDeniedException)) throw e;
+                // kept from this user: refused there; elsewhere decided by the folder: its ACL, or another's folder
+                return outcome(decide(folder, folderSecurity, at, null, could));
+            }
+            try (file) {
+                Security fileSecurity = null;
+                // a folder, a link, or a hard link a folder's maker could make to an administrator's file elsewhere
+                boolean regular = (file.attributes() & (DIRECTORY | REPARSE_POINT)) == 0 && (right || file.links() == 1);
+                if (regular) {
+                    try {
+                        fileSecurity = h.security(file);
+                    } catch (IOException e) {
+                        if (right && !(e instanceof AccessDeniedException)) throw e;
+                    }
+                }
+                outcome(decide(folder, folderSecurity, at, fileSecurity, could));
+                return h.read(file, max);
+            }
+        }
+    }
+
+    /** Nothing when {@code o} reads; else what it says, thrown: a skip, or a refusal. */
+    private static byte[] outcome(Outcome o) {
+        if (o.read()) return null;
         if (o.skip()) throw new TrustedFile.Skipped(o.why());
         throw new IllegalArgumentException(o.why());
     }
 
+    /** A file or folder held open, as Windows opened it: what it is, and closed once done. */
+    interface Handle extends AutoCloseable {
+        /** Its {@code FileAttributes}: {@link #DIRECTORY}, {@link #REPARSE_POINT} and the rest. */
+        int attributes();
+
+        /** How many names it has: more than one for a hard link. */
+        int links();
+
+        @Override
+        void close() throws IOException;
+    }
+
     /**
-     * Whether anything is at {@code at}, not followed if a link: a file, a folder, a link or anything else, and one this
-     * user may not look at, which is there too.
+     * What {@link #read} asks of Windows, in order; another in tests, so that its order and outcomes are tested on any
+     * OS. Each throws {@link NoSuchFileException} for nothing there, {@link AccessDeniedException} when this user may
+     * not, and {@link Held} when another program holds the file open, or locked, so that it can't be opened or read.
      */
-    private static boolean there(Path at) throws IOException {
-        try {
-            Files.readAttributes(at, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            return true;
-        } catch (NoSuchFileException e) {
-            return false;
-        } catch (IOException e) {
-            return true;
-        }
+    interface Handles {
+        /** {@code folder}, opened to read its owner and DACL, not followed if a link. */
+        Handle openFolder(Path folder) throws IOException;
+
+        /** {@code name} in {@code folder}, opened by that handle, to read, shared for reading only, not followed if a link. */
+        Handle openEntry(Handle folder, String name) throws IOException;
+
+        /** The owner and DACL of what {@code handle} holds. */
+        Security security(Handle handle) throws IOException;
+
+        /** At most {@code max} bytes and one more, from the start of what {@code handle} holds. */
+        byte[] read(Handle handle, int max) throws IOException;
+    }
+
+    /** A file another program holds open with no sharing, or a range of it locked: it can't be opened or read now. */
+    static final class Held extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        Held(String what) { super(what + " is held open or locked by another program"); }
     }
 
     private static boolean owned(Security s) { return s != null && s.owner() != null && TRUSTED.contains(s.owner()); }
@@ -265,55 +343,58 @@ public final class WindowsOwnership {
 
     /**
      * What to do with the machine's file {@code file} in {@code folder}, from what Windows says of each, decided in
-     * plain Java so that it is tested on any OS:
+     * plain Java so that it is tested on any OS. The file's keys bind every account's shared server, so an
+     * administrator's word is never dropped quietly: what shows one is read or refused, and only what shows none is
+     * skipped. The folder is judged before what is in it:
      * <ol>
-     *   <li>either's owner isn't Administrators, SYSTEM or TrustedInstaller: skipped. Another account made it, and
-     *       any user can make the folder, so a refusal would let one user stop every account's shared server. The
-     *       warning names the path, the owner found and the fix. When only the folder's owner is wrong, a user made
-     *       the folder and an administrator wrote the file in it later: the warning says so, as the file itself is an
-     *       administrator's;</li>
-     *   <li>the folder's owner right, but its ACL lets someone else write ({@link #unsafe}): refused for the folder, as
-     *       an administrator's own mistake, whatever is in it: whoever else could add to the folder could have put it
-     *       there, so neither its owner nor whether it can be examined says anything;</li>
+     *   <li>the folder's security unreadable ({@code folderSecurity} null): skipped. The docs' folder lets Users read
+     *       it, so another account may have made it;</li>
+     *   <li>the folder's owner isn't Administrators, SYSTEM or TrustedInstaller: another account made it, which any user
+     *       can. With no file there, or one that isn't an administrator's, or one that couldn't be examined, nothing
+     *       shows an administrator's word: skipped, with a warning naming who owns what and the fix, as a refusal would
+     *       let one user stop every account's shared server;</li>
+     *   <li>that folder, with a file an administrator owns in it: refused. An administrator meant to set the machine's
+     *       config, but whoever owns the folder could swap the file for one of theirs;</li>
+     *   <li>the folder's owner right, but its ACL lets someone else write ({@link #unsafe}): refused for the folder,
+     *       whatever is in it: whoever else could add to the folder could have put it there;</li>
      *   <li>the folder right in both, and the file there but unexaminable ({@code fileSecurity} null): refused, as only
      *       an administrator could have put it there;</li>
-     *   <li>the file's owner wrong: skipped, as above;</li>
-     *   <li>both owners right, but the file's ACL lets someone else write: refused, as an administrator's own
-     *       mistake;</li>
+     *   <li>the file's owner wrong, or its ACL letting someone else write: refused, as only an administrator could have
+     *       let that be in a folder only they can add to;</li>
      *   <li>both right: read.</li>
      * </ol>
-     * A refusal's fix is to delete what is wrong and make it again ({@link #unsafe}).
+     * Every fix is to delete what is wrong and make it again ({@link #unsafe}).
      *
-     * @param fileSecurity what Windows says of the file; null when it is there but couldn't be examined: it isn't a
-     *                     regular file, or its owner and ACL can't be read by this user
-     * @param could        what someone else who could write the file could then do
+     * @param folderSecurity what Windows says of the folder; null when this user can't read it
+     * @param fileSecurity   what Windows says of the file; null when there is none in a folder another account owns,
+     *                       or it is there but couldn't be examined: it isn't a regular file, or its owner and ACL can't
+     *                       be read by this user
+     * @param could          what someone else who could write the file could then do
      */
     public static Outcome decide(Path folder, Security folderSecurity, Path file, Security fileSecurity, String could) {
-        boolean folderOwned = owned(folderSecurity), fileOwned = owned(fileSecurity);
-        if (folderOwned) {
-            String why = unsafe(folder, true, folderSecurity, could);
-            if (why != null) return Outcome.refuse(why);
-            if (fileSecurity == null)
-                return Outcome.refuse("isn't a regular file whose owner and access list this user can read, in a folder "
-                        + "only an administrator can add to" + fix(file, folder));
-        }
-        if (!folderOwned || !fileOwned) {
-            String why;
-            if (fileOwned)
-                why = "is skipped, though an administrator owns it: its folder, " + folder + ", belongs to "
-                        + owner(folderSecurity) + ", not Administrators, SYSTEM or TrustedInstaller, so another account "
-                        + "made the folder and an administrator wrote the file into it later; whoever made the folder "
-                        + "could put a file of their own in its place";
-            else if (fileSecurity == null)
-                why = "is skipped, as another account made its folder, " + folder + ": the folder belongs to "
-                        + owner(folderSecurity) + ", not Administrators, SYSTEM or TrustedInstaller";
-            else
-                why = "is skipped, as another account made it: it belongs to " + owner(fileSecurity)
-                        + (folderOwned ? "" : ", and its folder, " + folder + ", to " + owner(folderSecurity))
-                        + ", not Administrators, SYSTEM or TrustedInstaller";
+        if (folderSecurity == null)
+            return Outcome.skip("is skipped: who owns its folder, " + folder + ", can't be read by this user, as it "
+                    + "could be if an administrator had made it as the docs say, so another account may have made it, or "
+                    + "an administrator kept Users from reading it" + NOT_USED + fix(folder));
+        if (!owned(folderSecurity)) {
+            if (owned(fileSecurity))
+                return Outcome.refuse("belongs to " + owner(fileSecurity) + ", but its folder, " + folder
+                        + ", belongs to " + owner(folderSecurity) + ", not Administrators, SYSTEM or TrustedInstaller: "
+                        + "an administrator meant to set the machine's config, but whoever owns the folder could swap "
+                        + "the file for one of their own" + fix(folder));
+            String why = fileSecurity == null
+                    ? "is skipped, as another account made its folder, " + folder + ": the folder belongs to "
+                            + owner(folderSecurity) + ", not Administrators, SYSTEM or TrustedInstaller"
+                    : "is skipped, as another account made it: it belongs to " + owner(fileSecurity) + ", and its folder, "
+                            + folder + ", to " + owner(folderSecurity) + ", not Administrators, SYSTEM or TrustedInstaller";
             return Outcome.skip(why + NOT_USED + fix(folder));
         }
-        String why = unsafe(file, false, fileSecurity, could);
+        String why = unsafe(folder, true, folderSecurity, could);
+        if (why != null) return Outcome.refuse(why);
+        if (fileSecurity == null)
+            return Outcome.refuse("isn't a regular file whose owner and access list this user can read, in a folder "
+                    + "only an administrator can add to" + fix(file, folder));
+        why = unsafe(file, false, fileSecurity, could);
         return why == null ? Outcome.READ : Outcome.refuse(why);
     }
 
@@ -464,69 +545,300 @@ public final class WindowsOwnership {
 
     // ---- the calls ----
 
-    /** {@code SE_FILE_OBJECT}, of {@code SE_OBJECT_TYPE}. */
-    private static final int SE_FILE_OBJECT = 1;
-    /** {@code OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION}. */
-    private static final int OWNER_AND_DACL = 0x1 | 0x4;
-    private static final int ERROR_FILE_NOT_FOUND = 2, ERROR_PATH_NOT_FOUND = 3, ERROR_ACCESS_DENIED = 5;
-
     /**
-     * What Windows says of {@code path}'s owner and DACL, from {@code GetNamedSecurityInfoW}; the security descriptor
-     * it returns, which the owner and DACL point into, freed with {@code LocalFree} once they are copied.
+     * What Windows says of {@code path}'s owner and DACL, through a handle opened to read them alone, not followed if a
+     * link ({@link Native#openFolder}, which opens a file as well as a folder).
      *
      * @throws IOException when Windows can't say: {@link NoSuchFileException} for nothing there,
      *                     {@link AccessDeniedException} when this user may not read it
      */
     static Security security(Path path) throws IOException {
-        MethodHandle get, free;
-        try {
-            Linker linker = Linker.nativeLinker();
-            Arena global = Arena.global();
-            SymbolLookup advapi32 = SymbolLookup.libraryLookup("advapi32", global),
-                    kernel32 = SymbolLookup.libraryLookup("kernel32", global);
-            // DWORD GetNamedSecurityInfoW(LPCWSTR pObjectName, SE_OBJECT_TYPE ObjectType,
-            //         SECURITY_INFORMATION SecurityInfo, PSID *ppsidOwner, PSID *ppsidGroup, PACL *ppDacl, PACL *ppSacl,
-            //         PSECURITY_DESCRIPTOR *ppSecurityDescriptor)
-            get = linker.downcallHandle(advapi32.find("GetNamedSecurityInfoW")
-                    .orElseThrow(() -> new IllegalStateException("no GetNamedSecurityInfoW")),
-                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
-            // HLOCAL LocalFree(HLOCAL hMem)
-            free = linker.downcallHandle(kernel32.find("LocalFree")
-                    .orElseThrow(() -> new IllegalStateException("no LocalFree")), FunctionDescriptor.of(ADDRESS, ADDRESS));
-        } catch (RuntimeException e) {   // denied native access, or no advapi32: not a refusal of the file
-            String why = e instanceof IllegalCallerException ? AccountHome.denied(Runtime.version().feature())
-                    : e.getMessage() == null ? e.toString() : e.getMessage();
-            throw new IOException("Windows can't be asked who owns it: " + why, e);
+        Handles h = Native.handles();
+        try (Handle handle = h.openFolder(path)) {
+            return h.security(handle);
         }
-        try (Arena a = Arena.ofConfined()) {
-            MemorySegment name = a.allocateFrom(path.toString(), StandardCharsets.UTF_16LE);
-            MemorySegment owner = a.allocate(ADDRESS), dacl = a.allocate(ADDRESS), descriptor = a.allocate(ADDRESS);
-            int err = (int) get.invokeExact(name, SE_FILE_OBJECT, OWNER_AND_DACL, owner, MemorySegment.NULL, dacl,
-                    MemorySegment.NULL, descriptor);
-            MemorySegment sd = descriptor.get(ADDRESS, 0);
-            try {
-                if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) throw new NoSuchFileException(path.toString());
-                if (err == ERROR_ACCESS_DENIED) throw new AccessDeniedException(path.toString());
-                if (err != 0) throw new IOException("GetNamedSecurityInfoW failed for " + path + " with error " + err);
-                MemorySegment o = owner.get(ADDRESS, 0), d = dacl.get(ADDRESS, 0);
-                String ownerSid = null;
-                if (!o.equals(MemorySegment.NULL)) {
-                    byte[] sid = o.reinterpret(sidLength(o.reinterpret(8).get(JAVA_BYTE, 1))).toArray(JAVA_BYTE);
-                    ownerSid = sid(sid, 0, sid.length);
-                }
-                List<Ace> aces = null;
-                if (!d.equals(MemorySegment.NULL))
-                    aces = aces(d.reinterpret(Short.toUnsignedInt(d.reinterpret(8).get(JAVA_SHORT, 2))).toArray(JAVA_BYTE));
-                return new Security(ownerSid, aces);
-            } finally {
-                if (!sd.equals(MemorySegment.NULL)) {
-                    MemorySegment ignored = (MemorySegment) free.invokeExact(sd);
+    }
+
+    /**
+     * {@link Handles} as Windows has them, through the FFM API (restricted methods, as {@link AccountHome}'s calls
+     * are). The folder is opened with {@code CreateFileW}; the file in it with {@code NtCreateFile}, whose
+     * {@code RootDirectory} names the folder's handle, so the file is looked up in the folder that was judged, never by
+     * its path again: a folder renamed, deleted or swapped for a link meanwhile changes nothing of what is opened.
+     * Windows' last error is captured with each call ({@link Linker.Option#captureCallState}), as the JVM may change
+     * it between a call and a {@code GetLastError} of its own. Windows on x64 and arm64 alone: pointers of 8 bytes.
+     */
+    private static final class Native implements Handles {
+        private static volatile Native instance;
+
+        /** The calls, linked on first use. */
+        static Native handles() throws IOException {
+            Native n = instance;
+            if (n == null) {
+                try {
+                    instance = n = new Native();
+                } catch (RuntimeException e) {   // denied native access, or no kernel32: not a refusal of the file
+                    String why = e instanceof IllegalCallerException ? AccountHome.denied(Runtime.version().feature())
+                            : e.getMessage() == null ? e.toString() : e.getMessage();
+                    throw new IOException("Windows can't be asked who owns it: " + why, e);
                 }
             }
-        } catch (IOException | RuntimeException | Error e) {
-            throw e;
-        } catch (Throwable e) {
-            throw new IllegalStateException(e);
+            return n;
+        }
+
+        private static final StructLayout CALL_STATE = Linker.Option.captureStateLayout();
+
+        // access rights, share modes and flags (winnt.h, fileapi.h, winternl.h)
+        private static final int READ_CONTROL = 0x20000, FILE_READ_ATTRIBUTES = 0x80,
+                FILE_GENERIC_READ = 0x120089;   // FILE_READ_DATA, _ATTRIBUTES, _EA, READ_CONTROL, SYNCHRONIZE
+        private static final int FILE_SHARE_READ = 0x1, FILE_SHARE_WRITE = 0x2, FILE_SHARE_DELETE = 0x4;
+        private static final int OPEN_EXISTING = 3, FILE_FLAG_BACKUP_SEMANTICS = 0x02000000,
+                FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+        private static final int FILE_OPEN = 1, FILE_SYNCHRONOUS_IO_NONALERT = 0x20, FILE_OPEN_REPARSE_POINT = 0x00200000,
+                OBJ_CASE_INSENSITIVE = 0x40;
+        /** {@code FILE_INFO_BY_HANDLE_CLASS}: {@code FileStandardInfo}, {@code FileAttributeTagInfo}. */
+        private static final int FILE_STANDARD_INFO = 1, FILE_ATTRIBUTE_TAG_INFO = 9;
+        /** {@code SE_FILE_OBJECT}, of {@code SE_OBJECT_TYPE}. */
+        private static final int SE_FILE_OBJECT = 1;
+        /** {@code OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION}. */
+        private static final int OWNER_AND_DACL = 0x1 | 0x4;
+        private static final int ERROR_FILE_NOT_FOUND = 2, ERROR_PATH_NOT_FOUND = 3, ERROR_ACCESS_DENIED = 5,
+                ERROR_SHARING_VIOLATION = 32, ERROR_LOCK_VIOLATION = 33;
+        private static final int STATUS_ACCESS_DENIED = 0xC0000022, STATUS_OBJECT_NAME_NOT_FOUND = 0xC0000034,
+                STATUS_OBJECT_PATH_NOT_FOUND = 0xC000003A, STATUS_SHARING_VIOLATION = 0xC0000043,
+                STATUS_DELETE_PENDING = 0xC0000056;
+
+        private final MethodHandle createFile, ntCreateFile, getInfo, getSecurity, readFile, closeHandle, localFree;
+        private final java.lang.invoke.VarHandle lastError;
+
+        private Native() {
+            Linker linker = Linker.nativeLinker();
+            Arena global = Arena.global();
+            SymbolLookup kernel32 = SymbolLookup.libraryLookup("kernel32", global),
+                    advapi32 = SymbolLookup.libraryLookup("advapi32", global),
+                    ntdll = SymbolLookup.libraryLookup("ntdll", global);
+            Linker.Option lastErrorCaptured = Linker.Option.captureCallState("GetLastError");
+            lastError = CALL_STATE.varHandle(MemoryLayout.PathElement.groupElement("GetLastError"));
+            // HANDLE CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode,
+            //         LPSECURITY_ATTRIBUTES lpSecurityAttributes, DWORD dwCreationDisposition,
+            //         DWORD dwFlagsAndAttributes, HANDLE hTemplateFile)
+            createFile = linker.downcallHandle(find(kernel32, "CreateFileW"), FunctionDescriptor.of(ADDRESS, ADDRESS,
+                    JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS), lastErrorCaptured);
+            // NTSTATUS NtCreateFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess, POBJECT_ATTRIBUTES ObjectAttributes,
+            //         PIO_STATUS_BLOCK IoStatusBlock, PLARGE_INTEGER AllocationSize, ULONG FileAttributes,
+            //         ULONG ShareAccess, ULONG CreateDisposition, ULONG CreateOptions, PVOID EaBuffer, ULONG EaLength)
+            ntCreateFile = linker.downcallHandle(find(ntdll, "NtCreateFile"), FunctionDescriptor.of(JAVA_INT, ADDRESS,
+                    JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT));
+            // BOOL GetFileInformationByHandleEx(HANDLE hFile, FILE_INFO_BY_HANDLE_CLASS FileInformationClass,
+            //         LPVOID lpFileInformation, DWORD dwBufferSize)
+            getInfo = linker.downcallHandle(find(kernel32, "GetFileInformationByHandleEx"),
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT), lastErrorCaptured);
+            // DWORD GetSecurityInfo(HANDLE handle, SE_OBJECT_TYPE ObjectType, SECURITY_INFORMATION SecurityInfo,
+            //         PSID *ppsidOwner, PSID *ppsidGroup, PACL *ppDacl, PACL *ppSacl,
+            //         PSECURITY_DESCRIPTOR *ppSecurityDescriptor): returns its error, rather than setting the last one
+            getSecurity = linker.downcallHandle(find(advapi32, "GetSecurityInfo"), FunctionDescriptor.of(JAVA_INT,
+                    ADDRESS, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
+            // BOOL ReadFile(HANDLE hFile, LPVOID lpBuffer, DWORD nNumberOfBytesToRead, LPDWORD lpNumberOfBytesRead,
+            //         LPOVERLAPPED lpOverlapped)
+            readFile = linker.downcallHandle(find(kernel32, "ReadFile"), FunctionDescriptor.of(JAVA_INT, ADDRESS,
+                    ADDRESS, JAVA_INT, ADDRESS, ADDRESS), lastErrorCaptured);
+            // BOOL CloseHandle(HANDLE hObject)
+            closeHandle = linker.downcallHandle(find(kernel32, "CloseHandle"), FunctionDescriptor.of(JAVA_INT, ADDRESS),
+                    lastErrorCaptured);
+            // HLOCAL LocalFree(HLOCAL hMem)
+            localFree = linker.downcallHandle(find(kernel32, "LocalFree"), FunctionDescriptor.of(ADDRESS, ADDRESS));
+        }
+
+        private static MemorySegment find(SymbolLookup library, String name) {
+            return library.find(name).orElseThrow(() -> new IllegalStateException("no " + name));
+        }
+
+        /** An open handle: its address, what it is, and how many names it has. */
+        private record Open(Native natives, MemorySegment address, int attributes, int links) implements Handle {
+            @Override
+            public void close() throws IOException { natives.close(address); }
+        }
+
+        private int lastError(MemorySegment state) { return (int) lastError.get(state, 0L); }
+
+        /**
+         * {@code CreateFileW}: to read its owner and DACL ({@code READ_CONTROL}) and attributes, not followed if a link
+         * ({@code FILE_FLAG_OPEN_REPARSE_POINT}), a folder too ({@code FILE_FLAG_BACKUP_SEMANTICS}). Shared for
+         * everything: no right to its data is asked, so Windows neither checks nor records a share mode for it, and
+         * leaving out {@code FILE_SHARE_DELETE} wouldn't keep the folder from being renamed. Nor need it: the file is
+         * opened relative to this handle, which stays on this folder whatever its name.
+         */
+        @Override
+        public Handle openFolder(Path folder) throws IOException {
+            MemorySegment h;
+            try (Arena a = Arena.ofConfined()) {
+                MemorySegment state = a.allocate(CALL_STATE);
+                h = (MemorySegment) createFile.invokeExact(state, a.allocateFrom(folder.toString(),
+                                StandardCharsets.UTF_16LE), READ_CONTROL | FILE_READ_ATTRIBUTES,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, MemorySegment.NULL, OPEN_EXISTING,
+                        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, MemorySegment.NULL);
+                if (h.address() == -1L) throw failure(lastError(state), folder.toString(), "CreateFileW");   // INVALID_HANDLE_VALUE
+            } catch (IOException | RuntimeException | Error e) {
+                throw e;
+            } catch (Throwable e) {
+                throw new IllegalStateException(e);
+            }
+            return opened(h);
+        }
+
+        /**
+         * {@code NtCreateFile} with {@code RootDirectory} the folder's handle and {@code ObjectName} the file's name in
+         * it: to read ({@code FILE_GENERIC_READ}, which has {@code READ_CONTROL}), shared for reading only, so that no
+         * one writes it while it is read, not followed if a link ({@code FILE_OPEN_REPARSE_POINT}), and synchronous,
+         * for {@code ReadFile}.
+         */
+        @Override
+        public Handle openEntry(Handle folder, String name) throws IOException {
+            MemorySegment h;
+            try (Arena a = Arena.ofConfined()) {
+                MemorySegment buffer = a.allocateFrom(name, StandardCharsets.UTF_16LE);
+                // UNICODE_STRING: Length, MaximumLength (USHORTs, in bytes, no terminator), Buffer (at 8)
+                MemorySegment unicode = a.allocate(16, 8);
+                unicode.set(JAVA_SHORT, 0, (short) (name.length() * 2));
+                unicode.set(JAVA_SHORT, 2, (short) (name.length() * 2));
+                unicode.set(ADDRESS, 8, buffer);
+                // OBJECT_ATTRIBUTES: Length (ULONG), RootDirectory (at 8), ObjectName (16), Attributes (ULONG at 24),
+                // SecurityDescriptor (32), SecurityQualityOfService (40); 48 bytes
+                MemorySegment attributes = a.allocate(48, 8);
+                attributes.set(JAVA_INT, 0, 48);
+                attributes.set(ADDRESS, 8, ((Open) folder).address());
+                attributes.set(ADDRESS, 16, unicode);
+                attributes.set(JAVA_INT, 24, OBJ_CASE_INSENSITIVE);
+                MemorySegment handle = a.allocate(ADDRESS), ioStatus = a.allocate(16, 8);
+                int status = (int) ntCreateFile.invokeExact(handle, FILE_GENERIC_READ, attributes, ioStatus,
+                        MemorySegment.NULL, 0, FILE_SHARE_READ, FILE_OPEN,
+                        FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT, MemorySegment.NULL, 0);
+                String what = name + " in its folder";
+                switch (status) {
+                    case 0 -> {}
+                    case STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND, STATUS_DELETE_PENDING ->
+                            throw new NoSuchFileException(what);
+                    case STATUS_ACCESS_DENIED -> throw new AccessDeniedException(what);
+                    case STATUS_SHARING_VIOLATION -> throw new Held(what);
+                    default -> throw new IOException("NtCreateFile failed for " + what + " with status 0x"
+                            + Integer.toHexString(status));
+                }
+                h = handle.get(ADDRESS, 0);
+            } catch (IOException | RuntimeException | Error e) {
+                throw e;
+            } catch (Throwable e) {
+                throw new IllegalStateException(e);
+            }
+            return opened(h);
+        }
+
+        /** {@code h}, with its attributes and links from {@code GetFileInformationByHandleEx}; closed if they fail. */
+        private Handle opened(MemorySegment h) throws IOException {
+            boolean taken = false;
+            try (Arena a = Arena.ofConfined()) {
+                MemorySegment state = a.allocate(CALL_STATE);
+                // FILE_ATTRIBUTE_TAG_INFO: FileAttributes, ReparseTag (DWORDs)
+                MemorySegment tag = a.allocate(8, 8);
+                if ((int) getInfo.invokeExact(state, h, FILE_ATTRIBUTE_TAG_INFO, tag, 8) == 0)
+                    throw failure(lastError(state), "an open handle", "GetFileInformationByHandleEx");
+                // FILE_STANDARD_INFO: AllocationSize, EndOfFile (LARGE_INTEGERs), NumberOfLinks (DWORD at 16),
+                // DeletePending, Directory (BOOLEANs); 24 bytes
+                MemorySegment standard = a.allocate(24, 8);
+                if ((int) getInfo.invokeExact(state, h, FILE_STANDARD_INFO, standard, 24) == 0)
+                    throw failure(lastError(state), "an open handle", "GetFileInformationByHandleEx");
+                Handle opened = new Open(this, h, tag.get(JAVA_INT, 0), standard.get(JAVA_INT, 16));
+                taken = true;
+                return opened;
+            } catch (IOException | RuntimeException | Error e) {
+                throw e;
+            } catch (Throwable e) {
+                throw new IllegalStateException(e);
+            } finally {
+                if (!taken) {
+                    try {
+                        close(h);
+                    } catch (IOException ignored) {   // the failure that got here is the one to say
+                    }
+                }
+            }
+        }
+
+        /**
+         * {@code GetSecurityInfo} on the handle: its owner and DACL. The security descriptor it returns, which the owner
+         * and DACL point into, is freed with {@code LocalFree} once they are copied.
+         */
+        @Override
+        public Security security(Handle handle) throws IOException {
+            try (Arena a = Arena.ofConfined()) {
+                MemorySegment owner = a.allocate(ADDRESS), dacl = a.allocate(ADDRESS), descriptor = a.allocate(ADDRESS);
+                int err = (int) getSecurity.invokeExact(((Open) handle).address(), SE_FILE_OBJECT, OWNER_AND_DACL, owner,
+                        MemorySegment.NULL, dacl, MemorySegment.NULL, descriptor);
+                MemorySegment sd = descriptor.get(ADDRESS, 0);
+                try {
+                    if (err != 0) throw failure(err, "an open handle", "GetSecurityInfo");
+                    MemorySegment o = owner.get(ADDRESS, 0), d = dacl.get(ADDRESS, 0);
+                    String ownerSid = null;
+                    if (!o.equals(MemorySegment.NULL)) {
+                        byte[] sid = o.reinterpret(sidLength(o.reinterpret(8).get(JAVA_BYTE, 1))).toArray(JAVA_BYTE);
+                        ownerSid = sid(sid, 0, sid.length);
+                    }
+                    List<Ace> aces = null;
+                    if (!d.equals(MemorySegment.NULL))
+                        aces = aces(d.reinterpret(Short.toUnsignedInt(d.reinterpret(8).get(JAVA_SHORT, 2))).toArray(JAVA_BYTE));
+                    return new Security(ownerSid, aces);
+                } finally {
+                    if (!sd.equals(MemorySegment.NULL)) {
+                        MemorySegment ignored = (MemorySegment) localFree.invokeExact(sd);
+                    }
+                }
+            } catch (IOException | RuntimeException | Error e) {
+                throw e;
+            } catch (Throwable e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        /** {@code ReadFile} from the start, until the file ends or {@code max} bytes and one more are read. */
+        @Override
+        public byte[] read(Handle handle, int max) throws IOException {
+            try (Arena a = Arena.ofConfined()) {
+                MemorySegment state = a.allocate(CALL_STATE), buffer = a.allocate(max + 1L), count = a.allocate(JAVA_INT);
+                int total = 0;
+                while (total <= max) {
+                    int ok = (int) readFile.invokeExact(state, ((Open) handle).address(), buffer.asSlice(total),
+                            max + 1 - total, count, MemorySegment.NULL);
+                    if (ok == 0) throw failure(lastError(state), "the file", "ReadFile");
+                    int n = count.get(JAVA_INT, 0);
+                    if (n == 0) break;
+                    total += n;
+                }
+                return buffer.asSlice(0, total).toArray(JAVA_BYTE);
+            } catch (IOException | RuntimeException | Error e) {
+                throw e;
+            } catch (Throwable e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        private void close(MemorySegment h) throws IOException {
+            try (Arena a = Arena.ofConfined()) {
+                MemorySegment state = a.allocate(CALL_STATE);
+                if ((int) closeHandle.invokeExact(state, h) == 0)
+                    throw failure(lastError(state), "a handle", "CloseHandle");
+            } catch (IOException | RuntimeException | Error e) {
+                throw e;
+            } catch (Throwable e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        /** Windows' error {@code err} from {@code call} on {@code what}, as an exception {@link #read} tells apart. */
+        private static IOException failure(int err, String what, String call) {
+            return switch (err) {
+                case ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND -> new NoSuchFileException(what);
+                case ERROR_ACCESS_DENIED -> new AccessDeniedException(what);
+                case ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION -> new Held(what);
+                default -> new IOException(call + " failed for " + what + " with error " + err);
+            };
         }
     }
 

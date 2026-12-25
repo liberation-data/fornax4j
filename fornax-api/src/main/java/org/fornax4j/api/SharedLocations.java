@@ -77,9 +77,10 @@ import java.util.TreeMap;
  * machine's is taken only when it and its folder are owned by Administrators, SYSTEM or TrustedInstaller, and their
  * ACLs let no one else write them, by SID ({@link WindowsOwnership}). A file that breaks
  * any of this is a failure that names it and says why ({@link IllegalStateException}), never passed over: whoever
- * wrote it meant it. Except on Windows, where any user can make the machine's folder: a machine's file that another
- * account made, or whose folder another account made, is skipped, as if there were none, and said
- * ({@link #machineConfigSkipped}); one an administrator owns but others can write is refused. An account whose home
+ * wrote it meant it. Except on Windows, where any user can make the machine's folder: a folder another account made,
+ * with nothing of an administrator's in it, is skipped, as if there were no machine's file, and said
+ * ({@link #machineConfigSkipped}); an administrator's file in it is refused, as is anything wrong in an administrator's
+ * folder, and a right file held open by another program, once tried again for about two seconds. An account whose home
  * the OS can't give is an {@link AccountHome.Unknown}.
  *
  * @param dataDir        the shared server's data directory
@@ -110,7 +111,8 @@ import java.util.TreeMap;
  *                       ({@value #DRIVER_ENVIRONMENT}), by name, each one of {@link #DRIVER_VARIABLES}; empty for none
  * @param driverEnvironmentFrom where those came from, as {@code dataDirFrom}
  * @param machineConfigSkipped what to say, once, when the machine's config is there but skipped, on Windows, as
- *                       another account made it or its folder (#1269): the file, who owns what, and the fix; null when
+ *                       another account made its folder, and nothing in it is an administrator's (#1269): the file,
+ *                       who owns what, and the fix; null when
  *                       there is nothing to say. Nothing in a skipped file is used
  * @param configFile     the file these are set in for this account: the user's, or the machine's when that doesn't
  *                       allow the user's; for a message that says where to set one; null when not known
@@ -916,16 +918,15 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
             ACCOUNT = TrustedFile.account(CONFIG_FILE, COULD);
 
     /**
-     * The text at {@code file}, or null for none there; read as {@code InstallRecord.read} reads a record, once
-     * {@code check} takes it ({@link TrustedFile}). At most {@link #MAX_BYTES}, in UTF-8.
+     * The text at {@code file}, or null for none there, as {@code check} takes and reads it
+     * ({@link TrustedFile#content}): on Windows, the machine's is checked and read through one handle. At most
+     * {@link #MAX_BYTES}, in UTF-8.
      *
      * @throws IllegalArgumentException for a file there that isn't taken: why, as a phrase after its name
      */
     private static String content(Path file, TrustedFile check) throws IOException {
-        Path at = check.check(file);
-        if (at == null) return null;
-        byte[] bytes;
-        try (InputStream in = Files.newInputStream(at, LinkOption.NOFOLLOW_LINKS)) { bytes = in.readNBytes(MAX_BYTES + 1); }
+        byte[] bytes = check.content(file, MAX_BYTES);
+        if (bytes == null) return null;
         if (bytes.length > MAX_BYTES) throw new IllegalArgumentException("is longer than " + MAX_BYTES + " bytes");
         try {
             return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)

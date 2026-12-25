@@ -133,42 +133,73 @@ class WindowsOwnershipTest {
 
     static Outcome decide(Security folder, Security file) { return WindowsOwnership.decide(FOLDER, folder, FILE, file, COULD); }
 
-    /** A file another account owns is skipped, never refused: any user can make the folder and put one in it. */
-    @Test void aFileAnotherAccountOwnsIsSkipped() {
-        var o = decide(new Security(ADMINISTRATORS, fixed()), new Security(ME, fixed()));
-        assertFalse(o.read());
-        assertTrue(o.skip());
-        assertEquals("is skipped, as another account made it: it belongs to " + ME + ", not Administrators, SYSTEM or "
-                + "TrustedInstaller" + NOT_USED + SKIP_FIX, o.why());
-        // a file in the folder of a user who made it: CREATOR OWNER's rule became one for them
+    /** A folder of the user who made it: CREATOR OWNER's rule became one for them. */
+    static List<Ace> made() {
         var made = new ArrayList<>(fixed());
         made.add(inherited(ME, FULL));
-        o = decide(new Security(ME, made), new Security(ME, made));
+        return made;
+    }
+
+    /** Row 1: a folder whose security this user can't read shows no administrator's word: skipped. */
+    @Test void aFolderWhoseSecurityCantBeReadIsSkipped() {
+        var o = decide(null, null);
         assertTrue(o.skip());
-        assertEquals("is skipped, as another account made it: it belongs to " + ME + ", and its folder, " + FOLDER
-                + ", to " + ME + ", not Administrators, SYSTEM or TrustedInstaller" + NOT_USED + SKIP_FIX, o.why());
-        assertTrue(decide(new Security(ADMINISTRATORS, fixed()), new Security(null, fixed())).why()
-                .startsWith("is skipped, as another account made it: it belongs to no one, "), "no owner at all");
+        assertEquals("is skipped: who owns its folder, " + FOLDER + ", can't be read by this user, as it could be if an "
+                + "administrator had made it as the docs say, so another account may have made it, or an administrator "
+                + "kept Users from reading it" + NOT_USED + SKIP_FIX, o.why());
+        assertTrue(decide(null, new Security(ADMINISTRATORS, fixed())).skip(), "decided before the file");
     }
 
     /**
-     * The squat: a user made the folder before an administrator did, and an administrator later wrote the file into it.
-     * The file is an administrator's, but whoever made the folder could swap it: skipped, saying so.
+     * Row 1: another account's folder, with no file in it, or one that isn't an administrator's, or one that couldn't
+     * be examined: nothing shows an administrator's word, so it is skipped, never refused: any user can make the folder.
      */
-    @Test void aFolderAnotherAccountMadeIsSkippedThoughAnAdministratorOwnsTheFile() {
-        var made = new ArrayList<>(fixed());
-        made.add(inherited(ME, FULL));
-        var o = decide(new Security(ME, made), new Security(ADMINISTRATORS, fixed()));
+    @Test void anotherAccountsFolderWithNoAdministratorsFileIsSkipped() {
+        var o = decide(new Security(ME, made()), new Security(ME, made()));
+        assertFalse(o.read());
         assertTrue(o.skip());
-        assertEquals("is skipped, though an administrator owns it: its folder, " + FOLDER + ", belongs to " + ME
-                + ", not Administrators, SYSTEM or TrustedInstaller, so another account made the folder and an "
-                + "administrator wrote the file into it later; whoever made the folder could put a file of their own in "
-                + "its place" + NOT_USED + SKIP_FIX, o.why());
-        // a file the folder's maker keeps from this user: skipped by the folder alone
-        o = decide(new Security(ME, made), null);
+        assertEquals("is skipped, as another account made it: it belongs to " + ME + ", and its folder, " + FOLDER
+                + ", to " + ME + ", not Administrators, SYSTEM or TrustedInstaller" + NOT_USED + SKIP_FIX, o.why());
+        assertTrue(decide(new Security(ME, made()), new Security(null, fixed())).why()
+                .startsWith("is skipped, as another account made it: it belongs to no one, "), "no owner at all");
+        // none there, or one kept from this user: skipped by the folder alone
+        o = decide(new Security(ME, made()), null);
         assertTrue(o.skip());
-        assertTrue(o.why().startsWith("is skipped, as another account made its folder, " + FOLDER + ": the folder belongs to "
-                + ME + ", not Administrators"), o.why());
+        assertEquals("is skipped, as another account made its folder, " + FOLDER + ": the folder belongs to " + ME
+                + ", not Administrators, SYSTEM or TrustedInstaller" + NOT_USED + SKIP_FIX, o.why());
+    }
+
+    /** What the squat's refusal says: who owns the folder, that an administrator meant it, and to make the folder again. */
+    static String squat(String folderOwner) {
+        return "belongs to Administrators (S-1-5-32-544), but its folder, " + FOLDER + ", belongs to " + folderOwner
+                + ", not Administrators, SYSTEM or TrustedInstaller: an administrator meant to set the machine's "
+                + "config, but whoever owns the folder could swap the file for one of their own" + FOLDER_FIX;
+    }
+
+    /**
+     * Row 2, the squat: a user made the folder before an administrator did, and an administrator later wrote the file
+     * into it. The file shows an administrator's word, which binds every account, so it is refused, never skipped; but
+     * whoever made the folder could swap it, so it isn't read either.
+     */
+    @Test void anAdministratorsFileInAnotherAccountsFolderIsRefused() {
+        var o = decide(new Security(ME, made()), new Security(ADMINISTRATORS, fixed()));
+        assertFalse(o.read());
+        assertFalse(o.skip());
+        assertEquals(squat(ME), o.why());
+        // whatever the file's ACL: whoever owns the folder decides what is in it anyway
+        assertFalse(decide(new Security(ME, made()), new Security(SYSTEM, made())).skip());
+        assertFalse(decide(new Security(null, fixed()), new Security(TRUSTED_INSTALLER, fixed())).skip());
+    }
+
+    /** Row 4: an administrator's right folder with a file another account owns: only an administrator could allow it. */
+    @Test void aFileAnotherAccountOwnsInAnAdministratorsFolderIsRefused() {
+        var o = decide(new Security(ADMINISTRATORS, fixed()), new Security(ME, fixed()));
+        assertFalse(o.read());
+        assertFalse(o.skip());
+        assertEquals("belongs to " + ME + ", not Administrators, SYSTEM or TrustedInstaller: " + ME + " could " + COULD
+                + FILE_FIX, o.why());
+        assertTrue(decide(new Security(ADMINISTRATORS, fixed()), new Security(null, fixed())).why()
+                .startsWith("belongs to no one, "), "no owner at all");
     }
 
     /**
@@ -177,12 +208,8 @@ class WindowsOwnershipTest {
      * the owner and ACL right would leave them writing a file that is then read.
      */
     @Test void aSkipsFixIsToDeleteTheFolderNeverIcacls() {
-        var made = new ArrayList<>(fixed());
-        made.add(inherited(ME, FULL));
-        for (var o : List.of(decide(new Security(ME, made), new Security(ADMINISTRATORS, made)),
-                decide(new Security(ME, made), new Security(ME, made)),
-                decide(new Security(ADMINISTRATORS, fixed()), new Security(ME, made)),
-                decide(new Security(ME, made), null))) {
+        for (var o : List.of(decide(null, null), decide(new Security(ME, made()), new Security(ME, made())),
+                decide(new Security(ME, made()), null))) {
             assertTrue(o.skip());
             assertFalse(o.why().contains("icacls"), o.why());
             assertTrue(o.why().endsWith(SKIP_FIX), o.why());
@@ -240,9 +267,10 @@ class WindowsOwnershipTest {
 
     /** No refusal's fix is icacls: whoever could write may hold a handle opened before the ACL is set right. */
     @Test void noRefusalsFixIsIcacls() {
-        var made = new ArrayList<>(fixed());
-        made.add(inherited(ME, FULL));
+        var made = made();
         var refusals = List.of(decide(new Security(ADMINISTRATORS, plainMkdir()), null),
+                decide(new Security(ME, made), new Security(ADMINISTRATORS, fixed())),
+                decide(new Security(ADMINISTRATORS, fixed()), new Security(ME, fixed())),
                 decide(new Security(ADMINISTRATORS, fixed()), null),
                 decide(new Security(ADMINISTRATORS, fixed()), new Security(ADMINISTRATORS, made)),
                 decide(new Security(SYSTEM, null), new Security(ADMINISTRATORS, fixed())),
@@ -404,108 +432,285 @@ class WindowsOwnershipTest {
         }
     }
 
-    // ---- check's order, with what Windows would say given in its place ----
+    // ---- read's order, through handles, with what Windows would say given in its place ----
 
-    /** A folder of the machine's in {@code tmp}, read as having {@code folder}'s security and {@code file} as the file's. */
-    Path machineFolder() throws IOException { return Files.createDirectories(tmp.resolve("fornax4j")); }
+    /**
+     * Windows' handles, faked: what each call says, and each call made, in order. Every handle it opens is counted
+     * until it is closed, so a test sees that read closes them all, whatever the outcome.
+     */
+    static final class Fake implements Handles {
+        IOException folderOpen, folderSecurityFailure, entryOpen, fileSecurityFailure;
+        int folderAttributes = DIRECTORY, entryAttributes = 0x20, links = 1;   // FILE_ATTRIBUTE_ARCHIVE: a plain file
+        Security folderSecurity = new Security(ADMINISTRATORS, fixed()), fileSecurity = new Security(ADMINISTRATORS, fixed());
+        byte[] content = "offline = true\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        /** How many tries, from the first, find the file held open, and how many find it locked when read. */
+        int heldOpens, heldReads;
+        final List<String> calls = new ArrayList<>();
+        int open;
 
-    /** What {@code folder} and its {@code shared-server.properties} say; the file AccessDenied when {@code file} is null. */
-    static SecurityReader reader(Path dir, Security folder, Security file) {
-        return path -> {
-            if (path.equals(dir.toAbsolutePath())) return folder;
-            if (file == null) throw new java.nio.file.AccessDeniedException(path.toString());
-            return file;
-        };
+        @Override public Handle openFolder(Path folder) throws IOException {
+            assertEquals(FOLDER, folder);
+            calls.add("openFolder");
+            if (folderOpen != null) throw folderOpen;
+            return handle("folder", folderAttributes, 1);
+        }
+
+        @Override public Handle openEntry(Handle folder, String name) throws IOException {
+            assertEquals("folder", ((Counted) folder).what(), "opened in the folder's handle");
+            calls.add("openEntry " + name);
+            if (heldOpens > 0) {
+                heldOpens--;
+                throw new Held(name);
+            }
+            if (entryOpen != null) throw entryOpen;
+            return handle("file", entryAttributes, links);
+        }
+
+        @Override public Security security(Handle h) throws IOException {
+            String what = ((Counted) h).what();
+            calls.add("security " + what);
+            if (what.equals("folder")) {
+                if (folderSecurityFailure != null) throw folderSecurityFailure;
+                return folderSecurity;
+            }
+            if (fileSecurityFailure != null) throw fileSecurityFailure;
+            return fileSecurity;
+        }
+
+        @Override public byte[] read(Handle h, int max) throws IOException {
+            assertEquals("file", ((Counted) h).what(), "read from the file's handle");
+            calls.add("read");
+            if (heldReads > 0) {
+                heldReads--;
+                throw new Held("the file");
+            }
+            return java.util.Arrays.copyOf(content, Math.min(content.length, max + 1));
+        }
+
+        /** A handle, counted open until closed. */
+        final class Counted implements Handle {
+            private final String what;
+            private final int attributes, links;
+            private boolean closed;
+
+            Counted(String what, int attributes, int links) {
+                this.what = what;
+                this.attributes = attributes;
+                this.links = links;
+            }
+
+            String what() { return what; }
+
+            @Override public int attributes() { return attributes; }
+
+            @Override public int links() { return links; }
+
+            @Override public void close() {
+                assertFalse(closed, "closed twice");
+                closed = true;
+                open--;
+                calls.add("close " + what);
+            }
+        }
+
+        private Handle handle(String what, int attributes, int links) {
+            open++;
+            return new Counted(what, attributes, links);
+        }
     }
 
-    Path check(Path f, Security folder, Security file) throws IOException {
-        return WindowsOwnership.check(f, COULD, reader(f.getParent(), folder, file));
-    }
-
+    /** What a refusal for an administrator's folder {@code dir} that Users can add to says. */
     static String folderRefusal(Path dir) {
         return "is in a folder, " + dir + ", that Users (S-1-5-32-545) can write: they could put a file of their own in "
                 + "its place; to fix it, an administrator should delete " + dir + " and re-create it as the docs say ("
                 + DOCS + ")";
     }
 
-    /**
-     * An administrator's folder that Users may add to, as a plain mkdir in ProgramData makes it: a directory a user put
-     * under the file's name is refused for the folder's ACL, not as "isn't a regular file".
-     */
-    @Test void aDirectoryInAFolderOthersCanAddToIsRefusedForTheFolder() throws IOException {
-        Path dir = machineFolder(), f = Files.createDirectory(dir.resolve(SharedLocations.FILE));
-        var x = assertThrows(IllegalArgumentException.class,
-                () -> check(f, new Security(ADMINISTRATORS, plainMkdir()), new Security(ADMINISTRATORS, fixed())));
-        assertFalse(x instanceof TrustedFile.Skipped, x.getMessage());
-        assertEquals(folderRefusal(dir), x.getMessage());
+    /** The waits read makes between tries of a file held open. */
+    final List<Long> waits = new ArrayList<>();
+
+    /** {@code read} of {@link #FILE} through {@code fake}, as text; every handle closed after, whatever the outcome. */
+    String read(Fake fake) throws IOException {
+        try {
+            byte[] b = WindowsOwnership.read(FILE, COULD, 1024, fake, waits::add);
+            return b == null ? null : new String(b, java.nio.charset.StandardCharsets.UTF_8);
+        } finally {
+            assertEquals(0, fake.open, "every handle closed: " + fake.calls);
+        }
     }
 
-    /** The same folder, and a file a user keeps from this user (its security can't be read): refused for the folder. */
-    @Test void anUnreadableFileInAFolderOthersCanAddToIsRefusedForTheFolder() throws IOException {
-        Path dir = machineFolder(), f = Files.writeString(dir.resolve(SharedLocations.FILE), "offline = true\n");
-        var x = assertThrows(IllegalArgumentException.class,
-                () -> check(f, new Security(ADMINISTRATORS, plainMkdir()), null));
-        assertFalse(x instanceof TrustedFile.Skipped, x.getMessage());
-        assertEquals(folderRefusal(dir), x.getMessage());
-        // and one a user owns, which in a folder only an administrator can add to would be skipped
-        x = assertThrows(IllegalArgumentException.class,
-                () -> check(f, new Security(ADMINISTRATORS, plainMkdir()), new Security(ME, fixed())));
-        assertFalse(x instanceof TrustedFile.Skipped, x.getMessage());
-        assertEquals(folderRefusal(dir), x.getMessage());
+    /** The docs' folder and file: checked and read through one handle each, the file opened in the folder's. */
+    @Test void anAdministratorsFileIsReadThroughTheHandleItWasCheckedBy() throws IOException {
+        var fake = new Fake();
+        assertEquals("offline = true\n", read(fake));
+        assertEquals(List.of("openFolder", "security folder", "openEntry shared-server.properties",
+                "security file", "read", "close file", "close folder"), fake.calls);
+        assertEquals(List.of(), waits);
     }
 
-    /** The same folder with nothing named as the file in it: no machine's config, as with no folder. */
-    @Test void aFolderOthersCanAddToWithNoFileIsNoConfig() throws IOException {
-        Path dir = machineFolder();
-        assertNull(check(dir.resolve(SharedLocations.FILE), new Security(ADMINISTRATORS, plainMkdir()), null));
+    /** No folder, or something there that isn't a folder, or no file in an administrator's folder: no config. */
+    @Test void noFolderOrNoFileIsNoConfig() throws IOException {
+        var fake = new Fake();
+        fake.folderOpen = new java.nio.file.NoSuchFileException("fornax4j");
+        assertNull(read(fake));
+        fake = new Fake();
+        fake.folderAttributes = 0x20;
+        assertNull(read(fake), "a file named as the folder");
+        assertEquals(List.of("openFolder", "close folder"), fake.calls);
+        fake = new Fake();
+        fake.entryOpen = new java.nio.file.NoSuchFileException("shared-server.properties");
+        assertNull(read(fake));
+        fake.folderSecurity = new Security(ADMINISTRATORS, plainMkdir());
+        assertNull(read(fake), "and in one others can add to: nothing to refuse");
     }
 
-    /**
-     * A folder only an administrator can add to: a directory under the file's name, or a file whose security this user
-     * can't read, is the administrator's own doing, refused as it is.
-     */
-    @Test void anEntryInAFolderOnlyAnAdministratorCanAddToIsRefusedAsItIs() throws IOException {
-        Path dir = machineFolder(), d = Files.createDirectory(dir.resolve(SharedLocations.FILE));
-        var x = assertThrows(IllegalArgumentException.class,
-                () -> check(d, new Security(ADMINISTRATORS, fixed()), new Security(ADMINISTRATORS, fixed())));
-        assertFalse(x instanceof TrustedFile.Skipped, x.getMessage());
-        assertEquals("isn't a regular file", x.getMessage());
-        Files.delete(d);
-        Path f = Files.writeString(dir.resolve(SharedLocations.FILE), "offline = true\n");
-        assertThrows(java.nio.file.AccessDeniedException.class, () -> check(f, new Security(ADMINISTRATORS, fixed()), null));
-        assertEquals(f.toAbsolutePath(), check(f, new Security(ADMINISTRATORS, fixed()), new Security(SYSTEM, fixed())));
-        assertNull(check(dir.resolve("none"), new Security(ADMINISTRATORS, fixed()), null), "none there");
-    }
-
-    /** Another account's folder: what is in it, a directory or a file kept from this user, is skipped, never refused. */
-    @Test void anEntryInAnotherAccountsFolderIsSkipped() throws IOException {
-        Path dir = machineFolder(), d = Files.createDirectory(dir.resolve(SharedLocations.FILE));
-        var made = new ArrayList<>(fixed());
-        made.add(inherited(ME, FULL));
-        var x = assertThrows(TrustedFile.Skipped.class, () -> check(d, new Security(ME, made), null));
-        assertTrue(x.getMessage().startsWith("is skipped, as another account made its folder, " + dir), x.getMessage());
-        Files.delete(d);
-        Path f = Files.writeString(dir.resolve(SharedLocations.FILE), "offline = true\n");
-        x = assertThrows(TrustedFile.Skipped.class, () -> check(f, new Security(ME, made), null));
-        assertTrue(x.getMessage().startsWith("is skipped, as another account made its folder, " + dir), x.getMessage());
+    /** Row 1: the folder a link or junction, or one whose security can't be read: skipped, before its entry is opened. */
+    @Test void aFolderThatIsALinkOrUnreadableIsSkipped() throws IOException {
+        var fake = new Fake();
+        fake.folderAttributes = DIRECTORY | REPARSE_POINT;
+        var x = assertThrows(TrustedFile.Skipped.class, () -> read(fake));
+        assertTrue(x.getMessage().startsWith("is skipped: its folder, " + FOLDER + ", is a link or junction"),
+                x.getMessage());
+        assertEquals(List.of("openFolder", "close folder"), fake.calls);
+        var denied = new Fake();
+        denied.folderOpen = new java.nio.file.AccessDeniedException("fornax4j");
+        x = assertThrows(TrustedFile.Skipped.class, () -> read(denied));
+        assertTrue(x.getMessage().startsWith("is skipped: who owns its folder, " + FOLDER + ", can't be read"),
+                x.getMessage());
+        var unreadable = new Fake();
+        unreadable.folderSecurityFailure = new java.nio.file.AccessDeniedException("fornax4j");
+        x = assertThrows(TrustedFile.Skipped.class, () -> read(unreadable));
+        assertTrue(x.getMessage().startsWith("is skipped: who owns its folder, " + FOLDER + ", can't be read"),
+                x.getMessage());
+        assertFalse(unreadable.calls.contains("openEntry shared-server.properties"), unreadable.calls.toString());
     }
 
     /**
-     * Another account's folder, whose maker deletes the file, or the folder, between the look and the security read:
-     * skipped, or no config, never a refusal that would stop every account's shared server.
+     * Row 1: another account's folder, with no file, one of theirs, or one that fails in any way: kept from this user,
+     * held open, gone, not a regular file, a hard link: skipped, never refused, never tried again, never read.
      */
-    @Test void aRaceInAnotherAccountsFolderIsNeverARefusal() throws IOException {
-        Path dir = machineFolder(), f = Files.writeString(dir.resolve(SharedLocations.FILE), "offline = true\n");
-        var made = new ArrayList<>(fixed());
-        made.add(inherited(ME, FULL));
-        SecurityReader fileGone = path -> {
-            if (path.equals(dir.toAbsolutePath())) return new Security(ME, made);
-            throw new java.nio.file.NoSuchFileException(path.toString());
-        };
-        var x = assertThrows(TrustedFile.Skipped.class, () -> WindowsOwnership.check(f, COULD, fileGone));
-        assertTrue(x.getMessage().startsWith("is skipped, as another account made its folder, " + dir), x.getMessage());
-        SecurityReader folderGone = path -> { throw new java.nio.file.NoSuchFileException(path.toString()); };
-        assertNull(WindowsOwnership.check(f, COULD, folderGone), "the folder gone: no config");
+    @Test void anythingButAnAdministratorsFileInAnotherAccountsFolderIsSkipped() throws IOException {
+        List<java.util.function.Consumer<Fake>> cases = List.of(
+                f -> f.entryOpen = new java.nio.file.NoSuchFileException("shared-server.properties"),
+                f -> f.fileSecurity = new Security(ME, made()),
+                f -> f.entryOpen = new java.nio.file.AccessDeniedException("shared-server.properties"),
+                f -> f.entryOpen = new IOException("something else"),
+                f -> f.heldOpens = 100,
+                f -> f.fileSecurityFailure = new java.nio.file.AccessDeniedException("the file"),
+                f -> f.fileSecurityFailure = new IOException("something else"),
+                f -> f.entryAttributes = DIRECTORY,
+                f -> f.entryAttributes = REPARSE_POINT,
+                f -> f.links = 2);   // a hard link the folder's maker made to an administrator's file elsewhere
+        for (var c : cases) {
+            var fake = new Fake();
+            fake.folderSecurity = new Security(ME, made());
+            c.accept(fake);
+            var x = assertThrows(TrustedFile.Skipped.class, () -> read(fake), fake.calls::toString);
+            assertTrue(x.getMessage().startsWith("is skipped, as another account made "), x.getMessage());
+            assertFalse(fake.calls.contains("read"), fake.calls.toString());
+        }
+        assertEquals(List.of(), waits, "a file held open there is skipped at once");
+    }
+
+    /**
+     * Row 2, through the handles: an administrator's file in another account's folder is refused, naming the folder's
+     * owner, and never read.
+     */
+    @Test void anAdministratorsFileInAnotherAccountsFolderIsRefusedThroughTheHandles() {
+        var fake = new Fake();
+        fake.folderSecurity = new Security(ME, made());
+        var x = assertThrows(IllegalArgumentException.class, () -> read(fake));
+        assertFalse(x instanceof TrustedFile.Skipped, x.getMessage());
+        assertEquals(squat(ME), x.getMessage());
+        assertEquals(List.of("openFolder", "security folder", "openEntry shared-server.properties",
+                "security file", "close file", "close folder"), fake.calls);
+    }
+
+    /**
+     * Row 3: an administrator's folder that Users may add to, as a plain mkdir in ProgramData makes it: whatever is
+     * under the file's name, a directory, a file kept from this user, one held open or a user's, is refused for the
+     * folder's ACL, never tried again.
+     */
+    @Test void anythingInAFolderOthersCanAddToIsRefusedForTheFolder() {
+        List<java.util.function.Consumer<Fake>> cases = List.of(f -> {}, f -> f.entryAttributes = DIRECTORY,
+                f -> f.entryOpen = new java.nio.file.AccessDeniedException("shared-server.properties"),
+                f -> f.heldOpens = 100, f -> f.fileSecurity = new Security(ME, fixed()));
+        for (var c : cases) {
+            var fake = new Fake();
+            fake.folderSecurity = new Security(ADMINISTRATORS, plainMkdir());
+            c.accept(fake);
+            var x = assertThrows(IllegalArgumentException.class, () -> read(fake));
+            assertFalse(x instanceof TrustedFile.Skipped, x.getMessage());
+            assertEquals(FOLDER_REFUSAL, x.getMessage());
+        }
+        assertEquals(List.of(), waits);
+    }
+
+    /**
+     * Rows 4 and 5: an administrator's right folder: a file another account owns, one others can write, a directory, or
+     * one kept from this user, is an administrator's own doing, refused as it is, never read.
+     */
+    @Test void whatIsWrongInAnAdministratorsFolderIsRefusedAsItIs() {
+        var dacl = new ArrayList<>(fixed());
+        dacl.add(inherited(USERS, MODIFY));
+        List<java.util.function.Consumer<Fake>> cases = List.of(f -> f.fileSecurity = new Security(ME, fixed()),
+                f -> f.fileSecurity = new Security(ADMINISTRATORS, dacl), f -> f.entryAttributes = DIRECTORY,
+                f -> f.entryOpen = new java.nio.file.AccessDeniedException("shared-server.properties"),
+                f -> f.fileSecurityFailure = new java.nio.file.AccessDeniedException("the file"));
+        List<String> said = List.of("belongs to " + ME + ", not Administrators", "can be written by Users",
+                "isn't a regular file", "isn't a regular file", "isn't a regular file");
+        for (int i = 0; i < cases.size(); i++) {
+            var fake = new Fake();
+            cases.get(i).accept(fake);
+            var x = assertThrows(IllegalArgumentException.class, () -> read(fake));
+            assertFalse(x instanceof TrustedFile.Skipped, x.getMessage());
+            assertTrue(x.getMessage().startsWith(said.get(i)), x.getMessage());
+            assertTrue(x.getMessage().endsWith(FILE_FIX), x.getMessage());
+            assertFalse(fake.calls.contains("read"), fake.calls.toString());
+        }
+        // what else fails there, as no outcome: said as it is
+        var fake = new Fake();
+        fake.entryOpen = new IOException("the disk");
+        assertEquals("the disk", assertThrows(IOException.class, () -> read(fake)).getMessage());
+    }
+
+    /**
+     * Row 7, the lock rule: the file right, but held open with no sharing, or locked, by another program, which any user
+     * who can read it can do. Tried again, about two seconds in all, then refused for this server, naming no one:
+     * skipping it would let any user drop the machine's keys, which bind every account.
+     */
+    @Test void aFileHeldOpenIsTriedAgainThenRefused() throws IOException {
+        var fake = new Fake();
+        fake.heldOpens = 100;
+        var x = assertThrows(IllegalArgumentException.class, () -> read(fake));
+        assertFalse(x instanceof TrustedFile.Skipped, x.getMessage());
+        assertEquals(HELD, x.getMessage());
+        assertEquals("is held open, or locked, by another program, so it couldn't be read: only a shared server starting "
+                + "while it is held is affected; try again, or have an administrator find what holds it", HELD);
+        assertEquals(List.of(100L, 200L, 300L, 600L, 800L), waits);
+        assertEquals(2000L, waits.stream().mapToLong(Long::longValue).sum(), "about two seconds");
+        assertEquals(RETRIES.length + 1, fake.calls.stream().filter(c -> c.startsWith("openFolder")).count(),
+                "each try from the folder again");
+        // locked when read: the same
+        waits.clear();
+        var locked = new Fake();
+        locked.heldReads = 100;
+        assertEquals(HELD, assertThrows(IllegalArgumentException.class, () -> read(locked)).getMessage());
+        assertEquals(RETRIES.length, waits.size());
+        // let go while tried again: read
+        waits.clear();
+        var letGo = new Fake();
+        letGo.heldOpens = 2;
+        letGo.heldReads = 1;
+        assertEquals("offline = true\n", read(letGo));
+        assertEquals(List.of(100L, 200L, 300L), waits);
+    }
+
+    /** At most max bytes and one more are asked for, so that the reader sees one too long. */
+    @Test void atMostOneByteMoreIsRead() throws IOException {
+        var fake = new Fake();
+        fake.content = new byte[5000];
+        assertEquals(1025, WindowsOwnership.read(FILE, COULD, 1024, fake, waits::add).length);
     }
 
     // ---- the calls, on Windows ----
@@ -549,7 +754,10 @@ class WindowsOwnershipTest {
         assertTrue(x.getMessage().startsWith("is skipped, as another account made it: it belongs to " + me + ", and its "
                 + "folder, " + dir + ", to " + me + ", not Administrators"), x.getMessage());
         assertTrue(x.getMessage().contains("an administrator should delete " + dir + " and re-create it"), x.getMessage());
-        assertNull(TrustedFile.machine("the config", COULD).check(dir.resolve("none")), "none there");
+        // none there: skipped too, saying another account made the folder
+        x = assertThrows(TrustedFile.Skipped.class, () -> TrustedFile.machine("the config", COULD).check(dir.resolve("none")));
+        assertTrue(x.getMessage().startsWith("is skipped, as another account made its folder, " + dir), x.getMessage());
+        x = assertThrows(TrustedFile.Skipped.class, () -> TrustedFile.machine("the config", COULD).check(f));
         // and through SharedLocations, as the shared server reads it: the defaults, and the warning
         var l = SharedLocations.resolve(dir, tmp.resolve("user"), "Windows 11", tmp.toString());
         assertFalse(l.offline(), "nothing in it is used");
@@ -559,7 +767,9 @@ class WindowsOwnershipTest {
 
     /**
      * The docs' fix, run as they say: an administrator's folder with SYSTEM and Administrators in full and Users
-     * reading, and a file in it of Administrators'. Only an elevated process can give Administrators a file, so
+     * reading, and a file in it of Administrators'. Its {@code /reset} matters: the folder this makes in the runner's
+     * temp folder has a rule of its own, not inherited, giving the runner's account full control, which
+     * {@code /inheritance:r} leaves and {@code /grant:r} replaces only for the SIDs it names. Only an elevated process can give Administrators a file, so
      * elsewhere this is skipped. GitHub's Windows runners are elevated: on CI it must run, never skip unseen.
      */
     @Test @EnabledOnOs(OS.WINDOWS)
@@ -569,6 +779,7 @@ class WindowsOwnershipTest {
         if ("true".equals(System.getenv("CI"))) assertTrue(elevated, "CI's Windows runner isn't elevated: this would skip");
         assumeTrue(elevated, "not elevated: can't give Administrators a folder");
         assertEquals(0, icacls(dir.toString(), "/setowner", "*S-1-5-32-544"), "elevated, yet /setowner failed");
+        assertEquals(0, icacls(dir.toString(), "/reset"));
         assertEquals(0, icacls(dir.toString(), "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F",
                 "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX"));
         Path f = Files.writeString(dir.resolve(SharedLocations.FILE), "offline = true\n");
@@ -596,12 +807,32 @@ class WindowsOwnershipTest {
         Files.writeString(f, "offline = true\n");
         assertEquals(0, icacls(f.toString(), "/setowner", "*S-1-5-32-544"));
         assertEquals(f, TrustedFile.machine("the config", COULD).check(f), "fixed again: " + security(f));
-        // the squat: the folder given to this user, as if they had made it first; the file still Administrators'
-
+        // held open by another program with no sharing for writing, as any user who can read it can: tried again for
+        // about two seconds, then refused, never skipped. A reader that shares, as Java's do, stops nothing.
+        try (var reader = Files.newInputStream(f)) {
+            assertNotNull(reader);
+            assertEquals(f, TrustedFile.machine("the config", COULD).check(f), "a reader sharing it");
+        }
+        try (var held = java.nio.channels.FileChannel.open(f, java.nio.file.StandardOpenOption.READ,
+                java.nio.file.StandardOpenOption.WRITE); var lock = held.lock()) {
+            assertTrue(lock.isValid());
+            long start = System.nanoTime();
+            var x2 = assertThrows(IllegalArgumentException.class, () -> TrustedFile.machine("the config", COULD).check(f));
+            assertFalse(x2 instanceof TrustedFile.Skipped, x2.getMessage());
+            assertEquals(HELD, x2.getMessage());
+            assertTrue(System.nanoTime() - start >= TimeUnit.MILLISECONDS.toNanos(1900), "tried again first");
+        }
+        assertEquals(f, TrustedFile.machine("the config", COULD).check(f), "let go: read");
+        // the squat: the folder given to this user, as if they had made it first; the file still Administrators':
+        // an administrator's word that whoever owns the folder could swap, so refused, never skipped
         assertEquals(0, icacls(dir.toString(), "/setowner", "*" + mySid()));
-        var squat = assertThrows(TrustedFile.Skipped.class, () -> TrustedFile.machine("the config", COULD).check(f));
-        assertTrue(squat.getMessage().startsWith("is skipped, though an administrator owns it: its folder, " + dir
-                + ", belongs to " + mySid()), squat.getMessage());
+        var squat = assertThrows(IllegalArgumentException.class, () -> TrustedFile.machine("the config", COULD).check(f));
+        assertFalse(squat instanceof TrustedFile.Skipped, squat.getMessage());
+        assertTrue(squat.getMessage().startsWith("belongs to Administrators (S-1-5-32-544), but its folder, " + dir
+                + ", belongs to " + mySid() + ", not Administrators, SYSTEM or TrustedInstaller: an administrator meant "
+                + "to set the machine's config"), squat.getMessage());
+        assertTrue(squat.getMessage().contains("an administrator should delete " + dir + " and re-create it"),
+                squat.getMessage());
     }
 
     /**
@@ -616,6 +847,7 @@ class WindowsOwnershipTest {
         if ("true".equals(System.getenv("CI"))) assertTrue(elevated, "CI's Windows runner isn't elevated: this would skip");
         assumeTrue(elevated, "not elevated: can't give Administrators a folder");
         assertEquals(0, icacls(dir.toString(), "/setowner", "*S-1-5-32-544"));
+        assertEquals(0, icacls(dir.toString(), "/reset"));
         assertEquals(0, icacls(dir.toString(), "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F",
                 "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX"));
         assertEquals(0, icacls(dir.toString(), "/grant", "*" + USERS + ":(WD,AD)"));
