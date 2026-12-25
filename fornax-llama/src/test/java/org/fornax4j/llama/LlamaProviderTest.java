@@ -1051,4 +1051,55 @@ class LlamaProviderTest {
             assertEquals(Set.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK), LocalRuntime.in(shared).leasable(), p.toString());
         }
     }
+
+    /**
+     * Each model it loads in a worker ({@code fornax.isolation=process}), a chat model, an embedding model, a reranker,
+     * and a chat model with slots, has the worker started with the options the provider hands it, which carry the
+     * runtime's environment ({@code LocalRuntime.workerEnvironment}, #1273). The runtime's edit stops each start there,
+     * after its environment is made and before any process, so no engine or model is needed.
+     */
+    @Test
+    void itsWorkersAreGivenTheRuntimesEnvironment() throws Exception {
+        assertEquals(List.of("the runtime's", "the runtime's", "the runtime's"),
+                workersGiven(1, Capability.CHAT, Capability.EMBEDDING, Capability.RERANK));
+    }
+
+    @Test
+    void aModelWithSlotsWorkerIsGivenTheRuntimesEnvironment() throws Exception {
+        assertEquals(List.of("the runtime's"), workersGiven(2, Capability.CHAT));
+    }
+
+    /** What the runtime's edit was given, a load in a worker for each use, on a runtime of {@code parallel}. */
+    private List<String> workersGiven(int parallel, Capability... uses) throws Exception {
+        String isolation = System.setProperty("fornax.isolation", "process");
+        try (var p = provider(2048, parallel, new CopyOnWriteArrayList<>())) {
+            var runtime = LocalRuntime.in(shared);
+            var given = new CopyOnWriteArrayList<String>();
+            runtime.workerEnvironment(env -> {
+                given.add("the runtime's");
+                throw new IllegalStateException(STOPPED);
+            });
+            String gguf = gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
+            for (Capability use : uses) {
+                var f = new org.fornax4j.LocalModels.Found(use + ":" + gguf, gguf, use, java.util.Map.of("gguf",
+                        Path.of(gguf)), null);
+                if (use == Capability.CHAT) assertEquals(parallel, p.slots(f));
+                stoppedAtTheWorker(() -> p.load(f, new LocalRuntime.Context(512)));
+            }
+            return given;
+        } finally {
+            if (isolation == null) System.clearProperty("fornax.isolation");
+            else System.setProperty("fornax.isolation", isolation);
+        }
+    }
+
+    /** What the runtime's edit stops a worker's start with, in these tests. */
+    static final String STOPPED = "stopped as the worker starts (#1273)";
+
+    /** That {@code load} failed with {@link #STOPPED}, as the runtime's edit stops a worker's start. */
+    static void stoppedAtTheWorker(org.junit.jupiter.api.function.Executable load) {
+        Throwable t = assertThrows(Throwable.class, load);
+        for (Throwable c = t; c != null; c = c.getCause()) if (STOPPED.equals(c.getMessage())) return;
+        fail(t);
+    }
 }

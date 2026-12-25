@@ -129,6 +129,8 @@ public final class Dispatch implements AutoCloseable {
 
     public Dispatch(Options options) {
         this.options = Objects.requireNonNull(options);
+        // its caller's worker options: a dispatcher is no runtime's, so its workers take no runtime's environment edit
+        // (Worker.Options#environmentEdit, #1273) unless its caller's options carry one
         for (int i = 0; i < options.workers; i++) lanes.add(new Lane(i, new Worker("dispatch-" + i, options.worker)));
         if (options.idleTimeout != null) {
             reaper = Executors.newSingleThreadScheduledExecutor(r -> {

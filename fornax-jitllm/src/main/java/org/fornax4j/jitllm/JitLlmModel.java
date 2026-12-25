@@ -68,7 +68,16 @@ public final class JitLlmModel implements AutoCloseable {
 
     /** A chat or embedding model, in-process if this JVM has TornadoVM, else in a worker of its own. */
     public JitLlmModel(String ggufPath, int contextSize, Mode mode) {
-        this(locate(sdkFirst(ggufPath)), contextSize, mode, inProcessPossible() ? null : workerFor(ggufPath), true);
+        this(ggufPath, contextSize, mode, Worker.Options.DEFAULT);
+    }
+
+    /**
+     * {@link #JitLlmModel(String, int, Mode)}, its worker, where it needs one, started with {@code worker} (and
+     * TornadoVM's arguments): a runtime's, which gives it the runtime's environment
+     * ({@link Worker.Options#environmentEdit}, {@code InProcessProvider.workerOptions}, #1273).
+     */
+    JitLlmModel(String ggufPath, int contextSize, Mode mode, Worker.Options worker) {
+        this(locate(sdkFirst(ggufPath)), contextSize, mode, inProcessPossible() ? null : workerFor(ggufPath, worker), true);
     }
 
     /** The path as given, once a model that will need a worker has its TornadoVM SDK: said before any download. */
@@ -341,8 +350,10 @@ public final class JitLlmModel implements AutoCloseable {
                 && Integer.getInteger("tornado.tvm.maxbytecodesize", 0) >= MAX_BYTECODE;
     }
 
-    private static Worker workerFor(String ggufPath) {
-        return new Worker(fileName(ggufPath), Worker.Options.DEFAULT.withJvmArgs(TornadoJvm.workerArgs().toArray(String[]::new)));
+    private static Worker workerFor(String ggufPath) { return workerFor(ggufPath, Worker.Options.DEFAULT); }
+
+    private static Worker workerFor(String ggufPath, Worker.Options options) {
+        return new Worker(fileName(ggufPath), options.withJvmArgs(TornadoJvm.workerArgs().toArray(String[]::new)));
     }
 
     private static String fileName(String path) {

@@ -142,8 +142,28 @@ public final class FornaxHub {
      * {@code HF_ENDPOINT} and {@code HF_HUB_OFFLINE}.
      */
     public FornaxHub forShared(Path cacheRoot, Path tokenFile, Path sets, ModelFolders folders) {
-        Builder b = settings.copy().cacheRoot(cacheRoot).tokenFile(tokenFile).sets(sets)
-                .modelFolders(java.util.Objects.requireNonNull(folders, "folders"));
+        return shared(cacheRoot, tokenFile, sets, folders, false);
+    }
+
+    /**
+     * {@link #forShared}, but each of the cache, the token, the fine-tune sets and the model folders this hub's builder
+     * was given ({@link Builder#cacheRoot}, {@link Builder#token(String)} or {@link Builder#tokenFile},
+     * {@link Builder#sets} or {@link Builder#home}, {@link Builder#modelFolders}) is kept: the shared server's
+     * locations take the place of only what its app left to the defaults, which would be the environment's. How a
+     * {@code FornaxServer} built for the shared server's data directory takes them (#1273): what its builder was
+     * given, then {@code shared-server.properties}, then the account's defaults.
+     */
+    public FornaxHub forSharedUnlessGiven(Path cacheRoot, Path tokenFile, Path sets, ModelFolders folders) {
+        return shared(cacheRoot, tokenFile, sets, folders, true);
+    }
+
+    private FornaxHub shared(Path cacheRoot, Path tokenFile, Path sets, ModelFolders folders, boolean keepGiven) {
+        java.util.Objects.requireNonNull(folders, "folders");
+        Builder b = settings.copy();
+        if (!keepGiven || b.cacheRoot == null) b.cacheRoot(cacheRoot);
+        if (!keepGiven || b.token == null) b.tokenFile(tokenFile);
+        if (!keepGiven || b.sets == null && b.home == null) b.sets(sets);
+        if (!keepGiven || b.folders == null) b.modelFolders(folders);
         if (b.endpoint == null) b.endpoint(URI.create(DEFAULT_ENDPOINT));
         if (b.offline == null) b.offline(false);
         return b.build();

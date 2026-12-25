@@ -264,6 +264,13 @@ public final class FornaxServer implements AutoCloseable {
     private final Consumer<String> log;
     /** The discovery file's lock, token and file ({@link Builder#discovery}); null without one. */
     private final Discovery discovery;
+    /**
+     * The shared server's locations and hub when this is the shared server ({@link Builder#effectiveHub}), whose start
+     * makes this JVM's natives the backend its config names ({@link Shared#requireNatives}); null for a server of its own.
+     */
+    private final Shared shared;
+    /** How {@link #start} asks the shared server's natives of this JVM: {@link org.fornax4j.NativeLibrary#require}. */
+    private final NativesRequirement natives;
     /** Whether a discovery file that can't be written stops the start ({@link Builder#requireDiscovery}). */
     private final boolean discoveryRequired;
     /** How it was installed, as {@code GET /v1/info} says it ({@link Builder#installed}). */
@@ -307,10 +314,12 @@ public final class FornaxServer implements AutoCloseable {
     private final Object closing = new Object();
     private boolean closed, unloaded;   // guarded by closing
 
-    private FornaxServer(Builder b, Discovery discovery) throws IOException {
+    private FornaxServer(Builder b, Discovery discovery, Shared shared) throws IOException {
         InetAddress address = InetAddress.getByName(b.host);
         this.log = b.log;
         this.discovery = discovery;
+        this.shared = shared;
+        this.natives = b.natives;
         this.discoveryRequired = b.requireDiscovery;
         this.installed = b.installed;
         this.clock = b.clock;
@@ -375,6 +384,10 @@ public final class FornaxServer implements AutoCloseable {
             // stand-ins: no engine at all, so nothing native loads; the routes serve no model, the plugins the stand-ins
             this.engines = b.engines != null ? b.engines : (made = b.standInProvider != null ? new NoEngines(List.of(b.standInProvider))
                     : new ProviderEngines(b.settings(), b.languageEngine));
+            // the shared server's workers given its locations by its runtime, not the environment's (#1273): a test's
+            // own engines' too
+            if (shared != null && engines instanceof ProviderEngines provided)
+                provided.runtime().workerEnvironment(shared::workerEnvironment);
             // listed first as the start begins, then again after each /health, load and unload, never on a request
             this.listing = new DeviceListing(engines::devices, b.clock);
             this.announceWait = b.announceWait;
@@ -511,10 +524,18 @@ public final class FornaxServer implements AutoCloseable {
      * @throws IllegalStateException naming the plugin, for one whose {@code start} throws (the server is closed then,
      *                               the plugins started before it stopped); and, with
      *                               {@link Builder#requireDiscovery}, for a discovery file it couldn't write (the
-     *                               server is closed then too)
+     *                               server is closed then too); and for the shared server, first, where this JVM's
+     *                               natives already load with another backend than its config sets, or its config
+     *                               sets {@code allow-cpu=false} where a GPU build already ran on the CPU
+     *                               ({@link org.fornax4j.NativeLibrary#require}; closed then too)
      */
     public FornaxServer start() {
         try {
+            // before anything here touches the natives, which load once a JVM: the shared server's backend and CPU
+            // opt-in, from its config, for good, or refused where the JVM's natives already have another backend, or
+            // a GPU build already ran on the CPU and the config says allow-cpu=false (#1273). Here, not in build(), so
+            // that a build that fails changes nothing
+            if (shared != null) shared.requireNatives(natives);
             // first: listing the devices loads the engine library, which takes a while, so alongside the models' loads,
             // and never on a request's time: /health and the voice routes answer from this listing
             listing.start();
@@ -2793,6 +2814,73 @@ public final class FornaxServer implements AutoCloseable {
         }
     }
 
+    /** {@link org.fornax4j.NativeLibrary#require}'s shape: a test's stand-in records what a start asks of the natives. */
+    @FunctionalInterface
+    interface NativesRequirement {
+        void require(String backend, Boolean allowCpu, String source, String libraryAdvice, String allowCpuAdvice);
+    }
+
+    /**
+     * The shared server's locations ({@link org.fornax4j.api.SharedLocations}) and the hub made of them
+     * ({@link Builder#effectiveHub}), for a server built for the shared server's data directory (#1273).
+     */
+    record Shared(org.fornax4j.api.SharedLocations locations, FornaxHub hub) {
+        /**
+         * Says to {@code log} what the shared server says of its locations at start, before its data directory is
+         * made: an older one left behind ({@link org.fornax4j.api.SharedLocations#formerDataDir}), and
+         * {@link org.fornax4j.api.SharedLocations#startNotes}; with a cache its builder was given, only a user's config
+         * passed over, as the rest is said of the config's cache.
+         */
+        void notes(Consumer<String> log) {
+            String os = System.getProperty("os.name");
+            String former = locations.formerDataDir(System::getenv, os, org.fornax4j.api.internal.AccountHome.home());
+            if (former != null) log.accept(former);
+            if (cacheIsTheConfigs()) locations.startNotes(System::getenv, org.fornax4j.hub.FornaxHome.accountSets())
+                    .forEach(log);
+            else if (locations.userConfigSkipped() != null) log.accept(locations.userConfigSkipped());
+        }
+
+        /**
+         * Makes this JVM's natives load with the backend and CPU opt-in the shared server's config sets, through
+         * {@code natives} ({@link org.fornax4j.NativeLibrary#require}), over the environment's, as the system properties
+         * Fornax reads first, which its workers are given too: natives load once a JVM, so set once and never undone,
+         * and refused, naming the config, where the JVM's natives already load with another backend, or a GPU build
+         * already ran on the CPU and the config says {@code allow-cpu=false}. Nothing for a key the
+         * config doesn't set. With them, the advice its natives' failures give, from these locations, and the JVM
+         * marked the shared server's ({@link org.fornax4j.api.SharedLocations#SERVER_PROPERTY}) for its workers'.
+         */
+        void requireNatives(NativesRequirement natives) {
+            natives.require(locations.backend(), locations.allowCpu(),
+                    String.valueOf(locations.configFile() != null ? locations.configFile()
+                            : org.fornax4j.api.SharedLocations.FILE),
+                    locations.libraryPathAdvice(), locations.allowCpuAdvice());
+        }
+
+        private boolean cacheIsTheConfigs() {
+            return org.fornax4j.api.SharedLocations.same(hub.cacheRoot(), locations.hubCache());
+        }
+
+        /**
+         * Makes {@code env}, the environment of a worker the shared server's runtime starts, the shared server's, as the
+         * launcher makes a detached one's ({@link org.fornax4j.api.SharedLocations#cacheEnvironment}): its model cache
+         * as {@code HF_HOME}, its model folders as {@code FORNAX_MODEL_DIRS}, and none of the cache, token, Hub or
+         * folder variables of the environment it was started with; a cache or folders its builder was given in their
+         * place ({@code HF_HUB_CACHE}, which wins over {@code HF_HOME}).
+         */
+        void workerEnvironment(Map<String, String> env) {
+            locations.cacheEnvironment(env);
+            if (!cacheIsTheConfigs()) env.put(org.fornax4j.api.SharedLocations.HF_CACHE_VARIABLES.getFirst(),
+                    hub.cacheRoot().toString());
+            List<java.nio.file.Path> dirs = hub.modelFolders().dirs();
+            if (!dirs.equals(locations.modelDirs())) {
+                String name = org.fornax4j.api.SharedLocations.MODEL_DIRS_VARIABLES.getFirst();
+                env.remove(name);
+                if (!dirs.isEmpty()) env.put(name, String.join(java.io.File.pathSeparator,
+                        dirs.stream().map(java.nio.file.Path::toString).toList()));
+            }
+        }
+    }
+
     /** How the server is set up. Every setting has a default: {@code FornaxServer.builder().build().start()} serves on 127.0.0.1:54154. */
     public static final class Builder {
         private String host = "127.0.0.1";
@@ -2848,6 +2936,11 @@ public final class FornaxServer implements AutoCloseable {
         /** The machine's name for the discovery folder; null for {@link org.fornax4j.api.ServerDiscovery#hostName()}. */
         private String discoveryHost;
         private String installed = UNKNOWN_INSTALL;
+        /** What {@link #shared()} found, null for a server of its own, and the settings it was found for. */
+        private Shared shared;
+        private List<Object> sharedFor;
+        /** How the shared server's start asks its natives of this JVM: {@link org.fornax4j.NativeLibrary#require}; a test's. */
+        NativesRequirement natives = org.fornax4j.NativeLibrary::require;
 
         private Builder() {}
 
@@ -2921,6 +3014,14 @@ public final class FornaxServer implements AutoCloseable {
          * and fails with an {@code IOException} saying why, with the {@code chmod} that fixes it when one of this
          * user's can, when the folder or one on the way could be changed by another user, as clients take the file
          * only from a path no one else could change.
+         *
+         * <p>With it, a server whose {@link #dataDir} is the shared server's
+         * ({@link org.fornax4j.api.SharedLocations}: {@code data-dir} in {@code shared-server.properties}, else the
+         * account's default) is the shared server, and {@link #build} applies its locations (#1273), whoever builds it:
+         * see {@link #effectiveHub}. Its config's {@code backend} and {@code allow-cpu} are applied to the JVM by
+         * {@link FornaxServer#start}, for good, as natives load once a JVM: a JVM whose natives already load with
+         * another backend refuses the start, rather than mix backends, and so does one where a GPU build already ran
+         * on the CPU, for {@code allow-cpu=false}.
          *
          * @throws IllegalArgumentException at {@link #build}, when there is no {@link #dataDir}
          */
@@ -3280,7 +3381,11 @@ public final class FornaxServer implements AutoCloseable {
          */
         public Builder fullWindowCache(boolean full) { this.fullWindowCache = full; return this; }
 
-        /** Where models are found and downloaded (default {@link FornaxHub#standard()}). */
+        /**
+         * Where models are found and downloaded (default {@link FornaxHub#standard()}). For the shared server
+         * ({@link #discovery}), what this hub's builder was given wins, and the shared server's locations take the
+         * place of the rest ({@link #effectiveHub}).
+         */
         public Builder hub(FornaxHub hub) { this.hub = hub; return this; }
 
         /** Download progress, for a model downloaded at start or on a request's first use (default: logged). */
@@ -3381,7 +3486,7 @@ public final class FornaxServer implements AutoCloseable {
          */
         LocalRuntime.Settings settings() {
             long budgetBytes = budget().bytes();
-            return new LocalRuntime.Settings(hub != null ? hub : FornaxHub.standard(), budgetBytes,
+            return new LocalRuntime.Settings(effectiveHub(), budgetBytes,
                     pinCapBytes < 0 ? budgetBytes / 2 : pinCapBytes, idleTimeout, contextSize, parallel, fullWindowCache, models,
                     allowDownloads, loading, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256,
                     ProviderEngines.wording(loading), pulls, log);
@@ -3426,12 +3531,51 @@ public final class FornaxServer implements AutoCloseable {
             // jitllm's TornadoVM SDK is checked before any model is downloaded
             if (engines == null && standInProvider == null && languageEngine == LanguageEngine.JITLLM)
                 org.fornax4j.jitllm.JitLlmModel.checkRuntime();
+            Shared shared = shared();
+            // said before the lock makes the data directory, so an older one is told apart from it; as fornax server did
+            if (shared != null) shared.notes(log);
             Discovery found = discovery();
-            try { return new FornaxServer(this, found); }
+            try { return new FornaxServer(this, found, shared); }
             catch (IOException | RuntimeException | Error e) {
                 if (found != null) found.release();
                 throw e;
             }
+        }
+
+        /**
+         * The hub the server finds and downloads models with: {@link #hub}'s, else {@link FornaxHub#standard()}; and for
+         * the shared server ({@link #discovery} on, and the {@link #dataDir} the shared server's, #1273), that hub
+         * with each of the cache, token, fine-tune sets and model folders its builder wasn't given taken from the shared
+         * server's locations ({@link FornaxHub#forSharedUnlessGiven}): {@code model-cache} (its {@code hub} folder) and
+         * its {@code token} file, the account's sets, and {@code model-dirs}, from {@code shared-server.properties}, else
+         * the account's defaults, never the environment's ({@code HF_HOME}, {@code HF_TOKEN},
+         * {@code FORNAX_MODEL_DIRS}, ...); the Hub {@value FornaxHub#DEFAULT_ENDPOINT}, online, unless the hub's builder
+         * was given another. So what is set here wins, then the file, then the default; and the data directory
+         * named here, which is what makes the server the shared one or not. For an app that downloads a server's models
+         * before it builds it ({@code fornax server -m}). Reads the shared server's config, once for these settings; a
+         * config that isn't taken, or an account whose home the OS can't give, is said in the {@link #log} as a warning,
+         * and the server is one of its own.
+         */
+        public FornaxHub effectiveHub() {
+            Shared shared = shared();
+            return shared != null ? shared.hub() : hub != null ? hub : FornaxHub.standard();
+        }
+
+        /**
+         * The shared server's locations and hub when this is the shared server, else null; worked out once for the
+         * settings it depends on ({@link #discovery}, {@link #dataDir}, {@link #hub}), so that a config that isn't taken
+         * is said once.
+         */
+        private Shared shared() {
+            List<Object> key = java.util.Arrays.asList(discovery, dataDir, hub);
+            if (key.equals(sharedFor)) return shared;
+            org.fornax4j.api.SharedLocations l = discovery && dataDir != null
+                    ? org.fornax4j.api.SharedLocations.forServer(dataDir, org.fornax4j.api.SharedLocations::resolve, log) : null;
+            shared = l == null ? null : new Shared(l, (hub != null ? hub : FornaxHub.standard()).forSharedUnlessGiven(
+                    l.hubCache(), l.tokenFile(), org.fornax4j.hub.FornaxHome.accountSets(),
+                    new org.fornax4j.hub.ModelFolders(l.modelDirs())));
+            sharedFor = key;
+            return shared;
         }
 
         /**

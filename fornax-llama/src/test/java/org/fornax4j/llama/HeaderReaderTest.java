@@ -244,4 +244,14 @@ class HeaderReaderTest {
             };
         }
     }
+
+    /**
+     * The reader every provider of every runtime shares starts its worker with no runtime's environment edit
+     * ({@code Worker.Options.environmentEdit}, #1273): whichever runtime's read starts it, it is the JVM's.
+     */
+    @Test
+    void theSharedReadersWorkerTakesNoRuntimesEnvironment() {
+        assertNull(HeaderReader.SHARED.options().environmentEdit());
+        assertEquals(org.fornax4j.Worker.Options.DEFAULT, HeaderReader.SHARED.options());
+    }
 }

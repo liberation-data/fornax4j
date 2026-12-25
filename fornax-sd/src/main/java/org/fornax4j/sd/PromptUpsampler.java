@@ -89,6 +89,13 @@ public final class PromptUpsampler {
         Model load(Path gguf, Path mmproj);
 
         /**
+         * {@link #load(Path, Path)}, its worker, where {@code fornax.isolation} asks for one, started with
+         * {@code worker}: a runtime's, which gives it the runtime's environment
+         * ({@link org.fornax4j.Worker.Options#environmentEdit}, #1273). By default, {@code load(gguf, mmproj)}.
+         */
+        default Model load(Path gguf, Path mmproj, org.fornax4j.Worker.Options worker) { return load(gguf, mmproj); }
+
+        /**
          * About how much memory the model takes loaded, for a pool to hold while it is: its files' bytes, by default.
          */
         default long bytes(Path gguf, Path mmproj) { return ModelPool.sizeOf(gguf, mmproj); }
@@ -100,8 +107,11 @@ public final class PromptUpsampler {
      * Its memory is its files' and its KV cache's, read from its header as fornax-llama's provider reads it.
      */
     public static final Loader LLAMA = new Loader() {
-        @Override public Model load(Path gguf, Path mmproj) {
-            LlamaModel model = new LlamaModel(gguf.toString(), mmproj.toString(), -1, CONTEXT);
+        @Override public Model load(Path gguf, Path mmproj) { return load(gguf, mmproj, org.fornax4j.Worker.Options.DEFAULT); }
+
+        @Override public Model load(Path gguf, Path mmproj, org.fornax4j.Worker.Options worker) {
+            LlamaModel model = LlamaModel.load(gguf.toString(), mmproj.toString(), LlamaModel.Mode.CHAT, -1, CONTEXT, 1,
+                    true, worker);
             return new Model() {
                 @Override public String chatJson(String requestJson, List<BufferedImage> images) {
                     return model.chatJson(requestJson, images.stream().map(LlamaModel.Image::of).toList(), null);

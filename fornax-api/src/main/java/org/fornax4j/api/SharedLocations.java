@@ -139,6 +139,15 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
     /** The machine's config's key that lets a user's config set the others instead: {@code true} or {@code false}. */
     public static final String ALLOW_USER_CONFIG = "allow-user-config";
 
+    /**
+     * The system property, {@code true}, that a {@code FornaxServer} started as the shared server sets in its JVM as it
+     * fixes the JVM's natives to its config's {@value #BACKEND} and {@value #ALLOW_CPU} ({@code NativeLibrary.require}),
+     * which its workers are given with its other {@code fornax.*} properties: so that a GPU library that fails to load
+     * in one of them says where the shared server's {@value #LIBRARY_PATH} and {@value #ALLOW_CPU} are set. Set once
+     * and never cleared, as the natives' backend is kept for the JVM's life. Only messages read it. Not a setting.
+     */
+    public static final String SERVER_PROPERTY = "fornax.sharedServer";
+
     /** What a location that comes from no file came from. */
     public static final String DEFAULT = "the default";
 
@@ -507,6 +516,59 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
      * cache is {@link #modelCache}; a server for any other is an app's own.
      */
     public boolean isShared(Path dir) { return same(dir, dataDir); }
+
+    /**
+     * The shared server's locations, {@code resolve}'s, when {@code dataDir}, a data directory a server is started for
+     * with discovery on, is the shared server's ({@link #isShared}); else null, for a server of its own, whose
+     * locations are its caller's. A config that isn't taken, or an account whose home the OS can't give
+     * ({@link IllegalStateException} from {@code resolve}), leaves that unknown: it is said once to {@code warn}, as a
+     * line that starts {@code warning: }, and the server starts as one of its own, as a named data directory does
+     * ({@code --data-dir}, {@value ServerDiscovery#DATA_DIR_ENV}, a builder's).
+     */
+    public static SharedLocations forServer(Path dataDir, java.util.function.Supplier<SharedLocations> resolve,
+            java.util.function.Consumer<String> warn) {
+        SharedLocations l;
+        try {
+            l = resolve.get();
+        } catch (IllegalStateException e) {
+            warn.accept("warning: " + e.getMessage() + "; this server's data directory, " + dataDir
+                    + ", is named, so it starts as a server of its own");
+            return null;
+        }
+        return l.isShared(dataDir) ? l : null;
+    }
+
+    /**
+     * What to say when the shared server's data directory, the default under the account's home {@code home}, isn't
+     * there yet, but one where the rule before #1261 put it (under {@code XDG_DATA_HOME}, or on Windows
+     * {@code LOCALAPPDATA}, read from {@code env}, which no longer move it) is: its pins would otherwise seem lost. Null
+     * when this data directory comes from a config, the two are one, the old one isn't there, or the new one is.
+     * Nothing is moved.
+     */
+    public String formerDataDir(java.util.function.UnaryOperator<String> env, String os, String home) {
+        if (!DEFAULT.equals(dataDirFrom)) return null;
+        Path former = ServerDiscovery.defaultDataDir(os, env, home);
+        if (same(former, dataDir) || !Files.isDirectory(former) || Files.exists(dataDir, LinkOption.NOFOLLOW_LINKS))
+            return null;
+        return "the shared server's data directory is " + dataDir + " now, under the account's home, which "
+                + (windows(os) ? "LOCALAPPDATA" : "XDG_DATA_HOME") + " no longer moves; the one it used before, " + former
+                + ", is left as it is: to keep using it, set " + DATA_DIR + " = " + former + " in "
+                + userConfigDir(os, home).resolve(FILE) + ", or move it to " + dataDir;
+    }
+
+    /**
+     * What the shared server says at start of its locations, besides an older data directory ({@link #formerDataDir}):
+     * a user's config the machine's passes over ({@link #userConfigSkipped}), which would otherwise be ignored unsaid,
+     * and what {@code env} says that it ignores ({@link #ignoredVariables}, its fine-tune sets {@code sets}). Each once,
+     * as the server starts once.
+     */
+    public List<String> startNotes(java.util.function.UnaryOperator<String> env, Path sets) {
+        List<String> notes = new ArrayList<>();
+        if (userConfigSkipped != null) notes.add(userConfigSkipped);
+        String ignored = ignoredVariables(env, sets);
+        if (ignored != null) notes.add(ignored);
+        return notes;
+    }
 
     /** Whether {@code a} and {@code b} name one folder: the same full normalised path, or the same real path. */
     public static boolean same(Path a, Path b) {

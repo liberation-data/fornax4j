@@ -185,7 +185,10 @@ Each natives jar is one platform and one GPU backend, so **the jar you add is th
   Fornax4j loads the one for the machine it runs on.
 - If jars for several backends of the same platform are on the classpath, `-Dfornax.backend=vulkan` (or the
   `FORNAX_BACKEND` environment variable) picks one. Otherwise Fornax4j prefers Metal, then CUDA, HIP, Vulkan and the CPU,
-  in that order.
+  in that order. The first engine library a JVM loads fixes its backend for the life of the JVM, and its later
+  libraries come from the same backend even if `fornax.backend` changes after. Once a GPU build has run there without
+  a GPU (`fornax.allowCpu`), running on the CPU stays allowed. A shared server started after that refuses to start if
+  its file names another backend or `allow-cpu=false`.
 - For HIP (ROCm), CUDA or anything else without a natives jar, build the libraries yourself
   ([Choosing a GPU backend](/docs/guides/gpu-backends/)) and point `-Dfornax.library.path` at them. An explicit path
   always wins over a natives jar.
