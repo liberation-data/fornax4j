@@ -143,7 +143,8 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
      * The system property, {@code true}, that a {@code FornaxServer} built as the shared server sets in its JVM, which
      * its workers are given with its other {@code fornax.*} properties: so that a GPU library that fails to load there,
      * as natives load once a JVM, says where the shared server's {@value #LIBRARY_PATH} and {@value #ALLOW_CPU} are set.
-     * Only messages read it; it is cleared as that server closes. Not a setting.
+     * Only messages read it; it is cleared as the last such server in the JVM closes, or its build fails. Not a
+     * setting.
      */
     public static final String SERVER_PROPERTY = "fornax.sharedServer";
 

@@ -125,6 +125,49 @@ class SharedLocationsServerTest {
         assertTrue(hub.toString().endsWith(", " + FornaxHub.DEFAULT_ENDPOINT + "]"), "not given: the default " + hub);
     }
 
+    /** No token, and fine-tune sets of the app's home, given to the builder's hub, are kept too: given, not defaults. */
+    @Test void aTokenAndSetsGivenAreKept() throws Exception {
+        Path home = Files.createDirectories(tmp.resolve("app-home"));
+        var given = FornaxHub.builder().token((String) null).home(home).build();
+        FornaxHub hub = runtimeHub(built(builder(data).hub(given)));
+        assertFalse(hub.sendsToken(), "given none: not the cache's token file's");
+        assertEquals(home.resolve("sets"), hub.setsFolder(), "given: the app's home's");
+        assertEquals(cache.resolve("hub"), hub.cacheRoot(), "not given: the file's");
+    }
+
+    /**
+     * A build that fails once the shared server's settings are applied (its port taken) leaves the JVM as it was: its
+     * backend and CPU opt-in as before, and unmarked.
+     */
+    @Test void aFailedBuildLeavesTheJvmAsItWas() throws Exception {
+        try (var taken = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
+            assertThrows(java.net.BindException.class, () -> builder(data).port(taken.getLocalPort()).build());
+        }
+        assertEquals(backend, System.getProperty("fornax.backend"));
+        assertEquals(allowCpu, System.getProperty("fornax.allowCpu"));
+        assertNull(System.getProperty(SharedLocations.SERVER_PROPERTY));
+    }
+
+    /**
+     * Two shared servers in one JVM (one on an address that writes no discovery file, so takes no lock): the mark
+     * stays while either runs, and goes as the last closes; a second's failed build leaves the first's.
+     */
+    @Test @EnabledOnOs(value = OS.LINUX, disabledReason = "127.0.0.2 answers on Linux alone")
+    void theMarkStaysWhileASharedServerRuns() throws Exception {
+        FornaxServer first = built(builder(data));
+        FornaxServer second = built(builder(data).host("127.0.0.2"));
+        second.close();
+        assertEquals("true", System.getProperty(SharedLocations.SERVER_PROPERTY), "the first still runs");
+        try (var taken = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.2"))) {
+            assertThrows(java.net.BindException.class,
+                    () -> builder(data).host("127.0.0.2").port(taken.getLocalPort()).build());
+        }
+        assertEquals("true", System.getProperty(SharedLocations.SERVER_PROPERTY), "the first still runs");
+        assertEquals("testbackend", System.getProperty("fornax.backend"), "the first's");
+        first.close();
+        assertNull(System.getProperty(SharedLocations.SERVER_PROPERTY));
+    }
+
     /**
      * A server for another data directory is one of its own: its hub is its builder's, and nothing of the file is
      * applied. With no discovery the file isn't even read: one that isn't taken says nothing.

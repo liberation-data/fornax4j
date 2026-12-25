@@ -725,7 +725,7 @@ public final class FornaxServer implements AutoCloseable {
                     // last, once the models are unloaded: the next server for the data directory starts with their
                     // memory free
                     if (discovery != null) discovery.release();
-                    if (sharedServer) System.clearProperty(org.fornax4j.api.SharedLocations.SERVER_PROPERTY);
+                    if (sharedServer) Shared.unmark();
                 }
             }
             synchronized (stopped) { running = false; stopped.notifyAll(); }
@@ -2826,12 +2826,42 @@ public final class FornaxServer implements AutoCloseable {
          * the backend and CPU opt-in its config sets, over the environment's, as the system properties Fornax reads
          * first, which its workers are given too: natives load once a JVM. Nothing for a key the config doesn't set.
          * And marks this JVM the shared server's ({@link org.fornax4j.api.SharedLocations#SERVER_PROPERTY}), for a GPU
-         * library's failure's advice.
+         * library's failure's advice, until the last shared server built in it closes ({@link #unmark}).
+         *
+         * @return what undoes it, for a build that fails: the two properties as they were, and the mark unless another
+         *         shared server here still runs
          */
-        void apply() {
+        Runnable apply() {
+            String backend = System.getProperty("fornax.backend"), allowCpu = System.getProperty("fornax.allowCpu");
             if (locations.backend() != null) System.setProperty("fornax.backend", locations.backend());
             if (locations.allowCpu() != null) System.setProperty("fornax.allowCpu", locations.allowCpu().toString());
-            System.setProperty(org.fornax4j.api.SharedLocations.SERVER_PROPERTY, "true");
+            synchronized (MARKED) {
+                MARKED[0]++;
+                System.setProperty(org.fornax4j.api.SharedLocations.SERVER_PROPERTY, "true");
+            }
+            return () -> {
+                restore("fornax.backend", backend);
+                restore("fornax.allowCpu", allowCpu);
+                unmark();
+            };
+        }
+
+        /**
+         * How many shared servers built in this JVM haven't closed: two can run, one on an address that takes no lock
+         * ({@link Builder#discovery}), and the mark is cleared only as the last of them closes. Guards the mark.
+         */
+        private static final int[] MARKED = {0};
+
+        /** One shared server closed, or its build failed: the mark cleared if it was the last. */
+        static void unmark() {
+            synchronized (MARKED) {
+                if (--MARKED[0] == 0) System.clearProperty(org.fornax4j.api.SharedLocations.SERVER_PROPERTY);
+            }
+        }
+
+        private static void restore(String key, String value) {
+            if (value == null) System.clearProperty(key);
+            else System.setProperty(key, value);
         }
 
         private boolean cacheIsTheConfigs() {
@@ -3508,11 +3538,11 @@ public final class FornaxServer implements AutoCloseable {
             // said before the lock makes the data directory, so an older one is told apart from it; as fornax server did
             if (shared != null) shared.notes(log);
             Discovery found = discovery();
-            if (shared != null) shared.apply();
+            Runnable undo = shared != null ? shared.apply() : () -> {};
             try { return new FornaxServer(this, found, shared); }
             catch (IOException | RuntimeException | Error e) {
                 if (found != null) found.release();
-                if (shared != null) System.clearProperty(org.fornax4j.api.SharedLocations.SERVER_PROPERTY);
+                undo.run();
                 throw e;
             }
         }
