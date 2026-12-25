@@ -1138,7 +1138,7 @@ class SharedServerTest {
     @Test void noRecordIsLookedForOnWindows() throws Exception {
         record(installed("0.4.7"), "0.4.7");
         List<String> searched = new java.util.ArrayList<>(), refused = new java.util.ArrayList<>();
-        var windows = new Environment(Map.of(), "Windows 11", home().toString());
+        var windows = new Environment(Map.of(), "Windows 11", home().toString(), null);
         assertTrue(SharedServer.installRecord(windows, searched, refused).isEmpty());
         assertEquals(List.of(), searched);
         assertEquals(List.of(), refused);
@@ -1148,7 +1148,7 @@ class SharedServerTest {
 
     @Test void windowsJoinsARunningServerButStartsNoneYet() throws Exception {
         Path l = launcher(serves(0));
-        var windows = new Environment(Map.of(), "Windows 11", home().toString());
+        var windows = new Environment(Map.of(), "Windows 11", home().toString(), null);
         var e = assertThrows(UnsupportedOperationException.class,
                 () -> SharedServer.connect(options().serverCommand(l).build(), windows));
         assertTrue(e.getMessage().contains("isn't available on Windows yet"), e.getMessage());

@@ -1,0 +1,356 @@
+package org.fornax4j.api.internal;
+
+import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_BYTE;
+import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static java.lang.foreign.ValueLayout.JAVA_SHORT;
+
+import java.io.IOException;
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Whether a machine-wide file on Windows is an administrator's word (#1269), as {@link StrictModes} decides it on
+ * POSIX: the file, and the folder it is in, are owned by an administrator or the system, and no one else may write
+ * either. Whoever else could would decide, for every account, what the file says. Checked by well-known SID, never by
+ * name, as Windows names these accounts in the machine's language:
+ * <ul>
+ *   <li>owned by {@code BUILTIN\Administrators} ({@value #ADMINISTRATORS}), {@code LocalSystem} ({@value #SYSTEM}) or
+ *       {@code TrustedInstaller} ({@value #TRUSTED_INSTALLER});</li>
+ *   <li>no access-allowed rule of its DACL that applies to it (one marked inherit-only, such as {@code CREATOR OWNER}'s
+ *       for what is made in a folder, doesn't) gives anyone but those three a right that writes: to change the data
+ *       ({@code FILE_WRITE_DATA}, {@code FILE_APPEND_DATA}, which on a folder are adding a file or a folder), to delete
+ *       or rename it ({@code DELETE}), to change its ACL or owner ({@code WRITE_DAC}, {@code WRITE_OWNER}),
+ *       {@code GENERIC_WRITE} or {@code GENERIC_ALL}; nor, on the folder, {@code FILE_DELETE_CHILD}, which deletes or
+ *       renames what is in it. Deny rules are passed over rather than weighed: a grant is refused even where a deny
+ *       before it would stop it, so the check never depends on their order;</li>
+ *   <li>a DACL at all: none (a NULL DACL) lets everyone do anything.</li>
+ * </ul>
+ * Only the file's own folder is checked, not the ones above it: {@code %ProgramData%} lets any user make a folder in
+ * it, but not delete or rename one that isn't theirs, so a folder an administrator made stays where it is.
+ *
+ * <p>The owner and DACL come from {@code GetNamedSecurityInfoW}, through the FFM API (a restricted method, as
+ * {@link AccountHome}'s calls are); what they say is decided by {@link #unsafe}, plain Java over {@link Security}, so
+ * that the rules are tested on any OS.
+ *
+ * <p>Internal: it is public only so Fornax's own modules can share it, and may change in any release.
+ */
+public final class WindowsOwnership {
+    private WindowsOwnership() {}
+
+    /** {@code BUILTIN\Administrators}. */
+    public static final String ADMINISTRATORS = "S-1-5-32-544";
+    /** {@code NT AUTHORITY\SYSTEM}, LocalSystem. */
+    public static final String SYSTEM = "S-1-5-18";
+    /** {@code NT SERVICE\TrustedInstaller}, which owns what Windows installs. */
+    public static final String TRUSTED_INSTALLER = "S-1-5-80-956008885-3425870120-2394578227-3539581890-3437007066";
+    /** {@code BUILTIN\Users}, given read access by the fix a refusal names, so that every account can read the file. */
+    static final String USERS = "S-1-5-32-545";
+
+    private static final Set<String> TRUSTED = Set.of(ADMINISTRATORS, SYSTEM, TRUSTED_INSTALLER);
+
+    /** Names for the well-known SIDs a refusal is likely to meet, in English: the SID is given with each, and decides. */
+    private static final Map<String, String> NAMES = Map.of(ADMINISTRATORS, "Administrators", SYSTEM, "SYSTEM",
+            TRUSTED_INSTALLER, "TrustedInstaller", USERS, "Users", "S-1-5-11", "Authenticated Users", "S-1-1-0",
+            "Everyone", "S-1-5-4", "INTERACTIVE", "S-1-3-0", "CREATOR OWNER", "S-1-3-4", "OWNER RIGHTS");
+
+    // ACE types (winnt.h): the allow ones are checked, the deny ones passed over, any other refused
+    static final int ACCESS_ALLOWED = 0x0, ACCESS_DENIED = 0x1, ACCESS_ALLOWED_OBJECT = 0x5,
+            ACCESS_DENIED_OBJECT = 0x6, ACCESS_ALLOWED_CALLBACK = 0x9, ACCESS_DENIED_CALLBACK = 0xA,
+            ACCESS_ALLOWED_CALLBACK_OBJECT = 0xB, ACCESS_DENIED_CALLBACK_OBJECT = 0xC;
+
+    // ACE flags
+    static final int INHERIT_ONLY = 0x08, INHERITED = 0x10;
+
+    // access rights (winnt.h): FILE_WRITE_DATA is FILE_ADD_FILE on a folder, FILE_APPEND_DATA FILE_ADD_SUBDIRECTORY
+    static final int FILE_WRITE_DATA = 0x2, FILE_APPEND_DATA = 0x4, FILE_DELETE_CHILD = 0x40, DELETE = 0x10000,
+            WRITE_DAC = 0x40000, WRITE_OWNER = 0x80000, GENERIC_ALL = 0x10000000, GENERIC_WRITE = 0x40000000;
+
+    private static final int WRITES = FILE_WRITE_DATA | FILE_APPEND_DATA | DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_ALL
+            | GENERIC_WRITE;
+
+    /**
+     * One rule of a DACL, as Windows has it.
+     *
+     * @param type  its {@code AceType}: {@link #ACCESS_ALLOWED}, {@link #ACCESS_DENIED} and the rest
+     * @param flags its {@code AceFlags}: {@link #INHERIT_ONLY}, {@link #INHERITED} and the rest
+     * @param mask  the rights it gives or takes
+     * @param sid   whom it is for, as {@code S-1-...}
+     */
+    public record Ace(int type, int flags, int mask, String sid) {}
+
+    /**
+     * What Windows says of a file or folder: its owner, and its DACL's rules in order.
+     *
+     * @param owner its owner's SID, {@code S-1-...}; null when it has none
+     * @param dacl  its DACL's rules; null for a NULL DACL, which lets everyone do anything
+     */
+    public record Security(String owner, List<Ace> dacl) {
+        public Security { dacl = dacl == null ? null : List.copyOf(dacl); }
+    }
+
+    /**
+     * {@code file}, a full path, once it and its folder are taken as the machine's; null when there is no file.
+     *
+     * @param could what someone else who could write it could then do, as "move the shared server's data and models"
+     * @throws IllegalArgumentException when it isn't taken: why, and the {@code icacls} that fixes it, as a phrase
+     *                                  after the file's name
+     * @throws IOException when Windows can't say who owns it
+     */
+    static Path check(Path file, String could) throws IOException {
+        Path at = file.toAbsolutePath();
+        if (TrustedFile.regular(at) == null) return null;
+        Path folder = at.getParent();
+        // a link or junction: its owner says nothing of where it leads
+        var f = Files.readAttributes(folder, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!f.isDirectory() || f.isSymbolicLink() || f.isOther())
+            throw new IllegalArgumentException("is in a folder, " + folder + ", that is a link or junction, not a folder of "
+                    + "its own: keep it in a plain folder");
+        String why = unsafe(folder, true, security(folder), could);
+        if (why == null) why = unsafe(at, false, security(at), could);
+        if (why != null) throw new IllegalArgumentException(why);
+        return at;
+    }
+
+    /**
+     * Why {@code security}, a file's or, when {@code folder}, its folder's, isn't the machine's; null when it is. As
+     * {@link StrictModes#unsafeFile} and {@link StrictModes#unsafeDirectory} have it, a phrase after the file's name:
+     * what is wrong, who could then do what, and the {@code icacls} an administrator runs to fix it, for all that is
+     * wrong at once.
+     *
+     * @param path  the file or folder, named in the refusal and its fix
+     * @param could what someone else who could write the file could then do
+     */
+    public static String unsafe(Path path, boolean folder, Security security, String could) {
+        boolean owned = security.owner() != null && TRUSTED.contains(security.owner());
+        boolean nullDacl = security.dacl() == null;
+        Set<String> writers = new LinkedHashSet<>(), explicit = new LinkedHashSet<>();
+        String unknownRule = null;
+        if (!nullDacl) {
+            int writes = folder ? WRITES | FILE_DELETE_CHILD : WRITES;
+            for (Ace a : security.dacl()) {
+                if ((a.flags() & INHERIT_ONLY) != 0) continue;   // for what is made in it, not for itself
+                switch (a.type()) {
+                    case ACCESS_DENIED, ACCESS_DENIED_OBJECT, ACCESS_DENIED_CALLBACK, ACCESS_DENIED_CALLBACK_OBJECT -> {}
+                    case ACCESS_ALLOWED, ACCESS_ALLOWED_OBJECT, ACCESS_ALLOWED_CALLBACK, ACCESS_ALLOWED_CALLBACK_OBJECT -> {
+                        if ((a.mask() & writes) != 0 && !TRUSTED.contains(a.sid())) {
+                            writers.add(a.sid());
+                            if ((a.flags() & INHERITED) == 0) explicit.add(a.sid());
+                        }
+                    }
+                    default -> { if (unknownRule == null) unknownRule = "0x" + Integer.toHexString(a.type()); }
+                }
+            }
+        }
+        if (owned && !nullDacl && writers.isEmpty() && unknownRule == null) return null;
+
+        List<String> fixes = new ArrayList<>();
+        String quoted = "\"" + path + "\"";
+        if (!owned) fixes.add("icacls " + quoted + " /setowner *" + ADMINISTRATORS);
+        if (!explicit.isEmpty())
+            fixes.add("icacls " + quoted + " /remove:g " + String.join(" ", explicit.stream().map(s -> "*" + s).toList()));
+        if (nullDacl || !writers.isEmpty() || unknownRule != null) {
+            String inherit = folder ? "(OI)(CI)" : "";
+            fixes.add("icacls " + quoted + " /inheritance:r /grant:r *" + SYSTEM + ":" + inherit + "F *" + ADMINISTRATORS
+                    + ":" + inherit + "F *" + USERS + ":" + inherit + "RX");
+        }
+        String fix = "as an administrator, run " + String.join(", then ", fixes);
+
+        String what = folder ? "is in a folder, " + path + ", that " : "";
+        String done = folder ? "could put a file of their own in its place" : "could " + could;
+        if (!owned) {
+            String owner = security.owner() == null ? "no one" : name(security.owner());
+            return what + "belongs to " + owner + ", not Administrators, SYSTEM or TrustedInstaller: "
+                    + (security.owner() == null ? "anyone with the right to take it" : owner) + " " + done + "; " + fix;
+        }
+        if (nullDacl)
+            return what + "has no access list (a NULL DACL), so anyone can write it: they " + done + "; " + fix;
+        if (!writers.isEmpty()) {
+            String who = String.join(", ", writers.stream().map(WindowsOwnership::name).toList());
+            return folder ? what + who + " can write: they " + done + "; " + fix
+                    : "can be written by " + who + ", who " + done + ": " + fix;
+        }
+        return what + "has an access rule of a type Fornax4j doesn't check (" + unknownRule + "): someone else might "
+                + done.replace("could ", "") + "; " + fix;
+    }
+
+    /** {@code sid} with its English name when it is a well-known one: "Users (S-1-5-32-545)". */
+    static String name(String sid) {
+        String n = NAMES.get(sid);
+        return n == null ? sid : n + " (" + sid + ")";
+    }
+
+    // ---- reading them: the SID and ACL structures, as Windows lays them out (little-endian, on x64 and arm64) ----
+
+    /**
+     * The SID at {@code offset} in {@code b}, as {@code ConvertSidToStringSidW} writes it: {@code S-1-}, its
+     * authority (decimal below 2^32, else hex), then each sub-authority, unsigned. {@code SID}: {@code Revision} (a
+     * byte, 1), {@code SubAuthorityCount} (a byte, at most 15), {@code IdentifierAuthority} (6 bytes, big-endian),
+     * then {@code SubAuthority[]} (DWORDs, little-endian) from byte 8.
+     *
+     * @param end where the bytes it may take end
+     * @throws IllegalArgumentException for one that isn't a SID, or runs past {@code end}
+     */
+    static String sid(byte[] b, int offset, int end) {
+        if (offset + 8 > end) throw new IllegalArgumentException("a SID runs past its bounds");
+        int revision = b[offset] & 0xFF, count = b[offset + 1] & 0xFF;
+        if (revision != 1 || count > 15 || offset + 8 + 4 * count > end)
+            throw new IllegalArgumentException("not a SID (revision " + revision + ", " + count + " sub-authorities)");
+        long authority = 0;
+        for (int i = 2; i < 8; i++) authority = authority << 8 | (b[offset + i] & 0xFF);
+        StringBuilder s = new StringBuilder("S-1-").append(authority < 1L << 32 ? Long.toString(authority)
+                : String.format("0x%012X", authority));
+        ByteBuffer le = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < count; i++) s.append('-').append(Integer.toUnsignedString(le.getInt(offset + 8 + 4 * i)));
+        return s.toString();
+    }
+
+    /** A SID's length in bytes from its first two: 8, and 4 for each sub-authority. */
+    static int sidLength(byte subAuthorityCount) { return 8 + 4 * (subAuthorityCount & 0xFF); }
+
+    /**
+     * The rules of the ACL in {@code acl}, in order. {@code ACL}: {@code AclRevision} (a byte), {@code Sbz1},
+     * {@code AclSize} (a WORD at 2), {@code AceCount} (a WORD at 4), {@code Sbz2}; 8 bytes, the rules after it. Each
+     * starts with an {@code ACE_HEADER}: {@code AceType} (a byte), {@code AceFlags} (a byte), {@code AceSize} (a WORD
+     * at 2); then, in {@code ACCESS_ALLOWED_ACE} and the other plain types, {@code Mask} (a DWORD at 4) and the SID at
+     * 8. The object types ({@code ACCESS_ALLOWED_OBJECT_ACE}) have {@code Flags} (a DWORD at 8), then
+     * {@code ObjectType} and {@code InheritedObjectType} (16-byte GUIDs, each there only when its flag, 1 and 2, is
+     * set), then the SID.
+     *
+     * @throws IllegalArgumentException for an ACL whose sizes don't add up
+     */
+    static List<Ace> aces(byte[] acl) {
+        ByteBuffer le = ByteBuffer.wrap(acl).order(ByteOrder.LITTLE_ENDIAN);
+        if (acl.length < 8) throw new IllegalArgumentException("an ACL shorter than its header");
+        int size = Short.toUnsignedInt(le.getShort(2)), count = Short.toUnsignedInt(le.getShort(4));
+        if (size < 8 || size > acl.length) throw new IllegalArgumentException("an ACL of " + size + " bytes in " + acl.length);
+        List<Ace> aces = new ArrayList<>(count);
+        int at = 8;
+        for (int i = 0; i < count; i++) {
+            if (at + 4 > size) throw new IllegalArgumentException("an ACL whose rule " + i + " runs past its end");
+            int type = acl[at] & 0xFF, flags = acl[at + 1] & 0xFF, aceSize = Short.toUnsignedInt(le.getShort(at + 2));
+            int end = at + aceSize;
+            if (aceSize < 8 || end > size) throw new IllegalArgumentException("an ACL whose rule " + i + " runs past its end");
+            int mask = le.getInt(at + 4);
+            String sid = null;
+            switch (type) {
+                case ACCESS_ALLOWED, ACCESS_DENIED, ACCESS_ALLOWED_CALLBACK, ACCESS_DENIED_CALLBACK ->
+                        sid = sid(acl, at + 8, end);
+                case ACCESS_ALLOWED_OBJECT, ACCESS_DENIED_OBJECT, ACCESS_ALLOWED_CALLBACK_OBJECT,
+                        ACCESS_DENIED_CALLBACK_OBJECT -> {
+                    if (at + 12 > end) throw new IllegalArgumentException("an ACL whose rule " + i + " runs past its end");
+                    int objectFlags = le.getInt(at + 8);
+                    int sidAt = at + 12 + ((objectFlags & 1) != 0 ? 16 : 0) + ((objectFlags & 2) != 0 ? 16 : 0);
+                    sid = sid(acl, sidAt, end);
+                }
+                default -> {}   // of a type not checked: unsafe() refuses it, whoever it is for
+            }
+            aces.add(new Ace(type, flags, mask, sid));
+            at = end;
+        }
+        return aces;
+    }
+
+    // ---- the calls ----
+
+    /** {@code SE_FILE_OBJECT}, of {@code SE_OBJECT_TYPE}. */
+    private static final int SE_FILE_OBJECT = 1;
+    /** {@code OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION}. */
+    private static final int OWNER_AND_DACL = 0x1 | 0x4;
+    private static final int ERROR_FILE_NOT_FOUND = 2, ERROR_PATH_NOT_FOUND = 3, ERROR_ACCESS_DENIED = 5;
+
+    /**
+     * What Windows says of {@code path}'s owner and DACL, from {@code GetNamedSecurityInfoW}; the security descriptor
+     * it returns, which the owner and DACL point into, freed with {@code LocalFree} once they are copied.
+     *
+     * @throws IOException when Windows can't say: {@link NoSuchFileException} for nothing there,
+     *                     {@link AccessDeniedException} when this user may not read it
+     */
+    static Security security(Path path) throws IOException {
+        MethodHandle get, free;
+        try {
+            Linker linker = Linker.nativeLinker();
+            Arena global = Arena.global();
+            SymbolLookup advapi32 = SymbolLookup.libraryLookup("advapi32", global),
+                    kernel32 = SymbolLookup.libraryLookup("kernel32", global);
+            // DWORD GetNamedSecurityInfoW(LPCWSTR pObjectName, SE_OBJECT_TYPE ObjectType,
+            //         SECURITY_INFORMATION SecurityInfo, PSID *ppsidOwner, PSID *ppsidGroup, PACL *ppDacl, PACL *ppSacl,
+            //         PSECURITY_DESCRIPTOR *ppSecurityDescriptor)
+            get = linker.downcallHandle(advapi32.find("GetNamedSecurityInfoW")
+                    .orElseThrow(() -> new IllegalStateException("no GetNamedSecurityInfoW")),
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
+            // HLOCAL LocalFree(HLOCAL hMem)
+            free = linker.downcallHandle(kernel32.find("LocalFree")
+                    .orElseThrow(() -> new IllegalStateException("no LocalFree")), FunctionDescriptor.of(ADDRESS, ADDRESS));
+        } catch (RuntimeException e) {   // denied native access, or no advapi32: not a refusal of the file
+            String why = e instanceof IllegalCallerException ? AccountHome.denied(Runtime.version().feature())
+                    : e.getMessage() == null ? e.toString() : e.getMessage();
+            throw new IOException("Windows can't be asked who owns it: " + why, e);
+        }
+        try (Arena a = Arena.ofConfined()) {
+            MemorySegment name = a.allocateFrom(path.toString(), StandardCharsets.UTF_16LE);
+            MemorySegment owner = a.allocate(ADDRESS), dacl = a.allocate(ADDRESS), descriptor = a.allocate(ADDRESS);
+            int err = (int) get.invokeExact(name, SE_FILE_OBJECT, OWNER_AND_DACL, owner, MemorySegment.NULL, dacl,
+                    MemorySegment.NULL, descriptor);
+            MemorySegment sd = descriptor.get(ADDRESS, 0);
+            try {
+                if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) throw new NoSuchFileException(path.toString());
+                if (err == ERROR_ACCESS_DENIED) throw new AccessDeniedException(path.toString());
+                if (err != 0) throw new IOException("GetNamedSecurityInfoW failed for " + path + " with error " + err);
+                MemorySegment o = owner.get(ADDRESS, 0), d = dacl.get(ADDRESS, 0);
+                String ownerSid = null;
+                if (!o.equals(MemorySegment.NULL)) {
+                    byte[] sid = o.reinterpret(sidLength(o.reinterpret(8).get(JAVA_BYTE, 1))).toArray(JAVA_BYTE);
+                    ownerSid = sid(sid, 0, sid.length);
+                }
+                List<Ace> aces = null;
+                if (!d.equals(MemorySegment.NULL))
+                    aces = aces(d.reinterpret(Short.toUnsignedInt(d.reinterpret(8).get(JAVA_SHORT, 2))).toArray(JAVA_BYTE));
+                return new Security(ownerSid, aces);
+            } finally {
+                if (!sd.equals(MemorySegment.NULL)) {
+                    MemorySegment ignored = (MemorySegment) free.invokeExact(sd);
+                }
+            }
+        } catch (IOException | RuntimeException | Error e) {
+            throw e;
+        } catch (Throwable e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * The machine's {@code ProgramData} folder, where its machine-wide files go: from
+     * {@code SHGetKnownFolderPath(FOLDERID_ProgramData)}, never from {@code %ProgramData%}, which whoever starts the
+     * JVM sets as it likes.
+     *
+     * @throws IllegalStateException when Windows can't give it
+     */
+    public static Path programData() {
+        try {
+            return Path.of(AccountHome.Windows.knownFolder(AccountHome.Windows.PROGRAM_DATA));
+        } catch (RuntimeException e) {
+            String why = e instanceof IllegalCallerException ? AccountHome.denied(Runtime.version().feature())
+                    : e.getMessage() == null ? e.toString() : e.getMessage();
+            throw new IllegalStateException("can't find the machine's ProgramData folder from the OS: " + why, e);
+        }
+    }
+}

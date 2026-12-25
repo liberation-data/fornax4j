@@ -206,6 +206,13 @@ public final class AccountHome {
         static final byte[] PROFILE = guid(0x5E6C858F, (short) 0x0E22, (short) 0x4760,
                 new byte[] {(byte) 0x9A, (byte) 0xFE, (byte) 0xEA, 0x33, 0x17, (byte) 0xB6, 0x71, 0x73});
 
+        /**
+         * {@code FOLDERID_ProgramData}, {@code {62AB5D82-FDC1-4DC3-A9DD-070D1D495D97}}: the machine's, for its
+         * machine-wide files ({@link WindowsOwnership#programData}).
+         */
+        static final byte[] PROGRAM_DATA = guid(0x62AB5D82, (short) 0xFDC1, (short) 0x4DC3,
+                new byte[] {(byte) 0xA9, (byte) 0xDD, 0x07, 0x0D, 0x1D, 0x49, 0x5D, (byte) 0x97});
+
         /** A GUID's 16 bytes as Windows has them in memory: {@code Data1..3} little-endian, then {@code Data4}. */
         static byte[] guid(int data1, short data2, short data3, byte[] data4) {
             try (Arena a = Arena.ofConfined()) {

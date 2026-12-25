@@ -13,10 +13,12 @@ for the whole machine or for one account.
 
 | | Linux and others | macOS | Windows |
 |---|---|---|---|
-| The machine's (an administrator's) | `/etc/fornax4j/shared-server.properties` | `/etc/fornax4j/shared-server.properties` | none yet |
+| The machine's (an administrator's) | `/etc/fornax4j/shared-server.properties` | `/etc/fornax4j/shared-server.properties` | `%ProgramData%\fornax4j\shared-server.properties` |
 | The account's | `~/.config/fornax4j/shared-server.properties` | `~/Library/Application Support/fornax4j/shared-server.properties` | `~\AppData\Local\fornax4j\shared-server.properties` |
 
-The machine-wide file is supported on Linux and macOS; on Windows from a later release.
+On Windows, `%ProgramData%` is the machine's `ProgramData` folder as Windows gives it (`SHGetKnownFolderPath`), usually
+`C:\ProgramData`; the variable itself, which any app can set, doesn't move it. Its folder and file must be an
+administrator's ([below](#on-windows)).
 
 On macOS the user's file is in Apple's place for an app's own files, beside the data directory's `fornax` folder. On
 Windows it is local, not roaming, as it names this machine's disks. Neither is moved by `XDG_CONFIG_HOME` or
@@ -93,8 +95,6 @@ For each key, the first of:
 2. **The account's file.**
 3. **The default**, above.
 
-On Windows there is no machine's file yet, so the account's file applies without `allow-user-config`.
-
 No variable of the caller's moves these places, nor the fine-tune sets
 ([below](#the-accounts-home-on-each-os); `XDG_DATA_HOME` still finds an install made before 0.4.9): not `HOME`, `HF_HOME`, `HF_HUB_CACHE`, `XDG_DATA_HOME`,
 `XDG_CACHE_HOME`, `LOCALAPPDATA`, `FORNAX_HOME` or `FORNAX_MODEL_DIRS`. A shared server, or an app that starts it,
@@ -141,14 +141,51 @@ fails the start there too. Start the shared server in its own JVM (`fornax serve
 Nothing else is taken. A key the file doesn't take, one given twice, a value missing, a path that isn't a full one,
 a `hub-endpoint` that isn't an `http` or `https` URL with a host (the message doesn't repeat it, as it might hold a
 password), an `offline` or `allow-cpu` that isn't `true` or `false`, `allow-user-config` in an account's file, or a file someone else could change is a failure that names the file and
-says why. It is never passed over for the next place, as whoever wrote it meant it. Someone else could change the file
-when it, or a folder on its path, isn't root's or the account's, or its group or others may write it, as sshd's
+says why. It is never passed over for the next place, as whoever wrote it meant it. On Linux and macOS someone else
+could change the file when it, or a folder on its path, isn't root's or the account's, or its group or others may write it, as sshd's
 StrictModes has it: they could move the server's data, where it loads plugins from, to a folder of theirs.
 
 The failure stops only what could be the shared server: `Fornax.shared()`, `fornax server` with no data directory
 named. A server of its own (`--data-dir` naming another folder, `FORNAX_DATA_DIR`, `dataDir(path)`) warns once and
 starts; `--no-discovery` starts too when its data directory is named, but without one its data directory is the
 shared server's, which the file decides, so it fails as well. So do `fornax pull`, `list` and `info`, with the environment's cache.
+
+### On Windows
+
+The machine's file is taken only when it and its folder, `%ProgramData%\fornax4j`, are owned by an administrator or
+the system, and no one else may write either. Windows names these accounts in the machine's language, so Fornax4j
+checks them by their well-known SIDs:
+
+- **The owner** is `Administrators` (`S-1-5-32-544`), `SYSTEM` (`S-1-5-18`) or `TrustedInstaller`
+  (`S-1-5-80-956008885-3425870120-2394578227-3539581890-3437007066`).
+- **No rule of the ACL** that applies to the file or folder itself gives anyone else a right that writes: write or
+  append data (on the folder, add a file or folder), delete, change permissions, take ownership, generic write or
+  full control, and on the folder, delete what is in it. Read and execute are fine. A rule that is only inherited by
+  what is made in the folder, such as `CREATOR OWNER`'s, isn't counted. Deny rules aren't weighed: a right granted is
+  refused even where a deny would stop it.
+- **The file has an ACL.** One with none (a NULL DACL) lets everyone do anything.
+
+`ProgramData` lets every user make a folder in it, and a folder made there inherits a rule that lets every user add
+files to it, so a folder made with `mkdir` alone is refused. Make the folder, as an administrator, once:
+
+```bat
+mkdir "%ProgramData%\fornax4j"
+icacls "%ProgramData%\fornax4j" /setowner *S-1-5-32-544
+icacls "%ProgramData%\fornax4j" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX
+```
+
+That leaves `SYSTEM` and `Administrators` in full control, and `Users` (`S-1-5-32-545`) reading. Then write
+`shared-server.properties` in it from an elevated prompt, and give it to `Administrators`:
+
+```bat
+icacls "%ProgramData%\fornax4j\shared-server.properties" /setowner *S-1-5-32-544
+```
+
+A file that fails the check is refused with what is wrong and the `icacls` that fixes it.
+
+Until an administrator makes the folder, any user could make it, and a file of theirs in it. That file is refused, so
+every account's shared server is refused until an administrator fixes or removes it: make the folder as above even if
+you leave it empty.
 
 ## The CLI's own commands
 

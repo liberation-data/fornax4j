@@ -50,23 +50,39 @@ class SharedLocationsTest {
     }
 
     /**
-     * On Windows only the user's file is read: a machine file where ProgramData's would be is ignored, as it needs an
-     * ownership check on Windows, and the user's applies without allow-user-config.
+     * On Windows the machine's file is read too (#1269), and decides as it does elsewhere: the user's isn't read
+     * without allow-user-config, and a malformed one is refused. Each is checked as its file system has it: here, a
+     * folder under tmp, POSIX's StrictModes; on Windows, its owner and ACL (WindowsOwnershipTest).
      */
-    @Test void onWindowsOnlyTheUsersFileIsRead() throws IOException {
+    @Test void onWindowsTheMachinesFileIsReadToo() throws IOException {
         Path programData = tmp.resolve("ProgramData/fornax4j");
-        write(programData, "model-cache = ~/machine\nallow-user-config = false\n");
+        Path m = write(programData, "model-cache = ~/machine\nallow-user-config = false\n");
         Path home = tmp.resolve("Users/jb");
-        Path u = write(SharedLocations.userConfigDir("Windows 11", home.toString()), "model-cache = ~/mine\n");
-        var l = SharedLocations.resolve(programData, SharedLocations.userConfigDir("Windows 11", home.toString()),
-                "Windows 11", home.toString());
-        assertEquals(home.resolve("mine"), l.modelCache());
-        assertEquals(u.toString(), l.modelCacheFrom());
-        // a malformed one there isn't read either, so isn't refused
+        Path userDir = SharedLocations.userConfigDir("Windows 11", home.toString());
+        write(userDir, "model-cache = ~/mine\n");
+        var l = SharedLocations.resolve(programData, userDir, "Windows 11", home.toString());
+        assertEquals(home.resolve("machine"), l.modelCache());
+        assertEquals(m.toString(), l.modelCacheFrom());
+        assertNotNull(l.userConfigSkipped(), "the user's, there but not read, is said");
+        write(programData, "model-cache = ~/machine\nallow-user-config = true\n");
+        assertEquals(home.resolve("mine"), SharedLocations.resolve(programData, userDir, "Windows 11", home.toString())
+                .modelCache());
         write(programData, "nonsense = 1\n");
-        var again = SharedLocations.resolve(programData, SharedLocations.userConfigDir("Windows 11", home.toString()),
-                "Windows 11", home.toString());
-        assertEquals(home.resolve("mine"), again.modelCache());
+        var x = assertThrows(IllegalStateException.class,
+                () -> SharedLocations.resolve(programData, userDir, "Windows 11", home.toString()));
+        assertTrue(x.getMessage().startsWith("the Fornax4j shared server's config " + programData.resolve(SharedLocations.FILE)),
+                x.getMessage());
+    }
+
+    /**
+     * Off Windows, Windows' machine folder can't be asked of the OS: a failure that says so, never a guess. On Windows,
+     * WindowsOwnershipTest checks the real one.
+     */
+    @Test @EnabledOnOs({OS.LINUX, OS.MAC})
+    void windowsMachineFolderIsAskedOfTheOs() {
+        var x = assertThrows(IllegalStateException.class, () -> SharedLocations.machineConfigDir("Windows 11"));
+        assertTrue(x.getMessage().startsWith("can't find the machine's ProgramData folder from the OS: "), x.getMessage());
+        assertThrows(IllegalStateException.class, () -> SharedLocations.resolve("Windows 11", home()));
     }
 
     /** model-dirs: full paths or ~/..., separated as FORNAX_MODEL_DIRS is, in order. */
@@ -112,7 +128,6 @@ class SharedLocationsTest {
         assertEquals(Path.of("C:\\Users\\jb", ".cache", "huggingface"), windows.modelCache());
         assertEquals(Path.of("C:\\Users\\jb", "AppData", "Local", "fornax4j"),
                 SharedLocations.userConfigDir("Windows 11", "C:\\Users\\jb"));
-        assertNull(SharedLocations.machineConfigDir("Windows 11"), "none on Windows yet");
 
         assertEquals(Path.of("/etc/fornax4j"), SharedLocations.machineConfigDir("Linux"));
         assertEquals(Path.of("/home/jb/.config/fornax4j"), SharedLocations.userConfigDir("Linux", "/home/jb"));

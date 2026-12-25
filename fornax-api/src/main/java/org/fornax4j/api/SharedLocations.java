@@ -1,7 +1,8 @@
 package org.fornax4j.api;
 
 import org.fornax4j.api.internal.AccountHome;
-import org.fornax4j.api.internal.StrictModes;
+import org.fornax4j.api.internal.TrustedFile;
+import org.fornax4j.api.internal.WindowsOwnership;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -13,9 +14,7 @@ import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -31,9 +30,9 @@ import java.util.TreeMap;
  * resolve them here, so any app, whatever its environment, finds and starts the same server. For each of the data
  * directory, the model cache, the model folders and the Hub, the first of:
  * <ol>
- *   <li>the machine's config, {@value #FILE} in {@code /etc/fornax4j} (Linux, macOS and the others), which an
- *       administrator writes. It wins over the user's, unless it says {@code allow-user-config = true}. On Windows
- *       there is none yet: a machine-wide file there needs an ownership check on Windows, so only the user's is read;
+ *   <li>the machine's config, {@value #FILE} in {@code /etc/fornax4j} (Linux, macOS and the others) or
+ *       {@code %ProgramData%\fornax4j} (Windows), which an administrator writes. It wins over the user's, unless it
+ *       says {@code allow-user-config = true};
  *   <li>the user's config, {@value #FILE} in {@code ~/.config/fornax4j} (Linux and the others),
  *       {@code ~/Library/Application Support/fornax4j} (macOS) or {@code ~\AppData\Local\fornax4j} (Windows);
  *   <li>the default: the data directory {@link ServerDiscovery#defaultDataDir} gives with no environment, the
@@ -71,7 +70,9 @@ import java.util.TreeMap;
  * replaces the machine's, where the machine's allows it: {@code model-dirs} too, as a whole list, never merged. On
  * POSIX a file is taken only as an install record is: it and every
  * folder on its path root's or this user's and written by no one else, as sshd's StrictModes has it, as whoever else
- * could write it could move the server's data, where it loads plugins from, to a folder of theirs. A file that breaks
+ * could write it could move the server's data, where it loads plugins from, to a folder of theirs. On Windows the
+ * machine's is taken only when it and its folder are owned by Administrators, SYSTEM or TrustedInstaller, and their
+ * ACLs let no one else write them, by SID ({@link WindowsOwnership}). A file that breaks
  * any of this is a failure that names it and says why ({@link IllegalStateException}), never passed over: whoever
  * wrote it meant it. An account whose home the OS can't give is an {@link AccountHome.Unknown}.
  *
@@ -215,14 +216,14 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
 
     /**
      * {@link #resolve()} with the config folders given: the machine's {@code machineDir} and the user's
-     * {@code userDir}, each holding {@value #FILE} or not; {@code machineDir} null for none. On Windows the machine's
-     * isn't read, wherever it is: one there needs an ownership check on Windows.
+     * {@code userDir}, each holding {@value #FILE} or not; {@code machineDir} null for none. Each is checked as its
+     * file system has it ({@link TrustedFile#machine}, {@link TrustedFile#account}).
      *
      * @throws IllegalStateException for a config there that isn't taken, naming it and saying why
      */
     public static SharedLocations resolve(Path machineDir, Path userDir, String osName, String home) {
         Objects.requireNonNull(home, "home");
-        Path machineFile = machineDir == null || windows(osName) ? null : machineDir.resolve(FILE),
+        Path machineFile = machineDir == null ? null : machineDir.resolve(FILE),
                 userFile = userDir.resolve(FILE);
         String separator = pathSeparator(osName);
         Map<String, String> machine = machineFile == null ? null : read(machineFile, home, true, separator);
@@ -637,10 +638,14 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
     }
 
     /**
-     * The machine's config folder, {@code /etc/fornax4j}; null on Windows, which has none yet: a machine-wide file
-     * there needs an ownership check on Windows.
+     * The machine's config folder: {@code fornax4j} in the machine's {@code ProgramData} on Windows, found from the OS
+     * ({@link WindowsOwnership#programData}), never from {@code %ProgramData%}; {@code /etc/fornax4j} elsewhere.
+     *
+     * @throws IllegalStateException on Windows, when the OS can't give its {@code ProgramData}
      */
-    public static Path machineConfigDir(String osName) { return windows(osName) ? null : Path.of("/etc", "fornax4j"); }
+    public static Path machineConfigDir(String osName) {
+        return windows(osName) ? WindowsOwnership.programData().resolve("fornax4j") : Path.of("/etc", "fornax4j");
+    }
 
     /**
      * The user's config folder under the account's home {@code home}: {@code ~/Library/Application Support/fornax4j}
@@ -675,7 +680,7 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
     static Map<String, String> read(Path file, String home, boolean machine, String separator) {
         String text;
         try {
-            text = content(file);
+            text = content(file, machine);
         } catch (IllegalArgumentException e) {
             throw refused(file, e.getMessage());
         } catch (AccessDeniedException e) {
@@ -695,32 +700,25 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
         return new IllegalStateException("the Fornax4j shared server's config " + file + " " + why);
     }
 
-    /** What a refusal ({@link StrictModes#walk}) calls the file. */
+    /** What a refusal ({@link TrustedFile}) calls the file. */
     static final String CONFIG_FILE = "the Fornax4j shared server's config";
 
+    /** What someone else who could write a config could do, as a refusal says it. */
+    private static final String COULD = "move the shared server's data and models";
+
+    /** How the machine's config is checked, and the user's ({@link TrustedFile}). */
+    private static final TrustedFile MACHINE = TrustedFile.machine(CONFIG_FILE, COULD),
+            ACCOUNT = TrustedFile.account(CONFIG_FILE, COULD);
+
     /**
-     * The text at {@code file}, or null for none there; read as {@code InstallRecord.read} reads a record: on POSIX
-     * through its real path, every folder on the way checked ({@link StrictModes#walk}) and the file itself
-     * ({@link StrictModes#unsafeFile}), at most {@link #MAX_BYTES}, in UTF-8.
+     * The text at {@code file}, or null for none there; read as {@code InstallRecord.read} reads a record, once
+     * {@link TrustedFile} takes it: the machine's ({@code machine}) or the user's. At most {@link #MAX_BYTES}, in UTF-8.
      *
      * @throws IllegalArgumentException for a file there that isn't taken: why, as a phrase after its name
      */
-    private static String content(Path file) throws IOException {
-        Path at = file.toAbsolutePath();
-        boolean posix = at.getFileSystem().supportedFileAttributeViews().contains("unix");
-        int me = StrictModes.processUid();
-        try {
-            if (posix) at = StrictModes.walk(at, me, CONFIG_FILE);
-            else if (Files.notExists(at, LinkOption.NOFOLLOW_LINKS)) return null;
-        } catch (NoSuchFileException e) {
-            return null;
-        }
-        var attributes = Files.readAttributes(at, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        if (!attributes.isRegularFile()) throw new IllegalArgumentException("isn't a regular file");
-        if (posix) {
-            String why = StrictModes.unsafeFile(at, me, "move the shared server's data and models");
-            if (why != null) throw new IllegalArgumentException(why);
-        }
+    private static String content(Path file, boolean machine) throws IOException {
+        Path at = (machine ? MACHINE : ACCOUNT).check(file);
+        if (at == null) return null;
         byte[] bytes;
         try (InputStream in = Files.newInputStream(at, LinkOption.NOFOLLOW_LINKS)) { bytes = in.readNBytes(MAX_BYTES + 1); }
         if (bytes.length > MAX_BYTES) throw new IllegalArgumentException("is longer than " + MAX_BYTES + " bytes");

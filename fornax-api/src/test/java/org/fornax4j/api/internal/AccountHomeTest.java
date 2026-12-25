@@ -103,6 +103,9 @@ class AccountHomeTest {
         // {5E6C858F-0E22-4760-9AFE-EA3317B67173}
         assertArrayEquals(bytes(0x8F, 0x85, 0x6C, 0x5E, 0x22, 0x0E, 0x60, 0x47, 0x9A, 0xFE, 0xEA, 0x33, 0x17, 0xB6, 0x71, 0x73),
                 AccountHome.Windows.PROFILE);
+        // {62AB5D82-FDC1-4DC3-A9DD-070D1D495D97}, FOLDERID_ProgramData
+        assertArrayEquals(bytes(0x82, 0x5D, 0xAB, 0x62, 0xC1, 0xFD, 0xC3, 0x4D, 0xA9, 0xDD, 0x07, 0x0D, 0x1D, 0x49, 0x5D, 0x97),
+                AccountHome.Windows.PROGRAM_DATA);
     }
 
     /** The real call on Linux: the passwd entry's home, as getent prints it, whatever HOME or user.home say. */

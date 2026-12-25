@@ -184,7 +184,7 @@ public final class SharedServer {
             this(variables, osName, () -> home, () -> machineConfig);
         }
 
-        /** The machine's config in its place ({@link SharedLocations#machineConfigDir}): none on Windows. */
+        /** The machine's config in its place ({@link SharedLocations#machineConfigDir}), asked of the OS on Windows. */
         Environment(Map<String, String> variables, String osName, String home) {
             this(variables, osName, () -> home, () -> SharedLocations.machineConfigDir(osName));
         }
