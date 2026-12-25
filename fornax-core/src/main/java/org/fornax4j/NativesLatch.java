@@ -106,7 +106,8 @@ final class NativesLatch {
      * {@link NativeLibrary#require}: refused when this JVM's natives already have another backend than {@code backend},
      * or are of no backend it knows, or when {@code allowCpu} is false and a GPU build already ran on the CPU. Else
      * sets {@code fornax.backend} and {@code fornax.allowCpu} to what is asked (each only when not null), for good,
-     * as the workers are given them too, and records the backend if nothing was before; and where there is advice,
+     * as the workers are given them too, and records the backend asked if nothing was before (one that asks none
+     * records nothing, so that a later one may still ask one while no library has opened); and where there is advice,
      * records it and marks the JVM a shared server's ({@link SharedLocations#SERVER_PROPERTY}), whether or not a
      * library has loaded.
      *
@@ -131,8 +132,8 @@ final class NativesLatch {
             advice = new Advice(libraryAdvice, allowCpuAdvice);
             setProperty.accept(SharedLocations.SERVER_PROPERTY, "true");
         }
-        if (latched == null) latched = settings();
-        return latched;
+        if (latched == null && b != null) latched = settings();
+        return current();
     }
 
     private Choice settings() {

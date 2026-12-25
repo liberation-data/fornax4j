@@ -74,8 +74,19 @@ class NativesLatchTest {
         set.clear();
         other.require(null, null, "the config", null, null);
         assertEquals(List.of(), set, "nothing asked, no advice: nothing set, no mark");
-        assertEquals(new NativesLatch.Choice("cpu", true), other.recorded(), "the settings as they are");
+        assertNull(other.recorded(), "no backend asked: nothing recorded, as nothing opened");
         assertNull(other.advice());
+    }
+
+    /**
+     * A require that asks no backend records none, so a later one that asks a backend, before any library opened, is
+     * no refusal: nothing loaded is of another backend, or of none it knows.
+     */
+    @Test void aRequireOfNoBackendLeavesTheBackendOpen() {
+        latch.require(null, true, "the config", "its library-path", "its allow-cpu");
+        assertNull(latch.recorded());
+        assertDoesNotThrow(() -> latch.require("vulkan", null, "the config", null, null));
+        assertEquals(new NativesLatch.Choice("vulkan", true), latch.recorded());
     }
 
     /**
