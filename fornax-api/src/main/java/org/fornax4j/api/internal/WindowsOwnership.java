@@ -122,7 +122,7 @@ public final class WindowsOwnership {
      * @param type  its {@code AceType}: {@link #ACCESS_ALLOWED}, {@link #ACCESS_DENIED} and the rest
      * @param flags its {@code AceFlags}: {@link #INHERIT_ONLY}, {@link #INHERITED} and the rest
      * @param mask  the rights it gives or takes
-     * @param sid   whom it is for, as {@code S-1-...}; null for a kind whose SID isn't read
+     * @param sid   whom it is for, as {@code S-1-...}; null for a kind whose SID isn't read, or one whose SID can't be
      */
     public record Ace(int type, int flags, int mask, String sid) {}
 
@@ -381,6 +381,10 @@ public final class WindowsOwnership {
                 switch (a.type()) {
                     case ACCESS_DENIED, ACCESS_DENIED_OBJECT, ACCESS_DENIED_CALLBACK, ACCESS_DENIED_CALLBACK_OBJECT -> {}
                     case ACCESS_ALLOWED, ACCESS_ALLOWED_OBJECT -> {
+                        if (a.sid() == null) {   // its SID unreadable: whom it lets write isn't known
+                            if (unknownRule == null) unknownRule = "an allow rule whose SID can't be read";
+                            continue;
+                        }
                         boolean administrators = TRUSTED.contains(a.sid()) || OWNER_RIGHTS.equals(a.sid()) && owned;
                         if ((a.mask() & WRITES) != 0 && !administrators) writers.add(a.sid());
                     }
@@ -772,18 +776,23 @@ public final class WindowsOwnership {
             int end = at + aceSize;
             if (aceSize < 8 || end > size) throw new IllegalArgumentException("an ACL whose rule " + i + " runs past its end");
             int mask = le.getInt(at + 4);
+            // Windows checks the SID of a plain rule alone: one that can't be read here is left null, a rule not judged,
+            // so that it is refused where an administrator owns it and skipped where another account does
             String sid = null;
-            switch (type) {
-                case ACCESS_ALLOWED, ACCESS_DENIED, ACCESS_ALLOWED_CALLBACK, ACCESS_DENIED_CALLBACK ->
-                        sid = sid(acl, at + 8, end);
-                case ACCESS_ALLOWED_OBJECT, ACCESS_DENIED_OBJECT, ACCESS_ALLOWED_CALLBACK_OBJECT,
-                        ACCESS_DENIED_CALLBACK_OBJECT -> {
-                    if (at + 12 > end) throw new IllegalArgumentException("an ACL whose rule " + i + " runs past its end");
-                    int objectFlags = le.getInt(at + 8);
-                    int sidAt = at + 12 + ((objectFlags & 1) != 0 ? 16 : 0) + ((objectFlags & 2) != 0 ? 16 : 0);
-                    sid = sid(acl, sidAt, end);
+            try {
+                switch (type) {
+                    case ACCESS_ALLOWED, ACCESS_DENIED, ACCESS_ALLOWED_CALLBACK, ACCESS_DENIED_CALLBACK ->
+                            sid = sid(acl, at + 8, end);
+                    case ACCESS_ALLOWED_OBJECT, ACCESS_DENIED_OBJECT, ACCESS_ALLOWED_CALLBACK_OBJECT,
+                            ACCESS_DENIED_CALLBACK_OBJECT -> {
+                        int objectFlags = at + 12 > end ? 0 : le.getInt(at + 8);
+                        int sidAt = at + 12 + ((objectFlags & 1) != 0 ? 16 : 0) + ((objectFlags & 2) != 0 ? 16 : 0);
+                        sid = sid(acl, sidAt, end);
+                    }
+                    default -> {}   // of a kind not judged: unsafe() refuses it, whoever it is for
                 }
-                default -> {}   // of a kind not judged: unsafe() refuses it, whoever it is for
+            } catch (IllegalArgumentException e) {
+                sid = null;
             }
             aces.add(new Ace(type, flags, mask, sid));
             at = end;

@@ -417,6 +417,27 @@ public class WindowsOwnershipTest {
         assertEquals(List.of(new Ace(0x11, 0, 1, null)), aces(unknown), "a kind not judged: its SID isn't read");
     }
 
+    /**
+     * Windows' ACL check reads the SID of a plain rule only, so another account may put on a folder of its own an
+     * object rule whose flags name GUIDs it hasn't, or a conditional one with no SID: read as a rule not judged, so that
+     * its folder is skipped, as any of theirs is, not refused for every account; an administrator's is refused.
+     */
+    @Test void aRuleWhoseSidCantBeReadIsNotJudged() throws IOException {
+        byte[] object = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).put((byte) ACCESS_ALLOWED_OBJECT)
+                .put((byte) 0).putShort((short) 16).putInt(FULL).putInt(3).putInt(0).array();
+        byte[] callback = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).put((byte) ACCESS_ALLOWED_CALLBACK)
+                .put((byte) 0).putShort((short) 8).putInt(FULL).array();
+        List<Ace> read = aces(acl(0, object, callback));
+        assertEquals(List.of(new Ace(ACCESS_ALLOWED_OBJECT, 0, FULL, null), new Ace(ACCESS_ALLOWED_CALLBACK, 0, FULL, null)),
+                read);
+        assertTrue(folder(ADMINISTRATORS, List.of(new Ace(ACCESS_ALLOWED_OBJECT, 0, FULL, null))).contains("doesn't judge"));
+        assertTrue(file(ADMINISTRATORS, List.of(new Ace(ACCESS_ALLOWED, 0, FULL, null))).contains("doesn't judge"));
+        Fake f = new Fake();
+        f.folderSecurity = new Security(ME, read);
+        f.fileSecurity = new Security(ME, read);
+        assertThrows(TrustedFile.Skipped.class, () -> WindowsOwnership.read(FILE, COULD, 1024, f, timing()));
+    }
+
     @Test void anAclWhoseSizesDontAddUpIsRefused() {
         byte[] good = acl(0, ace(ACCESS_ALLOWED, 0, FULL, 0, sid(5, 18)));
         byte[] shortAce = good.clone();
