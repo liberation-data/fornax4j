@@ -226,7 +226,7 @@ NULL DACL). Deny rules aren't weighed: a right granted is refused even where a d
 | an administrator's, its ACL right | none | No machine's config. |
 | the same | not an administrator's | **Refused.** The fix: delete it and write it again from an elevated prompt. |
 | the same | an ACL that is wrong, a NULL DACL, a conditional or unknown rule, its owner and ACL unreadable, access denied, a folder or a link | **Refused.** |
-| the same | an administrator's, its ACL right, but too long, UTF-16 or with a byte order mark, an unknown key, or a value it can't take | **Refused**, naming the line. |
+| the same | an administrator's, its ACL right, but too long, UTF-16 or with a byte order mark, an unknown key, or a value it can't take | **Refused**, naming the line (all but too long). |
 | the same | an administrator's, its ACL right (hard links aren't counted here) | **Read**, and this account's copy updated. |
 | the same | the same, but another program keeps it from being read for about two seconds | **This account's copy** of its last good read, with a warning, when it is of the file as it is now; else **refused** ([below](#a-file-held-open)). |
 
