@@ -347,11 +347,15 @@ class SharedServerTest {
         List<String> said = new ArrayList<>();
         var child = SharedServer.childEnvironment(vars, shared, SharedLocations.accountSets(home().toString()),
                 null, () -> home().toString(), said::add);
-        assertEquals(List.of(shared.ignoredVariables(vars::get, SharedLocations.accountSets(home().toString()))), said);
+        boolean windows = System.getProperty("os.name").startsWith("Windows");
+        // and the app's HOME, which the server isn't given on Linux and macOS (#1276), in the same one message
+        String home = SharedLocations.ignoredHome(vars::get, System.getProperty("os.name"), () -> home().toString());
+        assertEquals(windows, home == null, home);
+        assertEquals(List.of(shared.ignoredVariables(vars::get, SharedLocations.accountSets(home().toString()))
+                + (windows ? "" : "; " + home)), said);
         assertTrue(said.getFirst().contains("HF_HOME=" + tmp.resolve("sandbox/hf"))
                 && said.getFirst().contains("FORNAX_HOME=" + appHome), said.toString());
         assertEquals(shared.modelCache().toString(), child.get("HF_HOME"));
-        boolean windows = System.getProperty("os.name").startsWith("Windows");
         assertEquals(windows ? vars.get("HOME") : home().toString(), child.get("HOME"), "the account's (#1276)");
         said.clear();
         var own = SharedServer.childEnvironment(vars, null, null, null, () -> home().toString(), said::add);
@@ -365,7 +369,7 @@ class SharedServerTest {
                 () -> home().toString(), said::add);
         assertFalse(child.containsKey("VK_ICD_FILENAMES"), child.toString());
         assertEquals(List.of(shared.ignoredVariables(vars::get, SharedLocations.accountSets(home().toString())) + "; "
-                + shared.ignoredDriverVariables(vars::get, false)), said);
+                + shared.ignoredDriverVariables(vars::get, false) + (windows ? "" : "; " + home)), said);
         said.clear();
         SharedServer.childEnvironment(Map.of("VK_ICD_FILENAMES", "/app/icd.json"), shared, null, null,
                 () -> home().toString(), said::add);

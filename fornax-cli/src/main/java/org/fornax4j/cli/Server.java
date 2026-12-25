@@ -228,12 +228,15 @@ final class Server {
     /**
      * {@link SharedLocations#startNotes}: what the shared server says at start, here said before it is detached; and
      * the GPU drivers' loading variables of this command's that the detached server isn't given
-     * ({@link SharedLocations#ignoredDriverVariables}, #1276), which it can't say, as it never sees them.
+     * ({@link SharedLocations#ignoredDriverVariables}, #1276), and its {@code HOME} when that isn't the account's
+     * ({@link SharedLocations#ignoredHome}), which it can't say, as it never sees them.
      */
     static List<String> sharedNotes(SharedLocations shared, java.util.function.UnaryOperator<String> env, Path sets) {
         List<String> notes = new java.util.ArrayList<>(shared.startNotes(env, sets));
         String drivers = shared.ignoredDriverVariables(env, false);
         if (drivers != null) notes.add(drivers);
+        String home = SharedLocations.ignoredHome(env, System.getProperty("os.name"), AccountHome::home);
+        if (home != null) notes.add(home);
         return notes;
     }
 

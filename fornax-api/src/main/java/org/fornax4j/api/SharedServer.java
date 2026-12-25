@@ -586,21 +586,24 @@ public final class SharedServer {
      * included; {@code JAVA_HOME} too when {@code launcher} has no Java written in
      * ({@link SharedLocations#serverEnvironment(Map, Path)}). Before that, what this app's environment says that the
      * shared server ignores ({@link SharedLocations#ignoredVariables}, its fine-tune sets {@code sets}; and
-     * {@link SharedLocations#ignoredDriverVariables}, the GPU drivers' loading variables, #1276) is said on
-     * {@code warn}, as one message. On Linux and macOS its {@code HOME} is {@code accountHome}'s, the account's home,
-     * never this app's (#1276). Null {@code shared} for a server of the app's own data directory, whose locations are
-     * the app's environment's, and whose {@code HOME} is the app's.
+     * {@link SharedLocations#ignoredDriverVariables}, the GPU drivers' loading variables, and
+     * {@link SharedLocations#ignoredHome}, #1276) is said on {@code warn}, as one message. On Linux and macOS its
+     * {@code HOME} is {@code accountHome}'s, the account's home, never this app's (#1276). Null {@code shared} for a
+     * server of the app's own data directory, whose locations are the app's environment's, and whose {@code HOME} is
+     * the app's.
      */
     static Map<String, String> childEnvironment(Map<String, String> env, SharedLocations shared, Path sets,
             Path launcher, Supplier<String> accountHome, Consumer<String> warn) {
         Map<String, String> child = new HashMap<>(env);
         child.keySet().removeAll(CLEARED);
         if (shared != null) {
+            String os = System.getProperty("os.name");
             String ignored = java.util.stream.Stream.of(shared.ignoredVariables(env::get, sets),
-                    shared.ignoredDriverVariables(env::get, false)).filter(java.util.Objects::nonNull)
+                    shared.ignoredDriverVariables(env::get, false),
+                    SharedLocations.ignoredHome(env::get, os, accountHome)).filter(java.util.Objects::nonNull)
                     .collect(java.util.stream.Collectors.joining("; "));
             if (!ignored.isEmpty()) warn.accept(ignored);
-            shared.serverEnvironment(child, launcher, System.getProperty("os.name"), accountHome);
+            shared.serverEnvironment(child, launcher, os, accountHome);
         }
         return child;
     }

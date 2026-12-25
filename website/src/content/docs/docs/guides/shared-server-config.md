@@ -122,7 +122,8 @@ Its Java is the one install.sh found, written into the installed launcher; its l
 finds Java; run install.sh again to write yours in. On Linux and macOS its `HOME` is the account's home
 ([below](#the-accounts-home-on-each-os)), not the caller's: with no `XDG_*` folder passed, the Vulkan loader looks for
 drivers and implicit layers under `~/.local/share/vulkan` and `~/.config/vulkan`, so an app with a `HOME` of its own
-would otherwise choose them. `fornax server --detach` gives the
+would otherwise choose them; an app or `fornax server --detach` with another `HOME` says once that the server ignores
+it. `fornax server --detach` gives the
 shared server's process the same, with the `FORNAX_API_KEY` or `FORNAX_KEYS_FILE` it was given.
 
 `FORNAX_DATA_DIR`, `--data-dir DIR` and `SharedServer.Options.dataDir(path)` name a server of their own for that

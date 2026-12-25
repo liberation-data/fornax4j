@@ -301,6 +301,11 @@ class SharedCacheTest {
         Map<String, String> drivers = Map.of("VK_ICD_FILENAMES", "/app/icd.json");
         assertEquals(List.of(defaults().ignoredDriverVariables(drivers::get, false)),
                 Server.sharedNotes(defaults(), drivers::get, sets()));
+        // and, on Linux and macOS, this command's HOME, when it isn't the account's, which the server is given instead
+        Map<String, String> sandbox = Map.of("HOME", "/sandbox");
+        String os = System.getProperty("os.name");
+        assertEquals(os.startsWith("Windows") ? List.of() : List.of(SharedLocations.ignoredHome(sandbox::get, os,
+                org.fornax4j.api.internal.AccountHome::home)), Server.sharedNotes(defaults(), sandbox::get, sets()));
         Path machine = Files.createDirectories(tmp.resolve("etc"));
         Files.writeString(machine.resolve(SharedLocations.FILE), "data-dir = " + tmp.resolve("srv") + "\n");
         Path dir = Files.createDirectories(tmp.resolve("account/.config/fornax4j"));

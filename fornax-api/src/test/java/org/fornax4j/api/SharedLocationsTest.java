@@ -768,4 +768,23 @@ class SharedLocationsTest {
                 + "its own environment"), own);
         assertTrue(own.contains("Set driver-environment.VK_ICD_FILENAMES, driver-environment.HSA_TOOLS_LIB there"), own);
     }
+
+    /**
+     * Whoever starts the shared server is told, once, that it isn't given their HOME (#1276): on Linux and macOS, a
+     * HOME that isn't the account's, as the Vulkan loader finds drivers and implicit layers under it. Nothing for the
+     * account's own, for none or a blank one, or on Windows, where the account's home isn't asked for.
+     */
+    @Test void aHomeThatIsntTheAccountsIsSaid() {
+        for (String os : List.of("Linux", "Mac OS X"))
+            assertEquals("ignoring HOME=/sandbox: the shared server's HOME is the account's, /home/account, so the "
+                    + "Vulkan loader finds drivers and implicit layers in its .local/share/vulkan and .config/vulkan, "
+                    + "never in an app's", SharedLocations.ignoredHome(Map.of("HOME", "/sandbox")::get, os,
+                    () -> "/home/account"), os);
+        assertNull(SharedLocations.ignoredHome(Map.of("HOME", "/home/account/")::get, "Linux", () -> "/home/account"),
+                "the account's own");
+        assertNull(SharedLocations.ignoredHome(Map.<String, String>of()::get, "Linux", () -> "/home/account"));
+        assertNull(SharedLocations.ignoredHome(Map.of("HOME", " ")::get, "Linux", () -> "/home/account"));
+        assertNull(SharedLocations.ignoredHome(Map.of("HOME", "/sandbox")::get, "Windows 11",
+                () -> { throw new AssertionError("not asked on Windows"); }));
+    }
 }

@@ -314,7 +314,7 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
      * sandbox's) would otherwise decide them for every app that joins. On Windows the caller's {@code USERPROFILE} and
      * the rest pass as before: the shared server's places come from the profile's known folder there (#1261), and the
      * Vulkan loader finds drivers and layers in the registry. Say what is ignored ({@link #ignoredVariables},
-     * {@link #ignoredDriverVariables}) first, from the caller's environment.
+     * {@link #ignoredDriverVariables}, {@link #ignoredHome}) first, from the caller's environment.
      *
      * @throws AccountHome.Unknown on Linux and macOS, when the OS can't give the account's home: there is no fallback
      *                             to the caller's {@code HOME}
@@ -414,6 +414,25 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
                 : "ignoring " + which + ": the shared server loads its GPU drivers as the " + DRIVER_ENVIRONMENT
                         + " keys in " + file + " say (" + set + "), never as an app's environment does; set " + keys
                         + " there instead";
+    }
+
+    /**
+     * What to say of {@code env}'s {@code HOME}, which the shared server isn't given on Linux and macOS
+     * ({@link #serverEnvironment}, #1276): one set, not blank, that isn't the account's home {@code accountHome}, as
+     * the Vulkan loader finds drivers and implicit layers under it; null for none, and on Windows, where it passes and
+     * {@code accountHome} isn't asked for. For an app or command that starts the shared server through its launcher.
+     *
+     * @throws AccountHome.Unknown on Linux and macOS, for a {@code HOME} set, when the OS can't give the account's home
+     */
+    public static String ignoredHome(java.util.function.UnaryOperator<String> env, String osName,
+            java.util.function.Supplier<String> accountHome) {
+        String home = blankAsNone(env.apply(HOME));
+        if (windows(osName) || home == null) return null;
+        String account = accountHome.get();
+        if (same(Path.of(home), Path.of(account))) return null;
+        return "ignoring HOME=" + home + ": the shared server's HOME is the account's, " + account + ", so the "
+                + "Vulkan loader finds drivers and implicit layers in its .local/share/vulkan and .config/vulkan, "
+                + "never in an app's";
     }
 
     /**
