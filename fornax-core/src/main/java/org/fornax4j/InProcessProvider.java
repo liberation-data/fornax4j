@@ -1064,7 +1064,8 @@ public abstract class InProcessProvider implements LocalProvider {
         return f -> {
             loads.loading();
             long t0 = System.nanoTime();
-            AutoCloseable model = load(f, context);
+            // its workers, where the engine runs it in one, given the runtime's environment (#1273)
+            AutoCloseable model = runtime.loading(() -> load(f, context));
             took[0] = System.nanoTime() - t0;
             return model;
         };

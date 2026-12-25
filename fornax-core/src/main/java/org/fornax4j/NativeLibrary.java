@@ -193,8 +193,23 @@ public final class NativeLibrary {
      * its config sets, named with the file, never an app's {@code LD_LIBRARY_PATH} (#1261). Null elsewhere.
      */
     static String sharedLibraryAdvice() {
-        var shared = org.fornax4j.internal.SharedWorkers.current();
+        var shared = sharedServer();
         return shared == null ? null : shared.libraryPathAdvice();
+    }
+
+    /**
+     * The shared server's locations when this JVM is the shared server, or a worker of its
+     * ({@link org.fornax4j.api.SharedLocations#SERVER_PROPERTY}, which a worker is given with this JVM's other
+     * {@code fornax.*} properties), read again now, for a failure's advice; else null, and null too where they can't
+     * be read now.
+     */
+    static org.fornax4j.api.SharedLocations sharedServer() {
+        if (!Boolean.getBoolean(org.fornax4j.api.SharedLocations.SERVER_PROPERTY)) return null;
+        try {
+            return org.fornax4j.api.SharedLocations.resolve();
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     /** Engine settings passed as environment variables, set once, before any engine reads them. */

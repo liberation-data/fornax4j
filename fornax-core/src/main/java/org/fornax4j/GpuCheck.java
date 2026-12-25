@@ -149,7 +149,7 @@ final class GpuCheck {
         if (!isLinux() && !isWindows()) return;
         Gpu gpu = linksTo(lib);
         if (gpu == Gpu.NONE || !checked(gpu, isWindows()) || passed.contains(gpu)) return;
-        var shared = org.fornax4j.internal.SharedWorkers.current();
+        var shared = NativeLibrary.sharedServer();
         decide(gpu, lib.getFileName().toString(), gpus(gpu), allowCpu(), message ->
                 System.getLogger(GpuCheck.class.getName()).log(System.Logger.Level.WARNING, message),
                 shared == null ? null : shared.libraryPathAdvice() + "\n\n" + shared.allowCpuAdvice());

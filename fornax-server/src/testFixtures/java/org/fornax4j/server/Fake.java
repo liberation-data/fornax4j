@@ -117,7 +117,11 @@ final class Fake extends InProcessProvider implements Transcripts, JsonChat, Sep
 
     @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
 
+    /** Told of each load as it begins, on its thread: a test's, to do there what an engine does as it loads. */
+    volatile Consumer<Found> loading = f -> {};
+
     @Override protected AutoCloseable load(Found f) {
+        loading.accept(f);
         CountDownLatch gate = loadGate;
         if (gate != null) {
             loadStarted.countDown();

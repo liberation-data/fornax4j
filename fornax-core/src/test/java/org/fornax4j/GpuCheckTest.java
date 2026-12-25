@@ -180,11 +180,14 @@ class GpuCheckTest {
         assertTrue(!e.getMessage().contains("FORNAX_ALLOW_CPU"), e.getMessage());
 
         assertEquals(null, NativeLibrary.sharedLibraryAdvice(), "not the shared server: nothing added");
-        org.fornax4j.internal.SharedWorkers.use(l);
+        // a shared server's JVM, or a worker of its, is marked so (#1273), and its locations read again: the tests'
+        // account's (TestAccountHome)
+        System.setProperty(org.fornax4j.api.SharedLocations.SERVER_PROPERTY, "true");
         try {
-            assertEquals(l.libraryPathAdvice(), NativeLibrary.sharedLibraryAdvice());
+            assertEquals(org.fornax4j.api.SharedLocations.resolve().libraryPathAdvice(),
+                    NativeLibrary.sharedLibraryAdvice());
         } finally {
-            org.fornax4j.internal.SharedWorkers.use(null);
+            System.clearProperty(org.fornax4j.api.SharedLocations.SERVER_PROPERTY);
         }
     }
 

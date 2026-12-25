@@ -1468,48 +1468,43 @@ class WorkerTest {
         assertTrue(List.of(names).contains("HOME") || List.of(names).contains("USERPROFILE"));
     }
 
-    /** A shared server's workers run on the backend and CPU opt-in its config sets, over the environment's (#1261). */
-    @Test void aSharedServersWorkerIsGivenTheConfigsBackend() {
-        var l = new org.fornax4j.api.SharedLocations(java.nio.file.Path.of("/srv/data"), "f",
-                java.nio.file.Path.of("/srv/models"), "f", List.of(), "f", null, List.of(), "f", "cpu", Boolean.TRUE, null);
-        var env = new java.util.HashMap<>(java.util.Map.of("FORNAX_BACKEND", "vulkan", "FORNAX_ALLOW_CPU", "false"));
-        org.fornax4j.internal.SharedWorkers.use(l);
-        try {
-            org.fornax4j.internal.SharedWorkers.apply(env);
-            assertEquals("cpu", env.get("FORNAX_BACKEND"));
-            assertEquals("true", env.get("FORNAX_ALLOW_CPU"));
-        } finally {
-            org.fornax4j.internal.SharedWorkers.use(null);
-        }
-    }
-
     /**
      * A shared server's workers (#1261) are given its model cache as HF_HOME and its model folders as FORNAX_MODEL_DIRS,
-     * and none of the cache, Hub or folder variables of the environment it was started with, as a detached one's are.
+     * and none of the cache, Hub or folder variables of the environment it was started with, as a detached one's are:
+     * by its runtime, for the workers its loads make, never by a setting of the JVM's (#1273). A worker made outside
+     * such a load, on this thread after it or on another thread during it, is given the environment as it is; one made
+     * in it is given the same again when it restarts after a crash.
      */
-    @Test void aSharedServersWorkerIsGivenTheSharedServersEnvironment() {
+    @Test void aWorkerMadeInASharedServersLoadIsGivenItsEnvironment() throws Exception {
         var l = new org.fornax4j.api.SharedLocations(java.nio.file.Path.of("/srv/data"), "f",
                 java.nio.file.Path.of("/srv/models"), "f", List.of(java.nio.file.Path.of("/srv/comfy")), "f");
         var env = new java.util.HashMap<>(java.util.Map.of("HF_HOME", "/app/hf", "HF_HUB_CACHE", "/app/hub",
                 "HF_ENDPOINT", "https://mirror.example", "HF_HUB_OFFLINE", "1", "FORNAX_MODEL_DIRS", "/app/comfy",
                 "PATH", "/usr/bin"));
-        org.fornax4j.internal.SharedWorkers.apply(env);
-        assertEquals(java.util.Map.of("HF_HOME", "/app/hf", "HF_HUB_CACHE", "/app/hub", "HF_ENDPOINT",
-                "https://mirror.example", "HF_HUB_OFFLINE", "1", "FORNAX_MODEL_DIRS", "/app/comfy", "PATH", "/usr/bin"),
-                env, "no shared server: as it is");
-        org.fornax4j.internal.SharedWorkers.use(l);
-        try {
-            org.fornax4j.internal.SharedWorkers.apply(env);
-            assertEquals(java.util.Map.of("HF_HOME", "/srv/models", "FORNAX_MODEL_DIRS", "/srv/comfy", "PATH", "/usr/bin"),
-                    env);
-            var svc = worker(FAST).open(SERVICE, null);
-            assertEquals("/srv/models", new Wire.In(svc.invoke("var", str("HF_HOME"))).string());
-            assertEquals("/srv/comfy", new Wire.In(svc.invoke("var", str("FORNAX_MODEL_DIRS"))).string());
-            var names = List.of(new Wire.In(svc.invoke("env", null)).string().split("\n"));
-            for (String n : List.of("HF_HUB_CACHE", "HF_ENDPOINT", "HF_HUB_OFFLINE", "HF_TOKEN"))
-                assertFalse(names.contains(n), n + " " + names);
-        } finally {
-            org.fornax4j.internal.SharedWorkers.use(null);
+        l.cacheEnvironment(env);
+        assertEquals(java.util.Map.of("HF_HOME", "/srv/models", "FORNAX_MODEL_DIRS", "/srv/comfy", "PATH", "/usr/bin"),
+                env);
+
+        var elsewhere = new java.util.concurrent.atomic.AtomicReference<Worker>();
+        Worker made = Worker.startedFor(l::cacheEnvironment, () -> {
+            var t = Thread.ofPlatform().start(() -> elsewhere.set(worker(FAST)));
+            try { t.join(); }
+            catch (InterruptedException e) { throw new IllegalStateException(e); }
+            return worker(FAST);
+        });
+        var svc = made.open(SERVICE, null);
+        assertEquals("/srv/models", new Wire.In(svc.invoke("var", str("HF_HOME"))).string());
+        assertEquals("/srv/comfy", new Wire.In(svc.invoke("var", str("FORNAX_MODEL_DIRS"))).string());
+        var names = List.of(new Wire.In(svc.invoke("env", null)).string().split("\n"));
+        for (String n : List.of("HF_HUB_CACHE", "HF_ENDPOINT", "HF_HUB_OFFLINE", "HF_TOKEN"))
+            assertFalse(names.contains(n), n + " " + names);
+        assertThrows(WorkerCrashedException.class, () -> svc.invoke("exit", null));
+        assertEquals("/srv/models", new Wire.In(svc.invoke("var", str("HF_HOME"))).string(), "restarted: the same");
+
+        for (Worker w : List.of(worker(FAST), elsewhere.get())) {
+            var own = w.open(SERVICE, null);
+            assertEquals(String.valueOf(System.getenv("HF_HOME")), String.valueOf(new Wire.In(own.invoke("var",
+                    str("HF_HOME"))).string()), "not made in the load: the environment's");
         }
     }
 

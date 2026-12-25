@@ -318,6 +318,37 @@ public final class Worker implements AutoCloseable {
         this.name = Objects.requireNonNull(name);
         this.options = Objects.requireNonNull(options);
         this.launcher = launcher;
+        this.startedFor = STARTED_FOR.get();
+    }
+
+    /**
+     * What a runtime that loads models into workers gives them ({@link #startedFor(Consumer, Supplier)}): what makes
+     * each start's environment its own, after the allowlist ({@link WorkerEnvironment}) and before
+     * {@link Options#environment}; null for nothing. Taken as the worker is made, so each restart is given the same.
+     */
+    private final Consumer<Map<String, String>> startedFor;
+
+    /**
+     * The environment edit of the runtime whose load is running on this thread, while it runs: not a setting of the
+     * JVM's, but of the one load that makes a worker, so that a shared server's workers are given its locations and an
+     * app's own server's, in the same JVM, its own (#1273).
+     */
+    private static final ThreadLocal<Consumer<Map<String, String>>> STARTED_FOR = new ThreadLocal<>();
+
+    /**
+     * Runs {@code body}, a runtime's load, with every worker made in it, on this thread, given {@code environment}: its
+     * edit of each start's environment ({@link #startedFor}). Null runs it as it is.
+     */
+    static <T> T startedFor(Consumer<Map<String, String>> environment, Supplier<T> body) {
+        if (environment == null) return body.get();
+        Consumer<Map<String, String>> before = STARTED_FOR.get();
+        STARTED_FOR.set(environment);
+        try {
+            return body.get();
+        } finally {
+            if (before == null) STARTED_FOR.remove();
+            else STARTED_FOR.set(before);
+        }
     }
 
     /**
@@ -611,7 +642,7 @@ public final class Worker implements AutoCloseable {
                     server.bind(UnixDomainSocketAddress.of(sock));
                     ProcessBuilder b = new ProcessBuilder(command(sock, shared)).redirectErrorStream(true);
                     b.environment().keySet().removeIf(v -> !WorkerEnvironment.passes(v));
-                    org.fornax4j.internal.SharedWorkers.apply(b.environment());   // a shared server's: its cache's (#1261)
+                    if (startedFor != null) startedFor.accept(b.environment());   // a shared server's: its cache's (#1273)
                     b.environment().putAll(options.environment);
                     WorkerEnvironment.warn(System.getenv().keySet(), options.environment.keySet());
                     p = b.start();

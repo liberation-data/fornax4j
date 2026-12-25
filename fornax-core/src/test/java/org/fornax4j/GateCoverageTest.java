@@ -150,6 +150,7 @@ class GateCoverageTest {
         NO_MODEL.put("LocalRuntime.close()", "unloads; leases nothing");
         NO_MODEL.put("LocalRuntime.close(Duration)", "unloads; leases nothing");
         NO_MODEL.put("LocalRuntime.gate(Gate)", "sets the gate");
+        NO_MODEL.put("LocalRuntime.workerEnvironment(Consumer)", "sets what the workers its loads start are given");
         NO_MODEL.put("LocalRuntime.loadable(Consumer)", "sets the host's check, which the decided load, pin or estimate asks");
         NO_MODEL.put("LocalRuntime.poolKey(String)", "a key's lookup: what a host finds a model in the pool by");
         NO_MODEL.put("LocalRuntime.leases(Capability,Leases)", "a provider registering how it leases");

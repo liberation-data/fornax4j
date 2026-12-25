@@ -675,6 +675,25 @@ public final class LocalRuntime implements AutoCloseable {
     }
 
     /**
+     * What makes the environment of each {@link Worker} a load of this runtime's starts its own; null for nothing.
+     * Set by its host ({@link #workerEnvironment}).
+     */
+    private volatile Consumer<Map<String, String>> workerEnvironment;
+
+    /**
+     * Has each worker process one of this runtime's loads starts (an engine's, run in a {@link Worker} as
+     * {@code fornax.isolation=process} asks) given {@code edit} of its environment, after the variables every worker
+     * is given and before its engine's own: how the shared server gives its workers its model cache and model folders,
+     * and none of its caller's cache, Hub or folder variables, rather than the environment of whatever started it
+     * (#1273). Only this runtime's loads: an app's own runtime in the same JVM gives its workers its own. Set by whoever
+     * embeds the runtime, before its first load; null for nothing (the default).
+     */
+    public void workerEnvironment(Consumer<Map<String, String>> edit) { this.workerEnvironment = edit; }
+
+    /** {@code load}, one of this runtime's, with each worker it makes given {@link #workerEnvironment}. */
+    <T> T loading(java.util.function.Supplier<T> load) { return Worker.startedFor(workerEnvironment, load); }
+
+    /**
      * Does {@code action} to the model by this name, as a Fornax4j Server's model routes and fornax-api's
      * {@code Fornax.load}, {@code unload}, {@code pin} and {@code unpin} in-process all do, so the two can't differ: a
      * load or pin takes only a model already downloaded ({@link LocalModels#findDownloaded}) that something can be asked

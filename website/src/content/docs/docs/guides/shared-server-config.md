@@ -103,6 +103,15 @@ environment, or that app: it keeps its data there and reads the caller's cache (
 folders (`FORNAX_MODEL_DIRS`), `HF_ENDPOINT` and `HF_HUB_OFFLINE`. Naming the
 shared server's own data directory that way is still the shared server.
 
+So is a `FornaxServer` an app builds itself with `discovery(true)` and the shared server's data directory: its
+`build()` applies this file as `fornax server` does, whoever builds it. Its models are in `model-cache`, with that
+cache's token file, the account's fine-tune sets and `model-dirs`; the Hub is `https://huggingface.co`, online; the
+workers its models run in (`fornax.isolation=process`) are given the same; and `backend` and `allow-cpu` apply to its
+whole JVM, as natives load once in a JVM. What the app gives its builder wins: a hub built with its own `cacheRoot`,
+`token` or `tokenFile`, `sets` or `home`, `modelFolders`, `endpoint` or `offline` keeps each of those, and the file
+fills in the rest. `Builder.effectiveHub()` returns the hub the server will use, for an app that downloads models
+before it builds the server.
+
 ## How strict it is
 
 Nothing else is taken. A key the file doesn't take, one given twice, a value missing, a path that isn't a full one,
