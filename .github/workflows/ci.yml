@@ -43,13 +43,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-java@v6
+      # The last one set up is JAVA_HOME. 22 is what the jars are compiled for (options.release in build.gradle). Both are
+      # pinned in .github/jdk-pins.txt (#1288).
+      - uses: ./.github/actions/setup-jdk
         with:
-          distribution: temurin
-          # The last one listed is JAVA_HOME. 22 is what the jars are compiled for (options.release in build.gradle).
-          java-version: |
-            22
-            25
+          version: 22
+      - uses: ./.github/actions/setup-jdk
+        with:
+          version: 25
 
       # Gradle's plugins and dependencies from earlier runs. Unlike setup-java's cache, which restores only on an exact
       # match of the build files' hash, this restores the nearest earlier one, so a PR that changes a build file doesn't
@@ -261,13 +262,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-java@v6
+      # Gradle runs on 25 (JAVA_HOME, the last set up); the tests on 22
+      - uses: ./.github/actions/setup-jdk
         with:
-          distribution: temurin
-          # Gradle runs on 25 (JAVA_HOME, the last listed); the tests on 22
-          java-version: |
-            22
-            25
+          version: 22
+      - uses: ./.github/actions/setup-jdk
+        with:
+          version: 25
 
       - uses: gradle/actions/setup-gradle@v6
         with:

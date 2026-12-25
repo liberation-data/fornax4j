@@ -296,10 +296,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-java@v6
+      - uses: ./.github/actions/setup-jdk
         with:
-          distribution: temurin
-          java-version: 25
+          version: 25
 
       - uses: actions/download-artifact@v8
         with:
@@ -475,12 +474,12 @@ jobs:
           persist-credentials: false
 
       # As publish sets them up: Gradle's toolchains read both.
-      - uses: actions/setup-java@v6
+      - uses: ./.github/actions/setup-jdk
         with:
-          distribution: temurin
-          java-version: |
-            22
-            25
+          version: 22
+      - uses: ./.github/actions/setup-jdk
+        with:
+          version: 25
 
       # Keyed by the run and not the attempt, so a re-run of publish alone finds it. A re-run of this job finds it too
       # when it was saved, and skips the rest: a cache key can be saved only once.
@@ -635,12 +634,12 @@ jobs:
           persist-credentials: false
 
       # 22 for the tests on the oldest Java Fornax supports; 25, the last, is JAVA_HOME and builds.
-      - uses: actions/setup-java@v6
+      - uses: ./.github/actions/setup-jdk
         with:
-          distribution: temurin
-          java-version: |
-            22
-            25
+          version: 22
+      - uses: ./.github/actions/setup-jdk
+        with:
+          version: 25
 
       # What gradle-deps fetched, before the approval: every Gradle step below runs --offline, so it needs no network to
       # configure or build, and a dependency missing from the cache fails at once and names itself. The paths are
@@ -1122,10 +1121,9 @@ jobs:
             echo "::error::Couldn't tell whether Maven Central has Fornax4j $VERSION: repo1.maven.org couldn't say (throttled). Re-run the job"; exit 1
           fi
 
-      - uses: actions/setup-java@v6
+      - uses: ./.github/actions/setup-jdk
         with:
-          distribution: temurin
-          java-version: 25
+          version: 25
 
       # Gradle and Maven resolve from repo1.maven.org, which may still throttle, or not yet serve a file the Portal has
       # published. A build that failed on that (a 429, a 5xx, or an org.fornax4j file not found) is run again after
