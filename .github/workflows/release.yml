@@ -14,7 +14,7 @@
 # from the tagged tree, with its line in SHA256SUMS and its own .sha256.
 # After a release, verify-central waits for repo1.maven.org to serve it and builds samples/hello-fornax from there.
 # Only then does docs-assets attach the docs, and run the Website workflow, which serves the newest release that has
-# its docs zip: so the site's docs are always a release Maven Central has (#857).
+# its docs files: so the site's docs are always a release Maven Central has (#857).
 # The natives jars have versions of their own and are published only when Maven Central hasn't got them: the engines'
 # (fornax-natives-<platform>, #795), ONNX Runtime's (fornax-onnxruntime-<os>-<arch>) and ffmpeg's (fornax-ffmpeg-<os>-<arch>,
 # for fornax-av). See the natives-central, onnxruntime-central and ffmpeg-central jobs.
@@ -1251,7 +1251,7 @@ jobs:
             || { echo "::error::Maven took no natives jar from fornax-natives"; cat "$RUNNER_TEMP/maven-deps.txt"; exit 1; }
 
   # Once Maven Central serves the release (verify-central): the docs zip and single file with their .sha256 onto the
-  # GitHub release, then the Website workflow, which takes its docs from the newest release that has its docs zip
+  # GitHub release, then the Website workflow, which takes its docs from the newest release that has its docs files
   # (website/scripts/docs-from-release.sh). So a release's docs reach fornax4j.org only once it is on Central. A
   # verify-central that failed or timed out and is re-run ("Re-run failed jobs") re-runs this job with it, as GitHub
   # re-runs the jobs that need a failed one; the artifact it attaches is the first attempt's (publish isn't re-run).

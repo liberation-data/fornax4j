@@ -6,9 +6,10 @@
  *       <dir>/fornax4j-docs-<version>.md (every page in one file); the commit defaults to git's HEAD
  *   node scripts/docs-markdown.ts site <dir> [--unreleased-ok]
  *       writes the site's downloads into <dir>: docs.zip and fornax4j-docs.md, a release's own, from its GitHub
- *       release (src/lib/docs-release.ts: FORNAX_DOCS_TAG's, or the newest release that has its docs), and llms.txt and llms-full.txt, the site's current pages (on the
- *       published site, the latest release's: scripts/docs-from-release.sh) with the next release's (the sidebar's
- *       Next badge) marked; `npm run build` runs it into public/. Without GitHub it
+ *       release (src/lib/docs-release.ts: FORNAX_DOCS_TAG's, or the newest release that has its docs),
+ *       and llms.txt and llms-full.txt, the site's current pages (on the published site, the latest release's:
+ *       scripts/docs-from-release.sh) with the next release's (the sidebar's Next badge) marked;
+ *       `npm run build` runs it into public/. Without GitHub it
  *       fails, unless --unreleased-ok (`npm run dev`) and not on CI: then docs.zip and fornax4j-docs.md are built from
  *       the working tree, labelled an unreleased build. It records the release in website/.docs-release.json
  *   node scripts/docs-markdown.ts check <dist>
