@@ -13,7 +13,7 @@ are read as GitHub reads them, and nothing here reads a name, a description or a
 - A step's uses: is ./.github/actions/setup-jdk; another local action under .github/actions, which must be composite
   and whose steps are checked by these same rules; or owner/repo[/path]@ref with owner/repo[/path] on ALLOWED. Every
   docker:// fails. actions/setup-java may appear only in setup-jdk's own action.yml, and there as distribution: jdkfile.
-- A job-level uses: (a reusable workflow) starts with ./.github/workflows/. A job has no container: and no services:.
+- A job-level uses: (a reusable workflow) is ./.github/workflows/<file>.yml. A job has no container: and no services:.
 - Every setup-jdk step has with.version, a major (22, 25). Its job's platforms come from runs-on: a runner label, or
   ${{ matrix.<key> }} resolved through the job's matrix (its values, exclude and include, as GitHub expands them). A
   label maps to a platform by RUNNERS; anything else (a list, a group, another expression, a label RUNNERS refuses)
@@ -28,6 +28,7 @@ Exit 0 all pinned, 1 a problem (each named), 2 no pins file, no workflows, no Py
 import fnmatch
 import itertools
 import os
+import posixpath
 import re
 import sys
 
@@ -48,6 +49,8 @@ ALLOWED = {
 SETUP_JDK = "./.github/actions/setup-jdk"
 SETUP_JAVA = "actions/setup-java"
 LOCAL_ACTIONS = "./.github/actions/"
+# a reusable workflow in this repository: a file directly in .github/workflows, as GitHub requires
+LOCAL_WORKFLOW = re.compile(r"\./\.github/workflows/[^/]+\.ya?ml")
 PLATFORMS = ("linux-x64", "linux-aarch64", "mac-aarch64", "windows-x64", "windows-aarch64")
 # A runner label's platform, the first pattern that matches (lower case); None: no pins for it
 RUNNERS = [
@@ -226,6 +229,9 @@ class Check:
                 self.err(path, f"{label}: uses: isn't a string")
                 continue
             uses = uses.strip()
+            if uses.startswith("./"):
+                # the path as it resolves: ./.github/actions/./setup-jdk is setup-jdk
+                uses = "./" + posixpath.normpath(uses)
             with_ = step.get("with")
             if uses.rstrip("/") == SETUP_JDK:
                 version = with_.get("version") if isinstance(with_, dict) else None
@@ -323,9 +329,9 @@ class Check:
                 self.err(path, f"{where} isn't a mapping")
                 continue
             if "uses" in job:
-                if not (isinstance(job["uses"], str) and job["uses"].strip().startswith("./.github/workflows/")):
-                    self.err(path, f"{where} calls {job['uses']!r}, a reusable workflow outside the repository: only "
-                                   "./.github/workflows/ ones, which this check reads")
+                if not (isinstance(job["uses"], str) and LOCAL_WORKFLOW.fullmatch(job["uses"].strip())):
+                    self.err(path, f"{where} calls {job['uses']!r}, a reusable workflow this check doesn't read: only "
+                                   "./.github/workflows/<file>.yml ones, which it reads")
                 continue
             if "container" in job:
                 self.err(path, f"{where} runs in a container, whose image can hold any JDK: run on the runner, with "

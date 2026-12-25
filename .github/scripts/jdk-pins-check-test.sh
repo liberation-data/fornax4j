@@ -3,11 +3,11 @@
 # way a pin or a workflow can be wrong fails, naming the problem. The pins: a platform a job runs on unpinned, a pin
 # nothing uses, a pin twice, a malformed line, a URL that isn't its build's. The allowlist: setup-java in any case or in
 # another local action, an action not on ALLOWED (setup-graalvm), a docker:// step, a container (eclipse-temurin,
-# gradle:jdk25, an ordinary image), a service, a remote reusable workflow, a local action outside .github/actions, missing
-# or not composite. setup-jdk: no version, last in its job too; a runner it can't place (a refused label, a list, a
-# matrix it can't read). The tripwire: apt, sdkman, curl from adoptium, default-jdk, an msys2 install: list. Read as YAML:
-# flow-style steps, a quoted uses: with a comment, a commented job key, CRLF, a matrix's lists, exclude and include; and
-# a name, a description or a run: that only mentions Temurin passes.
+# gradle:jdk25, an ordinary image), a service, a reusable workflow outside .github/workflows, a local action outside
+# .github/actions, missing or not composite. setup-jdk: no version, last in its job too, spelled as another path; a
+# runner it can't place (a refused label, a list, a matrix it can't read). The tripwire: apt, sdkman, curl from adoptium,
+# default-jdk, an msys2 install: list. Read as YAML: flow-style steps, a quoted uses: with a comment, a commented job key,
+# CRLF, a matrix's lists, exclude and include; and a name, a description or a run: that only mentions Temurin passes.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 d=$(mktemp -d)
@@ -166,9 +166,15 @@ for c in eclipse-temurin:25 gradle:9-jdk25 ubuntu:24.04 $'\n      image: example
 done
 job $'  other:\n    runs-on: ubuntu-24.04\n    services:\n      db:\n        image: postgres:17\n    steps:\n      - run: true'
 expect 1 "b.yml: job other has services:, whose images can hold any JDK"
-# a reusable workflow from outside the repository; ./.github/workflows/ ones pass (a.yml's called)
+# a reusable workflow from outside the repository or .github/workflows; ./.github/workflows/ ones pass (a.yml's called)
 job $'  remote:\n    uses: octo-org/ci/.github/workflows/java.yml@v1'
-expect 1 "b.yml: job remote calls 'octo-org/ci/.github/workflows/java.yml@v1', a reusable workflow outside the repository"
+expect 1 "b.yml: job remote calls 'octo-org/ci/.github/workflows/java.yml@v1', a reusable workflow this check doesn't read"
+# ... or one in the repository but not in the workflows dir this check reads
+for w in ./.github/workflows/../../tools/java.yml ./.github/workflows/sub/java.yml; do
+  job "  local:
+    uses: $w"
+  expect 1 "b.yml: job local calls '$w', a reusable workflow this check doesn't read"
+done
 
 # the tripwire: commands that install or download a JDK, in a run: or an allowed action's input
 for other in 'sudo apt-get install -y openjdk-25-jdk' 'sdk install java 25-tem' \
@@ -250,6 +256,16 @@ expect 1 "a.yml: job mac needs JDK 25 for mac-aarch64 (macos-15), not pinned"
 good_pins
 job $'  flow:\n    runs-on: windows-11-arm\n    steps: [{uses: actions/checkout@v7}, {uses: ./.github/actions/setup-jdk, with: {version: 25}}]'
 expect 1 "b.yml: job flow needs JDK 25 for windows-aarch64 (windows-11-arm), not pinned"
+# ... and one spelled as another path to the same action
+for p in ./.github/actions/./setup-jdk ./.github/actions//setup-jdk/; do
+  job "  spelled:
+    runs-on: windows-11-arm
+    steps:
+      - uses: $p
+        with:
+          version: 25"
+  expect 1 "b.yml: job spelled needs JDK 25 for windows-aarch64 (windows-11-arm), not pinned"
+done
 # a setup-jdk step with no version, an empty one, one that isn't a major
 job $'  noversion:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ./.github/actions/setup-jdk\n      - run: true'
 expect 1 "b.yml: job noversion, step 1 has a setup-jdk step with no version"
