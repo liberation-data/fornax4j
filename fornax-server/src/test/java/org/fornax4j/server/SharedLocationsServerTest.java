@@ -219,9 +219,28 @@ class SharedLocationsServerTest {
                 "a server of its own's: the environment's");
     }
 
+    /**
+     * A cache and folders its builder's hub was given, which win over the file's, are its workers' too: the cache as
+     * HF_HUB_CACHE (over the file's HF_HOME) and the folders as FORNAX_MODEL_DIRS; and none, given none.
+     */
+    @Test void theWorkersAreGivenTheCacheAndFoldersItsBuilderWasGiven() throws Exception {
+        Path own = Files.createDirectories(tmp.resolve("own/hub")), folder = Files.createDirectories(tmp.resolve("own/f"));
+        var given = FornaxHub.builder().cacheRoot(own).modelFolders(new ModelFolders(List.of(folder))).build();
+        assertEquals(List.of(cache.toString(), folder.toString(), own.toString()), workerSees(data, given,
+                "HF_HOME", "FORNAX_MODEL_DIRS", "HF_HUB_CACHE"));
+        var none = FornaxHub.builder().modelFolders(ModelFolders.none()).build();
+        assertEquals(List.of("null", "null"), workerSees(data, none, "FORNAX_MODEL_DIRS",
+                "HF_HUB_CACHE"), "folders given none: none; the cache not given: the file's, by HF_HOME alone");
+    }
+
     /** HF_HOME and FORNAX_MODEL_DIRS of a worker that a load on a server for {@code dataDir} starts. */
     private List<String> workerSees(Path dataDir) throws Exception {
-        Path models = Files.createDirectories(tmp.resolve("hf-" + dataDir.getFileName()));
+        return workerSees(dataDir, null, "HF_HOME", "FORNAX_MODEL_DIRS");
+    }
+
+    /** The variables {@code names} of such a worker, its server's builder given {@code given} as its hub (or none). */
+    private List<String> workerSees(Path dataDir, FornaxHub given, String... names) throws Exception {
+        Path models = Files.createTempDirectory(tmp, "hf-" + dataDir.getFileName());
         TestEngines.write(models, ModelCatalog.require("qwen3-0.6b"));
         var hub = FornaxHub.builder().cacheRoot(models).modelFolders(ModelFolders.none()).offline(true).build();
         var settings = new LocalRuntime.Settings(hub, 1L << 30, null, 0, 1, List.of(), false, LocalRuntime.EMBEDDINGS,
@@ -232,12 +251,14 @@ class SharedLocationsServerTest {
         var worker = new AtomicReference<Worker>();
         // as LlamaModel does with what its provider hands it
         fake.get().loading = (f, options) -> worker.set(new Worker("as-an-engine", options));
-        FornaxServer server = built(builder(dataDir).engines(engines));
+        var b = builder(dataDir).engines(engines);
+        if (given != null) b.hub(given);
+        FornaxServer server = built(b);
         server.fornax().load("qwen3-0.6b");
         closing.add(worker.get());
         var service = worker.get().open("org.fornax4j.TestService", null);
         List<String> seen = new ArrayList<>();
-        for (String name : List.of("HF_HOME", "FORNAX_MODEL_DIRS"))
+        for (String name : names)
             seen.add(String.valueOf(new Wire.In(service.invoke("var", new Wire.Out().string(name).toBytes())).string()));
         server.close();
         return seen;
