@@ -173,7 +173,10 @@ public final class FornaxHub {
         return b.build();
     }
 
-    /** The Hub asked when {@code HF_ENDPOINT} is unset, and always by the shared server. */
+    /**
+     * The Hub asked when {@code HF_ENDPOINT} is unset, and by the shared server when its config names no
+     * {@code hub-endpoint} (#1274).
+     */
     public static final String DEFAULT_ENDPOINT = org.fornax4j.api.SharedLocations.DEFAULT_HUB_ENDPOINT;
 
     /**

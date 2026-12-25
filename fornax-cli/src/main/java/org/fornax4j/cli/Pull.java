@@ -308,7 +308,7 @@ final class Pull {
         try { name = hub.nameFineTune(m, as); }
         catch (IllegalArgumentException e) { throw new UsageException(e.getMessage()); }   // taken since it was checked
         catch (IOException e) {   // kept, but a name couldn't be written (a home that can't be written): the reference names it
-            out.println(Main.style.warning(m.id() + " couldn't be given a short name (" + Main.describe(e) + "): run it by its reference"));
+            out.println(Main.style.warning(m.id() + " couldn't be given a short name (" + Main.describe(e, hub) + "): run it by its reference"));
             name = m.id();
         }
         out.println(Main.style.fire("ready as \"" + name + "\""));

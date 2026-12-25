@@ -146,6 +146,7 @@ public final class Main {
         }
         // fornax server keys ...: a command of its own under server's name, with its own options and help
         boolean keys = cmd.equals("server") && !rest.isEmpty() && rest.get(0).equals("keys");
+        FornaxHub hub = null;   // the command's, once chosen: a Hub it couldn't reach is named as this one has it
         if (keys) { cmd = "server keys"; rest = rest.subList(1, rest.size()); }
         String help = keys ? Keys.USAGE : COMMAND_USAGE.get(cmd);
         if (help == null) { err.println("fornax: unknown command " + cmd + "\n\n" + usage()); return 2; }
@@ -158,7 +159,7 @@ public final class Main {
             // account's itself); every other command's, the shared server's, as it resolves it (#1261)
             CliCache cache = hubs != null || cmd.equals("server") ? null
                     : CliCache.choose(org.fornax4j.api.SharedLocations::resolve, System::getenv, err);
-            FornaxHub hub = hubs != null ? hubs.get()
+            hub = hubs != null ? hubs.get()
                     : cache != null ? cache.hub() : FornaxHub.standard();
             String cacheWhy = cache != null ? cache.why() : null;
             BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
@@ -200,7 +201,7 @@ public final class Main {
                     + "\n  run fornax info to see where Fornax looks for " + Info.names()));
             return 1;
         } catch (IOException e) {
-            err.println(style.refusal("fornax " + cmd + ": " + Fmt.name(describe(e))));   // its message may be a path in the cache
+            err.println(style.refusal("fornax " + cmd + ": " + Fmt.name(describe(e, hub))));   // its message may be a path in the cache
             return 1;
         } catch (UncheckedIOException e) {   // reading the cache, say: uncaught, the JVM would print it as it is
             err.println(style.refusal("fornax " + cmd + ": " + Fmt.name(e.getMessage())));
@@ -218,13 +219,19 @@ public final class Main {
         }
     }
 
-    /** An I/O failure in words: no connection to the Hub says so, rather than a bare java.net.ConnectException. */
-    static String describe(IOException e) {
+    /** {@link #describe(IOException, FornaxHub)} for the standard hub's Hub, {@code HF_ENDPOINT}'s. */
+    static String describe(IOException e) { return describe(e, null); }
+
+    /**
+     * An I/O failure in words: no connection to the Hub says so, rather than a bare java.net.ConnectException, naming
+     * the Hub {@code hub} asks (a config's {@code hub-endpoint}, #1274); null for {@code HF_ENDPOINT}'s.
+     */
+    static String describe(IOException e, FornaxHub hub) {
         if (!(e instanceof java.net.ConnectException || e instanceof java.net.UnknownHostException
                 || e instanceof java.net.http.HttpTimeoutException)) return e.toString();
         Throwable t = e;
         while (t.getMessage() == null && t.getCause() != null) t = t.getCause();
-        return "couldn't reach " + RepoIndex.endpoint() + " (" + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName())
+        return "couldn't reach " + (hub != null ? hub.endpoint() : RepoIndex.endpoint()) + " (" + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName())
                 + "). Check the network connection; with HF_HUB_OFFLINE=1, fornax uses only what is already downloaded.";
     }
 

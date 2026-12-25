@@ -120,14 +120,14 @@ class SharedCacheTest {
         var hub = c.hub();
         assertEquals(URI.create("https://mirror.example/hf"), hub.endpoint());
         assertTrue(hub.offline());
-        assertEquals("hub-endpoint from " + file + "; offline from " + file, c.hubWhy());
-        assertEquals("Hub       https://mirror.example/hf, offline (hub-endpoint from " + file + "; offline from " + file
+        assertEquals("hub-endpoint from " + file + "; offline = true from " + file, c.hubWhy());
+        assertEquals("Hub       https://mirror.example/hf, offline (hub-endpoint from " + file + "; offline = true from " + file
                 + ")", Info.hubLine(hub, c.hubWhy()));
 
         var own = choose(() -> l, Map.of("HF_ENDPOINT", "http://127.0.0.1:9")::get, err);
         assertNull(own.endpoint(), "the command's HF_ENDPOINT wins");
         assertEquals(Boolean.TRUE, own.offline(), "the config's offline still applies");
-        assertEquals("offline from " + file, own.hubWhy());
+        assertEquals("offline = true from " + file, own.hubWhy());
         var online = choose(() -> l, Map.of("HF_HUB_OFFLINE", "0")::get, err);
         assertEquals(URI.create("https://mirror.example/hf"), online.hub().endpoint());
         assertNull(online.offline(), "the command's HF_HUB_OFFLINE wins");
@@ -138,6 +138,37 @@ class SharedCacheTest {
         assertNull(none.offline());
         assertNull(none.hubWhy());
         assertEquals("", said(), "nothing to warn of");
+    }
+
+    /**
+     * A config's offline = false is said as such in fornax info (#1274), not as "offline from" the file, which reads as
+     * though the file made it offline; with no config at all, neither key is the config's.
+     */
+    @Test void infoSaysAConfigsOfflineFalseAsOnline() throws Exception {
+        var none = choose(this::defaults, Map.<String, String>of()::get, err);
+        assertNull(none.endpoint());
+        assertNull(none.offline());
+        assertNull(none.hubWhy());
+
+        var l = configured("offline = false\n");
+        String file = "shared-server.properties (" + tmp.resolve("account/.config/fornax4j/shared-server.properties") + ")";
+        var c = choose(() -> l, Map.<String, String>of()::get, err);
+        assertEquals(Boolean.FALSE, c.offline());
+        assertEquals("offline = false from " + file, c.hubWhy());
+    }
+
+    /**
+     * A command that can't reach the config's mirror names the mirror (#1274), not HF_ENDPOINT's Hub, which it didn't
+     * ask.
+     */
+    @Test void anUnreachableMirrorIsTheOneNamed() throws Exception {
+        int port;
+        try (var s = new java.net.ServerSocket(0)) { port = s.getLocalPort(); }   // closed again: nothing listens
+        var l = configured("hub-endpoint = http://127.0.0.1:" + port + "\n");
+        FornaxHub hub = choose(() -> l, Map.<String, String>of()::get, err).hub();
+        var e = assertThrows(java.io.IOException.class, () -> hub.index().info("org/repo", "main"));
+        String m = Main.describe(e, hub);
+        assertTrue(m.startsWith("couldn't reach http://127.0.0.1:" + port + " "), m);
     }
 
     /** A user's config the machine's passes over is in fornax info, said once. */

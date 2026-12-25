@@ -603,7 +603,8 @@ class SharedLocationsTest {
         String notAUrl = "gives hub-endpoint a value that isn't an http or https URL with a host, such as "
                 + "https://huggingface.co";
         for (String bad : List.of("mirror.example", "ftp://mirror.example", "https://", "https:///hf", "/srv/hf",
-                "https://mirror example", "file:/srv/hf", "mailto:hub@mirror.example")) {
+                "https://mirror example", "file:/srv/hf", "mailto:hub@mirror.example", "https://mirror.example:65536",
+                "https://bücher.example")) {
             Path u = write(user(), "hub-endpoint = " + bad + "\n");
             var e = assertThrows(IllegalStateException.class, this::resolve, bad);
             assertEquals("the Fornax4j shared server's config " + u + " " + notAUrl, e.getMessage(), bad);
@@ -624,6 +625,8 @@ class SharedLocationsTest {
                 .endsWith("gives offline 1, not true or false"));
         write(user(), "hub-endpoint = HTTPS://Mirror.Example:8443/hf\n");
         assertEquals(java.net.URI.create("HTTPS://Mirror.Example:8443/hf"), resolve().hubEndpoint(), "taken");
+        write(user(), "hub-endpoint = http://[::1]:8080/hf/\n");
+        assertEquals(java.net.URI.create("http://[::1]:8080/hf"), resolve().hubEndpoint(), "an IPv6 host and port");
     }
 
     /**

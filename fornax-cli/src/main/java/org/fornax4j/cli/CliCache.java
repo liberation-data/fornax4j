@@ -90,7 +90,7 @@ record CliCache(Path root, String why, Path tokenFile, List<Path> folders, Strin
                 offline = !SharedLocations.DEFAULT.equals(l.offlineFrom()) && unset(env, "HF_HUB_OFFLINE");
         List<String> hubWhy = new java.util.ArrayList<>();
         if (endpoint) hubWhy.add(SharedLocations.HUB_ENDPOINT + " from " + from(l.hubEndpointFrom()));
-        if (offline) hubWhy.add(SharedLocations.OFFLINE + " from " + from(l.offlineFrom()));
+        if (offline) hubWhy.add(SharedLocations.OFFLINE + " = " + l.offline() + " from " + from(l.offlineFrom()));
         return new CliCache(l.hubCache(), from(l.modelCacheFrom()), l.tokenFile(), l.modelDirs(),
                 from(l.modelDirsFrom()), s, l.userConfigSkipped(), endpoint ? l.hubEndpoint() : null,
                 offline ? l.offline() : null, hubWhy.isEmpty() ? null : String.join("; ", hubWhy));

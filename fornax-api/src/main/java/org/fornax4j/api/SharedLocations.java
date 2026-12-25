@@ -792,7 +792,8 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
         catch (java.net.URISyntaxException e) { u = null; }
         String scheme = u == null ? null : u.getScheme();
         if (u == null || !u.isAbsolute() || u.isOpaque() || scheme == null
-                || !scheme.equalsIgnoreCase("http") && !scheme.equalsIgnoreCase("https") || u.getHost() == null)
+                || !scheme.equalsIgnoreCase("http") && !scheme.equalsIgnoreCase("https") || u.getHost() == null
+                || u.getPort() > 65535)   // java.net.URI takes any digits as a port; no connection could
             return "a value that isn't an http or https URL with a host, such as " + DEFAULT_HUB_ENDPOINT;
         if (u.getRawUserInfo() != null)
             return "a URL with a user name or password, which Fornax4j never sends: give the Hub's address alone";
