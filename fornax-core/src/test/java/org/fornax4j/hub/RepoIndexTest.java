@@ -330,7 +330,8 @@ class RepoIndexTest {
         try {
             var e = assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> assertThrows(HubException.class,
                     () -> index().ggufMetadata("slow/m", "main", "m.gguf", k -> false, java.time.Duration.ofMillis(300))));
-            assertTimedOut(e);
+            assertTimedOut(e, "couldn't reach http://127.0.0.1:" + other.getAddress().getPort() + ", where http://127.0.0.1:"
+                    + hub.getAddress().getPort() + " sent it (");   // the CDN, which didn't answer: not the Hub, which did
         } finally {
             released.countDown();
         }
@@ -359,18 +360,17 @@ class RepoIndexTest {
         try {
             var e = assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> assertThrows(HubException.class,
                     () -> index().ggufMetadata("trickle/m", "main", "m.gguf", k -> false, java.time.Duration.ofMillis(500))));
-            assertTimedOut(e);
+            assertTimedOut(e, "couldn't reach http://127.0.0.1:" + hub.getAddress().getPort() + " (");
         } finally {
             released.countDown();
         }
     }
 
-    /** A Hub that didn't answer in time: unreachable, naming it, with the client's timeout as the cause (#1274). */
-    private void assertTimedOut(HubException e) {
+    /** A Hub or CDN that didn't answer in time: unreachable, said as {@code said}, with the client's timeout as the cause (#1274). */
+    private static void assertTimedOut(HubException e, String said) {
         assertEquals(HubException.Reason.UNREACHABLE, e.reason(), e.getMessage());
         assertInstanceOf(java.net.http.HttpTimeoutException.class, e.getCause());
-        assertTrue(e.getMessage().startsWith("couldn't reach http://127.0.0.1:" + hub.getAddress().getPort() + " ("),
-                e.getMessage());
+        assertTrue(e.getMessage().startsWith(said), e.getMessage());
     }
 
     /** A token that changes is read once for each listing, its redirects included, and the next listing sends the new one. */

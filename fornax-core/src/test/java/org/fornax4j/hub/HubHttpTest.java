@@ -86,6 +86,34 @@ class HubHttpTest {
         }
     }
 
+    /**
+     * A CDN the Hub redirects a download to, that can't be reached, is the one named, by its scheme, host and port
+     * only (its address may hold a signature), as where the Hub sent it: not the Hub, which answered (#1274).
+     */
+    @Test void aCdnItCantReachIsNamedNotTheHub(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        int cdn = closedPort();
+        var hub = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        hub.createContext("/", x -> {
+            x.getResponseHeaders().add("Location", "http://127.0.0.1:" + cdn + "/blob?X-Amz-Signature=s3cr3t");
+            x.sendResponseHeaders(302, -1);
+            x.close();
+        });
+        hub.start();
+        try {
+            String at = "http://127.0.0.1:" + hub.getAddress().getPort();
+            var http = new HubHttp(RepoIndex.Endpoint.of(() -> URI.create(at), RepoIndex.GO_OFFLINE_ENV),
+                    HubToken.fixed(null, null), HubHttp.defaultClient(), java.time.Duration.ofMillis(1));
+            var file = new HubHttp.RemoteFile(new ModelSet.Source("o/m", "m.bin", "main"), "0".repeat(40), "e", 5);
+            var e = assertThrows(HubException.class, () -> http.download(file, dir.resolve("part"), b -> {}, new HubHttp.Cancel()));
+            assertEquals(HubException.Reason.UNREACHABLE, e.reason());
+            assertTrue(e.getMessage().startsWith("couldn't reach http://127.0.0.1:" + cdn + ", where " + at + " sent it ("),
+                    e.getMessage());
+            assertFalse(e.getMessage().contains("s3cr3t") || e.getMessage().contains("/blob"), e.getMessage());
+        } finally {
+            hub.stop(0);
+        }
+    }
+
     private static int closedPort() throws java.io.IOException {
         try (var s = new java.net.ServerSocket(0)) { return s.getLocalPort(); }   // closed again: nothing listens
     }

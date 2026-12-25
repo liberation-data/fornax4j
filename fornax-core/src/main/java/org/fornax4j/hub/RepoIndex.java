@@ -444,7 +444,7 @@ public final class RepoIndex {
             try { return read.read(new Capped(in, max)); }
             finally { deadline.cancel(false); }
         } catch (IOException e) {
-            if (late.get()) throw HubHttp.unreachable(endpoint, repo,
+            if (late.get()) throw HubHttp.unreachable(endpoint, r.uri(), repo,
                     new HttpTimeoutException(repo + ": " + path + "'s header didn't arrive within " + timeout));
             throw e;
         }
@@ -496,7 +496,7 @@ public final class RepoIndex {
             HttpResponse<InputStream> r;
             try { r = http.send(req.build(), HttpResponse.BodyHandlers.ofInputStream()); }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("interrupted", e); }
-            catch (IOException e) { throw HubHttp.unreachable(this.endpoint, repo, e); }
+            catch (IOException e) { throw HubHttp.unreachable(this.endpoint, uri, repo, e); }
             if (r.statusCode() < 300 || r.statusCode() >= 400) return r;
             r.body().close();
             String loc = r.headers().firstValue("Location").orElseThrow(() ->
