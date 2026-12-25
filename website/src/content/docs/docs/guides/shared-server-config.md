@@ -262,9 +262,8 @@ or TrustedInstaller, so another account made the folder and an administrator wro
 ```
 
 To fix either, an administrator deletes `%ProgramData%\fornax4j` and makes it again as [above](#making-the-folder),
-then writes the file again; or runs the `icacls` commands the warning lists, which give the folder and the file to
-`Administrators` and replace their ACLs with the one above. Both drop the rules that let the other account write.
-Deleting and re-creating is surer: it also removes anything else the other account put in the folder.
+then writes the file again. Setting the owner and ACL right with `icacls` isn't a fix: the other account may still hold
+the folder or the file open, and deleting the folder also removes anything else they put in it.
 
 ## The CLI's own commands
 

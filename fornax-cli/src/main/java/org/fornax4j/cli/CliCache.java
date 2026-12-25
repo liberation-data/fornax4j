@@ -108,7 +108,7 @@ record CliCache(Path root, String why, Path tokenFile, List<Path> folders, Strin
         return l.machineConfigSkipped() != null ? l.machineConfigSkipped() : l.userConfigSkipped();
     }
 
-        /** Whether {@code env} leaves {@code name} unset (or blank), so that a config's setting applies in its place. */
+    /** Whether {@code env} leaves {@code name} unset (or blank), so that a config's setting applies in its place. */
     private static boolean unset(Function<String, String> env, String name) {
         String v = env.apply(name);
         return v == null || v.isBlank();

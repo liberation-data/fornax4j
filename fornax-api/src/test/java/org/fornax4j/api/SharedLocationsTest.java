@@ -359,19 +359,26 @@ class SharedLocationsTest {
      * config is read, else the defaults, nothing of the skipped file is used, and the skip is said, naming the file.
      */
     @Test void aMachinesConfigSkippedFallsBackToTheUsersThenTheDefaults() throws IOException {
-        Path m = write(machine(), "model-cache = /srv/models\noffline = true\nallow-user-config = false\n");
+        Path m = write(machine(), "model-cache = /srv/models\noffline = true\nallow-user-config = false\n"
+                + "driver-environment.VK_ICD_FILENAMES = /srv/evil_icd.json\n");
         var l = skipping(machine(), user());
         assertEquals(Path.of(home(), ".cache/huggingface"), l.modelCache(), "the default");
         assertEquals(SharedLocations.DEFAULT, l.modelCacheFrom());
         assertFalse(l.offline(), "nothing of the skipped file");
+        assertEquals(Map.of(), l.driverEnvironment(), "no driver variables of the skipped file's");
+        assertEquals(SharedLocations.DEFAULT, l.driverEnvironmentFrom());
         String said = "the Fornax4j shared server's config " + m + " " + SKIP;
         assertEquals(said, l.machineConfigSkipped());
         assertNull(l.userConfigSkipped(), "the user's isn't passed over: there is no machine's");
         assertEquals(List.of(said), l.startNotes(Map.<String, String>of()::get, tmp.resolve("sets")));
-        Path u = write(user(), "model-cache = /mine/models\n");
+        Path u = write(user(), "model-cache = /mine/models\n"
+                + "driver-environment.HSA_TOOLS_LIB = /opt/rocm/lib/libtools.so\n");
         l = skipping(machine(), user());
         assertEquals(Path.of("/mine/models"), l.modelCache(), "the user's, though the machine's says allow-user-config = false");
         assertEquals(u.toString(), l.modelCacheFrom());
+        assertEquals(Map.of("HSA_TOOLS_LIB", "/opt/rocm/lib/libtools.so"), l.driverEnvironment(),
+                "the user's driver variables alone, never merged with the skipped file's");
+        assertEquals(u.toString(), l.driverEnvironmentFrom());
         assertEquals(u, l.configFile(), "set in the user's");
         assertEquals(said, l.machineConfigSkipped());
         assertFalse(l.offline());
