@@ -1,6 +1,7 @@
 ---
 /**
- * The landing page: the splash, then what Fornax is, the code, the models and their engines, what it measured, the
+ * The landing page: the splash, which says in one line what Fornax4j is, its two ways in (the library from Java, and
+ * Fornax4j Studio for everyone else), then what Fornax is, the code, the models and their engines, what it measured, the
  * all-in-one demo, Fornax4j Studio and its downloads, and how to build it. Every number here comes from the repository's
  * README, from out/bench/results.md, or (the Studio's) from its screenshot.
  */
@@ -298,7 +299,7 @@ const theme = 'vitesse-dark';
             .nav a { color: #f6e9dc; text-decoration: none; }
             .nav a:hover { color: #fff; text-decoration: underline; }
             .brand { display: flex; align-items: center; gap: 12px; font-weight: 700; letter-spacing: 0.03em; font-size: 20px; }
-            .brand .j, .splash h1 .j { color: var(--accent); }
+            .brand .j, .splash .wordmark .j { color: var(--accent); }
             /* The way home: Liberation Data's mark before this site's brand, its name too where there's room. The same on
                fornax4j.org, drivine.org and Desk, apart from the width its name needs; keep them in step. */
             .crumbs { display: flex; align-items: center; gap: 12px; }
@@ -334,10 +335,12 @@ const theme = 'vitesse-dark';
             .emblem > div { width: 112px; height: 112px; border: 2px dotted rgba(255, 255, 255, 0.85); border-radius: 50%; display: grid; place-items: center; }
             .emblem img { width: 66px; height: 66px; filter: drop-shadow(0 0 14px rgba(255, 150, 40, 0.55)); }
             .rule { height: 2px; background: rgba(255, 255, 255, 0.9); }
-            .splash h1 { margin: 14px 0 10px; font-weight: 700; font-size: clamp(64px, 10vw, 128px); line-height: 1; letter-spacing: 0.02em; text-shadow: 0 2px 22px rgba(60, 20, 0, 0.6); }
-            .subtitle { margin: 22px 0 10px; font-weight: 500; font-size: clamp(19px, 2.5vw, 32px); letter-spacing: 0.06em; text-transform: uppercase; text-shadow: 0 2px 12px rgba(40, 10, 0, 0.6); }
+            /* The name, as the splash draws it; the page's heading is the line under it, which says what Fornax4j is. */
+            .splash .wordmark { margin: 14px 0 10px; font-weight: 700; font-size: clamp(64px, 10vw, 128px); line-height: 1; letter-spacing: 0.02em; text-shadow: 0 2px 22px rgba(60, 20, 0, 0.6); }
+            .splash h1 { margin: 22px 0 12px; max-width: 900px; font-weight: 700; font-size: clamp(26px, 3.4vw, 44px); line-height: 1.15; text-wrap: balance; text-shadow: 0 2px 12px rgba(40, 10, 0, 0.6); }
             .tagline { margin: 0; max-width: 880px; font-family: 'Noto Serif', Georgia, serif; font-style: italic; font-size: clamp(18px, 2vw, 25px); line-height: 1.4; color: #fbeee2; text-shadow: 0 1px 10px rgba(40, 10, 0, 0.6); }
             .tagline em { font-style: italic; color: var(--glow); }
+            .tagline { text-wrap: balance; }
             .pill { display: inline-flex; align-items: center; gap: 10px; margin-top: 28px; padding: 6px 16px 6px 6px; border-radius: 999px; background: rgba(20, 8, 3, 0.55); border: 1px solid rgba(255, 255, 255, 0.22); color: #fff; font-size: 16px; font-weight: 500; text-decoration: none; }
             .pill:hover { color: #fff; background: rgba(20, 8, 3, 0.75); }
             .pill .new { padding: 4px 10px; border-radius: 999px; background: var(--accent); color: var(--abyss); font-size: 13px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
@@ -385,6 +388,16 @@ const theme = 'vitesse-dark';
             .card .eyebrow { letter-spacing: 0.14em; font-size: 13px; }
             .card h3 { margin: 0; font-size: 26px; font-weight: 700; }
             .card p { margin: 0; font-size: 17px; line-height: 1.6; color: var(--muted); }
+
+            /* The two ways in, under the splash: the library from Java, and Fornax4j Studio for everyone else. One action each. */
+            .doors { padding: 48px 32px 0; }
+            .doors .row { grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 24px; }
+            .door { padding: 32px; gap: 12px; }
+            .door h2 { font-size: 30px; }
+            .door p:last-of-type { margin-bottom: 12px; }
+            .door .dl-button { align-self: flex-start; margin-top: auto; min-height: 44px; align-items: center; }
+            .door .dl-button:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
+            @media (max-width: 480px) { .doors { padding: 48px 16px 0; } .door { padding: 24px; } .door h2 { font-size: 24px; } }
 
             .dark { background: var(--abyss); color: #f2e4d8; padding: 96px 32px; }
             /* Faint fire behind the dark section: a still of the fornax's flames (rendered with LTX-2.5, run with Fornax4j from the
@@ -682,10 +695,10 @@ const theme = 'vitesse-dark';
             <div class="splash">
                 <div class="emblem"><div><img src={logoSmall.src} alt="The Fornax4j logo: a flame in a fornax's arched door" width="66" height="66" /></div></div>
                 <div class="rule" style="width: min(620px, 80%); margin-top: 32px" aria-hidden="true"></div>
-                <h1>fornax<span class="j">4j</span></h1>
+                <p class="wordmark">fornax<span class="j">4j</span></p>
                 <div class="rule" style="width: min(820px, 94%)" aria-hidden="true"></div>
-                <p class="subtitle">Open generative models for the JVM</p>
-                <p class="tagline">Call models as plain Java methods, <em>on your GPU, inside your JVM</em>.</p>
+                <h1>Vision, speech and language models, native to Java.</h1>
+                <p class="tagline">Find defects in parts, transcribe calls, read documents: <em>on your GPU, inside your JVM</em>.</p>
                 {hasExplainer ? (
                     <a href="#video" class="pill video-tip" aria-label={`Watch · ${VIDEO.length}: ${VIDEO.title} (${VIDEO.spoken})`}>
                         <span class="new">New</span>
@@ -709,6 +722,23 @@ const theme = 'vitesse-dark';
         </header>
 
         <main>
+            <section class="doors" id="ways-in" aria-label="Two ways in">
+                <div class="wrap row">
+                    <article class="card door">
+                        <p class="eyebrow">In your JVM</p>
+                        <h2>Use it from Java</h2>
+                        <p>Add one dependency, and a model is a Java object. It runs in your process, on Metal, Vulkan or ROCm.</p>
+                        <a class="dl-button primary" href="/docs/getting-started/">Get started</a>
+                    </article>
+                    <article class="card door">
+                        <p class="eyebrow">For any app</p>
+                        <h2>Run Fornax4j Studio</h2>
+                        <p>A desktop app for macOS and Linux that installs in one step. Its server gives any app an OpenAI-compatible API to the models it runs.</p>
+                        <a class="dl-button primary" href={studioHref}>{studio ? 'Download Fornax4j Studio' : 'See Fornax4j Studio'}</a>
+                    </article>
+                </div>
+            </section>
+
             <section class="intro">
                 <div class="wrap">
                     <p class="eyebrow">Zero overhead</p>
