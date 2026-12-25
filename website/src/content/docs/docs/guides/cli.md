@@ -80,7 +80,11 @@ fornax video ltx-2.5-distilled "a fox in the snow at dusk"   # a clip with sound
   earlier install.sh wrote the record in `FORNAX_HOME`; the run writes the account's record naming your install,
   removes the old one, and moves your sets (or, when it can't rename them in one step, names them; nothing is
   deleted). `~` is your account's home from the
-  user database (`getent passwd`, or `dscl` on macOS), never `HOME`, and `XDG_DATA_HOME` no longer moves the install:
+  user database (`getent passwd`, or `dscl` on macOS), never `HOME`: **setting `HOME` doesn't move the install**, so
+  that every app on the account, whatever its own `HOME`, finds the same install and the same shared server. To put
+  it elsewhere, set `FORNAX_HOME` and `FORNAX_BIN_DIR`; the record still goes in the account's `~/.local/share/fornax`.
+  install.sh stops, saying why, when the user database gives no home for you, or one that isn't a full path, isn't
+  there, can't be written or is `/`; it never falls back to `HOME`. `XDG_DATA_HOME` no longer moves the install:
   one an earlier install.sh made under it is still found by apps, and install.sh names it, with how to remove it
   ([the account's home](/docs/guides/shared-server-config/#the-accounts-home-on-each-os)). To uninstall, delete those two: `~/.local/share/fornax`, the record with
   it, and `~/.local/bin/fornax`, and the `FORNAX_HOME` folder and the `fornax` link in `FORNAX_BIN_DIR` if you set them (on macOS, also

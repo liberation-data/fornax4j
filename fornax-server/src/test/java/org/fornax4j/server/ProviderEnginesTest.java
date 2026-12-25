@@ -1,5 +1,6 @@
 package org.fornax4j.server;
 
+import org.fornax4j.http.TestHttpServers;
 import org.fornax4j.hub.ModelFacts;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -214,7 +215,7 @@ class ProviderEnginesTest {
         byte[] header = GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L);
         Files.write(snapshot.resolve("bge-m3-Q8_0.gguf"), header);
         // the Hub names main's commit, whose file is already here
-        var api = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var api = TestHttpServers.loopback();
         api.createContext("/", x -> {
             byte[] body = ("{\"sha\":\"" + commit + "\",\"siblings\":[{\"rfilename\":\"bge-m3-Q8_0.gguf\",\"size\":" + header.length + "}]}")
                     .getBytes(java.nio.charset.StandardCharsets.UTF_8);
@@ -231,7 +232,7 @@ class ProviderEnginesTest {
             assertTrue(logged.contains("loading " + ref + " for embeddings"), logged.toString());
             assertEquals(Capability.EMBEDDING, e.use(ref));
             assertEquals("embedding", listedKind(e, ref));
-        } finally { api.stop(0); }
+        } finally { TestHttpServers.stop(api); }
     }
 
     /** Neither a token nor where it is kept reaches whoever asks for a model, however the token is malformed. */
@@ -332,7 +333,7 @@ class ProviderEnginesTest {
     /** HF_ENDPOINT's user and password, which a Hub's failure named, aren't sent to a caller: a 404, and a 500. */
     @Test void aFailureOfTheHubDoesntSendTheEndpointsPassword() throws Exception {
         var answer = new java.util.concurrent.atomic.AtomicInteger(404);
-        var fake = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var fake = TestHttpServers.loopback();
         fake.createContext("/", x -> { x.getResponseHeaders().set("X-Error-Code", "RepoNotFound"); x.sendResponseHeaders(answer.get(), -1); x.close(); });
         fake.start();
         String password = "pa55-in-the-endpoint";
@@ -347,7 +348,7 @@ class ProviderEnginesTest {
                 assertFalse(a.getMessage().contains(password) || a.body().toString().contains(password), a.getMessage());
             }
         } finally {
-            fake.stop(0);
+            TestHttpServers.stop(fake);
         }
     }
 

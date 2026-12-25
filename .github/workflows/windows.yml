@@ -19,6 +19,8 @@ on:
       - 'fornax-llama/src/main/**'
       - '.github/scripts/**'
       - '.github/workflows/windows.yml'
+      - '.github/jdk-pins.txt'
+      - '.github/actions/setup-jdk/**'
   workflow_dispatch:
 
 permissions:
@@ -145,10 +147,9 @@ jobs:
           "loaded $env:LAVAPIPE_DLL"
 
       - name: Set up Java
-        uses: actions/setup-java@v6
+        uses: ./.github/actions/setup-jdk
         with:
-          distribution: temurin
-          java-version: 25
+          version: 25
 
       # Loads every engine's DLL through NativeLibrary, as an app would, and runs the binding tests that need no model, and
       # NativeLibraryTunablesTest (Windows sets the engines' variables with ucrtbase's _putenv_s, not setenv).

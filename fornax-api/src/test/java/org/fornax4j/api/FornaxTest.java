@@ -31,6 +31,8 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -48,13 +50,15 @@ class FornaxTest {
     @BeforeEach
     void start() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        // its handlers off the dispatcher thread, which stop joins with no timeout (#1290)
+        server.setExecutor(Executors.newCachedThreadPool(Thread.ofPlatform().daemon().factory()));
         server.createContext("/", this::handle);
         server.start();
         url = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
     }
 
     @AfterEach
-    void stop() { server.stop(0); }
+    void stop() { server.stop(0); ((ExecutorService) server.getExecutor()).shutdownNow(); }
 
     private void handle(HttpExchange ex) throws IOException {
         String path = ex.getRequestURI().getPath();
@@ -906,6 +910,8 @@ class FornaxTest {
     @Test
     void aModelListThatIsntOneIsTheServersFaultNotAnEmptyList() throws IOException {
         HttpServer b = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        // its handlers off the dispatcher thread, which stop joins with no timeout (#1290)
+        b.setExecutor(Executors.newCachedThreadPool(Thread.ofPlatform().daemon().factory()));
         var body = new AtomicReference<String>();
         b.createContext("/", ex -> send(ex, 200, body.get()));
         b.start();
@@ -922,7 +928,7 @@ class FornaxTest {
                 body.set("{\"data\": []}");
                 assertEquals(List.of(), fornax.models());
             }
-        } finally { b.stop(0); }
+        } finally { b.stop(0); ((ExecutorService) b.getExecutor()).shutdownNow(); }
     }
 
     /**
@@ -933,6 +939,8 @@ class FornaxTest {
     @Test
     void aReplyOfTheWrongShapeIsUnexpectedReplyExceptionFromEachRoute() throws Exception {
         HttpServer b = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        // its handlers off the dispatcher thread, which stop joins with no timeout (#1290)
+        b.setExecutor(Executors.newCachedThreadPool(Thread.ofPlatform().daemon().factory()));
         var body = new AtomicReference<String>();
         b.createContext("/", ex -> {
             ex.getRequestBody().readAllBytes();
@@ -1015,6 +1023,7 @@ class FornaxTest {
         } finally {
             server.close();
             b.stop(0);
+            ((ExecutorService) b.getExecutor()).shutdownNow();
         }
     }
 
@@ -1080,6 +1089,8 @@ class FornaxTest {
     @Test
     void aServersKeyGoesToThatServerAlone() throws IOException {
         HttpServer b = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        // its handlers off the dispatcher thread, which stop joins with no timeout (#1290)
+        b.setExecutor(Executors.newCachedThreadPool(Thread.ofPlatform().daemon().factory()));
         Map<String, String> bSaw = new ConcurrentHashMap<>();
         b.createContext("/", ex -> {
             ex.getRequestBody().readAllBytes();
@@ -1098,7 +1109,7 @@ class FornaxTest {
                 fornax.open("qwen3-4b");
                 assertEquals("Bearer a-key", seen.get("auth"));
             }
-        } finally { b.stop(0); }
+        } finally { b.stop(0); ((ExecutorService) b.getExecutor()).shutdownNow(); }
     }
 
     @Test
@@ -1385,6 +1396,8 @@ class FornaxTest {
     @Test
     void aTranscriptionsWordsAreTheRepliesWithTheirTimes() throws Exception {
         HttpServer b = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        // its handlers off the dispatcher thread, which stop joins with no timeout (#1290)
+        b.setExecutor(Executors.newCachedThreadPool(Thread.ofPlatform().daemon().factory()));
         var body = new AtomicReference<String>();
         var asked = new AtomicReference<String>();
         b.createContext("/", ex -> {
@@ -1423,6 +1436,7 @@ class FornaxTest {
         } finally {
             server.close();
             b.stop(0);
+            ((ExecutorService) b.getExecutor()).shutdownNow();
         }
     }
 

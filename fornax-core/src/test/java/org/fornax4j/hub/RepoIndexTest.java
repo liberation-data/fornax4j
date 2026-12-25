@@ -2,6 +2,7 @@ package org.fornax4j.hub;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import org.fornax4j.http.TestHttpServers;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,8 +28,8 @@ class RepoIndexTest {
 
     @BeforeEach void start() throws IOException {
         InetSocketAddress any = new InetSocketAddress(InetAddress.getLoopbackAddress(), 0);
-        hub = HttpServer.create(any, 0);
-        other = HttpServer.create(any, 0);
+        hub = TestHttpServers.create(any);
+        other = TestHttpServers.create(any);
         hub.createContext("/", x -> {
             String path = x.getRequestURI().getPath();
             hubAuth.add(path + " " + x.getRequestHeaders().getFirst("Authorization"));
@@ -45,7 +46,7 @@ class RepoIndexTest {
         other.start();
     }
 
-    @AfterEach void stop() { hub.stop(0); other.stop(0); }
+    @AfterEach void stop() { TestHttpServers.stop(hub); TestHttpServers.stop(other); }
 
     static void redirect(HttpExchange x, String to) throws IOException {
         x.getResponseHeaders().set("Location", to);

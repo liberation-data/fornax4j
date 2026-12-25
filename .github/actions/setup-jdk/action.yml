@@ -1,0 +1,81 @@
+# A JDK pinned in .github/jdk-pins.txt (#1288): the runner's platform's line for this major, downloaded, its SHA-256
+# checked before anything unpacks or runs it, then installed by actions/setup-java as distribution: jdkfile. Like
+# setup-java with temurin, it sets JAVA_HOME_<major>_<ARCH> (JAVA_HOME_22_X64), JAVA_HOME and PATH: a job that needs
+# two JDKs calls it twice, the one for JAVA_HOME last, as the last of a multi-line java-version was.
+name: Set up a pinned JDK
+description: Installs the JDK pinned in .github/jdk-pins.txt for this major and the runner's platform, checked by SHA-256.
+inputs:
+  version:
+    description: The JDK's major version (22, 25); the exact build is the pin's.
+    required: true
+  cache:
+    description: Passed to setup-java (gradle, maven); empty caches nothing.
+    required: false
+    default: ''
+  cache-dependency-path:
+    description: Passed to setup-java with cache.
+    required: false
+    default: ''
+outputs:
+  path:
+    description: The JDK's home.
+    value: ${{ steps.java.outputs.path }}
+  version:
+    description: The exact build installed.
+    value: ${{ steps.pin.outputs.build }}
+runs:
+  using: composite
+  steps:
+    - name: Download JDK ${{ inputs.version }} and check its SHA-256
+      id: pin
+      shell: bash
+      env:
+        MAJOR: ${{ inputs.version }}
+        PINS: ${{ github.action_path }}/../../jdk-pins.txt
+      run: |
+        set -euo pipefail
+        fail() { echo "::error title=Pinned JDK::$*"; exit 1; }
+        case "$RUNNER_OS" in
+          Linux) os=linux ;; macOS) os=mac ;; Windows) os=windows ;; *) fail "no JDK pins for runner OS '$RUNNER_OS'" ;;
+        esac
+        case "$RUNNER_ARCH" in
+          X64) arch=x64 ;; ARM64) arch=aarch64 ;; *) fail "no JDK pins for runner architecture '$RUNNER_ARCH'" ;;
+        esac
+        platform=$os-$arch
+        [[ $MAJOR =~ ^[0-9]+$ ]] || fail "version must be a JDK major (22, 25), not '$MAJOR'"
+        # Git Bash on Windows: its own paths for bash, mixed ones (D:/a/...) for setup-java
+        tmp=$RUNNER_TEMP
+        if command -v cygpath > /dev/null; then PINS=$(cygpath -u "$PINS"); tmp=$(cygpath -u "$tmp"); fi
+        [ -f "$PINS" ] || fail "no pins file at $PINS"
+        # \r: a Windows checkout may have CRLF line ends
+        lines=$(awk -v m="$MAJOR" -v p="$platform" '{ sub(/\r$/, "") } $1 == m && $2 == p' "$PINS")
+        n=$(printf '%s' "$lines" | grep -c . || true)
+        [ "$n" = 1 ] || fail "JDK $MAJOR for $platform: .github/jdk-pins.txt has $n lines for it, not 1. Pin it there (see the file's header)."
+        read -r _ _ build sha url extra <<< "$lines"
+        [ -z "$extra" ] && [[ $build =~ ^$MAJOR(\.[0-9]+)*\+[0-9]+$ ]] && [[ $sha =~ ^[0-9a-f]{64}$ ]] \
+            && [[ $url =~ ^https://[^[:space:]]+/[^/[:space:]]+\.(tar\.gz|zip)$ ]] \
+            || fail "JDK $MAJOR for $platform: malformed pin: $lines"
+        dir=$tmp/setup-jdk-$MAJOR
+        file=$dir/${url##*/}
+        rm -rf "$dir" && mkdir -p "$dir"
+        echo "JDK $build for $platform from $url"
+        curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 \
+            --max-time 900 -o "$file" "$url" || fail "JDK $MAJOR for $platform: download failed: $url"
+        if command -v sha256sum > /dev/null; then got=$(sha256sum "$file"); else got=$(shasum -a 256 "$file"); fi
+        got=${got%% *}; got=${got#\\}
+        if [ "$got" != "$sha" ]; then
+          rm -rf "$dir"
+          fail "JDK $MAJOR for $platform: SHA-256 mismatch for $url: expected $sha (.github/jdk-pins.txt), got $got. Deleted, not installed."
+        fi
+        echo "SHA-256 $got matches the pin"
+        if command -v cygpath > /dev/null; then file=$(cygpath -m "$file"); fi
+        { echo "build=$build"; echo "file=$file"; } >> "$GITHUB_OUTPUT"
+
+    - id: java
+      uses: actions/setup-java@v6
+      with:
+        distribution: jdkfile
+        jdk-file: ${{ steps.pin.outputs.file }}
+        java-version: ${{ steps.pin.outputs.build }}
+        cache: ${{ inputs.cache }}
+        cache-dependency-path: ${{ inputs.cache-dependency-path }}

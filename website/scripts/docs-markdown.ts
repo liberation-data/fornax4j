@@ -5,15 +5,16 @@
  *       writes a release's <dir>/fornax4j-docs-<version>.zip (its layout is in RELEASING.md) and
  *       <dir>/fornax4j-docs-<version>.md (every page in one file); the commit defaults to git's HEAD
  *   node scripts/docs-markdown.ts site <dir> [--unreleased-ok]
- *       writes the site's downloads into <dir>: docs.zip and fornax4j-docs.md, the latest release's own, from its
- *       GitHub release (src/lib/docs-release.ts), and llms.txt and llms-full.txt, the site's current pages (on the
- *       published site, the latest release's: scripts/docs-from-release.sh) with the next release's (the sidebar's
- *       Next badge) marked; `npm run build` runs it into public/. Without GitHub it
+ *       writes the site's downloads into <dir>: docs.zip and fornax4j-docs.md, a release's own, from its GitHub
+ *       release (src/lib/docs-release.ts: FORNAX_DOCS_TAG's, or the newest release that has its docs),
+ *       and llms.txt and llms-full.txt, the site's current pages (on the published site, the latest release's:
+ *       scripts/docs-from-release.sh) with the next release's (the sidebar's Next badge) marked;
+ *       `npm run build` runs it into public/. Without GitHub it
  *       fails, unless --unreleased-ok (`npm run dev`) and not on CI: then docs.zip and fornax4j-docs.md are built from
  *       the working tree, labelled an unreleased build. It records the release in website/.docs-release.json
  *   node scripts/docs-markdown.ts check <dist>
- *       fails, naming each, unless the built site has every download, the zip and the one file for the latest release
- *       (as recorded), and the page offering them
+ *       fails, naming each, unless the built site has every download, the zip and the one file for the release `site`
+ *       took them from (as recorded), and the page offering them
  *   node scripts/docs-markdown.ts version [--fix]
  *       fails, naming each line, unless the docs pages and src/data/*.json are the current release's, CHANGELOG.md's
  *       top heading (freezeProblemsOf): they name no other release but as history, say "Next" with no released
@@ -24,6 +25,10 @@
  *       prints the one Fornax4j version the pages' org.fornax4j coordinates name (releasedVersionOf), and fails unless
  *       they name exactly one: the release workflow fails unless it is the release's, and scripts/docs-from-release.sh
  *       warns unless a release's docs name its own
+ *   node scripts/docs-markdown.ts docs-tag < releases.json
+ *       prints the tag of the release the site's docs come from without FORNAX_DOCS_TAG, of GitHub's list of releases
+ *       on stdin (newestWithDocs in src/lib/docs-release.ts), and on stderr the line saying it passed over the newest
+ *       release for lacking its docs; fails, saying why, if none has them. scripts/docs-from-release.sh picks with it
  *
  * Each fails, naming every page it can't flatten, rather than leave a page out. Node's standard library only.
  */
@@ -37,7 +42,7 @@ import {
     isVersion, knownVersionsOf, nextPagesOf, parseFrontMatter, releasedVersionOf, sidebarOf, unzip, urlPathOf, zipPathOf,
     type Page, type Source,
 } from '../src/lib/docs-markdown.ts';
-import { docsRelease, isCi, siteDocs } from '../src/lib/docs-release.ts';
+import { docsRelease, isCi, newestWithDocs, siteDocs } from '../src/lib/docs-release.ts';
 import { DOWNLOADS, RECORD, checkSite, latestOf, type DocsRecord } from '../src/lib/downloads.ts';
 
 const website = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -93,7 +98,7 @@ const option = (name: string): string | undefined => {
     const i = args.indexOf(`--${name}`);
     return i >= 0 ? args[i + 1] : undefined;
 };
-const usage = 'usage: docs-markdown.ts release --version <version> [--commit <sha>] --out <dir> | site <dir> | check <dist> | version [--fix] | coordinates';
+const usage = 'usage: docs-markdown.ts release --version <version> [--commit <sha>] --out <dir> | site <dir> | check <dist> | version [--fix] | coordinates | docs-tag';
 
 const checkCommit = (commit: string): string => {
     if (!/^[0-9a-f]{40}$/.test(commit)) {
@@ -181,7 +186,7 @@ if (command === 'release') {
         console.error(`The site's docs downloads aren't right:\n  ${problems.join('\n  ')}`);
         process.exit(1);
     }
-    console.log(`${dist}: the docs downloads are there, /${DOWNLOADS.zip} and /${DOWNLOADS.single} for Fornax4j ${version}, the latest release`);
+    console.log(`${dist}: the docs downloads are there, /${DOWNLOADS.zip} and /${DOWNLOADS.single} for Fornax4j ${version}, the release they were taken from`);
 } else if (command === 'version') {
     const dataDir = join(website, 'src/data');
     const read = (paths: string[]): Source[] => paths.map((file) => ({ file: relative(website, file), text: readFileSync(file, 'utf8') }));
@@ -214,6 +219,17 @@ if (command === 'release') {
         console.log(releasedVersionOf(sources));
     } catch (e) {
         console.error((e as Error).message);
+        process.exit(1);
+    }
+} else if (command === 'docs-tag') {
+    try {
+        const { release, skipped } = newestWithDocs(JSON.parse(readFileSync(0, 'utf8')));
+        if (skipped) {
+            console.error(skipped);
+        }
+        console.log(release.tag_name);
+    } catch (e) {
+        console.error(`Can't pick the release the site's docs come from: ${(e as Error).message}`);
         process.exit(1);
     }
 } else {
