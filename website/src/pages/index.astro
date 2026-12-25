@@ -515,17 +515,18 @@ const theme = 'vitesse-dark';
             /* Linux: the system is chosen on the button row, just before the button it governs (choose, then act), with
                a segmented control, not a filled button, so a choice doesn't look like a download; the button names only
                the file (.deb or .rpm). Radios, so it's keyboard-ready with no script. The row stretches, so the track
-               takes the button's height and the buttons' tops don't depend on the track's; each segment's hit area is at
-               least 44 px tall. The row sits under a heading row like the macOS column's, so both buttons line up; on a
+               takes the button's height and the buttons' tops don't depend on the track's. The track's padding is on the
+               spacing scale (4 px) and a segment's own height (32 px) fits under a 43 px button; each segment's hit area
+               reaches 6 px above and below it, so it is at least 44 px tall. The row sits under a heading row like the macOS column's, so both buttons line up; on a
                phone's width the picker sits above the button, the column's gap from it. */
             .pick-row { align-items: stretch; gap: 8px; }
             .seg span { display: flex; }
             @media (max-width: 600px) { .pick-row { flex-direction: column; align-items: flex-start; gap: inherit; } }
-            .seg { margin: 0; padding: 3px; border: 1px solid #9a8276; border-radius: 10px; background: var(--tint); display: inline-flex; gap: 4px; min-width: 0; }
+            .seg { margin: 0; padding: 4px; border: 1px solid #9a8276; border-radius: 10px; background: var(--tint); display: inline-flex; gap: 4px; min-width: 0; }
             .seg-legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
             .seg input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-            .seg label { position: relative; min-height: 34px; padding: 0 12px; display: inline-flex; align-items: center; border-radius: 6px; color: var(--muted); font-weight: 500; font-size: 14px; cursor: pointer; white-space: nowrap; }
-            .seg label::after { content: ''; position: absolute; inset: -5px 0; }
+            .seg label { position: relative; min-height: 32px; padding: 0 12px; display: inline-flex; align-items: center; border-radius: 6px; color: var(--muted); font-weight: 500; font-size: 14px; cursor: pointer; white-space: nowrap; }
+            .seg label::after { content: ''; position: absolute; inset: -6px 0; }
             .seg label:hover { color: var(--ink); }
             .seg input:checked + label { background: var(--card); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(42, 20, 8, 0.16); }
             /* Forced colours drop the fill: the chosen one takes the system's selection colours. */
