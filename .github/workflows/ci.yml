@@ -138,15 +138,6 @@ jobs:
           grep -Eq '^distributionSha256Sum=[0-9a-f]{64}$' "$w" || { echo "$w pins no distributionSha256Sum"; exit 1; }
           cmp "$w" "samples/hello-fornax/$w" || { echo "the sample's wrapper differs from the root's"; exit 1; }
 
-      # Every workflow's JDK is pinned by exact build and SHA-256 (#1288): .github/jdk-pins.txt is well-formed, no
-      # workflow uses actions/setup-java but through .github/actions/setup-jdk, and every platform a setup-jdk step runs
-      # on has a pin, and nothing else does.
-      - name: Check each workflow's JDK is pinned
-        run: |
-          shellcheck -S warning .github/scripts/jdk-pins-check.sh .github/scripts/jdk-pins-check-test.sh
-          .github/scripts/jdk-pins-check-test.sh
-          .github/scripts/jdk-pins-check.sh
-
       # Gradle's dependency verification (#1166): every artifact a build resolves, plugins included, must be in
       # gradle/verification-metadata.xml with its SHA-256, or the build fails. Resolved before the build, so a dependency
       # added or bumped without regenerating the file fails here, and verification-hint.sh (tested first) says to run

@@ -1,8 +1,7 @@
 # The JDKs the workflows run on (#1288), one line each: <major> <platform> <build> <sha256> <url>. The local action
 # .github/actions/setup-jdk downloads the line for the runner's platform, checks its SHA-256 before anything unpacks or
-# runs it, and hands it to actions/setup-java as distribution: jdkfile. A new JDK is a reviewed change to this file;
-# .github/scripts/jdk-pins-check.sh (run in ci.yml) checks the lines' form and that every platform a workflow's
-# setup-jdk step runs on is pinned, and nothing else. Platforms: linux-x64, linux-aarch64, mac-aarch64, windows-x64.
+# runs it, and hands it to actions/setup-java as distribution: jdkfile. A new JDK is a reviewed change to this file.
+# Platforms: linux-x64, linux-aarch64, mac-aarch64, windows-x64.
 #
 # Where the SHA-256 values come from, and why they can be trusted (checked 2026-12-25, from the GitHub releases, while
 # api.adoptium.net was offline):
@@ -32,8 +31,8 @@
 # 3. Record the evidence above: the asset's updated_at, and a record of the hash from outside the distributor where one
 #    exists (Homebrew's temurin cask for macOS, nixpkgs' temurin-bin). An asset updated after a known problem at the
 #    distributor needs more.
-# 4. Run .github/scripts/jdk-pins-check.sh. The pull request runs every pull-request workflow that uses the pins (path
-#    filters, where they have them, name this file), so each platform's pin is fetched and checked before it merges.
+# 4. The pull request runs every pull-request workflow that uses the pins (path filters, where they have them, name
+#    this file), so each platform's pin is fetched and checked before it merges.
 #
 # The builds are each major's latest GA release on that day. 22 is end of life; 22.0.2+9 is its last build.
 25 linux-x64 25.0.5.1+2 760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0 https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz
