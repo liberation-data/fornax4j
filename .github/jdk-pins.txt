@@ -3,10 +3,10 @@
 # runs it, and hands it to actions/setup-java as distribution: jdkfile. A new JDK is a reviewed change to this file.
 # .github/scripts/jdk-pins-check.py (run in ci.yml) checks the lines' form, that every platform a workflow's setup-jdk
 # step runs on is pinned and every pin is used, and that a job's JDK comes only through setup-jdk: setup-java only
-# there, other actions local or on its list, no docker://, container:, services: or outside reusable workflow, with
-# env: JAVA_HOME* and a few JDK installs in run: steps as tripwires. It catches drift, not a hostile change: what other
-# actions and steps do is code review's job (#1303, #1304). Platforms: linux-x64, linux-aarch64, mac-aarch64,
-# windows-x64, windows-aarch64.
+# there, other actions local or on its list, no docker://, container:, services: or outside reusable workflow, with env:
+# JAVA_HOME* and a few JDK installs in run: steps and msys2's package lists as tripwires. It catches drift, not a
+# hostile change: what other actions and steps do is code review's job (#1303, #1304). Platforms: linux-x64,
+# linux-aarch64, mac-aarch64, windows-x64, windows-aarch64.
 #
 # Where the SHA-256 values come from, and why they can be trusted (checked 2026-12-25, from the GitHub releases, while
 # api.adoptium.net was offline):

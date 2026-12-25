@@ -14,8 +14,8 @@ names. This check keeps it that way as the workflows change. It parses each work
 - every other action a step uses is local or named in ACTIONS (a new one is a reviewed edit to the list);
 - no docker:// step, no job container: or services:, and no reusable workflow but ./.github/workflows/<file>.yml;
 - a local action is under .github/actions and composite, and its steps are checked by these same rules;
-- tripwires: no env: (a workflow's, a job's or a step's) sets JAVA_HOME* or JDK_HOME, and no run: step matches one of
-  TRIPWIRE's JDK install or download shapes.
+- tripwires: no env: (a workflow's, a job's or a step's) sets JAVA_HOME* or JDK_HOME, and no run: step, nor
+  msys2/setup-msys2's install: or pacboy: (read as pacman -S), matches one of TRIPWIRE's JDK install or download shapes.
 
 It catches drift, not a hostile change: what other actions and steps do (their inputs, run: steps, $GITHUB_ENV,
 caches) is code review's job. Checking the JDK setup-jdk installs is #1303; auditing the workflows in general is #1304.
@@ -31,6 +31,7 @@ import sys
 
 SETUP_JDK = "./.github/actions/setup-jdk"
 SETUP_JAVA = "actions/setup-java"
+MSYS2 = "msys2/setup-msys2"
 LOCAL_ACTIONS = "./.github/actions/"
 # a reusable workflow in this repository: a file directly in .github/workflows, as GitHub requires
 LOCAL_WORKFLOW = re.compile(r"\./\.github/workflows/[^/]+\.ya?ml")
@@ -49,7 +50,7 @@ MAJOR = re.compile(r"[1-9][0-9]*")
 ACTIONS = {
     "actions/checkout", "actions/download-artifact", "actions/cache", "actions/cache/restore", "actions/cache/save",
     "actions/upload-artifact", "actions/upload-pages-artifact", "actions/deploy-pages", "actions/setup-node",
-    "gradle/actions/setup-gradle", "msys2/setup-msys2", SETUP_JAVA,
+    "gradle/actions/setup-gradle", MSYS2, SETUP_JAVA,
 }
 # A tripwire: env: names that point a tool at another JDK (any case)
 ENV_DENY = re.compile(r"JAVA_HOME.*|JDK_HOME", re.I)
@@ -267,6 +268,12 @@ class Check:
             elif name not in ACTIONS:
                 self.err(path, f"{label}: {uses}: not on the list of actions that get no JDK; if it gets none, add it "
                                "to ACTIONS in a reviewed change (.github/scripts/jdk-pins-check.py)")
+            elif name == MSYS2 and (with_ := with_of(step)):
+                # the tripwire on msys2's package lists, read as pacman -S
+                for key in ("install", "pacboy"):
+                    value = with_.get(key)
+                    if isinstance(value, str) and (shape := tripwire("pacman -S " + " ".join(value.split()))):
+                        self.err(path, f"{label}: with: {key} gets a JDK outside {SETUP_JDK} ({shape}): use it")
         return versions
 
     def local_action(self, uses, path, label):

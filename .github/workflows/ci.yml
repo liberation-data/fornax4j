@@ -172,8 +172,9 @@ jobs:
       # pinned for each platform its job runs on, and every pin is used; .github/jdk-pins.txt is well-formed;
       # actions/setup-java appears only in setup-jdk, as jdkfile; every other action is local (composite, under
       # .github/actions) or on the check's ACTIONS list; and no job uses docker://, container:, services: or a reusable
-      # workflow from outside .github/workflows. env: JAVA_HOME* and a few JDK installs in run: steps are tripwires. It
-      # catches drift, not a hostile change: what other actions and steps do is code review's job (#1303, #1304).
+      # workflow from outside .github/workflows. env: JAVA_HOME* and a few JDK installs in run: steps and msys2's
+      # package lists are tripwires. It catches drift, not a hostile change: what other actions and steps do is code
+      # review's job (#1303, #1304).
       - name: Check each workflow's JDK is pinned
         run: |
           python3 -I -c 'import yaml' 2> /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q python3-yaml; }

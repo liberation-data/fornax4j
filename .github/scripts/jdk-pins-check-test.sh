@@ -4,13 +4,14 @@
 # nothing uses, a pin twice, a malformed line, a URL that isn't its build's. setup-jdk: no version, last in its job too,
 # spelled as another path, a with: that isn't a mapping; a runner it can't place (a refused label, a list, a matrix it
 # can't read). The actions: setup-java in any case or in another local action, or in setup-jdk but not as jdkfile; an
-# action not on ACTIONS (setup-graalvm), while every listed one passes with any inputs; a docker:// step, a container
-# (eclipse-temurin, gradle:jdk25, an ordinary image), a service, a reusable workflow outside .github/workflows; a local
-# action outside .github/actions, missing or not composite. The tripwires: env: JAVA_HOME* or JDK_HOME, in any case and
-# at each level (empty ones and other names pass); apt, sdkman, curl from adoptium, default-jdk in a run:. Read as
-# YAML: flow-style steps, a quoted uses: with a comment, a commented job key, CRLF, a matrix's lists, exclude and
-# include; and a name, a description or a run: that only mentions Temurin passes. A pins file or workflow that isn't
-# UTF-8, or a workflow of the wrong shape, fails with a message, not a traceback; a .YML workflow is read.
+# action not on ACTIONS (setup-graalvm), while every listed one passes with any inputs but msys2's package lists; a
+# docker:// step, a container (eclipse-temurin, gradle:jdk25, an ordinary image), a service, a reusable workflow outside
+# .github/workflows; a local action outside .github/actions, missing or not composite. The tripwires: env: JAVA_HOME* or
+# JDK_HOME, in any case and at each level (empty ones and other names pass); apt, sdkman, curl from adoptium,
+# default-jdk in a run:, openjdk in msys2's install: or pacboy:. Read as YAML: flow-style steps, a quoted uses: with a
+# comment, a commented job key, CRLF, a matrix's lists, exclude and include; and a name, a description or a run: that
+# only mentions Temurin passes. A pins file or workflow that isn't UTF-8, or a workflow of the wrong shape, fails with a
+# message, not a traceback; a .YML workflow is read.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 d=$(mktemp -d)
@@ -218,6 +219,20 @@ job $'  other:
         with: { msystem: UCRT64, install: make }
       - uses: ./.github/actions/setup-jdk
         with: { Version: 25, cache: gradle }'
+expect 0 "5 pins, each used"
+# ... but msys2's install: and pacboy: are package lists, and the run: tripwire reads them as pacman -S
+for p in 'install: mingw-w64-ucrt-x86_64-openjdk' $'Install: |\n            make\n            mingw-w64-x86_64-openjdk' \
+    'pacboy: openjdk:p'; do
+  job "  other:
+    runs-on: windows-2025
+    steps:
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          $p"
+  k=${p%%:*}; expect 1 "b.yml: job other, step 1: with: ${k,,} gets a JDK outside ./.github/actions/setup-jdk (package manager install of a JDK)"
+done
+job $'  other:\n    runs-on: windows-2025\n    steps:\n      - uses: msys2/setup-msys2@v2\n        with: { install: make git, pacboy: "gcc:p cmake:p" }'
 expect 0 "5 pins, each used"
 # ... and a setup-jdk with: that isn't a mapping fails with a message
 job $'  other:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ./.github/actions/setup-jdk\n        with: [version, 25]'
