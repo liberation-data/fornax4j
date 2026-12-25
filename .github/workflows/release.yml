@@ -28,7 +28,9 @@
 # Portal or upload to it (.github/scripts/central.sh prepare and publish, #1126), which build, download and unpack
 # nothing. Every other job asks repo1.maven.org, which needs no token. portal-token-check.yml checks the environment's
 # token without uploading. The signing key (SIGNING_KEY and SIGNING_PASSWORD) is the environment's alone too (#1171): a
-# dry run signs with a throwaway key (.github/scripts/signing-key.sh).
+# dry run signs with a throwaway key (.github/scripts/signing-key.sh). The tests on Java 22 run in a job of their own,
+# java22, with no secrets and outside the environment, and publish needs it: a JDK under test never shares a runner with
+# the signing key or the publishing tokens.
 name: Release
 
 on:
@@ -446,11 +448,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Everything the publish job's Gradle and Maven steps download, fetched before the approval and cached for this run:
-  # Maven Central now and then refuses a runner, and when the publish job met that it failed after the approval (#737).
-  # Here a retry costs no approval, and publish restores the cache and builds offline. Runs only this repository's
-  # build, and gets no secrets. It starts from the warm cache release-deps.yml keeps on main, so a tag fetches only what
-  # changed since (#1165); .github/scripts/release-deps.sh says what is in its key, and why a release may use it.
+  # Everything the publish and java22 jobs' Gradle and Maven steps download, fetched before the approval and cached for
+  # this run: Maven Central now and then refuses a runner, and when the publish job met that it failed after the approval
+  # (#737). Here a retry costs no approval, and publish and java22 restore the cache and build offline. Runs only this
+  # repository's build, and gets no secrets. It starts from the warm cache release-deps.yml keeps on main, so a tag
+  # fetches only what changed since (#1165); .github/scripts/release-deps.sh says what is in its key, and why a release
+  # may use it.
   gradle-deps:
     name: Gradle and Maven dependencies
     needs: [version, natives-central, onnxruntime-central, ffmpeg-central]
@@ -473,10 +476,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # As publish sets them up: Gradle's toolchains read both.
-      - uses: ./.github/actions/setup-jdk
-        with:
-          version: 22
+      # 25 only, as publish: no job whose output publish restores ever has the Java 22 under test on disk. The fetch
+      # never asks for 22 (only java22's test passes -Pfornax.testJdk=22), so the cache holds the same without it.
       - uses: ./.github/actions/setup-jdk
         with:
           version: 25
@@ -587,17 +588,123 @@ jobs:
           lookup-only: true
           fail-on-cache-miss: true
 
+  # The Java modules' tests on Java 22, which the jars are compiled for (options.release in build.gradle), in a job of
+  # their own: a JDK under test never shares a runner with the signing key or the publishing tokens, so this job gets no
+  # secrets and isn't in the release environment. publish needs it, so a failure here stops the release, a dry run's
+  # too, before anything is signed and before a maintainer is asked to approve the upload. Its steps up to the test
+  # are publish's own, as publish runs them.
+  java22:
+    name: Test on Java 22
+    needs: [version, natives-central, natives, onnxruntime-central, onnxruntime, ffmpeg-central, ffmpeg, gradle-deps]
+    # As publish's: natives, onnxruntime and ffmpeg may be skipped, when Maven Central has their jars (and only then).
+    if: >-
+      ${{ !cancelled()
+      && needs.version.result == 'success' && needs.natives-central.result == 'success'
+      && (needs.natives.result == 'success'
+      || (needs.natives.result == 'skipped' && needs.natives-central.outputs.on_central == 'true'))
+      && needs.gradle-deps.result == 'success' && needs.onnxruntime-central.result == 'success'
+      && (needs.onnxruntime.result == 'success'
+      || (needs.onnxruntime.result == 'skipped' && needs.onnxruntime-central.outputs.on_central == 'true'))
+      && needs.ffmpeg-central.result == 'success'
+      && (needs.ffmpeg.result == 'success'
+      || (needs.ffmpeg.result == 'skipped' && needs.ffmpeg-central.outputs.on_central == 'true')) }}
+    runs-on: ubuntu-24.04
+    # the test's 60 minutes, with room for the checkout, Java, the cache and the artifacts
+    timeout-minutes: 80
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      NATIVES_ON_CENTRAL: ${{ needs.natives-central.outputs.on_central }}
+      NAT: -Pfornax.natives.central=${{ needs.natives-central.outputs.on_central }}
+      ORT_ON_CENTRAL: ${{ needs.onnxruntime-central.outputs.on_central }}
+      ORT: -Pfornax.onnxruntime.central=${{ needs.onnxruntime-central.outputs.on_central }}
+      FFMPEG_ON_CENTRAL: ${{ needs.ffmpeg-central.outputs.on_central }}
+      FF: -Pfornax.ffmpeg.central=${{ needs.ffmpeg-central.outputs.on_central }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # 22 for the tests; 25, the last, is JAVA_HOME and builds.
+      - uses: ./.github/actions/setup-jdk
+        with:
+          version: 22
+      - uses: ./.github/actions/setup-jdk
+        with:
+          version: 25
+
+      # What gradle-deps fetched, before the approval: every Gradle step below runs --offline, so it needs no network to
+      # configure or build, and a dependency missing from the cache fails at once and names itself. The paths are
+      # gradle-deps' own; the cache is found only under the same ones.
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+            ${{ runner.temp }}/m2
+          key: gradle-release-${{ github.run_id }}
+          fail-on-cache-miss: true
+
+      # Back into build/native/<dir>, where native/build.sh left them, when this release publishes them.
+      - uses: actions/download-artifact@v8
+        if: env.NATIVES_ON_CENTRAL == 'false'
+        with:
+          name: natives-linux-x86_64-vulkan
+          path: build/native/linux-x86_64-vulkan
+      - uses: actions/download-artifact@v8
+        if: env.NATIVES_ON_CENTRAL == 'false'
+        with:
+          name: natives-macos-aarch64-metal
+          path: build/native/macos-arm64-metal
+
+      # ONNX Runtime's libraries, built from source without telemetry, into build/onnxruntime/<os>-<arch>, when this
+      # release publishes them
+      - uses: actions/download-artifact@v8
+        if: env.ORT_ON_CENTRAL == 'false'
+        with:
+          pattern: onnxruntime-*
+          path: build/onnxruntime-artifacts
+      - name: ONNX Runtime's libraries into place
+        if: env.ORT_ON_CENTRAL == 'false'
+        run: |
+          for d in build/onnxruntime-artifacts/onnxruntime-*; do
+            p=${d##*/onnxruntime-}; mkdir -p "build/onnxruntime/$p"; cp "$d"/* "build/onnxruntime/$p/"
+          done
+
+      # ffmpeg's libraries and the shim, built and checked on each platform, into build/ffmpeg/<os>-<arch>, when this
+      # release publishes them
+      - uses: actions/download-artifact@v8
+        if: env.FFMPEG_ON_CENTRAL == 'false'
+        with:
+          pattern: ffmpeg-*
+          path: build/ffmpeg-artifacts
+      - name: ffmpeg's libraries into place
+        if: env.FFMPEG_ON_CENTRAL == 'false'
+        run: |
+          for d in build/ffmpeg-artifacts/ffmpeg-*; do
+            p=${d##*/ffmpeg-}; mkdir -p "build/ffmpeg/$p"; cp "$d"/* "build/ffmpeg/$p/"
+          done
+
+      # The same tests as publish's "Build and test", on Java 22: some 31 minutes, up from 11 in early December 2026, so
+      # its timeout leaves room to grow.
+      - name: Test on Java 22
+        timeout-minutes: 60
+        run: ./gradlew --no-daemon --offline test -Pversion="$VERSION" "$NAT" "$ORT" "$FF" -Pfornax.natives.require=true -Pfornax.testJdk=22 -Porg.gradle.java.installations.fromEnv=JAVA_HOME_22_X64
+
   publish:
     name: Publish ${{ needs.version.outputs.version }}${{ needs.version.outputs.dry_run == 'true' && ' (dry run)' || '' }}
-    needs: [version, natives-central, natives, metal-smoke, onnxruntime-central, onnxruntime, ffmpeg-central, ffmpeg, docs, gradle-deps]
-    # Every job before it passed, but natives (with metal-smoke), onnxruntime and ffmpeg may be skipped, when Maven
-    # Central has their jars (and only then): a skipped job would skip this one too without the condition.
+    needs: [version, natives-central, natives, metal-smoke, onnxruntime-central, onnxruntime, ffmpeg-central, ffmpeg, docs, gradle-deps, java22]
+    # Every job before it passed (java22 too: a failed or skipped Java 22 test means nothing is signed or published),
+    # but natives (with metal-smoke), onnxruntime and ffmpeg may be skipped, when Maven Central has their jars (and only
+    # then): a skipped job would skip this one too without the condition.
     if: >-
       ${{ !cancelled()
       && needs.version.result == 'success' && needs.natives-central.result == 'success'
       && ((needs.natives.result == 'success' && needs.metal-smoke.result == 'success')
       || (needs.natives.result == 'skipped' && needs.metal-smoke.result == 'skipped' && needs.natives-central.outputs.on_central == 'true'))
-      && needs.docs.result == 'success' && needs.gradle-deps.result == 'success' && needs.onnxruntime-central.result == 'success'
+      && needs.docs.result == 'success' && needs.gradle-deps.result == 'success' && needs.java22.result == 'success'
+      && needs.onnxruntime-central.result == 'success'
       && (needs.onnxruntime.result == 'success'
       || (needs.onnxruntime.result == 'skipped' && needs.onnxruntime-central.outputs.on_central == 'true'))
       && needs.ffmpeg-central.result == 'success'
@@ -633,10 +740,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # 22 for the tests on the oldest Java Fornax supports; 25, the last, is JAVA_HOME and builds.
-      - uses: ./.github/actions/setup-jdk
-        with:
-          version: 22
+      # 25 builds; the tests on Java 22 ran in java22.
       - uses: ./.github/actions/setup-jdk
         with:
           version: 25
@@ -701,12 +805,6 @@ jobs:
       - name: Build and test
         timeout-minutes: 45
         run: ./gradlew --no-daemon --offline build -Pversion="$VERSION" "$NAT" "$ORT" "$FF" -Pfornax.natives.require=true -Pfornax.onnx.require=true -Pfornax.av.require=true
-
-      # The same tests on Java 22, which the jars are compiled for (options.release in build.gradle): some 31 minutes,
-      # up from 11 in early December 2026, so its timeout leaves room to grow.
-      - name: Test on Java 22
-        timeout-minutes: 60
-        run: ./gradlew --no-daemon --offline test -Pversion="$VERSION" "$NAT" "$ORT" "$FF" -Pfornax.natives.require=true -Pfornax.testJdk=22 -Porg.gradle.java.installations.fromEnv=JAVA_HOME_22_X64
 
       # Everything signed, into a local repository: what a release uploads, and what a dry run stops at. The signing
       # key is the release environment's (#1171): a real release signs with it or fails, and a dry run, which isn't in
