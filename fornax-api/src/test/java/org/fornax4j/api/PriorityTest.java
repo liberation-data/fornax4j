@@ -12,6 +12,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.fornax4j.api.Priority.*;
@@ -149,6 +151,8 @@ class PriorityTest {
     void aRemoteServerSendsTheClassAskedFor() throws IOException {
         var sent = new CopyOnWriteArrayList<String>();
         HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        // its handlers off the dispatcher thread, which stop joins with no timeout (#1290)
+        http.setExecutor(Executors.newCachedThreadPool(Thread.ofPlatform().daemon().factory()));
         http.createContext("/", ex -> {
             ex.getRequestBody().readAllBytes();
             String h = ex.getRequestHeaders().getFirst(HEADER);
@@ -171,6 +175,7 @@ class PriorityTest {
         } finally {
             server.close();
             http.stop(0);
+            ((ExecutorService) http.getExecutor()).shutdownNow();
         }
     }
 }
