@@ -6,10 +6,11 @@
 # gradle:jdk25, an ordinary image), a service, a reusable workflow outside .github/workflows, a local action outside
 # .github/actions, missing or not composite; a custom shell, in a step, a job's or workflow's defaults or a matrix. The
 # inputs: one not in INPUTS (another server, submodules, a mirror, run-id), a key in another case or given twice, a
-# with: that isn't a mapping, another repository or ref, a path to the tool cache, the workspace itself, .github in any
-# case, outside the workspace, with .., through a matrix or an expression; setup-java in setup-jdk with another file;
-# and every allowed form passes. Triggers: pull_request_target, workflow_run. env: BASH_ENV, JAVA_HOME_* and the rest,
-# in any case and at each level; empty ones pass. setup-jdk: no version, last in its job too, spelled as another path;
+# with: that isn't a mapping, another repository or ref, a path to the tool cache, the workspace itself, .git, .github
+# or .gitmodules in any case, not ASCII, a Windows short name, outside the workspace, with .., through a matrix (one
+# with a line break too) or an expression; setup-java in setup-jdk with another file; and every allowed form passes.
+# Triggers: pull_request_target, workflow_run. env: BASH_ENV, JAVA_HOME_*, INPUT_* and the rest, in any case and at
+# each level; empty ones pass. setup-jdk: no version, last in its job too, spelled as another path;
 # a runner it can't place (a refused label, a list, a matrix it can't read). The tripwire: apt, sdkman, curl from
 # adoptium, default-jdk, an msys2 install: list. Read as YAML: flow-style steps, a quoted uses: with a comment, a
 # commented job key, CRLF, a matrix's lists, exclude and include; and a name, a description or a run: that only mentions
@@ -192,12 +193,12 @@ uses() {
     strategy:
       matrix:
         include:
-          - { dir: linux-x86_64-vulkan, up: ../.., gh: .GitHub/actions }
+          - { dir: linux-x86_64-vulkan, up: ../.., gh: .GitHub/actions, nl: \"x\\n.github/actions\" }
     steps:
       - uses: $a$w"
 }
 co=actions/checkout@v7
-unlisted="isn't in INPUTS. Add it in a reviewed change (.github/scripts/jdk-pins-check.py) only if it fetches nothing from outside this repository and the commit under check, and writes nothing under .github or the tool cache."
+unlisted="isn't in INPUTS. Add it in a reviewed change (.github/scripts/jdk-pins-check.py) only if it fetches nothing from outside this repository and the commit under check, and writes nothing under .git, .github or the tool cache."
 # ... another repository's files, another commit, another server, submodules, another mirror, a download from elsewhere
 uses $co 'repository: octo-org/jdk'
 expect 1 "b.yml: job other, step 1: actions/checkout: with: repository 'octo-org/jdk' isn't '\${{ github.repository }}'"
@@ -256,18 +257,22 @@ for p in '${{ runner.tool_cache }}/Java_jdkfile/25.0.1/x64' '${{ env.RUNNER_TOOL
 done
 uses actions/cache@v5 'path: |' '  ~/.gradle/caches' '  /opt/hostedtoolcache/Java_jdkfile' 'key: k'
 expect 1 "actions/cache: with: path: '/opt/hostedtoolcache/Java_jdkfile' is outside the workspace"
-for p in . ./ 'a/..' .github .github/actions/setup-jdk ./.github/workflows .GitHub/actions .GITHUB '.github./x'; do
+for p in . ./ 'a/..' .github .github/actions/setup-jdk ./.github/workflows .GitHub/actions .GITHUB '.github./x' \
+    .git/hooks .GIT/hooks .git .gitmodules; do
   uses $co "path: '$p'"
   expect 1 "actions/checkout: with: path: '$p' is "
-  [[ $out == *"the workspace itself"* || $out == *"under .github"* || $out == *"a .. segment"* ]] || bad "$p: $out"
+  [[ $out == *"the workspace itself"* || $out == *"under .git or .github"* || $out == *"a .. segment"* ]] || bad "$p: $out"
 done
 # shellcheck disable=SC2088 # a literal ~, as a workflow writes it
 for p in /tmp/jdk 'C:\hostedtoolcache' '~/.m2' '~/.gradle/../x' 'a/../b' '${{ runner.temp }}/../work/x' \
     '~/.cache/huggingface/../../.m2' 'build/native/${{ matrix.up }}/x' '${{ matrix.gh }}' '.git*/actions' \
-    '${{ runner.temp }}/'; do
+    '${{ runner.temp }}/' 'a\..\.github' './.\.github' $'.g\u0131thub/actions' 'GITHUB~1/actions'; do
   uses actions/download-artifact@v8 "path: '$p'"
   expect 1 "actions/download-artifact: with: path: '"
 done
+# ... a matrix value with a line break: the action reads two paths
+uses actions/cache@v5 'path: build/${{ matrix.nl }}' 'key: k'
+expect 1 "actions/cache: with: path: '.github/actions' is under .git or .github"
 uses actions/cache/save@v5 'path: build/${{ matrix.missing }}' 'key: k'
 expect 1 "actions/cache/save: with: path: can't read build/\${{ matrix.missing }}, whose value isn't one path in every combination (None)"
 uses actions/cache@v5 "path: ''" 'key: k'
@@ -380,7 +385,7 @@ expect 1 "b.yml: env: BASH_ENV changes how a shell, Node or the JVM starts"
 for e in 'java_home_25_x64: /opt/jdk' 'JAVA_HOME: /opt/jdk' 'NODE_OPTIONS: --require ./x.js' 'GRADLE_OPTS: -Dx=1' \
     'Path: /opt/jdk/bin' 'LD_PRELOAD: ./x.so' 'DYLD_INSERT_LIBRARIES: ./x.dylib' 'RUNNER_TOOL_CACHE: ./t' 'ENV: ./x' \
     'JAVA_TOOL_OPTIONS: -javaagent:x.jar' 'bash_env: 0' 'JDK_JAVA_OPTIONS: x' '_JAVA_OPTIONS: x' 'JDK_HOME: x' \
-    'AGENT_TOOLSDIRECTORY: x'; do
+    'AGENT_TOOLSDIRECTORY: x' 'INPUT_MIRROR: https://nodejs.example.invalid' 'input_github-server-url: x'; do
   job "  x:
     runs-on: ubuntu-24.04
     steps:

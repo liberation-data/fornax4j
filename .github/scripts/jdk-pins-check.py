@@ -3,16 +3,17 @@
 .github/jdk-pins.txt and .github/workflows; the local actions are the workflows dir's sibling `actions`.
 
 This check makes .github/actions/setup-jdk the only declared way a job gets a JDK: every action a workflow or local
-action uses is local or on INPUTS, and takes only the inputs INPUTS lists for it, each within its limit, so none
-fetches files from outside this repository and the commit under check, or writes under .github or the tool cache; no
+action uses is local or on INPUTS, and takes only the inputs INPUTS lists for it, each within its limit, so none fetches
+files from outside this repository and the commit under check, or writes under .git, .github or the tool cache; no
 workflow runs on a trigger that runs a fork's code with this repository's secrets; no env: sets a variable that changes
-how a shell, Node or the JVM starts; no job or step runs in a container (a job's container:, or a custom shell:), calls
-a reusable workflow from outside the repository, or has a service image; and every setup-jdk step's major is pinned for
-each platform its job runs on. Outside it: a run: step can still fetch anything (the few install and download shapes
-matched below are a tripwire, not a boundary, and review covers run: steps); the runner image's own preinstalled JDKs;
-allowed actions run at whatever tag or ref they name (pinning actions to commit SHAs is separate); a cache entry's
-contents aren't constrained by path: (actions/cache extracts with absolute paths), so caches are trusted as far as the
-branches that write them; and the env list is a tripwire too (a run: step can write $GITHUB_ENV).
+how a shell, Node or the JVM starts, or an action's input; no job or step runs in a container (a job's container:, or a
+custom shell:), calls a reusable workflow from outside the repository, or has a service image; and every setup-jdk
+step's major is pinned for each platform its job runs on. Outside it: a run: step can still fetch anything (the few
+install and download shapes matched below are a tripwire, not a boundary, and review covers run: steps); the runner
+image's own preinstalled JDKs; allowed actions run at whatever tag or ref they name (pinning actions to commit SHAs is
+separate); a cache entry's contents aren't constrained by path: (actions/cache extracts with absolute paths), so caches
+are trusted as far as the branches that write them; and the env list is a tripwire too (a run: step can write
+$GITHUB_ENV).
 
 Each workflow and each local action is parsed as YAML (yaml.safe_load), so flow style, quoting, anchors and comments
 are read as GitHub reads them, and nothing here reads a name, a description or a comment. The rules:
@@ -22,10 +23,11 @@ are read as GitHub reads them, and nothing here reads a name, a description or a
 - The with: of setup-jdk or an action in INPUTS is a mapping. Its keys, read as GitHub reads them (any case, a space as
   _), are each in INPUTS for that action, once. Each value is within its limit: any; one of the exact texts or
   expressions given (checkout's repository: this one, its ref: the commit under check); a number; true or false; or a
-  PATH. Each line of a PATH, but ! excludes, is a workspace path that isn't the workspace itself, has no .. and doesn't
-  start with .github (in any case), or is under ${{ runner.temp }}/ or HOME_ROOTS; ${{ matrix.<key> }} in it is
-  resolved through the job's matrix and each value checked; another expression or a glob fails. A READ_PATH, files only
-  hashed for a cache key, may be under .github.
+  PATH. Each line of a PATH, but ! excludes, is ASCII, and either a workspace path that isn't the workspace itself, has
+  no .. or ~ (a Windows short name: GITHUB~1) and doesn't start with .git (in any case: .git's hooks, .github,
+  .gitmodules), or one under ${{ runner.temp }}/ or HOME_ROOTS; ${{ matrix.<key> }} in it is resolved through the
+  job's matrix and each value's lines checked; another expression or a glob fails. A READ_PATH, files only hashed for a
+  cache key, may be under .github.
 - No workflow's on: has pull_request_target or workflow_run.
 - No env: (a workflow's, a job's, or a step's, in a workflow or a local action) sets a name ENV_DENY matches, in any
   case, to a non-empty value.
@@ -87,7 +89,7 @@ def exactly(*texts):
 
 # The actions the workflows use, each getting no JDK: owner/repo[/path] (lower case, any ref) or setup-jdk, each with
 # the inputs it may take and their limits. Every other input fails: one is added only if it fetches nothing from
-# outside this repository and the commit under check, and writes nothing under .github or the tool cache.
+# outside this repository and the commit under check, and writes nothing under .git, .github or the tool cache.
 INPUTS = {
     # this repository at the commit under check: the push's, or the pull request's head
     "actions/checkout": {
@@ -126,8 +128,9 @@ TEMP = re.compile(r"\$\{\{\s*runner\.temp\s*\}\}/")
 HOME_ROOTS = ("~/.cache/huggingface/", "~/.gradle/caches/", "~/.gradle/wrapper/dists/")
 # Triggers that run a workflow with this repository's secrets on code or artifacts from a fork
 TRIGGERS = ("pull_request_target", "workflow_run")
-# The env: names that change how a shell, Node or the JVM starts, or where tools come from (any case): a tripwire
-ENV_DENY = re.compile(r"BASH_ENV|ENV|NODE_OPTIONS|RUNNER_TOOL_CACHE|AGENT_TOOLSDIRECTORY|JAVA_HOME.*|JDK_HOME|"
+# The env: names that change how a shell, Node or the JVM starts, where tools come from, or an action's inputs as it
+# reads them (INPUT_<NAME>) (any case): a tripwire
+ENV_DENY = re.compile(r"INPUT_.*|BASH_ENV|ENV|NODE_OPTIONS|RUNNER_TOOL_CACHE|AGENT_TOOLSDIRECTORY|JAVA_HOME.*|JDK_HOME|"
                       r"JAVA_TOOL_OPTIONS|JDK_JAVA_OPTIONS|_JAVA_OPTIONS|GRADLE_OPTS|PATH|LD_PRELOAD|DYLD_.*", re.I)
 
 # The tripwire: command shapes that install or download a JDK, in lower case, within one command (no ; | or && before
@@ -234,9 +237,11 @@ def matrix_values(job, text, noun, inside=False):
 
 
 def path_problem(line, read_only=False):
-    """Why one line of a PATH (or READ_PATH, read_only) value isn't one this check allows, or None: a workspace path
-    that isn't the workspace itself, has no .. and (unless read_only) doesn't start with .github; or one under
+    """Why one line of a PATH (or READ_PATH, read_only) value isn't one this check allows, or None: an ASCII workspace
+    path that isn't the workspace itself, has no .. or ~ and (unless read_only) doesn't start with .git; or one under
     ${{ runner.temp }}/ or HOME_ROOTS. No other expression, no glob."""
+    if not line.isascii():
+        return "not ASCII (a file system may read a letter as another: .g\u0131thub as .github)"
     if TEMP.match(line):
         rest = line[TEMP.match(line).end():]
     elif any(line == r.rstrip("/") or line.startswith(r) for r in HOME_ROOTS):
@@ -254,11 +259,14 @@ def path_problem(line, read_only=False):
         return None if rest.strip("/") else "a root itself"
     if line.startswith(("/", "\\", "~", "$", "%")) or re.match(r"[A-Za-z]:", line):
         return "outside the workspace"
+    if "~" in line:
+        return "a ~, as in a Windows short name (GITHUB~1 for .github)"
     norm = posixpath.normpath(line.replace("\\", "/"))
     if norm == ".":
         return "the workspace itself"
-    if not read_only and norm.lower().startswith(".github"):
-        return "under .github, where the local actions and workflows are"
+    if not read_only and norm.lower().startswith(".git"):
+        return ("under .git or .github (or .gitmodules and the like), where git's hooks and config, the local actions "
+                "and workflows are")
     return None
 
 
@@ -311,8 +319,8 @@ class Check:
             if k not in allowed:
                 self.err(path, f"{label}: {action}: with: {key} isn't in INPUTS. Add it in a reviewed change "
                                "(.github/scripts/jdk-pins-check.py) only if it fetches nothing from outside this "
-                               "repository and the commit under check, and writes nothing under .github or the tool "
-                               "cache.")
+                               "repository and the commit under check, and writes nothing under .git, .github or the "
+                               "tool cache.")
                 continue
             limit = allowed[k]
             if limit in (ANY, PINNED):
@@ -337,10 +345,12 @@ class Check:
             values, why = matrix_values(job, line, "path", inside=True)
             if values is None:
                 self.err(path, f"{where}: can't read {why}")
-            for v in values or []:
-                if why := path_problem(v.strip(), read_only):
-                    self.err(path, f"{where}: {v.strip()!r} is {why}: a path is one in the workspace (outside .github "
-                                   "if a step writes there) or under ${{ runner.temp }}/, " + ", ".join(HOME_ROOTS))
+            # a matrix value can hold a line break, so each value's own lines, as the action splits them
+            for v in (w.strip() for x in values or [] for w in x.splitlines() if w.strip()):
+                if why := path_problem(v, read_only):
+                    self.err(path, f"{where}: {v!r} is {why}: a path is one in the workspace (outside .git and "
+                                   ".github if a step writes there) or under ${{ runner.temp }}/, "
+                                   + ", ".join(HOME_ROOTS))
 
     def env(self, node, path, where):
         """Checks an env: (a workflow's, a job's or a step's) sets none of ENV_DENY's names to a non-empty value."""
@@ -352,8 +362,8 @@ class Check:
             return
         for key, value in env.items():
             if ENV_DENY.fullmatch(str(key).strip()) and value not in ("", None):
-                self.err(path, f"{where}: env: {key} changes how a shell, Node or the JVM starts, or where tools "
-                               "come from")
+                self.err(path, f"{where}: env: {key} changes how a shell, Node or the JVM starts, where tools "
+                               "come from, or an action's input: set an input in with:, or use another name")
 
     # --- the pins file ---
     def read_pins(self):
