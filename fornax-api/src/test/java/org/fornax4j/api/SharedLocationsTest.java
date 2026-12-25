@@ -6,6 +6,7 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -217,8 +218,8 @@ class SharedLocationsTest {
         Files.delete(user().resolve(SharedLocations.FILE));
         Path m = write(machine(), "allow-user-config = yes\n");
         var x = assertThrows(IllegalStateException.class, this::resolve);
-        assertEquals("the Fornax4j shared server's config " + m + " gives allow-user-config yes, not true or false",
-                x.getMessage());
+        assertEquals("the Fornax4j shared server's config " + m + " at line 1 gives allow-user-config yes, not true or "
+                + "false", x.getMessage());
         Files.writeString(m, "model-cache = /a\nfoo = 1\n");
         x = assertThrows(IllegalStateException.class, this::resolve);
         assertTrue(x.getMessage().contains("it takes allow-cpu, allow-user-config, backend, data-dir, driver-environment.NAME, "
@@ -351,7 +352,7 @@ class SharedLocationsTest {
         return SharedLocations.resolve(machineDir, userDir, "Windows 11", home(), file -> {
             if (!Files.exists(file)) return null;
             throw new org.fornax4j.api.internal.TrustedFile.Skipped(SKIP);
-        });
+        }, tmp.resolve("cache.properties"));
     }
 
     /**
@@ -368,7 +369,7 @@ class SharedLocationsTest {
         assertEquals(Map.of(), l.driverEnvironment(), "no driver variables of the skipped file's");
         assertEquals(SharedLocations.DEFAULT, l.driverEnvironmentFrom());
         String said = "the Fornax4j shared server's config " + m + " " + SKIP;
-        assertEquals(said, l.machineConfigSkipped());
+        assertEquals(said, l.machineConfigNote());
         assertNull(l.userConfigSkipped(), "the user's isn't passed over: there is no machine's");
         assertEquals(List.of(said), l.startNotes(Map.<String, String>of()::get, tmp.resolve("sets")));
         Path u = write(user(), "model-cache = /mine/models\n"
@@ -380,10 +381,10 @@ class SharedLocationsTest {
                 "the user's driver variables alone, never merged with the skipped file's");
         assertEquals(u.toString(), l.driverEnvironmentFrom());
         assertEquals(u, l.configFile(), "set in the user's");
-        assertEquals(said, l.machineConfigSkipped());
+        assertEquals(said, l.machineConfigNote());
         assertFalse(l.offline());
         Files.delete(m);
-        assertNull(skipping(machine(), user()).machineConfigSkipped(), "no file: nothing to say");
+        assertNull(skipping(machine(), user()).machineConfigNote(), "no file: nothing to say");
     }
 
     /**
@@ -393,9 +394,157 @@ class SharedLocationsTest {
     @Test void aMachinesConfigRefusedIsStillRefused() throws IOException {
         Path m = write(machine(), "offline = true\n");
         var x = assertThrows(IllegalStateException.class, () -> SharedLocations.resolve(machine(), user(), "Windows 11",
-                home(), file -> { throw new IllegalArgumentException("can be written by Users (S-1-5-32-545)"); }));
+                home(), file -> { throw new IllegalArgumentException("can be written by Users (S-1-5-32-545)"); },
+                tmp.resolve("cache.properties")));
         assertEquals("the Fornax4j shared server's config " + m + " can be written by Users (S-1-5-32-545)",
                 x.getMessage());
+    }
+
+    // ---- the machine's config held open, on Windows: this account's cached copy (#1269) ----
+
+    /** The machine's config read through WindowsOwnership's handles, faked, as on Windows. */
+    static org.fornax4j.api.internal.TrustedFile through(org.fornax4j.api.internal.WindowsOwnershipTest.Fake fake) {
+        return new org.fornax4j.api.internal.TrustedFile() {
+            @Override public Path check(Path file) { throw new UnsupportedOperationException(); }
+
+            @Override public Content read(Path file, int max) throws IOException {
+                return org.fornax4j.api.internal.WindowsOwnership.read(file, "move the shared server's data and models",
+                        max, fake, new org.fornax4j.api.internal.WindowsOwnership.Timing(2000, ms -> {}));
+            }
+        };
+    }
+
+    Path cache() { return tmp.resolve("account/fornax4j/" + org.fornax4j.api.internal.MachineConfigCache.FILE); }
+
+    SharedLocations windows(org.fornax4j.api.internal.WindowsOwnershipTest.Fake fake) {
+        return SharedLocations.resolve(org.fornax4j.api.internal.WindowsOwnershipTest.FOLDER, user(), "Windows 11",
+                home(), through(fake), cache());
+    }
+
+    static final Path MACHINE_FILE = org.fornax4j.api.internal.WindowsOwnershipTest.FILE;
+
+    /**
+     * Each good read of the machine's file keeps its settings, with its key, in the account's own folder; when the file
+     * is later held open past the deadline, that copy is used, for the file as it is now, and said.
+     */
+    @Test void aHeldMachinesConfigIsServedFromTheAccountsCopy() throws IOException {
+        var fake = new org.fornax4j.api.internal.WindowsOwnershipTest.Fake();
+        fake.content = "model-cache = /srv/models\noffline = true\n".getBytes(StandardCharsets.UTF_8);
+        var l = windows(fake);
+        assertTrue(l.offline());
+        assertNull(l.machineConfigNote());
+        assertTrue(Files.isRegularFile(cache()), "kept on a good read");
+        String kept = Files.readString(cache(), StandardCharsets.ISO_8859_1);
+        assertTrue(kept.contains("value.offline=true") && kept.contains("value.model-cache=/srv/models"), kept);
+        assertFalse(kept.contains("model-cache = /srv/models"), "the settings, not the file's bytes");
+        try (var files = Files.list(cache().getParent())) {
+            assertEquals(List.of(cache()), files.toList(), "written whole, then moved: no temp file left");
+        }
+        fake.heldReopens = 1000;
+        l = windows(fake);
+        assertTrue(l.offline(), "from the copy");
+        assertEquals(Path.of("/srv/models"), l.modelCache());
+        assertEquals(MACHINE_FILE.toString(), l.offlineFrom());
+        assertNotNull(l.machineConfigNote());
+        assertTrue(l.machineConfigNote().startsWith("the Fornax4j shared server's config " + MACHINE_FILE + " is held "
+                + "open, or locked, by another program, so it couldn't be read: its settings are taken from this "
+                + "account's copy of them, read from it at "), l.machineConfigNote());
+        assertTrue(l.machineConfigNote().contains(" and kept in " + cache()), l.machineConfigNote());
+        assertTrue(l.startNotes(Map.<String, String>of()::get, tmp.resolve("sets")).contains(l.machineConfigNote()));
+    }
+
+    /** With no copy, a copy of another file, or one of the file as it was before a change, a held file is refused. */
+    @Test void aHeldMachinesConfigWithNoMatchingCopyIsRefused() {
+        var fake = new org.fornax4j.api.internal.WindowsOwnershipTest.Fake();
+        fake.heldReopens = 1000;
+        var x = assertThrows(IllegalStateException.class, () -> windows(fake));
+        assertEquals("the Fornax4j shared server's config " + MACHINE_FILE + " "
+                + org.fornax4j.api.internal.WindowsOwnership.HELD + "; this account has no copy of its settings from a "
+                + "good read of the file as it is now to use instead (" + cache() + ")", x.getMessage());
+        // kept, then the file changed: its key no longer matches
+        var good = new org.fornax4j.api.internal.WindowsOwnershipTest.Fake();
+        assertTrue(windows(good).offline());
+        var changed = new org.fornax4j.api.internal.WindowsOwnershipTest.Fake();
+        changed.changeTime++;
+        changed.heldReopens = 1000;
+        assertThrows(IllegalStateException.class, () -> windows(changed));
+        var reowned = new org.fornax4j.api.internal.WindowsOwnershipTest.Fake();
+        reowned.fileSecurity = new org.fornax4j.api.internal.WindowsOwnership.Security(
+                org.fornax4j.api.internal.WindowsOwnership.SYSTEM, reowned.fileSecurity.dacl());
+        reowned.heldReopens = 1000;
+        assertThrows(IllegalStateException.class, () -> windows(reowned), "the owner changed");
+        var same = new org.fornax4j.api.internal.WindowsOwnershipTest.Fake();
+        same.heldReopens = 1000;
+        assertTrue(windows(same).offline(), "the file as it was: the copy serves");
+    }
+
+    /** A copy that is corrupt, of the wrong format, or whose settings the machine's file couldn't have, is no copy. */
+    @Test void aCorruptCopyIsNoCopy() throws IOException {
+        assertTrue(windows(new org.fornax4j.api.internal.WindowsOwnershipTest.Fake()).offline());
+        String kept = Files.readString(cache(), StandardCharsets.ISO_8859_1);
+        for (String bad : List.of("", "\u0000garbage\\uZZZZ", kept.replace("format=1", "format=2"),
+                kept.replace("value.offline=true", "value.offline=maybe"),
+                kept.replace("value.offline=true", "value.allow-user-confg=true"),
+                kept.replace("value.offline=true", "value.offline=true\nstray=1"),
+                kept.replaceAll("read-at=.*", "read-at=yesterday"), "x".repeat(70_000))) {
+            Files.writeString(cache(), bad, StandardCharsets.ISO_8859_1);
+            var held = new org.fornax4j.api.internal.WindowsOwnershipTest.Fake();
+            held.heldReopens = 1000;
+            var x = assertThrows(IllegalStateException.class, () -> windows(held), bad);
+            assertTrue(x.getMessage().contains("this account has no copy"), x.getMessage());
+        }
+    }
+
+    // ---- the machine's file's text: its line named (#1269) ----
+
+    /**
+     * The machine's file, on every OS, is refused for a byte order mark, UTF-16, a key it doesn't take (a later
+     * Fornax4j's too) and a value it can't, each naming the line; the user's file says what it said before.
+     */
+    @Test void theMachinesRefusalsNameTheLine() throws IOException {
+        Path m = machine().resolve(SharedLocations.FILE);
+        Files.createDirectories(machine());
+        Map<byte[], String> cases = new java.util.LinkedHashMap<>();
+        cases.put(("\uFEFFoffline = true\n").getBytes(StandardCharsets.UTF_8),
+                "at line 1 starts with a byte order mark: save it as UTF-8, without a byte order mark");
+        cases.put("offline = true\n".getBytes(StandardCharsets.UTF_16LE), "at line 1 has a NUL byte, as UTF-16 text "
+                + "has: save it as UTF-8, without a byte order mark");
+        cases.put("offline = true\n".getBytes(StandardCharsets.UTF_16), "at line 1 starts with a UTF-16 byte order "
+                + "mark: it is UTF-16 text: save it as UTF-8, without a byte order mark");
+        cases.put(new byte[] {'#', '\n', 'a', '\n', (byte) 0xC3}, "at line 3 isn't UTF-8 text");
+        cases.put("# the machine's\n\noffline = true\nallow-user-confg = true\n".getBytes(StandardCharsets.UTF_8),
+                "at line 4 has the key allow-user-confg, which it doesn't take (it takes allow-cpu, allow-user-config, "
+                        + "backend, data-dir, driver-environment.NAME, hub-endpoint, library-path, model-cache, "
+                        + "model-dirs, offline)");
+        cases.put("offline = true\nbackend = Vulkan!\n".getBytes(StandardCharsets.UTF_8),
+                "at line 2 gives backend Vulkan!, which isn't a backend's name (such as vulkan, hip, cuda, metal or cpu)");
+        cases.put("model-dirs = /a:\\\n   /b:\\\n   \noffline = 1\n".getBytes(StandardCharsets.UTF_8),
+                "at line 1 gives model-dirs an empty entry (they are separated by :)");
+        cases.put("model-dirs = /a:\\\n   /b\noffline = 1\n".getBytes(StandardCharsets.UTF_8),
+                "at line 3 gives offline 1, not true or false");
+        cases.put("offline = true\r\r\noffline = false\n".getBytes(StandardCharsets.UTF_8),
+                "gives offline twice, at lines 1 and 3");
+        cases.put("a = \\u00zz\n".getBytes(StandardCharsets.UTF_8), "at line 1 isn't a properties file (");
+        for (var c : cases.entrySet()) {
+            Files.write(m, c.getKey());
+            var x = assertThrows(IllegalStateException.class, this::resolve, c.getValue());
+            assertTrue(x.getMessage().startsWith("the Fornax4j shared server's config " + m + " " + c.getValue()),
+                    x.getMessage());
+        }
+        Files.delete(m);
+        // the user's: as before
+        Path u = user().resolve(SharedLocations.FILE);
+        Files.createDirectories(user());
+        Files.write(u, "offline = true\nnonsense = 1\n".getBytes(StandardCharsets.UTF_8));
+        assertTrue(assertThrows(IllegalStateException.class, this::resolve).getMessage()
+                .startsWith("the Fornax4j shared server's config " + u + " has the key nonsense, which it doesn't take"));
+        Files.write(u, "offline = 1\n".getBytes(StandardCharsets.UTF_8));
+        assertTrue(assertThrows(IllegalStateException.class, this::resolve).getMessage()
+                .endsWith(u + " gives offline 1, not true or false"));
+        Files.write(u, "\uFEFFoffline = true\n".getBytes(StandardCharsets.UTF_8));
+        assertTrue(assertThrows(IllegalStateException.class, this::resolve).getMessage()
+                .startsWith("the Fornax4j shared server's config " + u + " has the key \uFEFFoffline"),
+                "a BOM in the user's: an unknown key, as before");
     }
 
     // ---- what the shared server's launcher is given (#1261) ----
@@ -574,8 +723,8 @@ class SharedLocationsTest {
                 List.of(Path.of("/opt/rocm/lib")), "d", "hip", Boolean.TRUE,
                 java.net.URI.create(SharedLocations.DEFAULT_HUB_ENDPOINT), SharedLocations.DEFAULT, false,
                 SharedLocations.DEFAULT, java.util.Map.of(), SharedLocations.DEFAULT, null, config), l);
-        assertNull(l.machineConfigSkipped(), "no machine's config skipped");
-        assertNull(new SharedLocations(data, "a", cache, "b", List.of(), "c").machineConfigSkipped());
+        assertNull(l.machineConfigNote(), "no machine's config skipped");
+        assertNull(new SharedLocations(data, "a", cache, "b", List.of(), "c").machineConfigNote());
         var none = resolve();
         assertEquals(none.hubEndpoint(), l.hubEndpoint(), "the Hub resolve() gives with no config");
         assertEquals(none.hubEndpointFrom(), l.hubEndpointFrom());

@@ -100,12 +100,13 @@ record CliCache(Path root, String why, Path tokenFile, List<Path> folders, Strin
     }
 
     /**
-     * What {@code fornax info} says of the configs {@code l} passes over: the machine's, skipped as another account made
-     * it ({@link SharedLocations#machineConfigSkipped}), else the user's ({@link SharedLocations#userConfigSkipped}).
-     * Never both: with the machine's skipped, the user's is read.
+     * What {@code fornax info} says of the configs: the machine's, skipped as no administrator was involved with it, or
+     * taken from this account's copy as another program held it ({@link SharedLocations#machineConfigNote}), and the
+     * user's, passed over ({@link SharedLocations#userConfigSkipped}); null for neither.
      */
     static String note(SharedLocations l) {
-        return l.machineConfigSkipped() != null ? l.machineConfigSkipped() : l.userConfigSkipped();
+        if (l.machineConfigNote() == null) return l.userConfigSkipped();
+        return l.userConfigSkipped() == null ? l.machineConfigNote() : l.machineConfigNote() + "; " + l.userConfigSkipped();
     }
 
     /** Whether {@code env} leaves {@code name} unset (or blank), so that a config's setting applies in its place. */

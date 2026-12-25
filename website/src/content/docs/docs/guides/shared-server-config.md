@@ -178,7 +178,7 @@ Nothing else is taken. A key the file doesn't take, one given twice, a value mis
 a `hub-endpoint` that isn't an `http` or `https` URL with a host (the message doesn't repeat it, as it might hold a
 password), an `offline` or `allow-cpu` that isn't `true` or `false`, `allow-user-config` in an account's file, or a file someone else could change is a failure that names the file and
 says why. It is never passed over for the next place, as whoever wrote it meant it. The one exception is a machine's
-file on Windows in a folder another account made, with nothing of an administrator's in it ([below](#on-windows)): it is skipped with a warning. On Linux and macOS someone else
+file on Windows that no administrator was involved with ([below](#on-windows)): it is skipped with a warning. On Linux and macOS someone else
 could change the file when it, or a folder on its path, isn't root's or the account's, or its group or others may write it, as sshd's
 StrictModes has it: they could move the server's data, where it loads plugins from, to a folder of theirs.
 
@@ -187,138 +187,153 @@ named. A server of its own (`--data-dir` naming another folder, `FORNAX_DATA_DIR
 starts; `--no-discovery` starts too when its data directory is named, but without one its data directory is the
 shared server's, which the file decides, so it fails as well. So do `fornax pull`, `list` and `info`, with the environment's cache.
 
+The machine's file, on every OS, is also refused when it starts with a byte order mark or is UTF-16 text (save it as
+UTF-8, without a byte order mark), and its refusals for a key it doesn't take or a value it can't name the line:
+
+```text
+the Fornax4j shared server's config /etc/fornax4j/shared-server.properties at line 3 has the key allow-user-confg,
+which it doesn't take (it takes allow-cpu, allow-user-config, backend, …)
+```
+
+A key a later Fornax4j takes is refused by an earlier one the same way, so upgrade Fornax4j before writing a new key
+into the machine's file. The account's file says what it did before, without line numbers.
+
 ### On Windows
 
-The machine's file is taken only when it and its folder, `%ProgramData%\fornax4j`, are owned by an administrator or
-the system, and no one else may write either. Windows names these accounts in the machine's language, so Fornax4j
-checks them by their well-known SIDs:
+The rule: refuse whenever there's evidence an administrator was involved (an administrator-owned folder or file) and
+the result can't be trusted or read; skip only when no administrator was involved.
 
-- **The owner** is `Administrators` (`S-1-5-32-544`), `SYSTEM` (`S-1-5-18`) or `TrustedInstaller`
-  (`S-1-5-80-956008885-3425870120-2394578227-3539581890-3437007066`).
-- **No rule of the ACL** that applies to the file or folder itself gives anyone else a right that writes: write or
-  append data (on the folder, add a file or folder), delete, change permissions, take ownership, generic write or
-  full control, and on the folder, delete what is in it or write its attributes (which can make it a link elsewhere).
-  Read and execute are fine. A rule that is only inherited by what is made in the folder, such as `CREATOR OWNER`'s,
-  isn't counted. Deny rules aren't weighed: a right granted is refused even where a deny would stop it.
-- **The file has an ACL.** One with none (a NULL DACL) lets everyone do anything.
+Policy is never a boundary against an account's own process, since it can start its own JVM with any settings. The
+boundaries are across accounts, and against one account hiding an administrator's policy from the others.
 
-The file's settings bind every account's shared server (an account's own file is read only when it says
-`allow-user-config = true`), so an administrator's file is never dropped quietly. What happens depends on what is
-found, the folder judged before what is in it:
+An administrator here is an owner of `Administrators` (`S-1-5-32-544`), `SYSTEM` (`S-1-5-18`) or `TrustedInstaller`
+(`S-1-5-80-956008885-3425870120-2394578227-3539581890-3437007066`). Windows names these accounts in the machine's
+language, so Fornax4j compares their SIDs, never their names. An ACL is right when no rule of it that applies to the
+file or folder itself gives anyone else a right that writes: write or append data (on a folder, add a file or folder),
+write extended attributes or attributes, delete, delete what is in it, change permissions, change the owner, generic
+write or full control. Read and execute are fine. `OWNER RIGHTS` counts as an administrator when the owner is one;
+`CREATOR OWNER`, in a rule for the object itself, as anyone else. A rule only inherited by what is made in the folder
+isn't counted. A conditional rule, or a kind Fornax4j doesn't know, makes the ACL wrong, as does having no ACL at all (a
+NULL DACL). Deny rules aren't weighed: a right granted is refused even where a deny would stop it.
 
-| The folder | `shared-server.properties` in it | Outcome |
+| `%ProgramData%\fornax4j` | `shared-server.properties` in it | Outcome |
 |---|---|---|
-| Another account owns it, or it is a link or junction, or this user can't read who owns it | none, one another account owns, or one that can't be examined | **Skipped, with a warning.** Nothing shows an administrator meant it. The shared server runs as if there were no machine's file: the account's file, then the defaults. |
-| Another account owns it | one an administrator owns | **Refused.** An administrator meant to set the machine's config, but whoever owns the folder could swap the file for one of their own. |
-| An administrator owns it, but its ACL lets someone else write | anything | **Refused** for the folder's ACL. With nothing of that name in it, there is no machine's file. |
-| An administrator owns it, and its ACL is right | one another account owns | **Refused.** Only an administrator could have let that happen. |
-| An administrator owns it, and its ACL is right | one an administrator owns, whose ACL lets someone else write | **Refused** for the file's ACL. |
-| An administrator owns it, and its ACL is right | one an administrator owns, whose ACL is right | **Read.** |
-| An administrator owns it, and its ACL is right | the same, but another program holds it open or has locked it | **Tried again** for about two seconds, then **refused** ([below](#a-file-held-open)). |
+| none | | No machine's config. |
+| not an administrator's, its owner unknown, or one of those that is a link or not a folder | none, not an administrator's, unknown, any failure, a folder, a link, or more than one hard link | **Skipped, with a warning** naming the owner. The fix: an administrator deletes the folder. |
+| the same | an administrator's, one link | **Refused**, naming the folder's owner. The fix: an administrator deletes the folder and everything in it, makes it again elevated, and writes the file again. |
+| an administrator's, but a link or not a folder | anything | **Refused**: it isn't followed. |
+| an administrator's, its ACL wrong | anything, none included | **Refused** for the folder's ACL; the message gives the exact `icacls` fix. |
+| an administrator's, its ACL right | none | No machine's config. |
+| the same | not an administrator's | **Refused.** The fix: delete it and write it again from an elevated prompt. |
+| the same | an ACL that is wrong, a NULL DACL, a conditional or unknown rule, its owner and ACL unreadable, access denied, a folder or a link | **Refused.** |
+| the same | an administrator's, its ACL right, but too long, UTF-16 or with a byte order mark, an unknown key, or a value it can't take | **Refused**, naming the line. |
+| the same | an administrator's, its ACL right (hard links aren't counted here) | **Read**, and this account's copy updated. |
+| the same | the same, but another program keeps it from being read for about two seconds | **This account's copy** of its last good read, with a warning, when it is of the file as it is now; else **refused** ([below](#a-file-held-open)). |
 
 Any user can make a folder in `ProgramData`, so a folder another account owns, with nothing of an administrator's in
-it, could be anyone's: refusing it would let one user stop every account's shared server, so it is skipped instead.
-Everything else that is wrong is an administrator's own doing, or shows an administrator meant to set the machine's
-config, so it stops the server until it is fixed. Refused, the shared server doesn't start until it is fixed
-([below](#fixing-a-refusal)).
+it, could be anyone's: refusing it would let one user stop every account's shared server, so it is skipped. One limit
+can't be helped: in a folder another account owns, they can delete or replace an administrator's file before Fornax4j
+looks, and then it is skipped, with the warning, rather than refused. Making the folder as below, before anyone else
+does, is the fix.
 
-When an administrator owns the folder but its ACL lets others add to it, as a folder made with `mkdir` alone does,
-anything named `shared-server.properties` in it is refused for the folder's ACL, naming the folder and who can write
-it: a file, a folder, a link, or one this user can't look at. Any user could have put it there, so what it is says
-nothing; the folder's ACL is the mistake. Only in a folder no one else can add to is what is there judged itself: one
-that isn't a regular file, or whose owner and ACL can't be read, is refused as it is.
-
-Fornax4j opens the folder once, reads its owner and ACL from that handle, then opens the file inside that same handle,
-reads its owner and ACL, and reads its settings through it, shared with readers only. So what is judged is what is
-read: nothing renamed, deleted or swapped between the steps changes it, and no one can write the file while it is read.
-One limit can't be helped: in a folder another account owns, they can delete or replace an administrator's file before
-Fornax4j looks, and then it is skipped, with the warning, rather than refused. Making the folder as below is the only
-fix.
+Fornax4j opens the folder, then the file relative to the folder's handle, each for its metadata alone: its owner and
+ACL, attributes, link count, file ID, change time and size. No share mode, byte lock or oplock can block that. Only when
+the table says to read it does Fornax4j open the same file again through that handle, by no name, to read its data,
+shared with readers only. So what is judged is what is read: nothing renamed, deleted or swapped between the steps
+changes it.
 
 #### A file held open
 
-Any user who can read the file can also open it in a way that keeps others from opening it, or lock part of it. When
-the file is right but can't be opened or read for that reason, Fornax4j tries again for about two seconds, then refuses,
-since skipping it would let any user drop the machine's settings:
+Any user who can read the file can also open it in a way that keeps others from reading it, or lock part of it. When
+the file is right but its data can't be opened or read for that reason, Fornax4j tries again for about two seconds,
+with a deadline that also cancels a call that hangs. Then it uses this account's copy of the file's settings, kept from
+its last good read, if the copy is of the file as it is now (its file ID, change time, size, and the folder's and file's
+owners and ACLs), and says so in the shared server's log, by `fornax server --detach`, and on the `Config` line of
+`fornax info`:
+
+```text
+the Fornax4j shared server's config C:\ProgramData\fornax4j\shared-server.properties is held open, or locked, by
+another program, so it couldn't be read: its settings are taken from this account's copy of them, read from it at
+2026-12-26T09:00:00Z and kept in C:\Users\jb\AppData\Local\fornax4j\machine-config-cache.properties, which is of
+the file as it is now; the next start reads the file again
+```
+
+With no such copy, it refuses, since skipping it would let any user drop the machine's settings:
 
 ```text
 the Fornax4j shared server's config C:\ProgramData\fornax4j\shared-server.properties is held open, or locked, by
 another program, so it couldn't be read: only a shared server starting while it is held is affected; try again, or
-have an administrator find what holds it
+have an administrator find what holds it; this account has no copy of its settings from a good read of the file as it
+is now to use instead (…)
 ```
 
-Only a shared server starting while the file is held fails; one already running isn't affected. Start it again once the
-program lets go, or have an administrator find which program holds it (for example with Resource Monitor's "Associated
-Handles" search).
+The copy is `machine-config-cache.properties` in the account's own folder, `~\AppData\Local\fornax4j`, never in
+`ProgramData`. It holds the settings the file made, not its bytes, and is written whole, then moved into place, on
+every good read. The account could edit it, which is fine: the machine's file sets policy across accounts, never
+against an account's own processes. A copy that is corrupt, or that the machine's file couldn't have made, is as if
+there were none. Only a shared server starting while the file is held is affected; one already running isn't. An
+administrator can find which program holds it with, for example, Resource Monitor's "Associated Handles" search.
 
 #### Making the folder
 
 `ProgramData` lets every user make a folder in it, and a folder made there inherits a rule that lets every user add
-files to it, so a folder made with `mkdir` alone isn't enough. Make the folder from an elevated prompt (Run as
-administrator) once, even if you leave it empty: until an administrator makes it, any user can, and a folder another
-account made means an administrator's file in it is refused.
+files to it, so a folder made with `mkdir` alone is refused for its ACL, even empty. Make the folder from an elevated
+prompt (Run as administrator) once, even if you leave it empty: until an administrator makes it, any user can.
 
 ```bat
 mkdir "%ProgramData%\fornax4j"
-icacls "%ProgramData%\fornax4j" /setowner *S-1-5-32-544
 icacls "%ProgramData%\fornax4j" /reset
 icacls "%ProgramData%\fornax4j" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX
 ```
 
-That leaves `SYSTEM` and `Administrators` in full control, and `Users` (`S-1-5-32-545`) reading, and no one else:
-`/reset` turns every rule set on the folder itself (such as one for the account that made it) into the ones it
-inherits, `/inheritance:r` removes those, and `/grant:r` adds the three. Without `/reset`, a rule of the folder's own
-would stay, as `/inheritance:r` removes only inherited rules and `/grant:r` replaces only those for the accounts it
-names. Then write
-`shared-server.properties` in it from the elevated prompt, and give it to `Administrators`:
+From an elevated prompt, what you make is owned by `Administrators` already. That leaves `SYSTEM` and `Administrators`
+in full control, and `Users` (`S-1-5-32-545`) reading, and no one else: `/reset` turns every rule set on the folder
+itself (such as one for the account that made it) into the ones it inherits, `/inheritance:r` removes those, and
+`/grant:r` adds the three. Without `/reset`, a rule of the folder's own would stay, as `/inheritance:r` removes only
+inherited rules and `/grant:r` replaces only those for the accounts it names. Then write `shared-server.properties` in
+it from the same elevated prompt, as UTF-8 without a byte order mark. (Windows PowerShell 5's `>` and `Out-File` write
+UTF-16, and its `-Encoding utf8` adds a byte order mark; Notepad's UTF-8 and PowerShell 7's default are right.)
 
-```bat
-icacls "%ProgramData%\fornax4j\shared-server.properties" /setowner *S-1-5-32-544
-```
-
-If `mkdir` says the folder is there already and you didn't make it, another account may have: delete it first
-(`rmdir /s "%ProgramData%\fornax4j"`), then make it as above. Don't set its owner and ACL right with `icacls`
-instead: whoever made it may still hold it, or a file in it, open, and Windows checks what a program may do only when it
-opens a file, so they could still write it.
+If `mkdir` says the folder is there already and you didn't make it, another account may have: delete it and
+everything in it first (`rmdir /s "%ProgramData%\fornax4j"`), then make it as above.
 
 #### Fixing a refusal
 
-A refusal's fix is to delete what is wrong and make it again, never to set its ACL right with `icacls`. Whoever the ACL
-let write may already hold the file, or the folder, open with the right to write or add to it, and Windows checks what
-a program may do only when it opens a file, so they could go on writing after the ACL is fixed. A delete while they
-hold it either fails, saying so, or leaves their handle on what was deleted, never on what is made again. The refusal
-names which:
+The refusal names which fix applies:
 
-- **The folder's ACL** lets others write: an administrator deletes `%ProgramData%\fornax4j` and makes it again as
-  [above](#making-the-folder), then writes the file again.
+- **The folder's ACL** lets others write, as a folder made with `mkdir` alone does. The message gives the `icacls`
+  commands above for that folder; then delete `shared-server.properties`, if it is there, and write it again.
 
   ```text
   the Fornax4j shared server's config C:\ProgramData\fornax4j\shared-server.properties is in a folder,
-  C:\ProgramData\fornax4j, that Users (S-1-5-32-545) can write: they could put a file of their own in its place; to fix
-  it, an administrator should delete C:\ProgramData\fornax4j and re-create it as the docs say (…)
+  C:\ProgramData\fornax4j, that Users (S-1-5-32-545) can write: they could put a file of their own in its place; to
+  fix it, an administrator should run, from an elevated prompt: icacls "C:\ProgramData\fornax4j" /reset, then icacls
+  "C:\ProgramData\fornax4j" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F
+  *S-1-5-32-545:(OI)(CI)RX; then delete shared-server.properties in it, if it is there, and write it again (…)
   ```
 
 - **The file's owner or ACL** is wrong, in a folder that is right: an administrator deletes the file and writes it
-  again in the folder, from an elevated prompt, and gives it to `Administrators` as above. It takes the folder's ACL.
+  again in the folder from an elevated prompt. It takes the folder's ACL. Don't change its owner instead: a file
+  another account wrote, given to an administrator, would then be read as the administrator's.
 
   ```text
   the Fornax4j shared server's config C:\ProgramData\fornax4j\shared-server.properties can be written by Users
   (S-1-5-32-545), who could move the shared server's data and models; to fix it, an administrator should delete
-  C:\ProgramData\fornax4j\shared-server.properties and write it again in C:\ProgramData\fornax4j
+  C:\ProgramData\fornax4j\shared-server.properties and write it again in C:\ProgramData\fornax4j from an elevated
+  prompt
   ```
 
-- **Another account owns the folder**, and an administrator's file is in it: a user made the folder before an
-  administrator did, and the administrator later wrote the file into it. Whoever made the folder can still replace the
-  file, so it isn't read; as it shows an administrator meant to set the machine's config, it is refused rather than
-  skipped. An administrator deletes `%ProgramData%\fornax4j` and makes it again as [above](#making-the-folder), then
-  writes the file again.
+- **An administrator's file in a folder another account owns**: a user made the folder before an administrator did,
+  and an administrator later wrote the file into it. Whoever owns the folder can replace the file, so it isn't read; as
+  an administrator was involved, it is refused rather than skipped. An administrator deletes `%ProgramData%\fornax4j`
+  and everything in it, makes it again as [above](#making-the-folder), and writes the file again.
 
   ```text
   the Fornax4j shared server's config C:\ProgramData\fornax4j\shared-server.properties belongs to Administrators
   (S-1-5-32-544), but its folder, C:\ProgramData\fornax4j, belongs to S-1-5-21-…-1001, not Administrators, SYSTEM or
-  TrustedInstaller: an administrator meant to set the machine's config, but whoever owns the folder could swap the file
-  for one of their own; to fix it, an administrator should delete C:\ProgramData\fornax4j and re-create it as the docs
-  say (…)
+  TrustedInstaller: an administrator meant to set the machine's config in a folder whose owner can replace it; to fix
+  it, an administrator should delete C:\ProgramData\fornax4j and everything in it, re-create it from an elevated
+  prompt as the docs say (…), and write the file again
   ```
 
 #### The skip warning
@@ -336,9 +351,8 @@ machine's config; to fix it, an administrator should delete C:\ProgramData\forna
 ```
 
 An empty folder another account made is said too, as it keeps an administrator from making it. To fix it, an
-administrator deletes `%ProgramData%\fornax4j` and makes it again as [above](#making-the-folder), then writes the file
-again. Setting the owner and ACL right with `icacls` isn't a fix: the other account may still hold the folder or the
-file open, and deleting the folder also removes anything else they put in it.
+administrator deletes `%ProgramData%\fornax4j` and everything in it, makes it again as
+[above](#making-the-folder), then writes the file again.
 
 ## The CLI's own commands
 

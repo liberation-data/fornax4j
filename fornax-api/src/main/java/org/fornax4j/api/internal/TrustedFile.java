@@ -20,10 +20,11 @@ import java.util.Set;
  *   <li>{@link #machine}: a file of the machine's, an administrator's, such as the shared server's machine-wide config.
  *       On POSIX the same StrictModes; on Windows its owner and ACL, and its folder's, by SID
  *       ({@link WindowsOwnership}); on any other file system it is refused, as nothing there says who wrote it. On
- *       Windows alone, a folder another account made, with nothing of an administrator's in it, is {@link Skipped}
- *       rather than refused: any user can make a folder in {@code %ProgramData%}, so a refusal would let one user stop
- *       what reads it for every account. On Windows it is checked and read through one handle
- *       ({@link #content}). On POSIX no user can write in {@code /etc}, so a file there that fails is refused.</li>
+ *       Windows alone, a file no administrator was involved with (its folder another account's, and the file not an
+ *       administrator's) is {@link Skipped} rather than refused: any user can make a folder in {@code %ProgramData%},
+ *       so a refusal would let one user stop what reads it for every account. On Windows it is judged through
+ *       metadata handles and read through the same file's handle ({@link #read}), within about two seconds, else
+ *       {@link Blocked}. On POSIX no user can write in {@code /etc}, so a file there that fails is refused.</li>
  * </ul>
  * Which applies is the file's file system's: the {@code unix} attributes, or Windows' {@code acl} ones.
  *
@@ -45,20 +46,40 @@ public interface TrustedFile {
     /**
      * The content of {@code file}, at most {@code max} bytes and one more, so that a longer one shows; null when there is
      * no file there. Taken as {@link #check} takes it, then read through its path, not followed if a link; on Windows,
-     * the machine's is checked and read through one handle ({@link WindowsOwnership#read}), so what is read is what was
+     * the machine's is checked and read through its handles ({@link WindowsOwnership#read}), so what is read is what was
      * checked.
      *
      * @throws Skipped                  as {@link #check}
+     * @throws Blocked                  when it is taken, but another program kept it from being read in time
      * @throws IllegalArgumentException as {@link #check}
      * @throws IOException when it couldn't be checked or read
      */
     default byte[] content(Path file, int max) throws IOException {
+        Content c = read(file, max);
+        return c == null ? null : c.bytes();
+    }
+
+    /**
+     * {@link #content}, with the key a copy of what was read is cached under ({@link Content#key}); null when there is
+     * no file there.
+     */
+    default Content read(Path file, int max) throws IOException {
         Path at = check(file);
         if (at == null) return null;
         try (InputStream in = Files.newInputStream(at, LinkOption.NOFOLLOW_LINKS)) {
-            return in.readNBytes(max + 1);
+            return new Content(in.readNBytes(max + 1), null);
         }
     }
+
+    /**
+     * What was read of a file.
+     *
+     * @param bytes its content, at most the most asked for and one more
+     * @param key   what a copy of it may be cached under, which only the file as it is now matches: on Windows, the
+     *              machine's file's ID, change time, size, and its and its folder's owners and ACLs
+     *              ({@link WindowsOwnership#read}); null where none is cached
+     */
+    record Content(byte[] bytes, String key) {}
 
     /**
      * A file of this account's, called {@code name} in a refusal ("the Fornax4j install record"): on POSIX taken as
@@ -71,10 +92,9 @@ public interface TrustedFile {
     }
 
     /**
-     * A file of the machine's, which an administrator writes: on POSIX taken as {@link #account} is; on Windows only
-     * once it and its folder are an administrator's or the system's, and written by no one else
-     * ({@link WindowsOwnership#read}): {@link Skipped} when another account owns the folder and nothing in it is an
-     * administrator's, refused when anything else is wrong; elsewhere refused.
+     * A file of the machine's, which an administrator writes: on POSIX taken as {@link #account} is; on Windows as
+     * {@link WindowsOwnership#decide} decides: {@link Skipped} when no administrator was involved, refused when one was
+     * and it can't be trusted, {@link Blocked} when it is taken but couldn't be read in time; elsewhere refused.
      *
      * @param could as {@link #account}'s
      */
@@ -90,23 +110,42 @@ public interface TrustedFile {
                         + "taken as the machine's");
             }
 
-            /** On Windows checked and read through one handle; elsewhere checked, then read. */
+            /** On Windows checked and read through its handles; elsewhere checked, then read. */
             @Override
-            public byte[] content(Path file, int max) throws IOException {
-                return windows(file) ? WindowsOwnership.read(file, could, max) : TrustedFile.super.content(file, max);
+            public Content read(Path file, int max) throws IOException {
+                return windows(file) ? WindowsOwnership.read(file, could, max) : TrustedFile.super.read(file, max);
             }
         };
     }
 
     /**
-     * A machine's file that is passed over rather than refused ({@link #machine}): another account made its folder, on
-     * Windows, and nothing in it is an administrator's. Its message says so, who owns what, that nothing in it is used, and the fix, as a phrase after
+     * A machine's file that is passed over rather than refused ({@link #machine}): on Windows, no administrator was
+     * involved with it. Its message says so, who owns what, that nothing in it is used, and the fix, as a phrase after
      * the file's name. A reader that doesn't know it takes it as the refusal it extends.
      */
     final class Skipped extends IllegalArgumentException {
         private static final long serialVersionUID = 1L;
 
         public Skipped(String why) { super(why); }
+    }
+
+    /**
+     * A machine's file that is taken, but couldn't be read in time: another program holds it open with no sharing,
+     * locks it, or breaks its oplock (on Windows). Its message says so, as a phrase after the file's name; its
+     * {@link #key} is the file's as it is now ({@link Content#key}), so that a copy cached from a read of the same file
+     * may be used in its place.
+     */
+    final class Blocked extends IllegalArgumentException {
+        private static final long serialVersionUID = 1L;
+        private final String key;
+
+        public Blocked(String why, String key) {
+            super(why);
+            this.key = key;
+        }
+
+        /** The file's key as it is now; never null. */
+        public String key() { return key; }
     }
 
     private static Set<String> views(Path file) { return file.getFileSystem().supportedFileAttributeViews(); }

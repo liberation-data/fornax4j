@@ -444,8 +444,8 @@ class SharedServerTest {
         Path l = launcher("exit 1");
         var x = assertThrows(IllegalStateException.class, () -> SharedServer.connect(
                 Options.builder().clientVersion(null).serverCommand(l).build(), env()));
-        assertTrue(x.getMessage().contains(machineConfig().resolve(SharedLocations.FILE) + " has the key model_cache"),
-                x.getMessage());
+        assertTrue(x.getMessage().contains(machineConfig().resolve(SharedLocations.FILE)
+                + " at line 1 has the key model_cache"), x.getMessage());
         assertFalse(ran(l));
     }
 

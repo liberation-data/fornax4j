@@ -226,15 +226,15 @@ final class Server {
     }
 
     /**
-     * What the shared server says at start, here said before it is detached: a machine's config skipped as another
-     * account made it ({@link SharedLocations#machineConfigSkipped}, #1269), a user's config passed over, and what of
+     * What the shared server says at start, here said before it is detached: what is said of the machine's config, skipped
+     * or taken from this account's copy ({@link SharedLocations#machineConfigNote}, #1269), a user's config passed over, and what of
      * this command's environment the launcher isn't given ({@link SharedLocations#launcherNotes}: the GPU drivers'
      * loading variables and {@code HOME} among them, #1276, which the detached server can't say, as it never sees
      * them).
      */
     static List<String> sharedNotes(SharedLocations shared, java.util.function.UnaryOperator<String> env, Path sets) {
         List<String> notes = new java.util.ArrayList<>();
-        if (shared.machineConfigSkipped() != null) notes.add(shared.machineConfigSkipped());
+        if (shared.machineConfigNote() != null) notes.add(shared.machineConfigNote());
         if (shared.userConfigSkipped() != null) notes.add(shared.userConfigSkipped());
         notes.addAll(shared.launcherNotes(env, sets, System.getProperty("os.name"), AccountHome::home));
         return notes;
