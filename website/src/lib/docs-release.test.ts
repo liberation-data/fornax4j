@@ -9,7 +9,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { docsZip, fullTextOf, type Page } from './docs-markdown.ts';
-import { checksumsOf, compareVersions, docsAssetsOf, isCi, siteDocs, type DocsRelease } from './docs-release.ts';
+import { checksumsOf, compareVersions, docsAssetsOf, isCi, newestWithDocs, siteDocs, type DocsRelease } from './docs-release.ts';
 
 const realFetch = globalThis.fetch;
 // The Website workflow exports FORNAX_DOCS_TAG before `npm test`; each test here sets its own.
@@ -277,7 +277,7 @@ test('the latest release without its docs zip yet: the one before it is taken, i
     assert.equal(warn.mock.callCount(), 1);
     const line = String(warn.mock.calls[0].arguments[0]);
     assert.ok(!line.includes('\n'), 'one line');
-    assert.match(line, /^Fornax4j 0\.4\.9's release hasn't its docs yet \(no fornax4j-docs-0\.4\.9\.zip, .*\), so the site's docs are Fornax4j 0\.4\.8's, the newest release that has them$/);
+    assert.match(line, /^Fornax4j 0\.4\.9's release doesn't have its docs yet \(no fornax4j-docs-0\.4\.9\.zip, .*\), so the site's docs are Fornax4j 0\.4\.8's, the newest release that has them$/);
 
     // Half attached (the zip, not yet the .md): still passed over.
     warn.mock.resetCalls();
@@ -323,6 +323,20 @@ test('FORNAX_DOCS_TAG is that release or nothing: never the list, never another 
     process.env.FORNAX_DOCS_TAG = 'v0.4.8';
     github('v0.4.9', released('0.4.9', true).files, { others: [other('0.4.8')] });
     assert.equal((await (await load()).docsRelease()).version, '0.4.8');
+});
+
+test('only a v<version> tag whose own docs files are all there, by exact name, is picked; anything else is passed by', () => {
+    const rel = (tag: unknown, names: string[]) => ({ tag_name: tag, draft: false, prerelease: false, assets: names.map((name) => ({ name })) });
+    const picked = newestWithDocs([
+        null, 'junk', { tag_name: 'v9.0.0', assets: docsAssetsOf('9.0.0').map((name) => ({ name })) },
+        rel('docs-test', docsAssetsOf('docs-test')), rel('v-docs', docsAssetsOf('-docs')), rel('2.0.0', docsAssetsOf('2.0.0')), rel(7, []),
+        rel('v1.0.10', docsAssetsOf('1.0.9')),
+        rel('v1.0.9', docsAssetsOf('1.0.9').map((n) => `${n}.bak`)),
+        rel('v1.0.2', docsAssetsOf('1.0.2')), rel('v1.0.2', docsAssetsOf('1.0.2')),
+    ]);
+    assert.equal(picked.release.tag_name, 'v1.0.2');
+    assert.match(picked.skipped ?? '', /^Fornax4j 1\.0\.10's release doesn't have its docs yet \(no fornax4j-docs-1\.0\.10\.zip, /);
+    assert.throws(() => newestWithDocs({ message: 'Bad credentials' }), /isn't a list/);
 });
 
 test('versions in order: by number, not text; a pre-release before its release', () => {

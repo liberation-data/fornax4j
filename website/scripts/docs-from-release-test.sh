@@ -82,7 +82,7 @@ fake_gh "[$(release v0.9.0 2027-02-01T00:00:00Z false false $(docs 0.9.0)),
   $(release v1.0.2 2027-01-02T00:00:00Z false false $(docs 1.0.1)),
   $(release v1.0.0 2027-01-01T00:00:00Z false false fornax4j-cli.zip $(docs 1.0.0))]"
 expect 0 "the docs are v1.0.0's"
-[[ $out == *"Fornax4j 1.3.0's release hasn't its docs yet (no fornax4j-docs-1.3.0.md, fornax4j-docs-1.3.0.md.sha256"*"Fornax4j 1.0.0's, the newest release that has them"* ]] \
+[[ $out == *"Fornax4j 1.3.0's release doesn't have its docs yet (no fornax4j-docs-1.3.0.md, fornax4j-docs-1.3.0.md.sha256"*"Fornax4j 1.0.0's, the newest release that has them"* ]] \
   || { echo "FAILED: no line naming 1.3.0 and 1.0.0: $out"; exit 1; }
 check "$(head -n 1 "$d/env")" = FORNAX_DOCS_TAG=v1.0.0
 fake_gh "[$(release v1.3.0 2027-01-04T00:00:00Z false false SHA256SUMS fornax4j-docs-1.3.0.zip)]"

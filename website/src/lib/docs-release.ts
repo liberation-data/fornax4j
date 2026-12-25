@@ -156,7 +156,7 @@ export const newestWithDocs = (releases: unknown): NewestWithDocs => {
     const newest = published[0];
     return newest === release ? { release } : {
         release,
-        skipped: `Fornax4j ${versionOf(newest)}'s release hasn't its docs yet (no ${missing(newest).join(', ')}: release.yml's `
+        skipped: `Fornax4j ${versionOf(newest)}'s release doesn't have its docs yet (no ${missing(newest).join(', ')}: release.yml's `
             + 'docs-assets attaches them once Maven Central serves the release, RELEASING.md step 5), so the site\'s docs are '
             + `Fornax4j ${versionOf(release)}'s, the newest release that has them`,
     };
