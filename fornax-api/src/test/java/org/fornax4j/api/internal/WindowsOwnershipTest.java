@@ -132,7 +132,7 @@ class WindowsOwnershipTest {
     // ---- what follows: skip, refuse or read (decide) ----
 
     static final String SKIP_FIX = "; to fix it, an administrator should delete " + FOLDER + " and re-create it as the "
-            + "docs say (" + DOCS + "), or run ";
+            + "docs say (" + DOCS + ")";
     static final String NOT_USED = ", so nothing in it is used: the shared server runs as if there were no machine's config";
 
     static Outcome decide(Security folder, Security file) { return WindowsOwnership.decide(FOLDER, folder, FILE, file, COULD); }
@@ -143,18 +143,14 @@ class WindowsOwnershipTest {
         assertFalse(o.read());
         assertTrue(o.skip());
         assertEquals("is skipped, as another account made it: it belongs to " + ME + ", not Administrators, SYSTEM or "
-                + "TrustedInstaller" + NOT_USED + SKIP_FIX + "icacls \"" + FILE + "\" /setowner *S-1-5-32-544", o.why());
-        // a file in the folder of a user who made it: CREATOR OWNER's rule became one for them, set right too
+                + "TrustedInstaller" + NOT_USED + SKIP_FIX, o.why());
+        // a file in the folder of a user who made it: CREATOR OWNER's rule became one for them
         var made = new ArrayList<>(fixed());
         made.add(inherited(ME, FULL));
         o = decide(new Security(ME, made), new Security(ME, made));
         assertTrue(o.skip());
         assertEquals("is skipped, as another account made it: it belongs to " + ME + ", and its folder, " + FOLDER
-                + ", to " + ME + ", not Administrators, SYSTEM or TrustedInstaller" + NOT_USED + SKIP_FIX + "icacls \""
-                + FOLDER + "\" /setowner *S-1-5-32-544, then icacls \"" + FOLDER + "\" /inheritance:r /grant:r "
-                + "*S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX, then icacls \"" + FILE
-                + "\" /setowner *S-1-5-32-544, then icacls \"" + FILE + "\" /inheritance:r /grant:r *S-1-5-18:F "
-                + "*S-1-5-32-544:F *S-1-5-32-545:RX", o.why());
+                + ", to " + ME + ", not Administrators, SYSTEM or TrustedInstaller" + NOT_USED + SKIP_FIX, o.why());
         assertTrue(decide(new Security(ADMINISTRATORS, fixed()), new Security(null, fixed())).why()
                 .startsWith("is skipped, as another account made it: it belongs to no one, "), "no owner at all");
     }
@@ -171,14 +167,30 @@ class WindowsOwnershipTest {
         assertEquals("is skipped, though an administrator owns it: its folder, " + FOLDER + ", belongs to " + ME
                 + ", not Administrators, SYSTEM or TrustedInstaller, so another account made the folder and an "
                 + "administrator wrote the file into it later; whoever made the folder could put a file of their own in "
-                + "its place" + NOT_USED + SKIP_FIX + "icacls \"" + FOLDER + "\" /setowner *S-1-5-32-544, then icacls \""
-                + FOLDER + "\" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F "
-                + "*S-1-5-32-545:(OI)(CI)RX", o.why());
+                + "its place" + NOT_USED + SKIP_FIX, o.why());
         // a file the folder's maker keeps from this user: skipped by the folder alone
         o = decide(new Security(ME, made), null);
         assertTrue(o.skip());
         assertTrue(o.why().startsWith("is skipped, as another account made its folder, " + FOLDER + ": the folder belongs to "
                 + ME + ", not Administrators"), o.why());
+    }
+
+    /**
+     * A skip's only fix is to delete the folder and make it again: whoever made it may hold a handle opened while it was
+     * theirs, to it or to a file in it, and Windows checks access only when a handle is opened, so an icacls that sets
+     * the owner and ACL right would leave them writing a file that is then read.
+     */
+    @Test void aSkipsFixIsToDeleteTheFolderNeverIcacls() {
+        var made = new ArrayList<>(fixed());
+        made.add(inherited(ME, FULL));
+        for (var o : List.of(decide(new Security(ME, made), new Security(ADMINISTRATORS, made)),
+                decide(new Security(ME, made), new Security(ME, made)),
+                decide(new Security(ADMINISTRATORS, fixed()), new Security(ME, made)),
+                decide(new Security(ME, made), null))) {
+            assertTrue(o.skip());
+            assertFalse(o.why().contains("icacls"), o.why());
+            assertTrue(o.why().endsWith(SKIP_FIX), o.why());
+        }
     }
 
     /** Both owners right, but an ACL lets others write: an administrator's own mistake, refused with its fix. */

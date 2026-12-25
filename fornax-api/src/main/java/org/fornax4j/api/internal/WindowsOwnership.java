@@ -165,7 +165,7 @@ public final class WindowsOwnership {
         // a link or junction: its owner says nothing of where it leads, and any user could have made it
         if (f.isSymbolicLink() || f.isOther())
             throw new TrustedFile.Skipped("is skipped: its folder, " + folder + ", is a link or junction, not a folder "
-                    + "of its own, which another account could have made" + NOT_USED + fix(folder, List.of()));
+                    + "of its own, which another account could have made" + NOT_USED + fix(folder));
         if (!f.isDirectory()) return null;
         Security folderSecurity;
         try {
@@ -173,7 +173,7 @@ public final class WindowsOwnership {
         } catch (AccessDeniedException e) {   // the docs' folder lets Users read it: this one isn't that
             throw new TrustedFile.Skipped("is skipped: who owns its folder, " + folder + ", can't be read by this "
                     + "user, as it could be if an administrator had made it as the docs say, so another account may "
-                    + "have made it" + NOT_USED + fix(folder, List.of()));
+                    + "have made it, or an administrator kept Users from reading it" + NOT_USED + fix(folder));
         }
         boolean folderOwned = owned(folderSecurity);
         Security fileSecurity = null;
@@ -197,12 +197,14 @@ public final class WindowsOwnership {
             + "machine's config";
 
     /**
-     * The fix a skip names: an administrator deletes {@code folder} and makes it again as the docs say, or runs
-     * {@code fixes}, the {@code icacls} that set what is wrong right, if any.
+     * The fix a skip names: an administrator deletes {@code folder} and makes it again as the docs say. Never an
+     * {@code icacls} that sets its owner and ACL right: whoever made it may hold a handle opened while it was theirs,
+     * to it or to a file in it, and Windows checks access only when a handle is opened, so they could still write the
+     * file that would then be read.
      */
-    private static String fix(Path folder, List<String> fixes) {
+    private static String fix(Path folder) {
         return "; to fix it, an administrator should delete " + folder + " and re-create it as the docs say (" + DOCS
-                + ")" + (fixes.isEmpty() ? "" : ", or run " + String.join(", then ", fixes));
+                + ")";
     }
 
     /**
@@ -226,8 +228,6 @@ public final class WindowsOwnership {
     public static Outcome decide(Path folder, Security folderSecurity, Path file, Security fileSecurity, String could) {
         boolean folderOwned = owned(folderSecurity), fileOwned = owned(fileSecurity);
         if (!folderOwned || !fileOwned) {
-            List<String> fixes = new ArrayList<>(fixes(folder, true, folderSecurity));
-            if (fileSecurity != null) fixes.addAll(fixes(file, false, fileSecurity));
             String why;
             if (fileOwned)
                 why = "is skipped, though an administrator owns it: its folder, " + folder + ", belongs to "
@@ -241,7 +241,7 @@ public final class WindowsOwnership {
                 why = "is skipped, as another account made it: it belongs to " + owner(fileSecurity)
                         + (folderOwned ? "" : ", and its folder, " + folder + ", to " + owner(folderSecurity))
                         + ", not Administrators, SYSTEM or TrustedInstaller";
-            return Outcome.skip(why + NOT_USED + fix(folder, fixes));
+            return Outcome.skip(why + NOT_USED + fix(folder));
         }
         String why = unsafe(folder, true, folderSecurity, could);
         if (why == null) why = unsafe(file, false, fileSecurity, could);
@@ -319,11 +319,7 @@ public final class WindowsOwnership {
         return new Rules(owned(security), nullDacl, writers, explicit, unknownRule);
     }
 
-    /** The {@code icacls} that set right all that is wrong with {@code security}, at {@code path}; none when nothing is. */
-    private static List<String> fixes(Path path, boolean folder, Security security) {
-        return fixes(path, folder, rules(folder, security));
-    }
-
+    /** The {@code icacls} that set right all that is wrong with {@code r}, at {@code path}; none when nothing is. */
     private static List<String> fixes(Path path, boolean folder, Rules r) {
         List<String> fixes = new ArrayList<>();
         String quoted = "\"" + path + "\"";

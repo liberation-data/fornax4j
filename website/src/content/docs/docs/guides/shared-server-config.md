@@ -199,7 +199,9 @@ icacls "%ProgramData%\fornax4j\shared-server.properties" /setowner *S-1-5-32-544
 ```
 
 If `mkdir` says the folder is there already and you didn't make it, another account may have: delete it first
-(`rmdir /s "%ProgramData%\fornax4j"`), then make it as above.
+(`rmdir /s "%ProgramData%\fornax4j"`), then make it as above. Don't set its owner and ACL right with `icacls`
+instead: whoever made it may still hold it, or a file in it, open, and Windows checks what a program may do only when it
+opens a file, so they could still write it.
 
 #### The skip warning
 
@@ -210,7 +212,7 @@ A skipped file is said in the shared server's log at start, by `fornax server --
 the Fornax4j shared server's config C:\ProgramData\fornax4j\shared-server.properties is skipped, as another account
 made it: it belongs to S-1-5-21-…-1001, not Administrators, SYSTEM or TrustedInstaller, so nothing in it is used: the
 shared server runs as if there were no machine's config; to fix it, an administrator should delete
-C:\ProgramData\fornax4j and re-create it as the docs say (…), or run icacls "…" /setowner *S-1-5-32-544, then …
+C:\ProgramData\fornax4j and re-create it as the docs say (…)
 ```
 
 When an administrator owns the file but another account made the folder, a user made the folder before an
