@@ -229,7 +229,7 @@ class SharedLocationsServerTest {
         assertEquals(List.of(cache.toString(), folder.toString(), own.toString()), workerSees(data, given,
                 "HF_HOME", "FORNAX_MODEL_DIRS", "HF_HUB_CACHE"));
         var none = FornaxHub.builder().modelFolders(ModelFolders.none()).build();
-        assertEquals(List.of("null", "null"), workerSees(data, none, "FORNAX_MODEL_DIRS",
+        assertEquals(List.of(cache.toString(), "null", "null"), workerSees(data, none, "HF_HOME", "FORNAX_MODEL_DIRS",
                 "HF_HUB_CACHE"), "folders given none: none; the cache not given: the file's, by HF_HOME alone");
     }
 
