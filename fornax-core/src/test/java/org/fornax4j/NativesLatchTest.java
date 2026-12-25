@@ -39,6 +39,17 @@ class NativesLatchTest {
         assertEquals(List.of(), set, "a load sets nothing");
     }
 
+    /** A look records nothing; a library taken from a backend's natives records the settings with that backend. */
+    @Test void onlyALibraryOfABackendRecordsWhenFoundInAJar() {
+        allowCpu.set(true);
+        assertEquals(new NativesLatch.Choice(null, false, true, null, null), latch.current());
+        assertNull(latch.recorded(), "a look records nothing");
+        allowCpu.set(false);
+        latch.chose("vulkan");
+        assertEquals(new NativesLatch.Choice("vulkan", false, false, null, null), latch.recorded());
+        assertSame(latch.recorded(), latch.current());
+    }
+
     /** With none named, the backend a natives jar's library came from is kept for the rest, once known. */
     @Test void withNoneNamedTheFirstJarsBackendIsKept() {
         assertEquals(new NativesLatch.Choice(null, false, false, null, null), latch.first());

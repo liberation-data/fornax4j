@@ -373,10 +373,29 @@ class BundledNativesTest {
                 out.get(3));
     }
 
-    /** {@link ForkedMains.LatchedNatives} in {@code mode}, over {@code jar}, with no library path: its lines. */
-    private List<String> latched(Path jar, String mode) throws Exception {
+    /**
+     * A library no backend has (ONNX Runtime's jar puts its library beside the backends' folders), and one looked for and
+     * not found, settle nothing: a config's require after them, of any backend and CPU opt-in, is the first (#1273).
+     */
+    @Test
+    void aBackendNeutralLibraryOrAMissingOneSettlesNothing() throws Exception {
+        String platform = BundledNatives.platform(System.getProperty("os.name"), System.getProperty("os.arch"));
+        String a = System.mapLibraryName("fornax_a"), n = System.mapLibraryName("fornax_n");
+        Path jar = jar("natives.jar", Map.of(BundledNatives.ROOT + platform + "-cpu/" + a, "cpu a",
+                BundledNatives.ROOT + platform + "-vulkan/" + a, "vulkan a"));
+        Path neutral = unstampedJar("neutral.jar", Map.of(BundledNatives.ROOT + platform + "/" + n, "neutral n"));
+
+        List<String> out = latched(jar + java.io.File.pathSeparator + neutral, "neutral-first");
+        assertEquals("neutral n", Files.readString(Path.of(out.get(0))));
+        assertEquals("not found", out.get(1));
+        assertEquals("not refused", out.get(2));
+        assertEquals("vulkan a", Files.readString(Path.of(out.get(3))), "the backend the config asked for");
+    }
+
+    /** {@link ForkedMains.LatchedNatives} in {@code mode}, over {@code jars}, with no library path: its lines. */
+    private List<String> latched(Object jars, String mode) throws Exception {
         String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        String cp = System.getProperty("java.class.path") + java.io.File.pathSeparator + jar;
+        String cp = System.getProperty("java.class.path") + java.io.File.pathSeparator + jars;
         var pb = new ProcessBuilder(javaBin, "--enable-native-access=ALL-UNNAMED",
                 "-Dfornax.cache.dir=" + tmp.resolve("cache"), "-cp", cp, ForkedMains.LatchedNatives.class.getName(), mode).redirectErrorStream(true);
         for (String v : List.of("FORNAX_LIBRARY_PATH", "FORNAX_BACKEND", "FORNAX_ALLOW_CPU")) pb.environment().remove(v);

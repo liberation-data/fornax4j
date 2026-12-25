@@ -122,24 +122,32 @@ public final class NativeLibrary {
      * @throws UnsatisfiedLinkError if it is nowhere, saying where it was looked for
      */
     public static Path find(String name) {
-        // the first library's backend and CPU opt-in are this JVM's for good: a library loads once a process (#1273)
-        NativesLatch.Choice choice = NativesLatch.JVM.first();
-        Optional<Path> found = locate(name);
-        if (found.isPresent()) return found.get();
-        Optional<Path> bundled;
-        try {
-            bundled = BundledNatives.find(name, choice.backend(), NativesLatch.JVM::chose);
-        } catch (UnsatisfiedLinkError e) {
-            if (choice.named() || choice.backend() == null) throw e;
-            UnsatisfiedLinkError u = new UnsatisfiedLinkError(e.getMessage() + " This JVM's natives are "
-                    + choice.backend() + "'s, the backend its first library was taken from: natives load once per "
-                    + "JVM, so its others are taken from the same backend.");
-            u.initCause(e);
-            throw u;
+        // the first library's backend and CPU opt-in are this JVM's for good: a library loads once a process (#1273).
+        // Recorded by a library found by Fornax's settings or of a backend's natives jar; not by one of no backend
+        // (ONNX Runtime's jar), nor by one not found. Under the latch's lock, so that a require waits for a find under
+        // way, and two first finds agree
+        synchronized (NativesLatch.JVM) {
+            NativesLatch.Choice choice = NativesLatch.JVM.current();
+            Optional<Path> found = locate(name);
+            if (found.isPresent()) {
+                NativesLatch.JVM.first();
+                return found.get();
+            }
+            Optional<Path> bundled;
+            try {
+                bundled = BundledNatives.find(name, choice.backend(), NativesLatch.JVM::chose);
+            } catch (UnsatisfiedLinkError e) {
+                if (choice.named() || choice.backend() == null) throw e;
+                UnsatisfiedLinkError u = new UnsatisfiedLinkError(e.getMessage() + " This JVM's natives are "
+                        + choice.backend() + "'s, the backend its first library was taken from: natives load once per "
+                        + "JVM, so its others are taken from the same backend.");
+                u.initCause(e);
+                throw u;
+            }
+            if (bundled.isPresent()) return bundled.get();
+            throw new UnsatisfiedLinkError(notFound(name, System.mapLibraryName(name), searchDirs(),
+                    BundledNatives.platform(System.getProperty("os.name"), System.getProperty("os.arch"))));
         }
-        if (bundled.isPresent()) return bundled.get();
-        throw new UnsatisfiedLinkError(notFound(name, System.mapLibraryName(name), searchDirs(),
-                BundledNatives.platform(System.getProperty("os.name"), System.getProperty("os.arch"))));
     }
 
     /**

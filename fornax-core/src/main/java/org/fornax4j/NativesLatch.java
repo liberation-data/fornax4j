@@ -67,11 +67,19 @@ final class NativesLatch {
     synchronized Choice recorded() { return latched; }
 
     /**
-     * {@code backend}, the backend a natives jar's library was taken from where none was named: kept, so that the
-     * JVM's other libraries come from it too, never from a backend a later jar prefers. Nothing once one is known.
+     * The choice a load would take now: the recorded one, else this JVM's settings, recording nothing. For a look for
+     * a library that may be no backend's (ONNX Runtime's) or not there at all, which settles nothing.
+     */
+    synchronized Choice current() { return latched != null ? latched : settings(null, null); }
+
+    /**
+     * {@code backend}, the backend a natives jar's library was taken from: recorded, from this JVM's settings, if
+     * nothing was before; and where none was named, kept, so that the JVM's other libraries come from it too, never
+     * from a backend a later jar prefers. Nothing more once one is known.
      */
     synchronized void chose(String backend) {
-        if (latched != null && latched.backend() == null && backend != null)
+        first();
+        if (latched.backend() == null && backend != null)
             latched = new Choice(backend, false, latched.allowCpu(), latched.libraryAdvice(), latched.allowCpuAdvice());
     }
 

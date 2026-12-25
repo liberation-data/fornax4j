@@ -140,6 +140,15 @@ final class ForkedMains {
                 System.out.println(refusal(() -> NativeLibrary.require("vulkan", null, "the config", "lib", "cpu")));
                 System.out.println(refusal(() -> NativeLibrary.require("cpu", null, "the config", "lib", "cpu")));
                 System.out.println(System.getProperty(org.fornax4j.api.SharedLocations.SERVER_PROPERTY));
+            } else if (args[0].equals("neutral-first")) {
+                System.out.println(NativeLibrary.find("fornax_n"));
+                try {
+                    NativeLibrary.find("fornax_missing");
+                } catch (UnsatisfiedLinkError e) {
+                    System.out.println("not found");
+                }
+                System.out.println(refusal(() -> NativeLibrary.require("vulkan", true, "the config", "lib", "cpu")));
+                System.out.println(NativeLibrary.find("fornax_a"));
             } else {
                 NativeLibrary.require("cpu", true, "the config", "the config's library-path", "the config's allow-cpu");
                 System.out.println(System.getProperty("fornax.backend") + " " + System.getProperty("fornax.allowCpu")
