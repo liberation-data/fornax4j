@@ -275,7 +275,7 @@ class GpuCheckTest {
     @Test
     void leavesACpuBuildAlone() throws IOException {
         Path cpu = lib("libfornax_cpu.so", ascii("\0libm.so.6\0libgomp.so.1\0"));
-        assertDoesNotThrow(() -> GpuCheck.requireGpu(cpu, GpuCheck.allowCpu(), null));
+        assertDoesNotThrow(() -> GpuCheck.requireGpu(cpu, null));
     }
 
     @Test
@@ -284,19 +284,21 @@ class GpuCheckTest {
         assumeTrue(System.getenv("FORNAX_ALLOW_CPU") == null);
         Path vulkan = lib("libfornax_gpu.so", ascii("\0libvulkan.so.1\0"));
         String before = System.getProperty(GpuCheck.ALLOW_CPU);
+        // the setting read live, as the JVM's latch reads it, but a run on the CPU recorded in a latch of the test's own
+        var latch = new NativesLatch(() -> null, GpuCheck::allowCpu, (k, v) -> {});
         try {
             System.clearProperty(GpuCheck.ALLOW_CPU);
             if (GpuCheck.gpus(GpuCheck.Gpu.VULKAN).equals(OptionalInt.of(0))) {
                 UnsatisfiedLinkError e = assertThrows(UnsatisfiedLinkError.class,
-                        () -> GpuCheck.requireGpu(vulkan, GpuCheck.allowCpu(), null));
+                        () -> GpuCheck.requireGpu(vulkan, latch, null));
                 assertTrue(e.getMessage().contains("Fornax found no GPU for libfornax_gpu.so"), e.getMessage());
             } else {
-                assertDoesNotThrow(() -> GpuCheck.requireGpu(vulkan, GpuCheck.allowCpu(), null));
+                assertDoesNotThrow(() -> GpuCheck.requireGpu(vulkan, latch, null));
             }
             System.setProperty(GpuCheck.ALLOW_CPU, "true");
-            assertDoesNotThrow(() -> GpuCheck.requireGpu(vulkan, GpuCheck.allowCpu(), null));
+            assertDoesNotThrow(() -> GpuCheck.requireGpu(vulkan, latch, null));
             System.clearProperty(GpuCheck.ALLOW_CPU);
-            assertDoesNotThrow(() -> GpuCheck.requireGpu(vulkan, GpuCheck.allowCpu(), null),
+            assertDoesNotThrow(() -> GpuCheck.requireGpu(vulkan, latch, null),
                     "a runtime that passed once is not checked again");
         } finally {
             if (before == null) System.clearProperty(GpuCheck.ALLOW_CPU);

@@ -525,14 +525,16 @@ public final class FornaxServer implements AutoCloseable {
      *                               the plugins started before it stopped); and, with
      *                               {@link Builder#requireDiscovery}, for a discovery file it couldn't write (the
      *                               server is closed then too); and for the shared server, first, where this JVM's
-     *                               natives already load with another backend or CPU opt-in than its config sets
+     *                               natives already load with another backend than its config sets, or its config
+     *                               sets {@code allow-cpu=false} where a GPU build already ran on the CPU
      *                               ({@link org.fornax4j.NativeLibrary#require}; closed then too)
      */
     public FornaxServer start() {
         try {
             // before anything here touches the natives, which load once a JVM: the shared server's backend and CPU
-            // opt-in, from its config, for good, or refused where the JVM's natives already have others (#1273). Here,
-            // not in build(), so that a build that fails changes nothing
+            // opt-in, from its config, for good, or refused where the JVM's natives already have another backend, or
+            // a GPU build already ran on the CPU and the config says allow-cpu=false (#1273). Here, not in build(), so
+            // that a build that fails changes nothing
             if (shared != null) shared.requireNatives(natives);
             // first: listing the devices loads the engine library, which takes a while, so alongside the models' loads,
             // and never on a request's time: /health and the voice routes answer from this listing
@@ -2842,7 +2844,8 @@ public final class FornaxServer implements AutoCloseable {
          * Makes this JVM's natives load with the backend and CPU opt-in the shared server's config sets, through
          * {@code natives} ({@link org.fornax4j.NativeLibrary#require}), over the environment's, as the system properties
          * Fornax reads first, which its workers are given too: natives load once a JVM, so set once and never undone,
-         * and refused, naming the config, where the JVM's natives already load with others. Nothing for a key the
+         * and refused, naming the config, where the JVM's natives already load with another backend, or a GPU build
+         * already ran on the CPU and the config says {@code allow-cpu=false}. Nothing for a key the
          * config doesn't set. With them, the advice its natives' failures give, from these locations, and the JVM
          * marked the shared server's ({@link org.fornax4j.api.SharedLocations#SERVER_PROPERTY}) for its workers'.
          */
@@ -3017,7 +3020,8 @@ public final class FornaxServer implements AutoCloseable {
          * account's default) is the shared server, and {@link #build} applies its locations (#1273), whoever builds it:
          * see {@link #effectiveHub}. Its config's {@code backend} and {@code allow-cpu} are applied to the JVM by
          * {@link FornaxServer#start}, for good, as natives load once a JVM: a JVM whose natives already load with
-         * others refuses the start, rather than mix backends.
+         * another backend refuses the start, rather than mix backends, and so does one where a GPU build already ran
+         * on the CPU, for {@code allow-cpu=false}.
          *
          * @throws IllegalArgumentException at {@link #build}, when there is no {@link #dataDir}
          */

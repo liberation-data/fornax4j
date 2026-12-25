@@ -55,22 +55,29 @@ final class BundledNatives {
      * The extracted file for library {@code name} from a natives jar on the classpath, of the backend this JVM's
      * settings name now, or empty if there is none.
      */
-    static Optional<Path> find(String name) { return find(name, requestedBackend(), backend -> {}); }
+    static Optional<Path> find(String name) { return find(name, requestedBackend()).map(Found::path); }
 
     /**
-     * {@link #find(String)} of the backend {@code requested} (null for the first of {@link #BACKENDS} there is), told
-     * to {@code chose} when the library is a per-backend build: the backend it was taken from. {@link NativeLibrary}'s
-     * loads ask for the backend this JVM's natives first loaded with, and record the one chosen, so that every library
-     * of a JVM comes from one backend's natives (#1273).
+     * A library's file, and the backend whose natives jar it was taken from: null for a library with one build for
+     * every backend (ONNX Runtime's), which says nothing of the backend, and for one {@link NativeLibrary} found
+     * elsewhere than in a natives jar.
      */
-    static Optional<Path> find(String name, String requested, java.util.function.Consumer<String> chose) {
+    record Found(Path path, String backend) {}
+
+    /**
+     * {@link #find(String)} of the backend {@code requested} (null for the first of {@link #BACKENDS} there is), with
+     * the backend it was taken from. {@link NativeLibrary}'s loads ask for the backend this JVM's natives first loaded
+     * with, and record the one a library opened was taken from, so that every library of a JVM comes from one
+     * backend's natives (#1273).
+     */
+    static Optional<Found> find(String name, String requested) {
         String file = System.mapLibraryName(name);
         String platform = platform(System.getProperty("os.name"), System.getProperty("os.arch"));
         Natives natives = natives(loaders(), platform, file, requested, expected());
         if (natives == null) return Optional.empty();
         ClassLoader loader = natives.loader();
         String dir = natives.dir();
-        if (!dir.equals(platform)) chose.accept(dir.substring(platform.length() + 1));
+        String backend = dir.equals(platform) ? null : dir.substring(platform.length() + 1);
         try {
             // whoever can write to the directories above could put another in this one's place
             Path root = cacheRoot();
@@ -83,7 +90,7 @@ final class BundledNatives {
                     ? unpacked(archive, loader.getResource(ROOT + dir + "/" + NativesArchive.LIST), versioned, dir, ours).resolve(file)
                     : extract(from, versioned.resolve(dir), file, ours);
             if (verbose()) System.err.println("fornax: " + name + " from " + dir + " natives, at " + lib);
-            return Optional.of(lib);
+            return Optional.of(new Found(lib, backend));
         } catch (IOException e) {
             UnsatisfiedLinkError err = new UnsatisfiedLinkError("Fornax could not extract " + file + " (" + dir + ") to "
                     + cacheRoot() + " (" + e.getMessage() + "). Set -Dfornax.cache.dir=<dir> to extract it somewhere writable.");

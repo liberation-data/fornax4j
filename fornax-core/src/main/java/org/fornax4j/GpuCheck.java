@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -145,31 +146,43 @@ final class GpuCheck {
     }
 
     /**
-     * After the library at {@code lib} loads: refuses (or, if allowed, warns) when it is a GPU build with no GPU, by
-     * {@code allowCpu}, the CPU opt-in this JVM's natives first loaded with ({@link NativesLatch}), and with
+     * After the library at {@code lib} loads: refuses (or, if allowed, warns) when it is a GPU build with no GPU, with
      * {@code shared}, the shared server's advice, said in place of the setting's ({@link #decide}); null elsewhere.
+     * Whether the CPU is allowed is read then, as {@code fornax.allowCpu} is set now, and a GPU build let run on it is
+     * recorded for the JVM's life ({@link NativesLatch#runOnCpu}).
      */
-    static synchronized void requireGpu(Path lib, boolean allowCpu, String shared) {
+    static void requireGpu(Path lib, String shared) { requireGpu(lib, NativesLatch.JVM, shared); }
+
+    /** {@link #requireGpu(Path, String)}, recording a run on the CPU in {@code latch}: the JVM's, or a test's. */
+    static synchronized void requireGpu(Path lib, NativesLatch latch, String shared) {
         if (!isLinux() && !isWindows()) return;
         Gpu gpu = linksTo(lib);
         if (gpu == Gpu.NONE || !checked(gpu, isWindows()) || passed.contains(gpu)) return;
-        decide(gpu, lib.getFileName().toString(), gpus(gpu), allowCpu, message ->
+        decide(gpu, lib.getFileName().toString(), gpus(gpu), latch::runOnCpu, message ->
                 System.getLogger(GpuCheck.class.getName()).log(System.Logger.Level.WARNING, message), shared);
         passed.add(gpu);
     }
 
     /** Refuses (throws) or warns, given how many usable GPUs the runtime reported; empty means it couldn't tell. */
     static void decide(Gpu gpu, String lib, OptionalInt gpus, boolean allowCpu, Consumer<String> warn) {
-        decide(gpu, lib, gpus, allowCpu, warn, null);
+        decide(gpu, lib, gpus, () -> allowCpu, warn, null);
+    }
+
+    /** {@link #decide(Gpu, String, OptionalInt, BooleanSupplier, Consumer, String)}, the CPU allowed or not. */
+    static void decide(Gpu gpu, String lib, OptionalInt gpus, boolean allowCpu, Consumer<String> warn, String shared) {
+        decide(gpu, lib, gpus, () -> allowCpu, warn, shared);
     }
 
     /**
-     * {@link #decide(Gpu, String, OptionalInt, boolean, Consumer)}, with {@code shared}, in the shared server, said in
-     * place of the variables to set: its config's keys and file (#1261); null elsewhere.
+     * Refuses (throws) or warns, given how many usable GPUs the runtime reported (empty: it couldn't tell); with
+     * {@code shared}, in the shared server, said in place of the variables to set: its config's keys and file (#1261);
+     * null elsewhere. {@code runOnCpu} is asked only when there is no GPU: whether the CPU is allowed, recording that a
+     * GPU build ran on it ({@link NativesLatch#runOnCpu}).
      */
-    static void decide(Gpu gpu, String lib, OptionalInt gpus, boolean allowCpu, Consumer<String> warn, String shared) {
+    static void decide(Gpu gpu, String lib, OptionalInt gpus, BooleanSupplier runOnCpu, Consumer<String> warn,
+            String shared) {
         if (gpus.isEmpty() || gpus.getAsInt() > 0) return;
-        if (allowCpu) {
+        if (runOnCpu.getAsBoolean()) {
             String bar = "*".repeat(100);
             warn.accept("\n" + bar + "\n  FORNAX IS RUNNING ON THE CPU. No GPU was found for " + lib + ", which is built for "
                     + gpu.label + ".\n  Everything will be many times slower. It runs anyway because " + ALLOW_CPU

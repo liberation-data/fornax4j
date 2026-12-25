@@ -112,14 +112,13 @@ the same JVM gives its workers its own. What the app gives its builder wins: a h
 fills in the rest. `Builder.effectiveHub()` returns the hub the server will use, for an app that downloads models
 before it builds the server.
 
-`backend` and `allow-cpu` apply to its whole JVM, as natives load once in a JVM: its `start()` sets them, before
-anything loads, and they stay set after the server closes. A build that fails changes nothing. A JVM's natives keep the
-backend and CPU setting they first loaded with, so in a JVM that has loaded any already, with another `backend` or
-`allow-cpu` than the file's, `start()` fails, saying which the JVM runs and which the file asks for, rather than run a
-second backend's natives beside the first. (`allow-cpu` counts only for GPU natives: CPU and Metal natives run the
-same either way.) Natives found by `fornax.library.path` with no `fornax.backend` named are of
-no backend it knows, so a `backend` in the file fails the start there too. Start the shared server in its own JVM (`fornax server`), or set the same
-backend for the app.
+`backend` and `allow-cpu` apply to its whole JVM, as natives load once in a JVM: its `start()` sets them, and they
+stay set after the server closes. A build that fails changes nothing. The first engine library a JVM loads fixes its
+backend for the life of the JVM, and once a GPU build has run there without a GPU, running on the CPU stays allowed;
+a shared server started after that refuses to start if its file names another backend or `allow-cpu=false`, saying
+which the JVM runs and which the file asks for, rather than run a second backend's natives beside the first. Natives
+found by `fornax.library.path` with no `fornax.backend` named are of no backend it knows, so a `backend` in the file
+fails the start there too. Start the shared server in its own JVM (`fornax server`), or set the same backend for the app.
 
 ## How strict it is
 
