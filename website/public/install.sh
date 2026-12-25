@@ -18,7 +18,9 @@
 #      once the new one is in place), points
 #      ~/.local/share/fornax/current at it, deletes the versions it installed there before, and links
 #      ~/.local/bin/fornax to current/bin/fornax. ~ is your account's home from the user database (getent passwd on
-#      Linux, dscl on macOS), never HOME or XDG_DATA_HOME, so every app on the account finds the install there. One
+#      Linux, dscl on macOS), never HOME or XDG_DATA_HOME, so every app on the account finds the install there: setting
+#      HOME doesn't move it (FORNAX_HOME and FORNAX_BIN_DIR below do), and with no usable home there (none, not a full
+#      path, not there, not writable, or /) it stops, saying why, with no fallback to HOME. One
 #      that an earlier version made under XDG_DATA_HOME is left as it is, and named, with how to remove it. Every
 #      app keeps fine-tune sets in ~/.local/share/fornax/sets, whatever FORNAX_HOME says: sets an earlier
 #      install kept in FORNAX_HOME or under XDG_DATA_HOME are moved there (renamed, on the same file system) when
@@ -393,9 +395,14 @@ account_home() {
         *) account=$(getent passwd "$user" 2> /dev/null | cut -d: -f6) || account= ;;
     esac
     case "$account" in
-        /*) account=${account%/}; [ -n "$account" ] || account=/ ;;
-        *) die "can't find the home of the user $user in the user database (getent passwd, or dscl on macOS): fornax installs under it, whatever HOME says" ;;
+        /*) ;;
+        '') die "can't find the home of the user $user in the user database (getent passwd, or dscl on macOS): fornax installs under it, whatever HOME says. Give $user an entry with its home there (for a container's arbitrary uid, a line in /etc/passwd)" ;;
+        *) die "the user database gives $account as the home of the user $user, which isn't a full path: fornax installs under it, whatever HOME says. Give $user a home that is a full path" ;;
     esac
+    while [ "${account%/}" != "$account" ]; do account=${account%/}; done
+    # Never /, nor a home made here: either would put the install where no one meant it to be.
+    [ -n "$account" ] || die "the user database gives / as the home of the user $user: fornax installs under it, whatever HOME says, and won't write in /. Give $user a home of its own"
+    [ -d "$account" ] || die "the home of the user $user in the user database, $account, isn't there: fornax installs under it, whatever HOME says. Make it, or give $user a home that is there"
 }
 
 # install_home: sets home to the folder the versions go in: FORNAX_HOME, else ~/.local/share/fornax under the
@@ -615,7 +622,10 @@ main() {
 
     # Folders it makes are its user's alone, whatever the umask: a server refuses to start with discovery on when a
     # folder on its data path, such as ~/.local/share, is one others could change.
-    (umask 077 && mkdir -p "$home" "$records" "$bin")
+    (umask 077 && mkdir -p "$records") ||
+        die "can't make $records, where the install record goes under the home of the user $user, $account, whatever HOME, FORNAX_HOME or FORNAX_BIN_DIR says. Give $user a home it can write"
+    (umask 077 && mkdir -p "$home" "$bin") ||
+        die "can't make $home or $bin: set FORNAX_HOME or FORNAX_BIN_DIR to a folder you can write"
     home=$(cd "$home" && pwd -P)
     records=$(cd "$records" && pwd -P)
     legacy_home

@@ -1032,14 +1032,15 @@ jobs:
           (cd "$out" && sha256sum fornax-cli-*.zip "${docs[@]}" > SHA256SUMS && for d in "${docs[@]}"; do sha256sum "$d" > "$d.sha256"; done && cat SHA256SUMS)
           ls -l "$out"
 
-      # The Linux download, installed the way a user installs it, into a throwaway home, and run.
+      # The Linux download, installed the way a user installs it, and run. install.sh installs under the account's home
+      # from the user database, never HOME (#1261), so the launcher is looked for there (#1305); the hosted runner is
+      # thrown away after the job, so the install in its home costs nothing.
       - name: Install it with install.sh
         run: |
           set -euo pipefail
-          home="$RUNNER_TEMP/install-home"
-          mkdir -p "$home"
-          HOME="$home" FORNAX_DIST_URL="file://$RUNNER_TEMP/cli-dist" FORNAX_VERSION="$VERSION" sh website/public/install.sh
-          "$home/.local/bin/fornax" --version | grep -Fx "fornax $VERSION"
+          FORNAX_DIST_URL="file://$RUNNER_TEMP/cli-dist" FORNAX_VERSION="$VERSION" sh website/public/install.sh
+          acct=$(getent passwd "$(id -un)" | cut -d: -f6)
+          "$acct/.local/bin/fornax" --version | grep -Fx "fornax $VERSION"
 
       - uses: actions/upload-artifact@v7
         with:
