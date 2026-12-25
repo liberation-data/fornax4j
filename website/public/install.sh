@@ -46,7 +46,7 @@
 # the FORNAX_HOME folder below and the fornax link in FORNAX_BIN_DIR if you set them; on macOS, also
 # ~/Library/Application Support/fornax, where `fornax server` saves its pins.
 #
-#   FORNAX_VERSION   the release to install, such as 0.4.7 (default: the latest)
+#   FORNAX_VERSION   the release to install, such as 0.4.9 (default: the latest)
 #   FORNAX_HOME      the folder the versions go in, a full path (default: ~/.local/share/fornax under your account's
 #                    home; taken as unset when it isn't a full path). The install record stays in
 #                    ~/.local/share/fornax, naming the launcher in FORNAX_HOME, so apps find it there
