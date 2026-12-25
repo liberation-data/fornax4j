@@ -1,0 +1,19 @@
+# Tools CI downloads that aren't JDKs or Gradle dependencies (#1304), one line each: <tool> <version> <platform>
+# <sha256> <url>. The workflow that uses a tool downloads the line for its tool and runner platform, checks its SHA-256
+# before anything unpacks or runs it, and fails on a missing, malformed or mismatched line, as .github/actions/setup-jdk
+# does for jdk-pins.txt. A new tool or version is a reviewed change to this file. Platforms are named as in jdk-pins.txt.
+#
+# zizmor (github.com/zizmorcore/zizmor), the workflow auditor .github/workflows/zizmor.yml runs. Checked 2026-12-26:
+# - v1.33.1 is the latest release that isn't a pre-release (published 2026-11-22T22:36:57Z).
+# - The SHA-256 is GitHub's own digest of the uploaded asset (gh api repos/zizmorcore/zizmor/releases/tags/v1.33.1,
+#   .assets[].digest), which GitHub computes as the file is uploaded. The asset was updated 2026-11-22T22:23:26Z, before
+#   the release was published, and the release is immutable (.immutable: true), so its assets can't be replaced since.
+# - The tarball holds one file, zizmor, at its top (support/archive-release.sh at the tag).
+# To bump it, in a reviewed pull request:
+# 1. Set <version> and <url> to the asset zizmor-x86_64-unknown-linux-gnu.tar.gz of the new release (not a
+#    pre-release), at https://github.com/zizmorcore/zizmor/releases/download/v<version>/.
+# 2. Take <sha256> from that asset's digest: gh api repos/zizmorcore/zizmor/releases/tags/v<version> --jq
+#    '.immutable, (.assets[] | select(.name == "zizmor-x86_64-unknown-linux-gnu.tar.gz") | .digest, .updated_at)'.
+#    The release should be immutable and the asset updated before the release was published; say so above.
+# 3. Read the release notes for new audits: the pull request's zizmor run shows what they find.
+zizmor 1.33.1 linux-x64 3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43 https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz
