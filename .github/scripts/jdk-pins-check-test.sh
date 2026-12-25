@@ -4,10 +4,12 @@
 # nothing uses, a pin twice, a malformed line, a URL that isn't its build's. The allowlist: setup-java in any case or in
 # another local action, an action not on ALLOWED (setup-graalvm), a docker:// step, a container (eclipse-temurin,
 # gradle:jdk25, an ordinary image), a service, a reusable workflow outside .github/workflows, a local action outside
-# .github/actions, missing or not composite. setup-jdk: no version, last in its job too, spelled as another path; a
-# runner it can't place (a refused label, a list, a matrix it can't read). The tripwire: apt, sdkman, curl from adoptium,
-# default-jdk, an msys2 install: list. Read as YAML: flow-style steps, a quoted uses: with a comment, a commented job key,
-# CRLF, a matrix's lists, exclude and include; and a name, a description or a run: that only mentions Temurin passes.
+# .github/actions, missing or not composite; another repository's files checked out or downloaded; a custom shell, in a
+# step, a job's or workflow's defaults or a matrix. setup-jdk: no version, last in its job too, spelled as another path;
+# a runner it can't place (a refused label, a list, a matrix it can't read). The tripwire: apt, sdkman, curl from
+# adoptium, default-jdk, an msys2 install: list. Read as YAML: flow-style steps, a quoted uses: with a comment, a
+# commented job key, CRLF, a matrix's lists, exclude and include; and a name, a description or a run: that only mentions
+# Temurin passes.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 d=$(mktemp -d)
@@ -175,6 +177,33 @@ for w in ./.github/workflows/../../tools/java.yml ./.github/workflows/sub/java.y
     uses: $w"
   expect 1 "b.yml: job local calls '$w', a reusable workflow this check doesn't read"
 done
+
+# another repository's files, checked out or downloaded (over setup-jdk too); this one's pass (a.yml's checkout)
+for a in 'actions/checkout@v7
+        with:
+          repository: octo-org/jdk
+          path: .' 'actions/download-artifact@v8
+        with: { repository: octo-org/jdk, run-id: 1, path: jdk }'; do
+  job "  other:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: $a"
+  expect 1 "b.yml: job other, step 1: ${a%%$'\n'*}: with: repository 'octo-org/jdk' brings another repository's files"
+done
+job $'  other:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          repository: ${{ github.repository }}'
+expect 0 "5 pins, each used"
+# a shell other than the built-in ones and msys2's (a custom one can run each step in a container), in a step, a job's
+# or a workflow's defaults, or a matrix's value; the built-in ones, and msys2 {0} through a matrix, pass
+job $'  other:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: java -version\n        shell: docker run --rm -v .:/w eclipse-temurin:25 sh {0}'
+expect 1 "b.yml: job other, step 1: shell 'docker run --rm -v .:/w eclipse-temurin:25 sh {0}' isn't one this check knows"
+job $'  other:\n    runs-on: ${{ matrix.runner }}\n    strategy:\n      matrix:\n        include:\n          - { runner: ubuntu-24.04, shell: bash }\n          - { runner: windows-latest, shell: \'msys2 {0}\' }\n          - { runner: macos-15, shell: \'podman run eclipse-temurin:25 sh {0}\' }\n    defaults:\n      run:\n        shell: ${{ matrix.shell }}\n    steps:\n      - run: java -version'
+expect 1 "b.yml: job other: shell 'podman run eclipse-temurin:25 sh {0}' isn't one this check knows"
+sed -i '/podman/d' "$d/wf/b.yml"
+expect 0 "5 pins, each used"
+printf 'defaults:\n  run:\n    shell: ${{ inputs.shell }}\n' >> "$d/wf/b.yml"
+expect 1 "b.yml: shell '\${{ inputs.shell }}' isn't one this check knows"
+job $'  other:\n    runs-on: windows-latest\n    defaults: { run: { shell: pwsh } }\n    steps:\n      - { run: x, shell: bash }\n      - { run: x, shell: sh }\n      - { run: x, shell: cmd }\n      - { run: x, shell: powershell }\n      - { run: x, shell: python }'
+expect 0 "5 pins, each used"
 
 # the tripwire: commands that install or download a JDK, in a run: or an allowed action's input
 for other in 'sudo apt-get install -y openjdk-25-jdk' 'sdk install java 25-tem' \

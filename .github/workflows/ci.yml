@@ -168,11 +168,12 @@ jobs:
           .github/scripts/secrets-scope-test.sh
 
       # Every workflow's JDK is pinned by exact build and SHA-256 (#1288). The check parses the workflows and local
-      # actions with PyYAML, as the step above: every action a step uses is on the check's ALLOWED list or is local, and
-      # no job runs in a container, has a service or calls a reusable workflow from outside the repository, so a JDK
-      # comes only through .github/actions/setup-jdk; .github/jdk-pins.txt is well-formed, and every platform a
-      # setup-jdk step runs on has a pin, and nothing else does. A few install and download commands in run: steps are
-      # a tripwire, not a boundary: review covers run: steps.
+      # actions with PyYAML, as the step above: every action a step uses is on the check's ALLOWED list or is local, none
+      # fetches another repository's files, and no job or step runs in a container (container:, or a custom shell:), has
+      # a service or calls a reusable workflow from outside the repository, so a JDK comes only through
+      # .github/actions/setup-jdk; .github/jdk-pins.txt is well-formed, and every platform a setup-jdk step runs on has
+      # a pin, and nothing else does. A few install and download commands in run: steps are a tripwire, not a boundary:
+      # review covers run: steps.
       - name: Check each workflow's JDK is pinned
         run: |
           python3 -I -c 'import yaml' 2> /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q python3-yaml; }

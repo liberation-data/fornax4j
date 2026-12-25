@@ -3,16 +3,20 @@
 .github/jdk-pins.txt and .github/workflows; the local actions are the workflows dir's sibling `actions`.
 
 This check makes .github/actions/setup-jdk the only declared way a job gets a JDK: every action a workflow or local
-action uses is on ALLOWED or is local, no job runs in a container, calls a reusable workflow from outside the
-repository, or has a service image, and every setup-jdk step's major is pinned for each platform its job runs on. A
-run: step can still fetch anything; the few install and download shapes matched below are a tripwire, not a boundary,
-and review covers run: steps. The runner image's own preinstalled JDKs are outside it.
+action uses is on ALLOWED or is local, and none checks out or downloads another repository's files; no job or step runs
+in a container (a job's container:, or a custom shell:), calls a reusable workflow from outside the repository, or has
+a service image; and every setup-jdk step's major is pinned for each platform its job runs on. A run: step can still
+fetch anything; the few install and download shapes matched below are a tripwire, not a boundary, and review covers
+run: steps. The runner image's own preinstalled JDKs are outside it.
 
 Each workflow and each local action is parsed as YAML (yaml.safe_load), so flow style, quoting, anchors and comments
 are read as GitHub reads them, and nothing here reads a name, a description or a comment. The rules:
 - A step's uses: is ./.github/actions/setup-jdk; another local action under .github/actions, which must be composite
   and whose steps are checked by these same rules; or owner/repo[/path]@ref with owner/repo[/path] on ALLOWED. Every
   docker:// fails. actions/setup-java may appear only in setup-jdk's own action.yml, and there as distribution: jdkfile.
+  actions/checkout and actions/download-artifact take no repository: but ${{ github.repository }}.
+- A shell: (a step's, or defaults.run's of a job or a workflow; ${{ matrix.<key> }} resolved as runs-on's is) is one
+  of SHELLS: GitHub's built-in ones, or msys2 {0}.
 - A job-level uses: (a reusable workflow) is ./.github/workflows/<file>.yml. A job has no container: and no services:.
 - Every setup-jdk step has with.version, a major (22, 25). Its job's platforms come from runs-on: a runner label, or
   ${{ matrix.<key> }} resolved through the job's matrix (its values, exclude and include, as GitHub expands them). A
@@ -76,6 +80,13 @@ TRIPWIRE = [
 ]
 # msys2/setup-msys2's inputs that are pacman package lists
 PACMAN_INPUTS = {("msys2/setup-msys2", "install"), ("msys2/setup-msys2", "pacboy")}
+# Allowed actions whose repository: input brings another repository's files, which can hold a JDK or replace a local
+# action; this repository's own, ${{ github.repository }}, is the only one they may name
+OWN_REPOSITORY = {"actions/checkout", "actions/download-artifact"}
+THIS_REPOSITORY = re.compile(r"\$\{\{\s*github\.repository\s*\}\}")
+# The shells a run: step may use: GitHub's built-in ones, and msys2/setup-msys2's. A custom shell is any command, one
+# that runs each step in a container among them.
+SHELLS = {"bash", "sh", "pwsh", "powershell", "cmd", "python", "msys2 {0}"}
 
 
 def platform_of(label):
@@ -140,22 +151,28 @@ def matrix_combos(matrix):
     return combos + added
 
 
+def matrix_values(job, text, noun):
+    """(values, None) for the values a string takes in a job (job None: outside any): itself, or ${{ matrix.<key> }}
+    resolved through the job's matrix; or (None, why) when it can't be read."""
+    m = MATRIX_REF.fullmatch(text.strip())
+    if not m:
+        return [text], None
+    strategy = job.get("strategy") if isinstance(job, dict) else None
+    combos = matrix_combos(strategy.get("matrix")) if isinstance(strategy, dict) else None
+    if not combos:
+        return None, f"{text.strip()}, with no matrix this can read"
+    values = [c.get(m.group(1)) for c in combos]
+    bad = [v for v in values if not isinstance(v, str)]
+    if bad:
+        return None, f"{text.strip()}, whose value isn't one {noun} in every combination ({bad[0]!r})"
+    return list(dict.fromkeys(values)), None
+
+
 def runners(job):
     """(labels, None) for the runner labels a job runs on, or (None, why) when runs-on can't be placed."""
     runs_on = job.get("runs-on")
     if isinstance(runs_on, str):
-        m = MATRIX_REF.fullmatch(runs_on.strip())
-        if not m:
-            return [runs_on], None
-        strategy = job.get("strategy")
-        combos = matrix_combos(strategy.get("matrix")) if isinstance(strategy, dict) else None
-        if not combos:
-            return None, f"{runs_on.strip()}, with no matrix this can read"
-        labels = [c.get(m.group(1)) for c in combos]
-        bad = [lb for lb in labels if not isinstance(lb, str)]
-        if bad:
-            return None, f"{runs_on.strip()}, whose value isn't one label in every combination ({bad[0]!r})"
-        return list(dict.fromkeys(labels)), None
+        return matrix_values(job, runs_on, "label")
     return None, repr(runs_on) if runs_on is not None else "(none)"
 
 
@@ -168,6 +185,19 @@ class Check:
 
     def err(self, path, msg, line=None):
         self.errors.append(f"::error file={path}{f',line={line}' if line else ''}::{msg}")
+
+    def shell(self, node, job, path, where):
+        """Checks a shell: (a step's, or defaults.run's of a job or a workflow) is one of SHELLS in each combination."""
+        shell = node.get("shell") if isinstance(node, dict) else None
+        if shell is None:
+            return
+        values, why = matrix_values(job, shell, "shell") if isinstance(shell, str) else (None, repr(shell))
+        if values is None:
+            self.err(path, f"{where}: can't read shell: ({why})")
+        for v in values or []:
+            if " ".join(v.split()) not in SHELLS:
+                self.err(path, f"{where}: shell {v!r} isn't one this check knows ({', '.join(sorted(SHELLS))}): a "
+                               "custom shell can run each step in a container; add it to SHELLS in a reviewed change")
 
     # --- the pins file ---
     def read_pins(self):
@@ -204,7 +234,7 @@ class Check:
         return have
 
     # --- steps, in a workflow's job or a local action ---
-    def steps(self, steps, path, where, in_setup_jdk=False):
+    def steps(self, steps, path, where, in_setup_jdk=False, job=None):
         """Checks each step; returns the setup-jdk majors they reach (local actions' included), each as (major, where
         it was asked). A setup-jdk step whose version isn't a major fails here, once, and isn't returned."""
         if steps is None:
@@ -219,6 +249,7 @@ class Check:
             if not isinstance(step, dict):
                 self.err(path, f"{label} isn't a mapping")
                 continue
+            self.shell(step, job, path, label)
             run = step.get("run")
             if isinstance(run, str) and (shape := tripwire(run)):
                 self.err(path, f"{label} gets a JDK outside {SETUP_JDK} ({shape}): use it")
@@ -258,6 +289,11 @@ class Check:
                     self.err(path, f"{label}: {uses}: not on the list of actions that get no JDK; if it gets none, "
                                    "add it to ALLOWED in a reviewed change (.github/scripts/jdk-pins-check.py)")
                 elif isinstance(with_, dict):
+                    repo = with_.get("repository")
+                    if name in OWN_REPOSITORY and repo is not None and not (
+                            isinstance(repo, str) and THIS_REPOSITORY.fullmatch(repo.strip())):
+                        self.err(path, f"{label}: {uses}: with: repository {repo!r} brings another repository's files, "
+                                       "which can hold a JDK or replace a local action")
                     for key, value in with_.items():
                         texts = ["pacman -S " + " ".join(s.split()) if (name, key) in PACMAN_INPUTS else s
                                  for s in strings(value)]
@@ -323,6 +359,8 @@ class Check:
         if not isinstance(jobs, dict):
             self.err(path, f"{f}: jobs isn't a mapping")
             return
+        defaults = doc.get("defaults")
+        self.shell(defaults.get("run") if isinstance(defaults, dict) else None, None, path, f)
         for name, job in jobs.items():
             where = f"{f}: job {name}"
             if not isinstance(job, dict):
@@ -338,7 +376,9 @@ class Check:
                                f"{SETUP_JDK}")
             if "services" in job:
                 self.err(path, f"{where} has services:, whose images can hold any JDK")
-            versions = self.steps(job.get("steps"), path, where)
+            defaults = job.get("defaults")
+            self.shell(defaults.get("run") if isinstance(defaults, dict) else None, job, path, where)
+            versions = self.steps(job.get("steps"), path, where, job=job)
             if not versions:
                 continue
             labels, why = runners(job)
