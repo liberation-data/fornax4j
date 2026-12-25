@@ -554,6 +554,40 @@ class DiffusionProviderTest {
         }
     }
 
+    /**
+     * The prompt upsampler, loaded beside the set rather than as a model of the pool, is still one of the runtime's
+     * loads: a worker it makes (llama.cpp's, as {@code fornax.isolation=process} asks) is given the runtime's
+     * environment, as the shared server gives its workers its locations (#1273). The worker's start is stopped by a
+     * JVM argument no process can have, after its environment is made and before any process starts.
+     */
+    @Test
+    void theUpsamplersWorkerIsGivenTheRuntimesEnvironment() throws Exception {
+        onDisk("flux3-klein");
+        upsamplerOnDisk();
+        var model = new StandIn();
+        List<String> given = new java.util.concurrent.CopyOnWriteArrayList<>();
+        PromptUpsampler.Loader loader = new PromptUpsampler.Loader() {
+            @Override public PromptUpsampler.Model load(Path gguf, Path mmproj) {
+                var unstartable = org.fornax4j.Worker.Options.DEFAULT.withJvmArgs("no\0argument");
+                try (var w = new org.fornax4j.Worker("upsampler", unstartable)) {
+                    assertThrows(RuntimeException.class, () -> w.open("none", null));
+                }
+                return model.loader().load(gguf, mmproj);
+            }
+
+            @Override public long bytes(Path gguf, Path mmproj) { return 0; }
+        };
+        try (var p = provider(loader)) {
+            runtime.workerEnvironment(env -> given.add("the runtime's"));
+            ImageMaker flux3 = p.open("flux3-klein").as(ImageMaker.class);
+            model.caption = "a".repeat(Requests.MAX_IMAGE_PROMPT + 1);   // stops the call before the set loads
+            assertThrows(PromptUpsampler.TooLongException.class,
+                    () -> flux3.generate(ImageRequest.of("a fox").withSize(64, 64).withUpsample(true)));
+            assertEquals(1, model.loads);
+            assertEquals(List.of("the runtime's"), given);
+        }
+    }
+
     /** With a gate, an upsampler file rewritten after its decision and before it loads is refused, never loaded. */
     @Test
     void withAGateAnUpsamplerFileChangedBeforeItLoadsIsRefused() throws Exception {

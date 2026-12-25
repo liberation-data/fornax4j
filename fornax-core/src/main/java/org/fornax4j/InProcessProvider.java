@@ -893,6 +893,13 @@ public abstract class InProcessProvider implements LocalProvider {
     }
 
     /**
+     * {@code load}, a model a call makes beside the one it leases (a set's prompt upsampler), made as the runtime's
+     * loads are: each worker it starts given the runtime's environment ({@link LocalRuntime#workerEnvironment}), as the
+     * shared server gives its workers its locations (#1273).
+     */
+    protected final <T> T loading(java.util.function.Supplier<T> load) { return runtime.loading(load); }
+
+    /**
      * {@code bytes} of the pool's budget held for work on the model by this name until the hold is closed, admitted as
      * {@link #holding} admits it: for memory that outlives one call, as a live transcription's window does. Taken within
      * {@link #call}'s work, as {@code holding} is, so that the model isn't unloaded for it.

@@ -169,6 +169,26 @@ class SharedLocationsServerTest {
     }
 
     /**
+     * Two shared servers built at once (one on an address that takes no lock), the one that read the JVM first failing
+     * after the other has applied its settings: its undo leaves the backend and CPU opt-in the running one set, as it
+     * leaves its mark, rather than put back what it read before the other's.
+     */
+    @Test void aFailedBuildBesideOneRunningLeavesItsSettings() {
+        restore("fornax.backend", null);
+        restore("fornax.allowCpu", null);
+        var shared = new FornaxServer.Shared(new SharedLocations(data, "f", cache, "f", List.of(), "f", null, List.of(),
+                "f", "testbackend", Boolean.TRUE, null), null);
+        Runnable failing = shared.apply();   // read the JVM with neither set
+        shared.apply();                      // the one that runs
+        failing.run();
+        assertEquals("testbackend", System.getProperty("fornax.backend"), "the running one's");
+        assertEquals("true", System.getProperty("fornax.allowCpu"), "the running one's");
+        assertEquals("true", System.getProperty(SharedLocations.SERVER_PROPERTY), "the running one's");
+        FornaxServer.Shared.unmark();        // it closes
+        assertNull(System.getProperty(SharedLocations.SERVER_PROPERTY));
+    }
+
+    /**
      * A server for another data directory is one of its own: its hub is its builder's, and nothing of the file is
      * applied. With no discovery the file isn't even read: one that isn't taken says nothing.
      */

@@ -2828,21 +2828,26 @@ public final class FornaxServer implements AutoCloseable {
          * And marks this JVM the shared server's ({@link org.fornax4j.api.SharedLocations#SERVER_PROPERTY}), for a GPU
          * library's failure's advice, until the last shared server built in it closes ({@link #unmark}).
          *
-         * @return what undoes it, for a build that fails: the two properties as they were, and the mark unless another
-         *         shared server here still runs
+         * @return what undoes it, for a build that fails: the two properties as they were and the mark cleared, unless
+         *         another shared server here still runs, whose they then are
          */
         Runnable apply() {
-            String backend = System.getProperty("fornax.backend"), allowCpu = System.getProperty("fornax.allowCpu");
-            if (locations.backend() != null) System.setProperty("fornax.backend", locations.backend());
-            if (locations.allowCpu() != null) System.setProperty("fornax.allowCpu", locations.allowCpu().toString());
+            String backend, allowCpu;
             synchronized (MARKED) {
+                backend = System.getProperty("fornax.backend");
+                allowCpu = System.getProperty("fornax.allowCpu");
+                if (locations.backend() != null) System.setProperty("fornax.backend", locations.backend());
+                if (locations.allowCpu() != null) System.setProperty("fornax.allowCpu", locations.allowCpu().toString());
                 MARKED[0]++;
                 System.setProperty(org.fornax4j.api.SharedLocations.SERVER_PROPERTY, "true");
             }
             return () -> {
-                restore("fornax.backend", backend);
-                restore("fornax.allowCpu", allowCpu);
-                unmark();
+                synchronized (MARKED) {
+                    if (unmark()) {
+                        restore("fornax.backend", backend);
+                        restore("fornax.allowCpu", allowCpu);
+                    }
+                }
             };
         }
 
@@ -2852,10 +2857,12 @@ public final class FornaxServer implements AutoCloseable {
          */
         private static final int[] MARKED = {0};
 
-        /** One shared server closed, or its build failed: the mark cleared if it was the last. */
-        static void unmark() {
+        /** One shared server closed, or its build failed: the mark cleared if it was the last, and whether it was. */
+        static boolean unmark() {
             synchronized (MARKED) {
-                if (--MARKED[0] == 0) System.clearProperty(org.fornax4j.api.SharedLocations.SERVER_PROPERTY);
+                if (--MARKED[0] > 0) return false;
+                System.clearProperty(org.fornax4j.api.SharedLocations.SERVER_PROPERTY);
+                return true;
             }
         }
 
