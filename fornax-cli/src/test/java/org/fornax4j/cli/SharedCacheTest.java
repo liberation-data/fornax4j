@@ -108,6 +108,73 @@ class SharedCacheTest {
         assertEquals(List.of(), hub.modelFolders().dirs());
     }
 
+    /**
+     * The commands ask the Hub the shared server's config names, offline where it says so (#1274), and fornax info
+     * says so and where from; but a command's own HF_ENDPOINT or HF_HUB_OFFLINE wins, each apart, as what that one
+     * command was asked. With neither in a config, the environment's, as before.
+     */
+    @Test void theCommandsAskTheConfigsHubUnlessTheirOwnEnvironmentNamesOne() throws Exception {
+        var l = configured("hub-endpoint = https://mirror.example/hf\noffline = true\n");
+        String file = "shared-server.properties (" + tmp.resolve("account/.config/fornax4j/shared-server.properties") + ")";
+        var c = choose(() -> l, Map.<String, String>of()::get, err);
+        var hub = c.hub();
+        assertEquals(URI.create("https://mirror.example/hf"), hub.endpoint());
+        assertTrue(hub.offline());
+        String refused = assertThrows(org.fornax4j.hub.HubException.class, () -> hub.index().info("o/m", "main")).getMessage();
+        assertTrue(refused.contains("offline = true in " + tmp.resolve("account/.config/fornax4j/shared-server.properties")),
+                "the refusal names the file that made it offline: " + refused);
+        assertEquals("hub-endpoint from " + file + "; offline = true from " + file, c.hubWhy());
+        assertEquals("Hub       https://mirror.example/hf, offline (hub-endpoint from " + file + "; offline = true from " + file
+                + ")", Info.hubLine(hub, c.hubWhy()));
+
+        var own = choose(() -> l, Map.of("HF_ENDPOINT", "http://127.0.0.1:9")::get, err);
+        assertNull(own.endpoint(), "the command's HF_ENDPOINT wins");
+        assertEquals(Boolean.TRUE, own.offline(), "the config's offline still applies");
+        assertEquals("offline = true from " + file, own.hubWhy());
+        var online = choose(() -> l, Map.of("HF_HUB_OFFLINE", "0")::get, err);
+        assertEquals(URI.create("https://mirror.example/hf"), online.hub().endpoint());
+        assertNull(online.offline(), "the command's HF_HUB_OFFLINE wins");
+
+        var plain = configured("model-dirs = /mnt/models\n");
+        var none = choose(() -> plain, Map.<String, String>of()::get, err);
+        assertNull(none.endpoint());
+        assertNull(none.offline());
+        assertNull(none.hubWhy());
+        assertEquals("", said(), "nothing to warn of");
+    }
+
+    /**
+     * A config's offline = false is said as such in fornax info (#1274), not as "offline from" the file, which reads as
+     * though the file made it offline; with no config at all, neither key is the config's.
+     */
+    @Test void infoSaysAConfigsOfflineFalseAsOnline() throws Exception {
+        var none = choose(this::defaults, Map.<String, String>of()::get, err);
+        assertNull(none.endpoint());
+        assertNull(none.offline());
+        assertNull(none.hubWhy());
+
+        var l = configured("offline = false\n");
+        String file = "shared-server.properties (" + tmp.resolve("account/.config/fornax4j/shared-server.properties") + ")";
+        var c = choose(() -> l, Map.<String, String>of()::get, err);
+        assertEquals(Boolean.FALSE, c.offline());
+        assertEquals("offline = false from " + file, c.hubWhy());
+    }
+
+    /**
+     * A command that can't reach the config's mirror names the mirror (#1274), not HF_ENDPOINT's Hub, which it didn't
+     * ask.
+     */
+    @Test void anUnreachableMirrorIsTheOneNamed() throws Exception {
+        int port;
+        try (var s = new java.net.ServerSocket(0)) { port = s.getLocalPort(); }   // closed again: nothing listens
+        var l = configured("hub-endpoint = http://127.0.0.1:" + port + "\n");
+        FornaxHub hub = choose(() -> l, Map.<String, String>of()::get, err).hub();
+        var e = assertThrows(java.io.IOException.class, () -> hub.index().info("org/repo", "main"));
+        String m = Main.describe(e);
+        assertTrue(m.startsWith("couldn't reach http://127.0.0.1:" + port + " "), m);
+        assertTrue(m.contains("with HF_HUB_OFFLINE=1"), "the command's environment wins over the config: " + m);
+    }
+
     /** A user's config the machine's passes over is in fornax info, said once. */
     @Test void aUsersConfigPassedOverIsInInfo() throws Exception {
         Path machine = Files.createDirectories(tmp.resolve("etc"));

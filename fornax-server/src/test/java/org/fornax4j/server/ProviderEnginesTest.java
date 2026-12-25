@@ -383,9 +383,9 @@ class ProviderEnginesTest {
             // and it is downloaded: here the offline hub says it can't be
             ApiError a = assertThrows(ApiError.class, () -> e.chat("qwen3-4b", "{}", false, false, null, new Stopper(), LoadListener.NONE));
             assertEquals(500, a.status);
-            assertTrue(a.getMessage().contains("HF_HUB_OFFLINE"), a.getMessage());
+            assertTrue(a.getMessage().contains("offline(true)"), a.getMessage());
             ApiError b = assertThrows(ApiError.class, () -> e.embed(REF, List.of("a")));
-            assertTrue(b.getMessage().contains("HF_HUB_OFFLINE"), b.getMessage());
+            assertTrue(b.getMessage().contains("offline(true)"), b.getMessage());
         }
     }
 
@@ -394,7 +394,7 @@ class ProviderEnginesTest {
         var server = b.build();
         int port = server.port();
         var e = assertThrows(IllegalStateException.class, server::start);
-        assertTrue(e.getMessage().contains("HF_HUB_OFFLINE"), e.getMessage());
+        assertTrue(e.getMessage().contains("offline(true)"), e.getMessage());
         FornaxServer.builder().port(port).hub(hub()).log(s -> {}).build().close();   // the port is free again
     }
 
@@ -2592,7 +2592,7 @@ class ProviderEnginesTest {
         try (var e = faked(List.of("qwen3-4b"), s -> {})) {   // started with it, and offline: it can't be downloaded
             ApiError x = assertThrows(ApiError.class, e::warm);
             assertEquals(500, x.status);
-            assertTrue(x.getMessage().contains("HF_HUB_OFFLINE"), x.getMessage());
+            assertTrue(x.getMessage().contains("offline(true)"), x.getMessage());
         }
         try (var e = faked(List.of(dir.resolve("no-such.bin").toString()), s -> {})) {
             assertThrows(ApiError.class, e::warm);

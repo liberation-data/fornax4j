@@ -363,7 +363,7 @@ class CommandsTest {
             // --vad fetches the Whisper model it runs with first
             String fetched = m.kind() == Kind.VAD ? Transcribe.MODEL : m.id();
             assertTrue(said.contains("[fornax] downloading " + fetched + ": "), m.id() + ": " + said);
-            assertTrue(said.contains("HF_HUB_OFFLINE is set"), m.id() + ": " + said);
+            assertTrue(said.contains("offline(true)"), m.id() + ": " + said);
         }
         assertEquals(java.util.EnumSet.allOf(Kind.class), kinds, "a set of every kind");
         assertEquals(ran, asked, "each command asked for the supplied hub, once");

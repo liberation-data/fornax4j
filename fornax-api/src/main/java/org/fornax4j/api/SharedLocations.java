@@ -29,7 +29,7 @@ import java.util.TreeMap;
  * Where the shared server (#1261) keeps its data and finds its models: settings of the machine and the account, never
  * of the app that starts it. The launcher ({@code fornax server --detach}), the server and {@link ServerDiscovery} all
  * resolve them here, so any app, whatever its environment, finds and starts the same server. For each of the data
- * directory, the model cache and the model folders, the first of:
+ * directory, the model cache, the model folders and the Hub, the first of:
  * <ol>
  *   <li>the machine's config, {@value #FILE} in {@code /etc/fornax4j} (Linux, macOS and the others), which an
  *       administrator writes. It wins over the user's, unless it says {@code allow-user-config = true}. On Windows
@@ -37,7 +37,8 @@ import java.util.TreeMap;
  *   <li>the user's config, {@value #FILE} in {@code ~/.config/fornax4j} (Linux and the others),
  *       {@code ~/Library/Application Support/fornax4j} (macOS) or {@code ~\AppData\Local\fornax4j} (Windows);
  *   <li>the default: the data directory {@link ServerDiscovery#defaultDataDir} gives with no environment, the
- *       Hugging Face home {@code ~/.cache/huggingface}, and no model folders.
+ *       Hugging Face home {@code ~/.cache/huggingface}, no model folders, and the Hub
+ *       {@value #DEFAULT_HUB_ENDPOINT}, online.
  * </ol>
  * {@code ~} is the account's home from the OS's record of it ({@link AccountHome}): its passwd entry on Linux and
  * macOS, its profile folder on Windows; never {@code HOME} or {@code user.home}, which whoever starts the JVM sets.
@@ -60,6 +61,9 @@ import java.util.TreeMap;
  * # the natives to run on, as FORNAX_BACKEND names them, and whether a GPU build may run on the CPU (FORNAX_ALLOW_CPU)
  * backend = vulkan
  * allow-cpu = false
+ * # the Hub models are downloaded from, as HF_ENDPOINT names it, and whether to ask it at all (HF_HUB_OFFLINE)
+ * hub-endpoint = https://hf-mirror.example
+ * offline = false
  * # the machine's config only: whether a user's config may set these instead (default false)
  * allow-user-config = true
  * </pre>
@@ -89,24 +93,35 @@ import java.util.TreeMap;
  *                       them; null for Fornax4j's own choice
  * @param allowCpu       whether a GPU build of the shared server may run on the CPU ({@value #ALLOW_CPU}), as
  *                       {@code FORNAX_ALLOW_CPU} says; null for unset (no)
+ * @param hubEndpoint    the Hub the shared server downloads models from ({@value #HUB_ENDPOINT}), as {@code HF_ENDPOINT}
+ *                       names one: by default {@value #DEFAULT_HUB_ENDPOINT}; without a trailing {@code /}
+ * @param hubEndpointFrom where that came from, as {@code dataDirFrom}
+ * @param offline        whether the shared server asks the Hub nothing ({@value #OFFLINE}), as {@code HF_HUB_OFFLINE}
+ *                       says: by default false
+ * @param offlineFrom    where that came from, as {@code dataDirFrom}
  * @param configFile     the file these are set in for this account: the user's, or the machine's when that doesn't
  *                       allow the user's; for a message that says where to set one; null when not known
  */
 public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache, String modelCacheFrom,
         List<Path> modelDirs, String modelDirsFrom, String userConfigSkipped, List<Path> libraryPath,
-        String libraryPathFrom, String backend, Boolean allowCpu, Path configFile) {
+        String libraryPathFrom, String backend, Boolean allowCpu, java.net.URI hubEndpoint, String hubEndpointFrom,
+        boolean offline, String offlineFrom, Path configFile) {
     public SharedLocations {
         Objects.requireNonNull(dataDir, "dataDir");
         Objects.requireNonNull(modelCache, "modelCache");
+        Objects.requireNonNull(hubEndpoint, "hubEndpoint");
         modelDirs = List.copyOf(modelDirs);
         libraryPath = List.copyOf(libraryPath);
     }
 
-    /** These locations, with no user's config passed over, no library path, backend or CPU setting. */
+    /**
+     * These locations, with no user's config passed over, no library path, backend or CPU setting, and the default
+     * Hub, online.
+     */
     public SharedLocations(Path dataDir, String dataDirFrom, Path modelCache, String modelCacheFrom,
             List<Path> modelDirs, String modelDirsFrom) {
         this(dataDir, dataDirFrom, modelCache, modelCacheFrom, modelDirs, modelDirsFrom, null, List.of(), DEFAULT,
-                null, null, null);
+                null, null, java.net.URI.create(DEFAULT_HUB_ENDPOINT), DEFAULT, false, DEFAULT, null);
     }
 
     /** The config file's name, in the machine's folder and in the user's. */
@@ -135,6 +150,21 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
 
     /** The key that lets a GPU build run on the CPU, {@code true} or {@code false}: what {@code FORNAX_ALLOW_CPU} says. */
     public static final String ALLOW_CPU = "allow-cpu";
+
+    /**
+     * The key that names the Hub the shared server downloads models from, an {@code http} or {@code https} URL with a
+     * host, such as a mirror's: what {@code HF_ENDPOINT} names (#1274). Never an app's {@code HF_ENDPOINT}.
+     */
+    public static final String HUB_ENDPOINT = "hub-endpoint";
+
+    /**
+     * The key that keeps the shared server off the Hub, {@code true} or {@code false}: what {@code HF_HUB_OFFLINE}
+     * says, for an air-gapped machine (#1274). Never an app's {@code HF_HUB_OFFLINE}.
+     */
+    public static final String OFFLINE = "offline";
+
+    /** The Hub the shared server asks when no config names one ({@value #HUB_ENDPOINT}). */
+    public static final String DEFAULT_HUB_ENDPOINT = "https://huggingface.co";
 
     /** The machine's config's key that lets a user's config set the others instead: {@code true} or {@code false}. */
     public static final String ALLOW_USER_CONFIG = "allow-user-config";
@@ -190,7 +220,8 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
                 + ", decides, as it doesn't say " + ALLOW_USER_CONFIG + " = true" : null;
         var l = new SharedLocations(ServerDiscovery.defaultDataDir(osName, n -> null, home), DEFAULT,
                 Path.of(home, ".cache", "huggingface"), DEFAULT, List.of(), DEFAULT, skippedNote, List.of(), DEFAULT,
-                null, null, skipped ? machineFile : userFile);
+                null, null, java.net.URI.create(DEFAULT_HUB_ENDPOINT), DEFAULT, false, DEFAULT,
+                skipped ? machineFile : userFile);
         // the machine's, then the user's over it: read only when the machine's allows it, or there is none
         return l.over(machine, machineFile, home, separator).over(user, userFile, home, separator);
     }
@@ -202,7 +233,8 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
     private SharedLocations over(Map<String, String> config, Path file, String home, String separator) {
         if (config == null) return this;
         String d = config.get(DATA_DIR), c = config.get(MODEL_CACHE), m = config.get(MODEL_DIRS),
-                lp = config.get(LIBRARY_PATH), b = config.get(BACKEND), cpu = config.get(ALLOW_CPU);
+                lp = config.get(LIBRARY_PATH), b = config.get(BACKEND), cpu = config.get(ALLOW_CPU),
+                hub = config.get(HUB_ENDPOINT), off = config.get(OFFLINE);
         String from = String.valueOf(file);
         return new SharedLocations(d != null ? path(d, home) : dataDir, d != null ? from : dataDirFrom,
                 c != null ? path(c, home) : modelCache, c != null ? from : modelCacheFrom,
@@ -210,7 +242,9 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
                 m != null ? from : modelDirsFrom, userConfigSkipped,
                 lp != null ? entries(lp, separator).stream().map(e -> path(e, home)).toList() : libraryPath,
                 lp != null ? from : libraryPathFrom, b != null ? b : backend,
-                cpu != null ? Boolean.valueOf(cpu) : allowCpu, configFile);
+                cpu != null ? Boolean.valueOf(cpu) : allowCpu, hub != null ? hubUri(hub) : hubEndpoint,
+                hub != null ? from : hubEndpointFrom, off != null ? Boolean.parseBoolean(off) : offline,
+                off != null ? from : offlineFrom, configFile);
     }
 
     /** How a list of paths is separated on {@code osName}: as {@code FORNAX_MODEL_DIRS} is, {@code ;} on Windows. */
@@ -238,8 +272,10 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
      * {@link #HUB_VARIABLES}, {@link #FORNAX_HOME_VARIABLES} or {@link #MODEL_DIRS_VARIABLES}, but for {@link #modelDirs}, when there are any, as
      * {@code FORNAX_MODEL_DIRS} (separated by {@link java.io.File#pathSeparator}): a server of this version reads them
      * from {@link #modelDirs} and ignores it, while a launcher from before {@value #MODEL_DIRS} starts one that reads
-     * only it. How the launcher starts the shared server on the account's cache, its token, the Hub and its model
-     * folders, whatever the caller's environment says.
+     * only it. Likewise {@link #hubEndpoint}, when a config names it, as {@code HF_ENDPOINT}, and {@link #offline}, when
+     * true, as {@code HF_HUB_OFFLINE=1}, for what the shared server's processes read of them (its workers'
+     * {@code FornaxHub.standard()}); unset, they mean the default Hub, online. How the launcher starts the shared server
+     * on the account's cache, its token, its Hub and its model folders, whatever the caller's environment says.
      */
     public void cacheEnvironment(Map<String, String> env) {
         env.keySet().removeAll(HF_CACHE_VARIABLES);
@@ -250,6 +286,8 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
         env.put(HF_HOME, modelCache.toString());
         if (!modelDirs.isEmpty()) env.put(MODEL_DIRS_VARIABLES.getFirst(), String.join(java.io.File.pathSeparator,
                 modelDirs.stream().map(Path::toString).toList()));
+        if (!DEFAULT.equals(hubEndpointFrom)) env.put(HUB_VARIABLES.getFirst(), hubEndpoint.toString());
+        if (offline) env.put(HUB_VARIABLES.get(1), "1");
     }
 
     /**
@@ -477,8 +515,9 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
     }
 
     /**
-     * The variables that say which Hub to ask and whether to ask it at all: none reaches the shared server, which asks
-     * https://huggingface.co, online, so that no one app's mirror or offline setting is every app's.
+     * The variables that say which Hub to ask and whether to ask it at all, {@code HF_ENDPOINT} and
+     * {@code HF_HUB_OFFLINE}: no app's reaches the shared server, which asks its {@link #hubEndpoint} unless
+     * {@link #offline}, so that no one app's mirror or offline setting is every app's.
      */
     public static final List<String> HUB_VARIABLES = List.of("HF_ENDPOINT", "HF_HUB_OFFLINE");
 
@@ -509,6 +548,12 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
 
     /** {@link #modelCache}'s {@code hub} folder: the cache itself, as {@code HF_HUB_CACHE} would name it. */
     public Path hubCache() { return modelCache.resolve("hub"); }
+
+    /**
+     * What makes the shared server offline, as its refusals say it: {@code offline = true in <file>}; null when
+     * {@link #offline} is false.
+     */
+    public String offlineWhy() { return offline ? OFFLINE + " = true in " + offlineFrom : null; }
 
     /**
      * Whether {@code dir} is {@link #dataDir}, the shared server's: compared as full, normalised paths, and by their
@@ -676,8 +721,9 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
 
     /** The keys a config may have: the machine's, and the user's, which may not allow itself. */
     private static final Set<String> MACHINE_KEYS = Set.of(DATA_DIR, MODEL_CACHE, MODEL_DIRS, LIBRARY_PATH, BACKEND,
-            ALLOW_CPU, ALLOW_USER_CONFIG),
-            USER_KEYS = Set.of(DATA_DIR, MODEL_CACHE, MODEL_DIRS, LIBRARY_PATH, BACKEND, ALLOW_CPU);
+            ALLOW_CPU, HUB_ENDPOINT, OFFLINE, ALLOW_USER_CONFIG),
+            USER_KEYS = Set.of(DATA_DIR, MODEL_CACHE, MODEL_DIRS, LIBRARY_PATH, BACKEND, ALLOW_CPU, HUB_ENDPOINT,
+                    OFFLINE);
 
     /** What {@value #BACKEND} takes: a natives jar's backend's name, as {@code FORNAX_BACKEND} does. */
     private static final java.util.regex.Pattern BACKEND_NAME = java.util.regex.Pattern.compile("[a-z][a-z0-9]*");
@@ -685,7 +731,8 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
     /**
      * A config's settings from its text: only the keys it may have, each once, each with a value; a path a full one
      * or {@code ~/...}, as is each of {@value #MODEL_DIRS}' (separated by {@code separator}, none empty);
-     * {@value #ALLOW_USER_CONFIG} {@code true} or {@code false}.
+     * {@value #HUB_ENDPOINT} a Hub's URL ({@link #hubEndpointRefusal}); {@value #ALLOW_USER_CONFIG},
+     * {@value #ALLOW_CPU} and {@value #OFFLINE} {@code true} or {@code false}.
      *
      * @throws IllegalArgumentException for anything else: why, as a phrase after the file's name
      */
@@ -717,7 +764,10 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
                 if (!BACKEND_NAME.matcher(v).matches())
                     throw new IllegalArgumentException("gives " + key + " " + v + ", which isn't a backend's name "
                             + "(such as vulkan, hip, cuda, metal or cpu)");
-            } else if (key.equals(ALLOW_USER_CONFIG) || key.equals(ALLOW_CPU)) {
+            } else if (key.equals(HUB_ENDPOINT)) {
+                String why = hubEndpointRefusal(v);
+                if (why != null) throw new IllegalArgumentException("gives " + key + " " + why);
+            } else if (key.equals(ALLOW_USER_CONFIG) || key.equals(ALLOW_CPU) || key.equals(OFFLINE)) {
                 if (!v.equals("true") && !v.equals("false"))
                     throw new IllegalArgumentException("gives " + key + " " + v + ", not true or false");
             } else if (key.equals(MODEL_DIRS) || key.equals(LIBRARY_PATH)) {
@@ -735,6 +785,32 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
         }
         return m;
     }
+
+    /**
+     * Why {@code v} isn't a Hub's address for {@value #HUB_ENDPOINT}, as a phrase after {@code gives hub-endpoint}; null
+     * for one that is: an {@code http} or {@code https} URL with a host, and nothing after its path. One with a user
+     * name or password is refused, as Fornax4j never sends them; the value is never repeated, as it might
+     * hold one.
+     */
+    static String hubEndpointRefusal(String v) {
+        java.net.URI u;
+        try { u = new java.net.URI(v); }
+        catch (java.net.URISyntaxException e) { u = null; }
+        String scheme = u == null ? null : u.getScheme();
+        if (u == null || !u.isAbsolute() || u.isOpaque() || scheme == null
+                || !scheme.equalsIgnoreCase("http") && !scheme.equalsIgnoreCase("https") || u.getHost() == null
+                || u.getPort() > 65535)   // java.net.URI takes any digits as a port; no connection could
+            return "a value that isn't an http or https URL with a host, such as " + DEFAULT_HUB_ENDPOINT;
+        if (u.getRawUserInfo() != null)
+            return "a URL with a user name or password, which Fornax4j never sends: give the Hub's address alone";
+        if (u.getRawQuery() != null || u.getRawFragment() != null || u.getRawPath().contains("@"))
+            return "a URL with more than a Hub's address (a ?, # or @ after its host): give the address alone, such as "
+                    + DEFAULT_HUB_ENDPOINT;
+        return null;
+    }
+
+    /** {@value #HUB_ENDPOINT}'s value, checked by {@link #parse} already, as a URI without a trailing {@code /}. */
+    private static java.net.URI hubUri(String v) { return java.net.URI.create(v.replaceAll("/+$", "")); }
 
     /** Whether {@code v} is a full path, or {@code ~} or {@code ~/...} (the account's home). */
     private static boolean fullPath(String v) {

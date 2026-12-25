@@ -617,12 +617,14 @@ class PullsTest {
         }
     }
 
+    /** A pull that can't reach the Hub says so, naming it (#1274), as reason UNREACHABLE. */
     @Test void aPullThatCantReachTheHubSaysSo() throws Exception {
+        int port = hub.getAddress().getPort();
         TestHttpServers.stop(hub);
         var error = event(call("POST", "/api/models/pull", "{\"id\": \"tiny\"}").body(), "error");
-        assertEquals("IO", error.get("reason"), error.toString());
+        assertEquals("UNREACHABLE", error.get("reason"), error.toString());
         assertEquals("tiny", error.get("id"));
-        assertNotNull(error.get("message"));
+        assertTrue(String.valueOf(error.get("message")).startsWith("couldn't reach http://127.0.0.1:" + port + " ("), error.toString());
     }
 
     @Test void aPullThatFailsToStartSaysSoInItsStream() throws Exception {

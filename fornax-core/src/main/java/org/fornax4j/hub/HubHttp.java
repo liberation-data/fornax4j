@@ -71,8 +71,11 @@ final class HubHttp {
         HubToken.Found token = this.token.get();   // once: each hop, and a refusal's message, have the same one
         for (int hops = 0; hops < 10; hops++) {
             cancel.check();
-            HttpResponse<Void> r = send(request(uri, token).method("HEAD", HttpRequest.BodyPublishers.noBody()).build(),
-                    HttpResponse.BodyHandlers.discarding(), cancel);
+            HttpResponse<Void> r;
+            try {
+                r = send(request(uri, token).method("HEAD", HttpRequest.BodyPublishers.noBody()).build(),
+                        HttpResponse.BodyHandlers.discarding(), cancel);
+            } catch (IOException e) { throw unreachable(endpoint, uri, s.repo(), e); }
             int code = r.statusCode();
             HttpHeaders h = r.headers();
             Optional<String> commit = h.firstValue("X-Repo-Commit");
@@ -98,7 +101,8 @@ final class HubHttp {
     /**
      * Downloads {@code f} into {@code part}, resuming from what is already there, retrying a dropped connection (until
      * five tries in a row add nothing), and checking its size and hash: sha256 for an LFS etag, git's blob sha1 for a git
-     * etag. A mismatch deletes {@code part}. {@code progress} receives the file's bytes on disk so far.
+     * etag. A mismatch deletes {@code part}. {@code progress} receives the file's bytes on disk so far. A Hub that can't
+     * be reached once the tries are used up is {@link #unreachable}'s.
      */
     void download(RemoteFile f, Path part, LongConsumer progress, Cancel cancel) throws IOException {
         URI uri = URI.create(endpoint.get() + "/" + f.source().repo() + "/resolve/" + f.commit() + "/" + encodePath(f.source().file()));
@@ -106,18 +110,19 @@ final class HubHttp {
         // a dropped connection resumes from what we have; it gives up after ATTEMPTS drops in a row that got no further
         // than the furthest any try reached (not just the last: a server ignoring Range restarts from zero each time)
         long furthest = Files.exists(part) ? Files.size(part) : 0;
+        URI[] asked = {uri};   // the last address asked, a redirect's (the CDN's), as a Hub it can't reach names it
         for (int stalled = 0; ; ) {
             try {
-                fetch(uri, f, part, digest, progress, cancel);
+                fetch(uri, asked, f, part, digest, progress, cancel);
                 break;
-            } catch (HubException e) {
+            } catch (HubException e) {   // the Hub's refusal, or the disk's: never a dropped connection, which fetch leaves as it is
                 throw e;
             } catch (IOException e) {
                 cancel.check();   // a cancel closes the stream, which lands here
                 long now = Files.exists(part) ? Files.size(part) : 0;
                 stalled = now > furthest ? 0 : stalled + 1;
                 furthest = Math.max(furthest, now);
-                if (stalled == ATTEMPTS) throw e;
+                if (stalled == ATTEMPTS) throw unreachable(endpoint, asked[0], f.source().repo(), e);
                 cancel.sleep(retryDelay.multipliedBy(stalled + 1));
             }
         }
@@ -134,7 +139,7 @@ final class HubHttp {
         }
     }
 
-    private void fetch(URI uri, RemoteFile f, Path part, Digest digest, LongConsumer progress, Cancel cancel) throws IOException {
+    private void fetch(URI uri, URI[] asked, RemoteFile f, Path part, Digest digest, LongConsumer progress, Cancel cancel) throws IOException {
         long have = Files.exists(part) ? Files.size(part) : 0;
         if (f.size() >= 0 && have > f.size()) { Files.delete(part); have = 0; }
         if (digest != null) { digest.reset(); if (have > 0) digest.hash(part, cancel); }
@@ -149,6 +154,7 @@ final class HubHttp {
         for (int hops = 0; hops < 10; hops++) {
             HttpRequest.Builder req = request(uri, token);
             if (have > 0) req.header("Range", "bytes=" + have + "-");
+            asked[0] = uri;
             r = send(req.build(), HttpResponse.BodyHandlers.ofInputStream(), cancel);
             int code = r.statusCode();
             if (code < 300 || code >= 400) break;
@@ -229,6 +235,30 @@ final class HubHttp {
             cancel.check();
             throw new IOException("interrupted", e);
         }
+    }
+
+    /**
+     * {@code cause} as a Hub that couldn't be reached ({@link Reason#UNREACHABLE}) when it is one: a connection refused
+     * or a host that doesn't resolve ({@link java.net.ConnectException}, {@link java.net.UnknownHostException}), a
+     * timeout ({@link java.net.http.HttpTimeoutException}, connecting or waiting), or a TLS handshake that failed
+     * ({@link javax.net.ssl.SSLHandshakeException}: a mirror whose certificate isn't trusted, say), as
+     * {@code ServerUnreachableException} sorts them. Its message names {@code endpoint}, or the address {@code asked}
+     * by its scheme, host and port only (a CDN's holds a signature) where a redirect sent it elsewhere, why (the first message in its
+     * causes, else its class's name), and how its hub is made offline ({@link RepoIndex.Endpoint#goOffline}), decided
+     * as the hub was built; the cause is kept. Any other {@link IOException} is {@code cause} itself.
+     */
+    static IOException unreachable(RepoIndex.Endpoint endpoint, URI asked, String repo, IOException cause) {
+        if (!(cause instanceof java.net.ConnectException || cause instanceof java.net.UnknownHostException
+                || cause instanceof java.net.http.HttpTimeoutException || cause instanceof javax.net.ssl.SSLHandshakeException))
+            return cause;
+        Throwable t = cause;
+        while (t.getMessage() == null && t.getCause() != null) t = t.getCause();
+        String where = asked == null || asked.getHost() == null || sendsToken(asked, endpoint.get()) ? endpoint.toString()
+                : asked.getScheme() + "://" + asked.getHost() + (asked.getPort() < 0 ? "" : ":" + asked.getPort())
+                  + ", where " + endpoint + " sent it";
+        return new HubException(Reason.UNREACHABLE, repo, "couldn't reach " + where + " ("
+                + (t.getMessage() != null ? t.getMessage() : cause.getClass().getSimpleName()) + "). Check the network "
+                + "connection; " + endpoint.goOffline() + ", Fornax4j uses only what is already downloaded.", cause);
     }
 
     /** {@code token}: the one the refused request was made with, null for none. */
