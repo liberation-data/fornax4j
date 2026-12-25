@@ -5,13 +5,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.fornax4j.http.TestHttpServers;
 import org.fornax4j.hub.ModelCatalog;
 
 import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
 import java.io.PrintStream;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -44,7 +43,7 @@ class ModelAboutTest {
     private final MutableClock clock = new MutableClock(Instant.parse("2026-12-10T09:00:00Z"));
 
     @BeforeEach void start() throws Exception {
-        hub = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        hub = TestHttpServers.loopback();
         hub.createContext("/", ex -> {
             var m = java.util.regex.Pattern.compile("/(.+?/.+?)/resolve/main/README\\.md").matcher(ex.getRequestURI().getPath());
             String repo = m.matches() ? m.group(1) : null;
@@ -73,7 +72,7 @@ class ModelAboutTest {
         endpoint = URI.create("http://127.0.0.1:" + hub.getAddress().getPort());
     }
 
-    @AfterEach void stop() { hub.stop(0); }
+    @AfterEach void stop() { TestHttpServers.stop(hub); }
 
     private ModelAbout about() { return about(home); }
 
@@ -235,7 +234,7 @@ class ModelAboutTest {
         assertEquals("", a.get("notes"));
         assertNull(a.get("usage"));
 
-        hub.stop(0);   // offline: a new start reads what was kept
+        TestHttpServers.stop(hub);   // offline: a new start reads what was kept
         var offline = about().about("chat:qwen/qwen3-0.6b-gguf/Qwen3-0.6B-Q8_0.gguf");
         assertEquals(d.get("text"), ((Map<?, ?>) offline.get("description")).get("text"));
         assertEquals(1, asked.size(), "read once");
@@ -271,7 +270,7 @@ class ModelAboutTest {
         assertEquals("A gated model with a description of more than a few words in it.", ((Map<?, ?>) read.get("description")).get("text"));
         assertEquals(List.of("acme/gated", "acme/missing", "acme/gated"), asked);
 
-        hub.stop(0);
+        TestHttpServers.stop(hub);
         var offline = about.about("chat:acme/other");
         assertTrue(((String) offline.get("descriptionProblem")).contains("can't be reached"), offline.toString());
     }
@@ -311,7 +310,7 @@ class ModelAboutTest {
         about.pulled(set);
         for (int i = 0; i < 200 && asked.isEmpty(); i++) Thread.sleep(25);
         for (int i = 0; i < 200 && !Files.exists(home.resolve(ModelCards.FILE)); i++) Thread.sleep(25);
-        hub.stop(0);
+        TestHttpServers.stop(hub);
         assertEquals("The model a pull just downloaded, described in a sentence of several words.",
                 ((Map<?, ?>) about.about("vision:qwen3-vl-4b").get("description")).get("text"));
         about.pulled(set);   // kept: not read again
@@ -342,7 +341,7 @@ class ModelAboutTest {
     }
 
     @Test void theTokenGoesToTheHubAloneAcrossRedirects() throws Exception {
-        var cdn = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        var cdn = TestHttpServers.loopback();
         List<String> cdnAuthorizations = new CopyOnWriteArrayList<>();
         cdn.createContext("/", ex -> {
             String auth = ex.getRequestHeaders().getFirst("Authorization");
@@ -361,12 +360,12 @@ class ModelAboutTest {
             assertEquals(List.of("Bearer hf_about_token", "Bearer hf_about_token"), authorizations);
             assertEquals(List.of("none"), cdnAuthorizations, "never to another address");
         } finally {
-            cdn.stop(0);
+            TestHttpServers.stop(cdn);
         }
     }
 
     @Test void aHubThatStallsInTheBodyIsGivenUpOnInTime() throws Exception {
-        var stalled = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        var stalled = TestHttpServers.loopback();
         var release = new java.util.concurrent.CountDownLatch(1);
         stalled.createContext("/", ex -> {
             ex.sendResponseHeaders(200, 0);   // chunked: a few bytes, then nothing
@@ -387,7 +386,7 @@ class ModelAboutTest {
             assertTrue(d.problem().contains("didn't answer"), d.problem());
         } finally {
             release.countDown();
-            stalled.stop(0);
+            TestHttpServers.stop(stalled);
         }
     }
 

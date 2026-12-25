@@ -30,17 +30,29 @@ public final class HubException extends IOException {
          * Fornax4j's own folder ({@link FineTunes}): its files are downloaded, but its reference doesn't name it.
          */
         CACHE_NOT_WRITABLE,
-        /** {@code HF_HUB_OFFLINE} is set and a file is missing. */
+        /**
+         * The hub is offline and a file is missing, or the Hub was to be asked: {@code HF_HUB_OFFLINE}, the shared
+         * server's {@code offline = true}, or the app's hub built {@code offline(true)}; the message says which.
+         */
         OFFLINE,
         /** Any other answer the Hub shouldn't give. */
-        PROTOCOL
+        PROTOCOL,
+        /**
+         * The Hub couldn't be reached: a connection refused, a host that doesn't resolve, a timeout, or a TLS handshake
+         * that failed. The message names the Hub and how this hub is made offline; the cause is the I/O failure. A
+         * download retries a dropped connection before it fails with this.
+         */
+        UNREACHABLE
     }
 
     private final Reason reason;
     private final String repo;
 
-    public HubException(Reason reason, String repo, String message) {
-        super(message);
+    public HubException(Reason reason, String repo, String message) { this(reason, repo, message, null); }
+
+    /** {@link #HubException(Reason, String, String)}, with the failure that caused it. */
+    public HubException(Reason reason, String repo, String message, Throwable cause) {
+        super(message, cause);
         this.reason = reason;
         this.repo = repo;
     }

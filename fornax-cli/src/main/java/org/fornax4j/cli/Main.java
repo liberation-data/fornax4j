@@ -183,7 +183,7 @@ public final class Main {
                     yield Info.run(hub, cacheWhy != null ? cacheWhy : "as given",
                             cache != null ? cache.tokenFile() : null,
                             cache != null ? cache.foldersWhy() : org.fornax4j.hub.ModelFolders.ENV,
-                            cache != null ? cache.note() : null, out);
+                            cache != null ? cache.note() : null, cache != null ? cache.hubWhy() : null, out);
                 }
                 default -> throw new IllegalStateException(cmd);
             };
@@ -218,15 +218,11 @@ public final class Main {
         }
     }
 
-    /** An I/O failure in words: no connection to the Hub says so, rather than a bare java.net.ConnectException. */
-    static String describe(IOException e) {
-        if (!(e instanceof java.net.ConnectException || e instanceof java.net.UnknownHostException
-                || e instanceof java.net.http.HttpTimeoutException)) return e.toString();
-        Throwable t = e;
-        while (t.getMessage() == null && t.getCause() != null) t = t.getCause();
-        return "couldn't reach " + RepoIndex.endpoint() + " (" + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName())
-                + "). Check the network connection; with HF_HUB_OFFLINE=1, fornax uses only what is already downloaded.";
-    }
+    /**
+     * An I/O failure in words: the Hub's own ({@link HubException}: one it couldn't reach names it, and how its hub is
+     * made offline, #1274) as it says it; any other as its class and message, a file's, say.
+     */
+    static String describe(IOException e) { return e instanceof HubException ? e.getMessage() : e.toString(); }
 
     private static Set<String> valueOptions(String cmd) {
         return switch (cmd) {

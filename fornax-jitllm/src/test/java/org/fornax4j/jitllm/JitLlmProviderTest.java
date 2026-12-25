@@ -329,4 +329,43 @@ class JitLlmProviderTest {
         var memory = new IllegalStateException("jitllm ran out of GPU memory");
         assertSame(memory, JitLlmProvider.embedError(memory));
     }
+
+    /**
+     * A model it loads in a TornadoVM worker, as it does in a JVM without TornadoVM, chat or embeddings, has the worker
+     * started with the options the provider hands it, which carry the runtime's environment
+     * ({@code LocalRuntime.workerEnvironment}, #1273). A stand-in SDK, and the runtime's edit stops the start there,
+     * after its environment is made and before any process.
+     */
+    @Test void itsWorkersAreGivenTheRuntimesEnvironment() throws Exception {
+        Path sdk = Files.createDirectories(dir.resolve("sdk"));
+        Files.writeString(sdk.resolve("tornado-argfile"), "-server\n");
+        String home = System.setProperty("fornax.tornadovm.home", sdk.toString());
+        String cache = System.setProperty("fornax.cache.dir", dir.resolve("cache").toString());
+        try (var p = provider(1)) {
+            var given = new java.util.concurrent.CopyOnWriteArrayList<String>();
+            LocalRuntime.in(shared).workerEnvironment(env -> {
+                given.add("the runtime's");
+                throw new IllegalStateException(STOPPED);
+            });
+            Path gguf = Files.write(dir.resolve("chat.gguf"), GgufHeaderTest.gguf("general.architecture", "qwen3"));
+            for (Capability use : List.of(Capability.CHAT, Capability.EMBEDDING)) {
+                Found f = new Found(use + ":" + gguf, gguf.toString(), use, Map.of("gguf", gguf), null);
+                Throwable t = assertThrows(Throwable.class, () -> p.load(f, new LocalRuntime.Context(512)));
+                boolean stopped = false;
+                for (Throwable c = t; c != null; c = c.getCause()) stopped |= STOPPED.equals(c.getMessage());
+                assertTrue(stopped, () -> t.toString());
+            }
+            assertEquals(List.of("the runtime's", "the runtime's"), given);
+        } finally {
+            restore("fornax.tornadovm.home", home);
+            restore("fornax.cache.dir", cache);
+        }
+    }
+
+    static final String STOPPED = "stopped as the worker starts (#1273)";
+
+    private static void restore(String key, String value) {
+        if (value == null) System.clearProperty(key);
+        else System.setProperty(key, value);
+    }
 }

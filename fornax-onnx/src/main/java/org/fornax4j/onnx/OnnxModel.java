@@ -16,6 +16,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Consumer;
 import org.fornax4j.Isolation;
 import org.fornax4j.MemoryCheck;
@@ -105,9 +106,24 @@ public final class OnnxModel implements AutoCloseable {
      * @throws RuntimeFailure if ONNX Runtime can't load it
      */
     public static OnnxModel open(Source source, OrtSession.Options options, Isolation isolation, Consumer<String> notice) {
+        return open(source, options, isolation, notice, Worker.Options.DEFAULT);
+    }
+
+    /**
+     * {@link #open(Source, OrtSession.Options)}, its worker, where {@code fornax.isolation} asks for one, started with
+     * {@code worker}: a runtime's, which gives it the runtime's environment ({@link Worker.Options#environmentEdit},
+     * {@code InProcessProvider.workerOptions}, #1273).
+     */
+    public static OnnxModel open(Source source, OrtSession.Options options, Worker.Options worker) {
+        return open(source, options, Isolation.configured(), notice -> LOG.log(System.Logger.Level.WARNING, notice),
+                Objects.requireNonNull(worker, "worker"));
+    }
+
+    private static OnnxModel open(Source source, OrtSession.Options options, Isolation isolation, Consumer<String> notice,
+                                  Worker.Options workerOptions) {
         MemoryCheck.files(Ort.LIBRARY, source.model().path().getFileName().toString(), source.files(), notice);
         if (isolation == Isolation.PROCESS) {
-            var worker = new Worker("onnx", Worker.Options.DEFAULT);
+            var worker = new Worker("onnx", workerOptions);
             try {
                 var instance = worker.open(OnnxService.class.getName(), OnnxService.config(source, options));
                 var info = new org.fornax4j.Wire.In(instance.invoke("info", new byte[0]));

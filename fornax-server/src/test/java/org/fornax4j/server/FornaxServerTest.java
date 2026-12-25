@@ -1790,6 +1790,27 @@ class FornaxServerTest {
         }
     }
 
+    /**
+     * A handler that blocks (here an edit held in its engine) holds only its own thread: /health still answers. The
+     * server's handlers run on an executor of its own; on the JDK's one dispatcher thread, the edit would hold every
+     * request behind it (#1290).
+     */
+    @Test void aHeldHandlerDoesntStallHealth() throws Exception {
+        engines.editHeld = new CountDownLatch(1);
+        var pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            pool.submit(() -> edit(FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "p"),
+                    FormPart.file("image", picture("png", 64, 64))));
+            assertTrue(engines.editStarted.await(10, TimeUnit.SECONDS), "the edit is running, held");
+            var health = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/health"))
+                    .timeout(Duration.ofSeconds(5)).GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, health.statusCode(), health.body());
+        } finally {
+            engines.editHeld.countDown();
+            pool.shutdownNow();
+        }
+    }
+
     // ---- /v1/images/edits ----
 
     /** A multipart request to /v1/images/edits of these parts. */

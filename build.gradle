@@ -140,6 +140,11 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
         systemProperty 'fornax.library.path', nativeDir.absolutePath
         testLogging { events 'passed', 'skipped', 'failed'; showStandardStreams = true }
         environment 'FORNAX_TEST_SECRET', 'not a secret'   // what WorkerTest shows a worker isn't given
+        // A test that hangs fails after 10 minutes, with every thread's stack, rather than running until CI's step
+        // timeout cancels the job and takes the evidence with it (#1290). Tests that take longer say so with their own
+        // @Timeout. -Pfornax.test.timeout='30 m' moves the default; JUnit 5.13 names the dump's switch "threaddump".
+        systemProperty 'junit.jupiter.execution.timeout.default', providers.gradleProperty('fornax.test.timeout').getOrElse('10 m')
+        systemProperty 'junit.jupiter.execution.timeout.threaddump.enabled', 'true'
         // ITs hold their latency targets (WhisperListenIT, StreamedSpeechIT) only on a free GPU: -Pfornax.gpu=true (or -D)
         def gpu = providers.gradleProperty('fornax.gpu').orElse(providers.systemProperty('fornax.gpu')).orNull
         if (gpu) systemProperty 'fornax.gpu', gpu
@@ -593,7 +598,7 @@ project(':fornax-jitllm') {
 }
 
 project(':fornax-llama') {
-    dependencies { testImplementation project(':fornax-core').sourceSets.test.output }   // GgufHeaderTest.gguf, for the provider's tests
+    dependencies { testImplementation project(':fornax-core').sourceSets.test.output }   // GgufHeaderTest.gguf, for the provider's tests; TestHttpServers
     // ./gradlew :fornax-llama:isolationBench --args=model.gguf: tokens/s in-process vs isolated, one model at a time
     tasks.register('isolationBench', JavaExec) {
         group = 'fornax examples'
@@ -770,7 +775,7 @@ project(':fornax-server') {
         testFixturesImplementation project(':fornax-onnx')
     }
     dependencies {
-        testImplementation project(':fornax-core').sourceSets.test.output   // GgufHeaderTest.gguf, to write test headers
+        testImplementation project(':fornax-core').sourceSets.test.output   // GgufHeaderTest.gguf, to write test headers; TestHttpServers
         api project(':fornax-llama')
         implementation project(':fornax-jitllm')
         implementation project(':fornax-sd')
@@ -824,7 +829,7 @@ project(':fornax-server') {
 project(':fornax-cli') {
     apply plugin: 'application'
     // The natives, as the samples take them: a fornax-natives jar, here every one this build has (settings.gradle
-    // includes a platform when native/build.sh has built it). -Pfornax.cli.nativesVersion=0.4.7 takes this platform's
+    // includes a platform when native/build.sh has built it). -Pfornax.cli.nativesVersion=0.4.9 takes this platform's
     // from Maven Central instead, for a build without natives of its own.
     def publishedNatives = findProperty('fornax.cli.nativesVersion')
     def hostPlatform = os != 'macos' ? 'linux-x86_64-vulkan' : 'macos-aarch64-metal'  // no Intel Mac natives (#123)
@@ -859,7 +864,7 @@ project(':fornax-cli') {
         implementation project(':fornax-demucs')
         implementation project(':fornax-server')
         implementation project(':fornax-onnx')
-        testImplementation project(':fornax-core').sourceSets.test.output   // GgufHeaderTest.gguf, to write test headers
+        testImplementation project(':fornax-core').sourceSets.test.output   // GgufHeaderTest.gguf, to write test headers; TestHttpServers
         // 0.1.0's natives jar says Java 25 in its metadata (it holds no classes), so ask for it as 25
         natives.each { n -> runtimeOnly(n) { attributes { attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 25) } } }
         onnxRuntimes.each { runtimeOnly(it) }
@@ -1067,7 +1072,7 @@ tasks.register('testOnMac', Exec) {
 project(':fornax-studio-server') {
     apply plugin: 'application'
     dependencies {
-        testImplementation project(':fornax-core').sourceSets.test.output   // GgufHeaderTest.gguf, to write test headers
+        testImplementation project(':fornax-core').sourceSets.test.output   // GgufHeaderTest.gguf, to write test headers; TestHttpServers
         implementation project(':fornax-llama')
         implementation project(':fornax-sd')
         implementation project(':fornax-acestep')

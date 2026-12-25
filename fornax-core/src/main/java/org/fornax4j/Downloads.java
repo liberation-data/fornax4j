@@ -322,9 +322,11 @@ public final class Downloads implements AutoCloseable {
      * name it, and fornax-api's failures read it ({@link DownloadFailures}): one mapping, so a download fails alike
      * in-process and from a server. A disk without room {@code insufficient_disk}; a file the Hub hasn't
      * {@code model_not_found}; a gated repo the token can't read {@code hub_access_denied}; {@code hub_rate_limited};
-     * {@code checksum_mismatch}; {@code hub_offline} ({@code HF_HUB_OFFLINE}); a cache that can't be written
-     * {@code cache_not_writable}; the Hub not answering as it should {@code hub_error}; the Hub not reached (an
-     * {@link IOException} that isn't the Hub's refusal) {@code hub_unreachable}; anything else {@code download_failed}.
+     * {@code checksum_mismatch}; {@code hub_offline} (an offline hub: {@code HF_HUB_OFFLINE}, the shared server's
+     * {@code offline = true}, or the app's {@code offline(true)}); a cache that can't be written
+     * {@code cache_not_writable}; the Hub not answering as it should {@code hub_error}; the Hub not reached
+     * ({@link HubException.Reason#UNREACHABLE}, or another {@link IOException} that isn't the Hub's refusal)
+     * {@code hub_unreachable}; anything else {@code download_failed}.
      */
     public static String code(Throwable failure) {
         if (failure instanceof org.fornax4j.api.UnknownModelException) return DownloadFailures.MODEL_NOT_FOUND;
@@ -337,6 +339,7 @@ public final class Downloads implements AutoCloseable {
             case RATE_LIMITED -> "hub_rate_limited";
             case CHECKSUM_MISMATCH -> "checksum_mismatch";
             case OFFLINE -> "hub_offline";
+            case UNREACHABLE -> "hub_unreachable";
             case CACHE_NOT_WRITABLE -> "cache_not_writable";
             default -> "hub_error";
         };

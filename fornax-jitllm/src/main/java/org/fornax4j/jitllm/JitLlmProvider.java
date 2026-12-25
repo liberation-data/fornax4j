@@ -80,9 +80,10 @@ public final class JitLlmProvider extends InProcessProvider implements JsonChat 
         String gguf = f.file("gguf").toString();
         int context = c.size();
         try {
+            // its worker, where it needs one, given the runtime's environment (#1273)
             return switch (f.use()) {
-                case CHAT -> new JitLlmModel(gguf, context, JitLlmModel.Mode.CHAT);
-                case EMBEDDING -> new JitLlmModel(gguf, embeddingContext(context), JitLlmModel.Mode.EMBED);
+                case CHAT -> new JitLlmModel(gguf, context, JitLlmModel.Mode.CHAT, workerOptions());
+                case EMBEDDING -> new JitLlmModel(gguf, embeddingContext(context), JitLlmModel.Mode.EMBED, workerOptions());
                 default -> throw new IllegalStateException(f.id() + ": jitllm loads no model for " + f.use() + " here");
             };
         } catch (IllegalStateException | IllegalArgumentException e) { throw loadError(f, e); }

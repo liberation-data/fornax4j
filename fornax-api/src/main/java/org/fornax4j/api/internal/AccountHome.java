@@ -146,11 +146,19 @@ public final class AccountHome {
     private static final java.util.regex.Pattern WINDOWS_FULL = java.util.regex.Pattern.compile("[A-Za-z]:\\\\|\\\\\\\\");
 
     private static Unknown unknown(String what, Throwable e) {
-        String why = e instanceof IllegalCallerException
-                ? "native access is denied (run Java with --enable-native-access=ALL-UNNAMED, or the module that has "
-                        + "fornax-api, in place of --illegal-native-access=deny)"
+        String why = e instanceof IllegalCallerException ? denied(Runtime.version().feature())
                 : e.getMessage() == null ? e.toString() : e.getMessage();
         return new Unknown("can't find " + what + " from the OS's record of this account: " + why, e);
+    }
+
+    /**
+     * Why native access is denied, and what to run instead, on a JDK of {@code feature}: {@code --illegal-native-access}
+     * is named only from JDK 24, which has it; on 22 and 23 access is denied by an {@code --enable-native-access} that
+     * names other modules (#1273).
+     */
+    static String denied(int feature) {
+        return "native access is denied (run Java with --enable-native-access=ALL-UNNAMED, or the module that has "
+                + "fornax-api" + (feature >= 24 ? ", in place of --illegal-native-access=deny)" : ")");
     }
 
     /** {@code getpwuid_r(getuid())}. A class of its own so that only a lookup loads it. */

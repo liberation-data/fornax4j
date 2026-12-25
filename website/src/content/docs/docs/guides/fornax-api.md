@@ -564,10 +564,11 @@ How it goes:
    [`--detach`](/docs/guides/openai-server/#keep-it-running-on-its-own---detach) chooses how the server leaves the app
    (the systemd user unit, `systemd-run --user`, the launchd agent, or a session of its own), the same on Linux and
    macOS. For the shared server's data directory the launcher gets only an allowlist of the app's environment (the
-   system's basics, the GPU drivers' settings and `FORNAX_VERBOSE`; the
+   system's basics, the GPU drivers' tuning settings and `FORNAX_VERBOSE`; the
    [shared server config](/docs/guides/shared-server-config/#which-one-wins) page lists it), with `HF_HOME` the shared
-   server's model cache and `FORNAX_MODEL_DIRS` the configured `model-dirs`, or unset, and `library-path`, `backend`
-   and `allow-cpu` from the config; never the app's key, token, Java options or other settings. For a data directory
+   server's model cache and `FORNAX_MODEL_DIRS` the configured `model-dirs`, or unset, and `library-path`, `backend`,
+   `allow-cpu` and the drivers' loading variables (`VK_ICD_FILENAMES` and the like, `driver-environment`) from the
+   config; never the app's key, token, Java options, driver-loading variables or other settings. For a data directory
    the app named, the launcher gets the app's environment, but `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`,
    `JDK_JAVA_OPTIONS`, `FORNAX_API_KEY` and `FORNAX_KEYS_FILE`. Once the launcher says it serves, the server is found again
    in the data directory, rather than taken from what the launcher printed, and its version is checked as in 1. When
@@ -597,7 +598,8 @@ No variable of the app's moves these places, nor those sets
 ([the account's home](/docs/guides/shared-server-config/#the-accounts-home-on-each-os); `XDG_DATA_HOME`
 still finds an install made before 0.4.9): not `HOME`, `HF_HOME`, `HF_HUB_CACHE`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`,
 `LOCALAPPDATA`, `FORNAX_HOME`, `-Dfornax.home` or `FORNAX_MODEL_DIRS`; nor do the app's `HF_ENDPOINT` and `HF_HUB_OFFLINE` reach it: it
-asks `https://huggingface.co`, online. The shared server reads its models from that cache itself, however it was started
+asks the `hub-endpoint` its [config](/docs/guides/shared-server-config/) names, by default `https://huggingface.co`,
+online unless the config says `offline = true`. The shared server reads its models from that cache itself, however it was started
 (by an app, in a shell, by an installed unit), and says once at start which of those variables it ignored. The launcher
 passes the cache on as `HF_HOME` too.
 

@@ -60,6 +60,11 @@ fixes for fornax-av streams, plugins' model loads and proxies.
 - **If you set `XDG_DATA_HOME` on Linux** and the shared server kept its pins there, install.sh records that folder as
   `data-dir`, so they stay loaded; nothing is moved
   ([#1261](https://github.com/liberation-data/fornax4j/issues/1261)).
+- **If you ran install.sh with `HOME` set to another folder** (to keep a trial install apart, say), it now installs
+  under your account's real home instead, where every app finds it. To put it elsewhere, set `FORNAX_HOME` and
+  `FORNAX_BIN_DIR`; the install record still goes in the account's `~/.local/share/fornax`. The install under that
+  `HOME` is left as it is, and install.sh doesn't name it: remove its `.local/share/fornax` and `.local/bin/fornax`
+  when you no longer want it ([#1261](https://github.com/liberation-data/fornax4j/issues/1261)).
 - **If you installed with `FORNAX_HOME`**, run install.sh again with the same `FORNAX_HOME`: it writes the account's
   install record naming your install ([#1261](https://github.com/liberation-data/fornax4j/issues/1261)).
 - **If you relied on `JAVA_HOME`, `LD_LIBRARY_PATH` or `FORNAX_BACKEND` (or `FORNAX_ALLOW_CPU`) for the shared
@@ -161,7 +166,9 @@ fixes for fornax-av streams, plugins' model loads and proxies.
 
 - install.sh installs under the account's home from the user database (`getent passwd` on Linux, `dscl` on macOS),
   never `HOME`, and `XDG_DATA_HOME` no longer moves where it installs: `~/.local/share/fornax` and `~/.local/bin`, or
-  where `FORNAX_HOME` and `FORNAX_BIN_DIR` name. It fails, saying so, when the user database gives no home. An install
+  where `FORNAX_HOME` and `FORNAX_BIN_DIR` name. It fails, saying so, when the user database gives no home, or one
+  that isn't a full path, isn't there, can't be written or is `/`, and never falls back to `HOME`
+  ([#1305](https://github.com/liberation-data/fornax4j/issues/1305)). An install
   an earlier install.sh made under `$XDG_DATA_HOME/fornax` is left as it is and named at each run, with where the new
   one is and the command that removes the old; its `fornax` link is replaced by the new one's. Apps look for the
   install record and launcher under the account's home first, then under `$XDG_DATA_HOME/fornax`, so an install from

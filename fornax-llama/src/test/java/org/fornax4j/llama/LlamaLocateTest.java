@@ -3,11 +3,10 @@ package org.fornax4j.llama;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.fornax4j.http.TestHttpServers;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelFolders;
 
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -26,7 +25,7 @@ class LlamaLocateTest {
     @Test
     void aReferenceToAFileThatIsntAGgufIsRefusedBeforeItDownloads() throws Exception {
         List<String> requests = new CopyOnWriteArrayList<>();
-        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        HttpServer server = TestHttpServers.loopback();
         server.createContext("/", ex -> {
             requests.add(ex.getRequestMethod() + " " + ex.getRequestURI().getPath());
             byte[] body = ex.getRequestURI().getPath().equals("/api/models/ggerganov/whisper.cpp/revision/main")
@@ -47,7 +46,7 @@ class LlamaLocateTest {
             assertTrue(e.getMessage().contains("isn't a GGUF language model"), e.getMessage());
             assertEquals(List.of("GET /api/models/ggerganov/whisper.cpp/revision/main"), requests);   // the listing only
         } finally {
-            server.stop(0);
+            TestHttpServers.stop(server);
         }
     }
 
@@ -85,7 +84,7 @@ class LlamaLocateTest {
         String commit = "0123456789abcdef0123456789abcdef01234567";
         byte[] content = "not really a gguf".getBytes(StandardCharsets.UTF_8);
         String etag = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
-        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        HttpServer server = TestHttpServers.loopback();
         server.createContext("/", ex -> {
             String path = ex.getRequestURI().getPath();
             byte[] body = new byte[0];
@@ -116,7 +115,7 @@ class LlamaLocateTest {
             assertNull(files[1]);   // a repo reference brings no mmproj
             assertEquals("given.mmproj", LlamaModel.locate("some/model-GGUF:Q8_0", "given.mmproj", LlamaModel.Mode.CHAT, hub)[1]);
         } finally {
-            server.stop(0);
+            TestHttpServers.stop(server);
         }
     }
 }

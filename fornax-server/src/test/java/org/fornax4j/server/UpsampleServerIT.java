@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelSet;
+import org.junit.jupiter.api.Timeout;
+import java.util.concurrent.TimeUnit;
 
 import javax.imageio.ImageIO;
 import java.awt.Color;
@@ -33,6 +35,8 @@ import static org.fornax4j.Json.get;
  * caption drawn, a rewrite of the request rather than the request itself, and the images are drawn. The server is
  * started with no model, so each request loads the image set itself, after the upsampler is freed.
  */
+// 65 minutes a test, not the build's 10 (#1290): its three requests wait up to 20 minutes each, and its own message says more than a JUnit timeout.
+@Timeout(value = 65, unit = TimeUnit.MINUTES)
 class UpsampleServerIT {
     static final ModelSet KLEIN = ModelCatalog.require("flux3-klein");
     static final HttpClient HTTP = HttpClient.newHttpClient();
