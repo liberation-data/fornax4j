@@ -2,10 +2,14 @@
 # jdk-pins-check.py on the repository's own pins, workflows and actions, then on stand-ins: a good set passes, and each
 # way a pin or a workflow can be wrong fails, naming the problem. The pins: a platform a job runs on unpinned, a pin
 # nothing uses, a pin twice, a malformed line, a URL that isn't its build's. The allowlist: setup-java in any case or in
-# another local action, an action not on ALLOWED (setup-graalvm), a docker:// step, a container (eclipse-temurin,
+# another local action, an action not in INPUTS (setup-graalvm), a docker:// step, a container (eclipse-temurin,
 # gradle:jdk25, an ordinary image), a service, a reusable workflow outside .github/workflows, a local action outside
-# .github/actions, missing or not composite; another repository's files checked out or downloaded; a custom shell, in a
-# step, a job's or workflow's defaults or a matrix. setup-jdk: no version, last in its job too, spelled as another path;
+# .github/actions, missing or not composite; a custom shell, in a step, a job's or workflow's defaults or a matrix. The
+# inputs: one not in INPUTS (another server, submodules, a mirror, run-id), a key in another case or given twice, a
+# with: that isn't a mapping, another repository or ref, a path to the tool cache, the workspace itself, .github in any
+# case, outside the workspace, with .., through a matrix or an expression; setup-java in setup-jdk with another file;
+# and every allowed form passes. Triggers: pull_request_target, workflow_run. env: BASH_ENV, JAVA_HOME_* and the rest,
+# in any case and at each level; empty ones pass. setup-jdk: no version, last in its job too, spelled as another path;
 # a runner it can't place (a refused label, a list, a matrix it can't read). The tripwire: apt, sdkman, curl from
 # adoptium, default-jdk, an msys2 install: list. Read as YAML: flow-style steps, a quoted uses: with a comment, a
 # commented job key, CRLF, a matrix's lists, exclude and include; and a name, a description or a run: that only mentions
@@ -149,7 +153,7 @@ for a in graalvm/setup-graalvm@v1 actions/github-script@v8 'gradle/actions/wrapp
     steps:
       - name: x
         uses: $a"
-  expect 1 "b.yml: job other, step x: $a: not on the list of actions that get no JDK; if it gets none, add it to ALLOWED in a reviewed change"
+  expect 1 "b.yml: job other, step x: $a: not on the list of actions that get no JDK; if it gets none, add it to INPUTS in a reviewed change"
 done
 job $'  other:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout'
 expect 1 "actions/checkout: not owner/repo[/path]@ref"
@@ -178,19 +182,222 @@ for w in ./.github/workflows/../../tools/java.yml ./.github/workflows/sub/java.y
   expect 1 "b.yml: job local calls '$w', a reusable workflow this check doesn't read"
 done
 
-# another repository's files, checked out or downloaded (over setup-jdk too); this one's pass (a.yml's checkout)
-for a in 'actions/checkout@v7
-        with:
-          repository: octo-org/jdk
-          path: .' 'actions/download-artifact@v8
-        with: { repository: octo-org/jdk, run-id: 1, path: jdk }'; do
+# the inputs an allowed action or setup-jdk may take (INPUTS), read as GitHub reads the keys (any case, a space as _)
+# uses <action> [<with: line>...]: b.yml's job other, one step using the action with these inputs
+uses() {
+  local a=$1 w="" l; shift
+  if (($#)); then w=$'\n        with:'; for l in "$@"; do w+=$'\n          '"$l"; done; fi
+  job "  other:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - { dir: linux-x86_64-vulkan, up: ../.., gh: .GitHub/actions }
+    steps:
+      - uses: $a$w"
+}
+co=actions/checkout@v7
+unlisted="isn't in INPUTS. Add it in a reviewed change (.github/scripts/jdk-pins-check.py) only if it fetches nothing from outside this repository and the commit under check, and writes nothing under .github or the tool cache."
+# ... another repository's files, another commit, another server, submodules, another mirror, a download from elsewhere
+uses $co 'repository: octo-org/jdk'
+expect 1 "b.yml: job other, step 1: actions/checkout: with: repository 'octo-org/jdk' isn't '\${{ github.repository }}'"
+uses $co 'REPOSITORY: evil/x'
+expect 1 "step 1: actions/checkout: with: REPOSITORY 'evil/x' isn't '\${{ github.repository }}'"
+uses $co 'ref: other-branch'
+expect 1 "actions/checkout: with: ref 'other-branch' isn't '\${{ github.sha }}' or '\${{ github.event.pull_request.head.sha }}'"
+uses $co 'Ref: ${{ github.head_ref }}'
+expect 1 "actions/checkout: with: Ref '\${{ github.head_ref }}' isn't"
+uses $co 'github-server-url: https://git.example.invalid'
+expect 1 "step 1: actions/checkout: with: github-server-url $unlisted"
+uses $co 'submodules: recursive'
+expect 1 "actions/checkout: with: submodules $unlisted"
+uses $co 'fetch depth: 0'
+expect 1 "actions/checkout: with: fetch depth $unlisted"
+uses actions/download-artifact@v8 'repository: octo-org/jdk' 'run-id: 1'
+expect 1 "actions/download-artifact: with: repository $unlisted"
+[[ $out == *"with: run-id $unlisted"* ]] || bad "run-id: $out"
+uses actions/setup-node@v6 'node-version: 24' 'mirror: https://nodejs.example.invalid'
+expect 1 "actions/setup-node: with: mirror $unlisted"
+uses actions/setup-node@v6 'node-version: lts/*'
+expect 1 "actions/setup-node: with: node-version 'lts/*' isn't a number"
+uses actions/upload-artifact@v6 'name: x' 'path: out' 'overwrite: true'
+expect 1 "actions/upload-artifact: with: overwrite $unlisted"
+uses actions/deploy-pages@v5 'token: x'
+expect 1 "actions/deploy-pages: with: token $unlisted"
+uses gradle/actions/setup-gradle@v6 'gradle-version: 9.2'
+expect 1 "gradle/actions/setup-gradle: with: gradle-version $unlisted"
+uses ./.github/actions/setup-jdk 'version: 25' 'cache: zulu'
+expect 1 "./.github/actions/setup-jdk: with: cache 'zulu' isn't 'maven' or 'gradle' or empty"
+uses ./.github/actions/setup-jdk 'version: 25' 'jdk-file: /tmp/jdk.tar.gz'
+expect 1 "./.github/actions/setup-jdk: with: jdk-file $unlisted"
+# ... two keys GitHub reads as one, a with: that isn't a mapping, a value that isn't text
+uses $co 'ref: ${{ github.sha }}' 'REF: other-branch'
+expect 1 "actions/checkout: with: REF is given twice (keys match in any case)"
+uses $co 'fetch-depth: 0' 'Fetch-Depth: 1'
+expect 1 "actions/checkout: with: Fetch-Depth is given twice"
+for w in '[repository, evil/x]' "'repository=evil/x'"; do
   job "  other:
     runs-on: ubuntu-24.04
     steps:
-      - uses: $a"
-  expect 1 "b.yml: job other, step 1: ${a%%$'\n'*}: with: repository 'octo-org/jdk' brings another repository's files"
+      - uses: actions/checkout@v7
+        with: $w"
+  expect 1 "b.yml: job other, step 1: actions/checkout: with: isn't a mapping"
 done
-job $'  other:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          repository: ${{ github.repository }}'
+uses $co 'persist-credentials: [false]'
+expect 1 "actions/checkout: with: persist-credentials isn't text"
+uses gradle/actions/setup-gradle@v6 'cache-read-only: yes please'
+expect 1 "gradle/actions/setup-gradle: with: cache-read-only 'yes please' isn't true or false"
+# ... a path a step writes to: the tool cache, the workspace itself, .github in any case, outside the workspace, ..
+for p in '${{ runner.tool_cache }}/Java_jdkfile/25.0.1/x64' '${{ env.RUNNER_TOOL_CACHE }}/x'; do
+  for a in actions/cache@v5 actions/cache/restore@v5; do
+    uses $a "path: $p" 'key: k'
+    expect 1 "with: path: '$p' is an expression this check doesn't resolve"
+  done
+done
+uses actions/cache@v5 'path: |' '  ~/.gradle/caches' '  /opt/hostedtoolcache/Java_jdkfile' 'key: k'
+expect 1 "actions/cache: with: path: '/opt/hostedtoolcache/Java_jdkfile' is outside the workspace"
+for p in . ./ 'a/..' .github .github/actions/setup-jdk ./.github/workflows .GitHub/actions .GITHUB '.github./x'; do
+  uses $co "path: '$p'"
+  expect 1 "actions/checkout: with: path: '$p' is "
+  [[ $out == *"the workspace itself"* || $out == *"under .github"* || $out == *"a .. segment"* ]] || bad "$p: $out"
+done
+# shellcheck disable=SC2088 # a literal ~, as a workflow writes it
+for p in /tmp/jdk 'C:\hostedtoolcache' '~/.m2' '~/.gradle/../x' 'a/../b' '${{ runner.temp }}/../work/x' \
+    '~/.cache/huggingface/../../.m2' 'build/native/${{ matrix.up }}/x' '${{ matrix.gh }}' '.git*/actions' \
+    '${{ runner.temp }}/'; do
+  uses actions/download-artifact@v8 "path: '$p'"
+  expect 1 "actions/download-artifact: with: path: '"
+done
+uses actions/cache/save@v5 'path: build/${{ matrix.missing }}' 'key: k'
+expect 1 "actions/cache/save: with: path: can't read build/\${{ matrix.missing }}, whose value isn't one path in every combination (None)"
+uses actions/cache@v5 "path: ''" 'key: k'
+expect 1 "actions/cache: with: path names no path"
+uses actions/setup-node@v6 'cache-dependency-path: ../package-lock.json'
+expect 1 "actions/setup-node: with: cache-dependency-path: '../package-lock.json' is a .. segment"
+# ... a path in a local action can't use the matrix
+action other $'    - uses: actions/cache@v5\n      with:\n        path: build/${{ matrix.dir }}\n        key: k'
+job $'  via:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ./.github/actions/other'
+expect 1 "other/action.yml, step 1: actions/cache: with: path: can't read build/\${{ matrix.dir }}, with no matrix this can read"
+rm -rf "$d/actions/other"
+# ... and every allowed form passes
+job $'  other:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04]
+        dir: [linux-x86_64-vulkan, macos-arm64-metal]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+          path: src/fornax
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with: { ref: "${{github.event.pull_request.head.sha}}", fetch-depth: 2, persist-credentials: False }
+      - uses: actions/download-artifact@v8
+        with:
+          name: natives-${{ matrix.dir }}
+          pattern: ffmpeg-*
+          path: ${{ runner.temp }}/bundle
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with: { name: x, path: build\\native\\x }
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+            ${{ runner.temp }}/m2
+            ~/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B-GGUF
+            !~/.gradle/caches/modules-2/*.lock
+            build/native/${{ matrix.dir }}
+            out
+          key: m2-${{ hashFiles(\'**/*.gradle\') }}
+          restore-keys: |
+            m2-
+      - uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/m2
+          key: ${{ steps.key.outputs.key }}
+          restore-keys: release-deps-
+          lookup-only: true
+          fail-on-cache-miss: TRUE
+      - uses: actions/cache/save@v5
+        with: { path: "~/.gradle/caches/modules-2", key: k }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: logs-${{ matrix.dir }}
+          path: /anything/*.log
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-pages-artifact@v4
+        with: { path: website/dist }
+      - uses: actions/deploy-pages@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+      - uses: msys2/setup-msys2@v2
+        with: { msystem: UCRT64, update: true, install: make, pacboy: gcc:p }
+      - uses: ./.github/actions/setup-jdk
+        with:
+          version: 25
+          cache: maven
+          cache-dependency-path: .github/metal-smoke/pom.xml
+      - uses: ./.github/actions/setup-jdk
+        with: { version: 25, cache: "" }'
+expect 0 "5 pins, each used"
+# ... setup-java in setup-jdk: only the pin step's file, as setup-jdk installs it; a hard-coded file fails
+action setup-jdk $'    - uses: actions/setup-java@v6\n      with:\n        distribution: jdkfile\n        jdk-file: ${{ steps.pin.outputs.file }}\n        java-version: ${{steps.pin.outputs.build}}\n        cache: ${{ inputs.cache }}\n        cache-dependency-path: ${{ inputs.cache-dependency-path }}'
+expect 0 "5 pins, each used"
+sed -i 's|jdk-file: .*|jdk-file: /tmp/jdk-25.tar.gz|' "$d/actions/setup-jdk/action.yml"
+expect 1 "setup-jdk/action.yml, step 1: actions/setup-java: with: jdk-file '/tmp/jdk-25.tar.gz' isn't '\${{ steps.pin.outputs.file }}'"
+action setup-jdk $'    - uses: actions/setup-java@v6\n      with:\n        distribution: jdkfile\n        java-version: 25\n        jdk-file: ${{ inputs.file }}'
+expect 1 "actions/setup-java: with: jdk-file '\${{ inputs.file }}' isn't"
+[[ $out == *"with: java-version '25' isn't '\${{ steps.pin.outputs.build }}'"* ]] || bad "java-version: $out"
+action setup-jdk $'    - uses: actions/setup-java@v6\n      with:\n        distribution: jdkfile\n        token: x'
+expect 1 "actions/setup-java: with: token $unlisted"
+rm -rf "$d/actions"
+
+# triggers that run a fork's code with this repository's secrets
+for on in 'pull_request_target' '[push, pull_request_target]' $'\n  workflow_run:\n    workflows: [ci]\n    types: [completed]'; do
+  printf 'on: %s\njobs:\n  x:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n' "$on" > "$d/wf/b.yml"
+  expect 1 "b.yml: on: "
+  [[ $out == *"on: pull_request_target runs with this repository's secrets"* || $out == *"on: workflow_run runs"* ]] || bad "$on: $out"
+done
+printf 'on: { pull_request: {}, workflow_call: {}, workflow_dispatch: {} }\njobs:\n  x:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n' > "$d/wf/b.yml"
+expect 0 "5 pins, each used"
+
+# env: that changes how a shell, Node or the JVM starts, in a workflow, a job, a step, or a local action's step
+printf 'on: push\nenv:\n  BASH_ENV: ./evil.sh\njobs:\n  x:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n' > "$d/wf/b.yml"
+expect 1 "b.yml: env: BASH_ENV changes how a shell, Node or the JVM starts"
+for e in 'java_home_25_x64: /opt/jdk' 'JAVA_HOME: /opt/jdk' 'NODE_OPTIONS: --require ./x.js' 'GRADLE_OPTS: -Dx=1' \
+    'Path: /opt/jdk/bin' 'LD_PRELOAD: ./x.so' 'DYLD_INSERT_LIBRARIES: ./x.dylib' 'RUNNER_TOOL_CACHE: ./t' 'ENV: ./x' \
+    'JAVA_TOOL_OPTIONS: -javaagent:x.jar' 'bash_env: 0' 'JDK_JAVA_OPTIONS: x' '_JAVA_OPTIONS: x' 'JDK_HOME: x' \
+    'AGENT_TOOLSDIRECTORY: x'; do
+  job "  x:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: java -version
+        env:
+          $e"
+  expect 1 "b.yml: job x, step 1: env: ${e%%:*} changes how a shell, Node or the JVM starts"
+done
+job $'  x:\n    runs-on: ubuntu-24.04\n    env: { GRADLE_OPTS: -Xmx4g }\n    steps:\n      - run: true'
+expect 1 "b.yml: job x: env: GRADLE_OPTS changes"
+job $'  x:\n    runs-on: ubuntu-24.04\n    env: ${{ fromJSON(inputs.env) }}\n    steps:\n      - run: true'
+expect 1 "b.yml: job x: env: isn't a mapping this check can read"
+action other $'    - run: true\n      shell: bash\n      env:\n        BASH_ENV: ./x.sh'
+expect 1 "other/action.yml, step 1: env: BASH_ENV changes"
+rm -rf "$d/actions"
+# ... an empty one, and names that only contain one, pass
+printf 'on: push\nenv:\n  BASH_ENV: ""\n  MY_PATH: x\n  PATHS: x\n  JAVA_OPTS: x\njobs:\n  x:\n    runs-on: ubuntu-24.04\n    env: { ENV_FILE: x }\n    steps:\n      - { run: true, env: { BASH_ENV: "", NODE_OPTIONS: } }\n' > "$d/wf/b.yml"
 expect 0 "5 pins, each used"
 # a shell other than the built-in ones and msys2's (a custom one can run each step in a container), in a step, a job's
 # or a workflow's defaults, or a matrix's value; the built-in ones, and msys2 {0} through a matrix, pass
