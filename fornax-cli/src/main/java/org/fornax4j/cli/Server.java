@@ -226,17 +226,15 @@ final class Server {
     }
 
     /**
-     * {@link SharedLocations#startNotes}: what the shared server says at start, here said before it is detached; and
-     * the GPU drivers' loading variables of this command's that the detached server isn't given
-     * ({@link SharedLocations#ignoredDriverVariables}, #1276), and its {@code HOME} when that isn't the account's
-     * ({@link SharedLocations#ignoredHome}), which it can't say, as it never sees them.
+     * What the shared server says at start, here said before it is detached: a user's config passed over, and what of
+     * this command's environment the launcher isn't given ({@link SharedLocations#launcherNotes}: the GPU drivers'
+     * loading variables and {@code HOME} among them, #1276, which the detached server can't say, as it never sees
+     * them).
      */
     static List<String> sharedNotes(SharedLocations shared, java.util.function.UnaryOperator<String> env, Path sets) {
-        List<String> notes = new java.util.ArrayList<>(shared.startNotes(env, sets));
-        String drivers = shared.ignoredDriverVariables(env, false);
-        if (drivers != null) notes.add(drivers);
-        String home = SharedLocations.ignoredHome(env, System.getProperty("os.name"), AccountHome::home);
-        if (home != null) notes.add(home);
+        List<String> notes = new java.util.ArrayList<>();
+        if (shared.userConfigSkipped() != null) notes.add(shared.userConfigSkipped());
+        notes.addAll(shared.launcherNotes(env, sets, System.getProperty("os.name"), AccountHome::home));
         return notes;
     }
 

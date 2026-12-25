@@ -763,10 +763,20 @@ class SharedLocationsTest {
                 + "driver-environment.HSA_TOOLS_LIB there instead", l.ignoredDriverVariables(env::get, false));
         String own = l.ignoredDriverVariables(env::get, true);
         assertTrue(own.startsWith("this shared server's process has VK_ICD_FILENAMES=/app/icd.json, "
-                + "HSA_TOOLS_LIB=/app/tools.so: its model workers aren't given them"), own);
+                + "HSA_TOOLS_LIB=/app/tools.so: its model workers are given only the driver-environment keys"), own);
         assertTrue(own.contains("the drivers it loads in this process, and in the helper that lists the GPUs, follow "
                 + "its own environment"), own);
         assertTrue(own.contains("Set driver-environment.VK_ICD_FILENAMES, driver-environment.HSA_TOOLS_LIB there"), own);
+
+        // a process that lacks one the file sets (a unit that sets none) loads without it, its workers with it: said
+        // too; a launcher gives the file's, so starting through one, nothing
+        assertNull(l.ignoredDriverVariables(Map.<String, String>of()::get, false));
+        String lacks = l.ignoredDriverVariables(Map.<String, String>of()::get, true);
+        assertNotNull(lacks, "the file's VK_ICD_FILENAMES, which this process hasn't");
+        assertTrue(lacks.startsWith("this shared server's process has VK_ICD_FILENAMES unset: its model workers are "
+                + "given only the driver-environment keys in " + u + " (now VK_ICD_FILENAMES, from " + u + ")"), lacks);
+        assertTrue(lacks.endsWith(": start the shared server through its launcher (an app's Fornax.shared(), fornax "
+                + "server --detach), which gives it those keys alone"), lacks);
     }
 
     /**

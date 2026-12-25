@@ -264,6 +264,12 @@ class SharedLocationsServerTest {
         assertTrue(said.getFirst().contains("VK_ICD_FILENAMES=/app/icd.json, CUDA_INJECTION64_PATH=/app/inject.so")
                 && said.getFirst().contains("driver-environment keys in " + config + " (now VK_ICD_FILENAMES, from "
                 + config + ")"), said.getFirst());
+        // a process with none (a unit that sets none) loads without the file's, while its workers load with it
+        said.clear();
+        shared.notes(said::add, java.util.Map.<String, String>of()::get);
+        assertEquals(List.of("warning: " + l.ignoredDriverVariables(java.util.Map.<String, String>of()::get, true)),
+                said);
+        assertTrue(said.getFirst().contains("has VK_ICD_FILENAMES unset"), said.getFirst());
     }
 
     /** HF_HOME and FORNAX_MODEL_DIRS of a worker that a load on a server for {@code dataDir} starts. */

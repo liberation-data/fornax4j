@@ -75,7 +75,8 @@ allow-user-config = true
   - OpenCL's ICD loader: `OCL_ICD_VENDORS`, `OCL_ICD_FILENAMES`; Mesa: `LIBGL_DRIVERS_PATH`,
     `MESA_LOADER_DRIVER_OVERRIDE`.
 
-  No app's own of these reaches the shared server or its workers, even when the file sets none: whichever app
+  No app's own of these reaches the shared server its launcher starts, or any shared server's model workers, even
+  when the file sets none ([one in an app's own JVM](#which-one-wins) loads its own process's): whichever app
   started the server would otherwise decide which driver libraries it loads for every app that joins it. An app or
   `fornax server --detach` that has one the file doesn't give the same says once that the server ignores it, and to
   set it here. By default none: each runtime finds its drivers where it looks without them. The drivers' tuning
@@ -144,7 +145,7 @@ The workers its models run in are given its `driver-environment` in place of the
 a shared server its launcher started has them. But the drivers it loads in its own process follow that process's
 environment, which no JVM can change, and so does the helper worker that lists the GPUs, which every runtime in the
 JVM shares; as do those of a `fornax server` run in a shell or by a service: when that environment has one
-of those variables that `driver-environment` doesn't give the same, it warns at start. Start the shared server through
+of those variables that `driver-environment` doesn't give the same, or lacks one it gives, it warns at start. Start the shared server through
 its launcher (`Fornax.shared()`, `fornax server --detach`) for `driver-environment` alone to decide.
 
 `backend` and `allow-cpu` apply to its whole JVM, as natives load once in a JVM: its `start()` sets them, and they

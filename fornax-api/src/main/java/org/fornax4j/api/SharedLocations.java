@@ -313,8 +313,8 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
      * {@code $HOME/.local/share/vulkan} and {@code $HOME/.config/vulkan}, so an app with a {@code HOME} of its own (a
      * sandbox's) would otherwise decide them for every app that joins. On Windows the caller's {@code USERPROFILE} and
      * the rest pass as before: the shared server's places come from the profile's known folder there (#1261), and the
-     * Vulkan loader finds drivers and layers in the registry. Say what is ignored ({@link #ignoredVariables},
-     * {@link #ignoredDriverVariables}, {@link #ignoredHome}) first, from the caller's environment.
+     * Vulkan loader finds drivers and layers in the registry. Say what is ignored ({@link #launcherNotes}) first, from the caller's
+     * environment.
      *
      * @throws AccountHome.Unknown on Linux and macOS, when the OS can't give the account's home: there is no fallback
      *                             to the caller's {@code HOME}
@@ -390,25 +390,28 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
      * process whose environment {@code env} is (a {@code FornaxServer} an app builds, {@code fornax server} run
      * in a shell or an installed service), whose model workers are given {@link #driverEnvironment}, but whose own
      * process, and the helper worker every runtime in its JVM shares (which lists the GPUs), load the drivers its
-     * environment says; else for an app or command that starts it through the launcher, which
-     * gives it {@link #driverEnvironment} alone.
+     * environment says: then each of {@link #driverEnvironment} {@code env} lacks too (a unit that sets none); else
+     * for an app or command that starts it through the launcher, which gives it {@link #driverEnvironment} alone.
      */
     public String ignoredDriverVariables(java.util.function.UnaryOperator<String> env, boolean thisProcess) {
-        List<String> ignored = new ArrayList<>();
+        List<String> ignored = new ArrayList<>(), unset = new ArrayList<>();
         for (String name : DRIVER_VARIABLES) {
             String v = blankAsNone(env.apply(name));
             if (v != null && !v.equals(driverEnvironment.get(name))) ignored.add(name + "=" + v);
+            else if (v == null && thisProcess && driverEnvironment.containsKey(name)) unset.add(name + " unset");
         }
-        if (ignored.isEmpty()) return null;
+        if (ignored.isEmpty() && unset.isEmpty()) return null;
         String file = String.valueOf(configFile != null ? configFile : FILE),
                 set = driverEnvironment.isEmpty() ? "none set now" : "now " + String.join(", ",
                         driverEnvironment.keySet()) + ", from " + driverEnvironmentFrom,
                 keys = String.join(", ", ignored.stream().map(i -> DRIVER_PREFIX + i.substring(0, i.indexOf('='))).toList());
-        String which = String.join(", ", ignored), are = ignored.size() == 1 ? "it" : "them";
+        String which = String.join(", ", ignored);
         return thisProcess
-                ? "this shared server's process has " + which + ": its model workers aren't given " + are + ", only the "
+                ? "this shared server's process has " + String.join(", ", java.util.stream.Stream.concat(
+                        ignored.stream(), unset.stream()).toList()) + ": its model workers are given only the "
                         + DRIVER_ENVIRONMENT + " keys in " + file + " (" + set + "), but the drivers it loads in this "
-                        + "process, and in the helper that lists the GPUs, follow its own environment. Set " + keys + " there, and start the shared server "
+                        + "process, and in the helper that lists the GPUs, follow its own environment"
+                        + (ignored.isEmpty() ? ": start" : ". Set " + keys + " there, and start") + " the shared server "
                         + "through its launcher (an app's Fornax.shared(), fornax server --detach), which gives it those "
                         + "keys alone"
                 : "ignoring " + which + ": the shared server loads its GPU drivers as the " + DRIVER_ENVIRONMENT
@@ -433,6 +436,20 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
         return "ignoring HOME=" + home + ": the shared server's HOME is the account's, " + account + ", so the "
                 + "Vulkan loader finds drivers and implicit layers in its .local/share/vulkan and .config/vulkan, "
                 + "never in an app's";
+    }
+
+    /**
+     * What an app or command that starts the shared server through its launcher says of its own environment that the
+     * launcher isn't given ({@link #serverEnvironment}): {@link #ignoredVariables} (its fine-tune sets {@code sets}),
+     * {@link #ignoredDriverVariables} and {@link #ignoredHome}, each that has something to say. The one list, beside
+     * {@link #serverEnvironment}, of what that replaces with a word: a variable it comes to replace is said here.
+     *
+     * @throws AccountHome.Unknown as {@link #ignoredHome} does
+     */
+    public List<String> launcherNotes(java.util.function.UnaryOperator<String> env, Path sets, String osName,
+            java.util.function.Supplier<String> accountHome) {
+        return java.util.stream.Stream.of(ignoredVariables(env, sets), ignoredDriverVariables(env, false),
+                ignoredHome(env, osName, accountHome)).filter(Objects::nonNull).toList();
     }
 
     /**
