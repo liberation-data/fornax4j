@@ -167,15 +167,13 @@ jobs:
           shellcheck -S warning .github/scripts/secrets-scope-test.sh
           .github/scripts/secrets-scope-test.sh
 
-      # Every workflow's JDK is pinned by exact build and SHA-256 (#1288). The check parses the workflows and local
-      # actions with PyYAML, as the step above: every action a step uses is local or in the check's INPUTS, and takes
-      # only the inputs listed there, within their limits (this repository at the commit under check; paths in the
-      # workspace outside .git and .github, the runner's temp directory or the Gradle and model caches); no workflow
-      # runs on pull_request_target or workflow_run; no env: sets BASH_ENV, JAVA_HOME and the like; and no job or step
-      # runs in a container (container:, or a custom shell:), has a service or calls a reusable workflow from outside
-      # the repository, so a JDK comes only through .github/actions/setup-jdk; .github/jdk-pins.txt is well-formed, and
-      # every platform a setup-jdk step runs on has a pin, and nothing else does. A few install and download commands in
-      # run: steps are a tripwire, not a boundary: review covers run: steps.
+      # Every workflow's JDK is pinned by exact build and SHA-256 (#1288) and comes through .github/actions/setup-jdk.
+      # The check parses the workflows and local actions with PyYAML, as the step above: every setup-jdk step's major is
+      # pinned for each platform its job runs on, and every pin is used; .github/jdk-pins.txt is well-formed;
+      # actions/setup-java appears only in setup-jdk, as jdkfile; every other action is local (composite, under
+      # .github/actions) or on the check's ACTIONS list; and no job uses docker://, container:, services: or a reusable
+      # workflow from outside .github/workflows. env: JAVA_HOME* and a few JDK installs in run: steps are tripwires. It
+      # catches drift, not a hostile change: what other actions and steps do is code review's job (#1303, #1304).
       - name: Check each workflow's JDK is pinned
         run: |
           python3 -I -c 'import yaml' 2> /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q python3-yaml; }

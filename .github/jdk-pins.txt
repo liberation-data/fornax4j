@@ -1,15 +1,12 @@
 # The JDKs the workflows run on (#1288), one line each: <major> <platform> <build> <sha256> <url>. The local action
 # .github/actions/setup-jdk downloads the line for the runner's platform, checks its SHA-256 before anything unpacks or
-# runs it, and hands it to actions/setup-java as distribution: jdkfile. A new JDK is a reviewed change to this file;
-# .github/scripts/jdk-pins-check.py (run in ci.yml) checks the lines' form and that every platform a workflow's
-# setup-jdk step runs on is pinned, and nothing else. It parses the workflows and local actions so that setup-jdk is the
-# only declared way a job gets a JDK: every action used is local or in its INPUTS, taking only the inputs listed there
-# within their limits, so none fetches from outside this repository and the commit under check or writes under .git,
-# .github or the tool cache; no workflow runs on pull_request_target or workflow_run; no env: sets BASH_ENV, JAVA_HOME
-# and the like; and no job or step runs in a container (container:, or a custom shell:), has a service image or calls a
-# reusable workflow from outside the repository. A run: step can still fetch a JDK; the check's few install and download
-# shapes are a tripwire, and review covers run: steps. Platforms: linux-x64, linux-aarch64, mac-aarch64, windows-x64,
-# windows-aarch64.
+# runs it, and hands it to actions/setup-java as distribution: jdkfile. A new JDK is a reviewed change to this file.
+# .github/scripts/jdk-pins-check.py (run in ci.yml) checks the lines' form, that every platform a workflow's setup-jdk
+# step runs on is pinned and every pin is used, and that a job's JDK comes only through setup-jdk: setup-java only
+# there, other actions local or on its list, no docker://, container:, services: or outside reusable workflow, with
+# env: JAVA_HOME* and a few JDK installs in run: steps as tripwires. It catches drift, not a hostile change: what other
+# actions and steps do is code review's job (#1303, #1304). Platforms: linux-x64, linux-aarch64, mac-aarch64,
+# windows-x64, windows-aarch64.
 #
 # Where the SHA-256 values come from, and why they can be trusted (checked 2026-12-25, from the GitHub releases, while
 # api.adoptium.net was offline):
