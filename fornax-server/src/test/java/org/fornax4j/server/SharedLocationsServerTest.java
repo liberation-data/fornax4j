@@ -32,13 +32,16 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
  * tests' stand-in for which is a temporary folder (fornax-core's {@code TestAccountHome}), never the real one. What
  * its builder is given wins over the file; a server for another data directory, or with no discovery, is one of its
  * own and takes nothing of it; the workers its loads start are given the locations by its runtime; and its config's
- * backend and CPU opt-in are asked of the JVM's natives as it starts, never as it is built.
+ * backend and CPU opt-in are asked of the JVM's natives as it starts, never as it is built. Its workers are given its
+ * driver-environment in place of the JVM's driver variables (#1276).
  */
 @EnabledOnOs(value = {OS.LINUX, OS.MAC}, disabledReason = "the account's config is checked as a POSIX file")
 class SharedLocationsServerTest {
     @TempDir Path tmp;
 
     Path config;
+    /** The config's driver-environment.VK_ICD_FILENAMES: a list, as the Vulkan loader takes it (#1276). */
+    static final String ICD = "/srv/icd/radeon.json:/srv/icd/intel.json";
     Path data, cache, comfy;
     final List<String> logged = new ArrayList<>();
     final List<AutoCloseable> closing = new ArrayList<>();
@@ -57,7 +60,8 @@ class SharedLocationsServerTest {
         comfy = Files.createDirectories(tmp.resolve("comfy"));
         Files.writeString(config, SharedLocations.DATA_DIR + " = " + data + "\n" + SharedLocations.MODEL_CACHE + " = "
                 + cache + "\n" + SharedLocations.MODEL_DIRS + " = " + comfy + "\n" + SharedLocations.BACKEND
-                + " = testbackend\n" + SharedLocations.ALLOW_CPU + " = true\n");
+                + " = testbackend\n" + SharedLocations.ALLOW_CPU + " = true\n" + SharedLocations.DRIVER_ENVIRONMENT
+                + ".VK_ICD_FILENAMES = " + ICD + "\n");
         backend = System.getProperty("fornax.backend");
         allowCpu = System.getProperty("fornax.allowCpu");
     }
@@ -231,6 +235,41 @@ class SharedLocationsServerTest {
         var none = FornaxHub.builder().modelFolders(ModelFolders.none()).build();
         assertEquals(List.of(cache.toString(), "null", "null"), workerSees(data, none, "HF_HOME", "FORNAX_MODEL_DIRS",
                 "HF_HUB_CACHE"), "folders given none: none; the cache not given: the file's, by HF_HOME alone");
+    }
+
+    /**
+     * Its workers are given its driver-environment, and none of the GPU driver variables of the JVM's own (#1276), as
+     * a server its launcher starts is; a server of its own's are given the environment's.
+     */
+    @Test void theWorkersAreGivenItsDriverEnvironment() throws Exception {
+        assertEquals(List.of(ICD, "null"), workerSees(data, null, "VK_ICD_FILENAMES", "HSA_TOOLS_LIB"));
+        assertEquals(List.of(String.valueOf(System.getenv("VK_ICD_FILENAMES")),
+                String.valueOf(System.getenv("HSA_TOOLS_LIB"))), workerSees(tmp.resolve("its-own"), null,
+                "VK_ICD_FILENAMES", "HSA_TOOLS_LIB"), "a server of its own's: the environment's");
+    }
+
+    /**
+     * Started in a process whose driver variables aren't its driver-environment's, it warns once that its workers
+     * aren't given them, but its own loads follow them; started by its launcher, which gave it the file's, nothing.
+     */
+    @Test void itSaysTheDriverVariablesOfItsProcessItsWorkersArentGiven() {
+        var l = SharedLocations.resolve();
+        var shared = new FornaxServer.Shared(l, FornaxHub.builder().cacheRoot(l.hubCache()).build());
+        List<String> said = new ArrayList<>();
+        shared.notes(said::add, java.util.Map.of("VK_ICD_FILENAMES", ICD)::get);
+        assertEquals(List.of(), said, "its launcher gave it the file's: nothing to say");
+        var app = java.util.Map.of("VK_ICD_FILENAMES", "/app/icd.json", "CUDA_INJECTION64_PATH", "/app/inject.so");
+        shared.notes(said::add, app::get);
+        assertEquals(List.of("warning: " + l.ignoredDriverVariables(app::get, true)), said);
+        assertTrue(said.getFirst().contains("VK_ICD_FILENAMES=/app/icd.json, CUDA_INJECTION64_PATH=/app/inject.so")
+                && said.getFirst().contains("driver-environment keys in " + config + " (now VK_ICD_FILENAMES, from "
+                + config + ")"), said.getFirst());
+        // a process with none (a unit that sets none) loads without the file's, while its workers load with it
+        said.clear();
+        shared.notes(said::add, java.util.Map.<String, String>of()::get);
+        assertEquals(List.of("warning: " + l.ignoredDriverVariables(java.util.Map.<String, String>of()::get, true)),
+                said);
+        assertTrue(said.getFirst().contains("has VK_ICD_FILENAMES unset"), said.getFirst());
     }
 
     /** The file's hub-endpoint and offline (#1274), the server's Hub and setting where its builder gave neither. */

@@ -317,7 +317,9 @@ class SharedServerTest {
         // nothing of the app's that would move its cache, its Hub or its model folders
         for (String v : List.of("HF_HUB_CACHE", "HF_ENDPOINT", "HF_HUB_OFFLINE", "FORNAX_MODEL_DIRS"))
             assertTrue(childEnv.stream().noneMatch(x -> x.startsWith(v + "=")), v + " " + childEnv);
-        assertTrue(childEnv.contains("HOME=" + tmp.resolve("sandbox")), "the rest as the app has it: " + childEnv);
+        // HOME the account's, never the app's (#1276): the Vulkan loader finds drivers and implicit layers under it
+        boolean windows = System.getProperty("os.name").startsWith("Windows");
+        assertTrue(childEnv.contains("HOME=" + (windows ? tmp.resolve("sandbox") : home())), childEnv.toString());
     }
 
     /**
@@ -344,14 +346,35 @@ class SharedServerTest {
         var shared = env(vars).locations();
         List<String> said = new ArrayList<>();
         var child = SharedServer.childEnvironment(vars, shared, SharedLocations.accountSets(home().toString()),
-                null, said::add);
-        assertEquals(List.of(shared.ignoredVariables(vars::get, SharedLocations.accountSets(home().toString()))), said);
+                null, () -> home().toString(), said::add);
+        boolean windows = System.getProperty("os.name").startsWith("Windows");
+        // and the app's HOME, which the server isn't given on Linux and macOS (#1276), in the same one message
+        String home = SharedLocations.ignoredHome(vars::get, System.getProperty("os.name"), () -> home().toString());
+        assertEquals(windows, home == null, home);
+        assertEquals(List.of(shared.ignoredVariables(vars::get, SharedLocations.accountSets(home().toString()))
+                + (windows ? "" : "; " + home)), said);
         assertTrue(said.getFirst().contains("HF_HOME=" + tmp.resolve("sandbox/hf"))
                 && said.getFirst().contains("FORNAX_HOME=" + appHome), said.toString());
         assertEquals(shared.modelCache().toString(), child.get("HF_HOME"));
+        assertEquals(windows ? vars.get("HOME") : home().toString(), child.get("HOME"), "the account's (#1276)");
         said.clear();
-        SharedServer.childEnvironment(vars, null, null, null, said::add);
+        var own = SharedServer.childEnvironment(vars, null, null, null, () -> home().toString(), said::add);
         assertEquals(List.of(), said, "an app's own server ignores nothing of its environment");
+        assertEquals(vars.get("HOME"), own.get("HOME"), "an app's own server has the app's HOME");
+
+        // the app's GPU driver variables (#1276): not given to the server, and said in the same one message
+        vars.put("VK_ICD_FILENAMES", "/app/icd.json");
+        said.clear();
+        child = SharedServer.childEnvironment(vars, shared, SharedLocations.accountSets(home().toString()), null,
+                () -> home().toString(), said::add);
+        assertFalse(child.containsKey("VK_ICD_FILENAMES"), child.toString());
+        assertEquals(List.of(shared.ignoredVariables(vars::get, SharedLocations.accountSets(home().toString())) + "; "
+                + shared.ignoredDriverVariables(vars::get, false) + (windows ? "" : "; " + home)), said);
+        said.clear();
+        SharedServer.childEnvironment(Map.of("VK_ICD_FILENAMES", "/app/icd.json"), shared, null, null,
+                () -> home().toString(), said::add);
+        assertEquals(List.of(shared.ignoredDriverVariables(Map.of("VK_ICD_FILENAMES", "/app/icd.json")::get, false)),
+                said, "alone");
     }
 
     /**

@@ -225,9 +225,17 @@ final class Server {
         return shared.formerDataDir(env, os, home);
     }
 
-    /** {@link SharedLocations#startNotes}: what the shared server says at start, here said before it is detached. */
+    /**
+     * What the shared server says at start, here said before it is detached: a user's config passed over, and what of
+     * this command's environment the launcher isn't given ({@link SharedLocations#launcherNotes}: the GPU drivers'
+     * loading variables and {@code HOME} among them, #1276, which the detached server can't say, as it never sees
+     * them).
+     */
     static List<String> sharedNotes(SharedLocations shared, java.util.function.UnaryOperator<String> env, Path sets) {
-        return shared.startNotes(env, sets);
+        List<String> notes = new java.util.ArrayList<>();
+        if (shared.userConfigSkipped() != null) notes.add(shared.userConfigSkipped());
+        notes.addAll(shared.launcherNotes(env, sets, System.getProperty("os.name"), AccountHome::home));
+        return notes;
     }
 
     /** The default data directory, as the usage says it for this platform. */

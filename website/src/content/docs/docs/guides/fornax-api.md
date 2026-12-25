@@ -564,10 +564,11 @@ How it goes:
    [`--detach`](/docs/guides/openai-server/#keep-it-running-on-its-own---detach) chooses how the server leaves the app
    (the systemd user unit, `systemd-run --user`, the launchd agent, or a session of its own), the same on Linux and
    macOS. For the shared server's data directory the launcher gets only an allowlist of the app's environment (the
-   system's basics, the GPU drivers' settings and `FORNAX_VERBOSE`; the
+   system's basics, the GPU drivers' tuning settings and `FORNAX_VERBOSE`; the
    [shared server config](/docs/guides/shared-server-config/#which-one-wins) page lists it), with `HF_HOME` the shared
-   server's model cache and `FORNAX_MODEL_DIRS` the configured `model-dirs`, or unset, and `library-path`, `backend`
-   and `allow-cpu` from the config; never the app's key, token, Java options or other settings. For a data directory
+   server's model cache and `FORNAX_MODEL_DIRS` the configured `model-dirs`, or unset, and `library-path`, `backend`,
+   `allow-cpu` and the drivers' loading variables (`VK_ICD_FILENAMES` and the like, `driver-environment`) from the
+   config; never the app's key, token, Java options, driver-loading variables or other settings. For a data directory
    the app named, the launcher gets the app's environment, but `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`,
    `JDK_JAVA_OPTIONS`, `FORNAX_API_KEY` and `FORNAX_KEYS_FILE`. Once the launcher says it serves, the server is found again
    in the data directory, rather than taken from what the launcher printed, and its version is checked as in 1. When

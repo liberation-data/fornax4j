@@ -146,7 +146,8 @@ class FornaxHubTest {
     private org.fornax4j.api.SharedLocations locations(java.net.URI endpoint, boolean offline) {
         String from = CONFIG.toString();
         return new org.fornax4j.api.SharedLocations(dir.resolve("data"), from, dir.resolve("models"), from, List.of(),
-                from, null, List.of(), from, null, null, endpoint, from, offline, from, CONFIG);
+                from, null, List.of(), from, null, null, endpoint, from, offline, from, java.util.Map.of(), from,
+                CONFIG);
     }
 
     private static final Path CONFIG = Path.of("/etc/fornax4j/shared-server.properties");
