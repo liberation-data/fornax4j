@@ -7,8 +7,9 @@
 # .github/actions, missing or not composite; a custom shell, in a step, a job's or workflow's defaults or a matrix. The
 # inputs: one not in INPUTS (another server, submodules, a mirror, run-id), a key in another case or given twice, a
 # with: that isn't a mapping, another repository or ref, a path to the tool cache, the workspace itself, .git, .github
-# or .gitmodules in any case, not ASCII, a Windows short name, outside the workspace, with .., through a matrix (one
-# with a line break too) or an expression; setup-java in setup-jdk with another file; and every allowed form passes.
+# or .gitmodules in any case, not ASCII, a Windows short name, outside the workspace, with .. (in a ! line too, outside
+# a cache's path), through a matrix (one with a line break too) or an expression; setup-java in setup-jdk with another
+# file; and every allowed form passes.
 # Triggers: pull_request_target, workflow_run. env: BASH_ENV, JAVA_HOME_*, INPUT_* and the rest, in any case and at
 # each level; empty ones pass. setup-jdk: no version, last in its job too, spelled as another path;
 # a runner it can't place (a refused label, a list, a matrix it can't read). The tripwire: apt, sdkman, curl from
@@ -292,6 +293,12 @@ done
 # ... a matrix value with a line break: the action reads two paths
 uses actions/cache@v5 'path: build/${{ matrix.nl }}' 'key: k'
 expect 1 "actions/cache: with: path: '.github/actions' is under .git or .github"
+# ... a ! line is an exclude only in actions/cache's path: download-artifact and checkout read the whole value as one
+# path, which a ! line's .. can take out of the workspace
+uses actions/download-artifact@v8 'path: "a\n!x/../../../../opt/hostedtoolcache"'
+expect 1 "actions/download-artifact: with: path: '!x/../../../../opt/hostedtoolcache' is a .. segment"
+uses $co 'path: "src\n!x/../../.github"'
+expect 1 "actions/checkout: with: path: '!x/../../.github' is a .. segment"
 uses actions/cache/save@v5 'path: build/${{ matrix.missing }}' 'key: k'
 expect 1 "actions/cache/save: with: path: can't read build/\${{ matrix.missing }}, whose value isn't one path in every combination (None)"
 uses actions/cache@v5 "path: ''" 'key: k'
@@ -404,7 +411,8 @@ expect 1 "b.yml: env: BASH_ENV changes how a shell, Node or the JVM starts"
 for e in 'java_home_25_x64: /opt/jdk' 'JAVA_HOME: /opt/jdk' 'NODE_OPTIONS: --require ./x.js' 'GRADLE_OPTS: -Dx=1' \
     'Path: /opt/jdk/bin' 'LD_PRELOAD: ./x.so' 'DYLD_INSERT_LIBRARIES: ./x.dylib' 'RUNNER_TOOL_CACHE: ./t' 'ENV: ./x' \
     'JAVA_TOOL_OPTIONS: -javaagent:x.jar' 'bash_env: 0' 'JDK_JAVA_OPTIONS: x' '_JAVA_OPTIONS: x' 'JDK_HOME: x' \
-    'AGENT_TOOLSDIRECTORY: x' 'INPUT_MIRROR: https://nodejs.example.invalid' 'input_github-server-url: x'; do
+    'AGENT_TOOLSDIRECTORY: x' 'INPUT_MIRROR: https://nodejs.example.invalid' 'input_github-server-url: x' \
+    'JAVA_OPTS: -javaagent:x.jar' 'MAVEN_OPTS: -javaagent:x.jar'; do
   job "  x:
     runs-on: ubuntu-24.04
     steps:
@@ -421,7 +429,7 @@ action other $'    - run: true\n      shell: bash\n      env:\n        BASH_ENV:
 expect 1 "other/action.yml, step 1: env: BASH_ENV changes"
 rm -rf "$d/actions"
 # ... an empty one, and names that only contain one, pass
-printf 'on: push\nenv:\n  BASH_ENV: ""\n  MY_PATH: x\n  PATHS: x\n  JAVA_OPTS: x\njobs:\n  x:\n    runs-on: ubuntu-24.04\n    env: { ENV_FILE: x }\n    steps:\n      - { run: true, env: { BASH_ENV: "", NODE_OPTIONS: } }\n' > "$d/wf/b.yml"
+printf 'on: push\nenv:\n  BASH_ENV: ""\n  MY_PATH: x\n  PATHS: x\n  JAVA_VERSION: x\njobs:\n  x:\n    runs-on: ubuntu-24.04\n    env: { ENV_FILE: x }\n    steps:\n      - { run: true, env: { BASH_ENV: "", NODE_OPTIONS: } }\n' > "$d/wf/b.yml"
 expect 0 "5 pins, each used"
 # a shell other than the built-in ones and msys2's (a custom one can run each step in a container), in a step, a job's
 # or a workflow's defaults, or a matrix's value; the built-in ones, and msys2 {0} through a matrix, pass

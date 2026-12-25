@@ -23,11 +23,11 @@ are read as GitHub reads them, and nothing here reads a name, a description or a
 - The with: of setup-jdk or an action in INPUTS is a mapping. Its keys, read as GitHub reads them (any case, a space as
   _), are each in INPUTS for that action, once. Each value is within its limit: any; one of the exact texts or
   expressions given (checkout's repository: this one, its ref: the commit under check); a number; true or false; or a
-  PATH. Each line of a PATH, but ! excludes, is ASCII, and either a workspace path that isn't the workspace itself, has
-  no .. or ~ (a Windows short name: GITHUB~1) and doesn't start with .git (in any case: .git's hooks, .github,
-  .gitmodules), or one under ${{ runner.temp }}/ or HOME_ROOTS; ${{ matrix.<key> }} in it is resolved through the
-  job's matrix and each value's lines checked; another expression or a glob fails. A READ_PATH, files only hashed for a
-  cache key, may be under .github.
+  PATH. Each line of a PATH (but a ! exclude in actions/cache's, a GLOB_PATH) is ASCII, and either a workspace path
+  that isn't the workspace itself, has no .. or ~ (a Windows short name: GITHUB~1) and doesn't start with .git (in any
+  case: .git's hooks, .github, .gitmodules), or one under ${{ runner.temp }}/ or HOME_ROOTS; ${{ matrix.<key> }} in it
+  is resolved through the job's matrix and each value's lines checked; another expression or a glob fails. A
+  READ_PATH, files only hashed for a cache key, may be under .github.
 - No workflow's on: has pull_request_target or workflow_run.
 - No env: (a workflow's, a job's, or a step's, in a workflow or a local action) sets a name ENV_DENY matches, in any
   case, to a non-empty value.
@@ -69,11 +69,12 @@ MATRIX_REF = re.compile(r"\$\{\{\s*matrix\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}")
 MAJOR = re.compile(r"[1-9][0-9]*")
 
 # A with: value's limit: ANY; a Value, which the value (true/false and numbers as text) matches whole once trimmed;
-# PINNED, setup-jdk's version, a major checked against the pins; PATH, paths a step may write to; or READ_PATH, files a
-# step only hashes for a cache key, which may be under .github
+# PINNED, setup-jdk's version, a major checked against the pins; PATH, paths a step may write to; GLOB_PATH, those as
+# actions/cache reads them, where a ! line excludes; or READ_PATH, files a step only hashes for a cache key, which may be
+# under .github
 ANY = None
 Value = collections.namedtuple("Value", "pattern what")
-PINNED, PATH, READ_PATH = "pinned", "path", "read path"
+PINNED, PATH, GLOB_PATH, READ_PATH = "pinned", "path", "glob path", "read path"
 BOOL = Value(re.compile(r"true|false", re.I), "true or false")
 DIGITS = Value(re.compile(r"[0-9]+"), "a number")
 
@@ -99,10 +100,10 @@ INPUTS = {
     # an artifact this run uploaded (no repository: or run-id:)
     "actions/download-artifact": {"name": ANY, "pattern": ANY, "path": PATH, "merge-multiple": BOOL},
     # the files a job names (Gradle's, the models', the natives'); installs nothing
-    "actions/cache": {"path": PATH, "key": ANY, "restore-keys": ANY},
-    "actions/cache/restore": {"path": PATH, "key": ANY, "restore-keys": ANY, "lookup-only": BOOL,
+    "actions/cache": {"path": GLOB_PATH, "key": ANY, "restore-keys": ANY},
+    "actions/cache/restore": {"path": GLOB_PATH, "key": ANY, "restore-keys": ANY, "lookup-only": BOOL,
                               "fail-on-cache-miss": BOOL},
-    "actions/cache/save": {"path": PATH, "key": ANY},
+    "actions/cache/save": {"path": GLOB_PATH, "key": ANY},
     # outbound only: what they read leaves the job
     "actions/upload-artifact": {"name": ANY, "path": ANY, "if-no-files-found": ANY, "retention-days": ANY},
     "actions/upload-pages-artifact": {"path": ANY},
@@ -131,7 +132,8 @@ TRIGGERS = ("pull_request_target", "workflow_run")
 # The env: names that change how a shell, Node or the JVM starts, where tools come from, or an action's inputs as it
 # reads them (INPUT_<NAME>) (any case): a tripwire
 ENV_DENY = re.compile(r"INPUT_.*|BASH_ENV|ENV|NODE_OPTIONS|RUNNER_TOOL_CACHE|AGENT_TOOLSDIRECTORY|JAVA_HOME.*|JDK_HOME|"
-                      r"JAVA_TOOL_OPTIONS|JDK_JAVA_OPTIONS|_JAVA_OPTIONS|GRADLE_OPTS|PATH|LD_PRELOAD|DYLD_.*", re.I)
+                      r"JAVA_TOOL_OPTIONS|JDK_JAVA_OPTIONS|_JAVA_OPTIONS|JAVA_OPTS|GRADLE_OPTS|MAVEN_OPTS|PATH|LD_PRELOAD|"
+                      r"DYLD_.*", re.I)
 
 # The tripwire: command shapes that install or download a JDK, in lower case, within one command (no ; | or && before
 # the match). Not a boundary: a run: step can fetch a JDK in ways no pattern sees.
@@ -333,12 +335,15 @@ class Check:
                 if not limit.pattern.fullmatch(text.strip()):
                     self.err(path, f"{label}: {action}: with: {key} {text!r} isn't {limit.what}")
             else:
-                self.paths(text, limit == READ_PATH, job, path, f"{label}: {action}: with: {key}")
+                self.paths(text, limit, job, path, f"{label}: {action}: with: {key}")
         return read
 
-    def paths(self, text, read_only, job, path, where):
-        """Checks each line of a PATH or READ_PATH value but ! excludes, ${{ matrix.<key> }} resolved in each."""
-        lines = [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("!")]
+    def paths(self, text, limit, job, path, where):
+        """Checks each line of a PATH, GLOB_PATH or READ_PATH value, ${{ matrix.<key> }} resolved in each, but a
+        GLOB_PATH's or READ_PATH's ! excludes (a PATH's ! is part of the path: checkout and download-artifact read the
+        whole value as one path, so a ! line's .. counts)."""
+        lines = [line.strip() for line in text.splitlines()
+                 if line.strip() and (limit == PATH or not line.strip().startswith("!"))]
         if not lines:
             self.err(path, f"{where} names no path")
         for line in lines:
@@ -347,7 +352,7 @@ class Check:
                 self.err(path, f"{where}: can't read {why}")
             # a matrix value can hold a line break, so each value's own lines, as the action splits them
             for v in (w.strip() for x in values or [] for w in x.splitlines() if w.strip()):
-                if why := path_problem(v, read_only):
+                if why := path_problem(v, limit == READ_PATH):
                     self.err(path, f"{where}: {v!r} is {why}: a path is one in the workspace (outside .git and "
                                    ".github if a step writes there) or under ${{ runner.temp }}/, "
                                    + ", ".join(HOME_ROOTS))
