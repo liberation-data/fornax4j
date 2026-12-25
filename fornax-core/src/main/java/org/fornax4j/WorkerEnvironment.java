@@ -31,7 +31,11 @@ final class WorkerEnvironment {
             // where models are, and not the token to get them with
             "HF_HOME", "HF_HUB_CACHE", "HF_HUB_OFFLINE", "HF_ENDPOINT", "TORNADOVM_HOME");
 
-    /** Families of settings too big to name: the drivers', the engines' and their thread pools'. */
+    /**
+     * Families of settings too big to name: the drivers', the engines' and their thread pools'. The drivers' loading
+     * variables among them ({@code VK_ICD_FILENAMES}, ...) pass, as a worker must load the drivers its JVM does; a shared
+     * server's runtime gives its workers its {@code driver-environment}'s in their place (#1276).
+     */
     private static final List<String> FAMILIES = List.of("LC_", "XDG_",
             "VK_", "VULKAN_", "DISABLE_LAYER_", "ENABLE_LAYER_", "MESA_", "GALLIUM_", "LIBGL_", "EGL_", "RADV_", "ACO_", "AMDVLK_", "ANV_", "INTEL_", "NVK_", "AMD_", "AMDGPU_", "HSA_", "ROCR_", "ROCM_", "ROC_", "HIP_", "ROCBLAS_", "TENSILE_",
             "GPU_", "CUDA_", "NVIDIA_", "__GL_", "__NV_", "__VK_", "METAL_", "MTL_", "OCL_", "ZE_", "ONEAPI_", "SYCL_",
