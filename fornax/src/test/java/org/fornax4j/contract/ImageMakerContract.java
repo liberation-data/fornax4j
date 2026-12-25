@@ -9,6 +9,7 @@ import org.fornax4j.api.ImageRequest;
 import org.fornax4j.api.Model;
 import org.fornax4j.api.Speaker;
 import org.fornax4j.internal.ImageAgreement;
+import org.junit.jupiter.api.Timeout;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -25,6 +26,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * {@link RemoteImageMakerIT}. Tiny images in two steps, so that it runs on a CPU: what is checked is the shape of the
  * answer and its sameness, not the picture.
  */
+// 35 minutes a test, not the build's 10 (#1290): a draw waits up to 30 minutes for its result or first step (here and in InProcessImageMakerIT), and its own message says more than a JUnit timeout.
+@Timeout(value = 35, unit = TimeUnit.MINUTES)
 abstract class ImageMakerContract {
 
     /** The Fornax the model runs through, opened once for the class. */

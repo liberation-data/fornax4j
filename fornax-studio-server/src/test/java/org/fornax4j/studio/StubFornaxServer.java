@@ -3,6 +3,7 @@ package org.fornax4j.studio;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.fornax4j.api.internal.ChatAssembly;
+import org.fornax4j.http.TestHttpServers;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -136,11 +137,15 @@ final class StubFornaxServer implements AutoCloseable {
 
     StubFornaxServer() throws IOException { this(false); }
 
-    /** {@code concurrent}: each request answered on a thread of its own, so that one held doesn't hold the others. */
+    /**
+     * {@code concurrent}: each request answered on a thread of its own, so that one held doesn't hold the others; else one
+     * at a time. Either way off the server's dispatcher thread, which {@link #close} joins with no timeout (#1290).
+     */
     StubFornaxServer(boolean concurrent) throws IOException {
         http = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         http.createContext("/", this::handle);   // every path, so that a request anywhere is counted
-        if (concurrent) http.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
+        http.setExecutor(concurrent ? java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()
+                : java.util.concurrent.Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().factory()));
         http.start();
     }
 
@@ -609,6 +614,6 @@ final class StubFornaxServer implements AutoCloseable {
 
     @Override public void close() {
         closing.countDown();
-        http.stop(0);
+        TestHttpServers.stop(http);
     }
 }

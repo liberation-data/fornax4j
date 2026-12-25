@@ -713,6 +713,64 @@ class InstallScriptTest {
     }
 
     /**
+     * A home the user database gives that can't be installed under fails, saying what is wrong with it and naming it,
+     * before anything is made: none (an empty field), one that isn't a full path, one that isn't there (never made
+     * here), and / (never written in, which root could). HOME is no fallback (#1261, #1305).
+     */
+    @Test
+    void failsOnAHomeInTheUserDatabaseItCantInstallUnder() throws Exception {
+        Path missing = tmp.resolve("gone/home");
+        Map<Path, String> cases = new java.util.LinkedHashMap<>();
+        cases.put(Path.of(""), "can't find the home of the user ");
+        cases.put(Path.of("relative/home"), "the user database gives relative/home as the home of the user ");
+        cases.put(missing, " in the user database, " + missing + ", isn't there: fornax installs under it");
+        cases.put(Path.of("/"), "the user database gives / as the home of the user ");
+        for (var c : cases.entrySet()) {
+            account = c.getKey();
+            Run r = install(Map.of("FORNAX_HOME", tmp.resolve("fx").toString(),
+                    "FORNAX_BIN_DIR", tmp.resolve("bin").toString()));
+            assertEquals(1, r.code(), c.getKey() + ": " + r.output());
+            assertTrue(r.output().contains(c.getValue()), c.getKey() + ": " + r.output());
+            assertTrue(r.output().contains("whatever HOME says"), c.getKey() + ": " + r.output());
+            assertFalse(r.output().contains("not found") || r.output().contains("mkdir:"), r.output());
+            for (Path p : List.of(home.resolve(".local"), tmp.resolve("gone"), tmp.resolve("fx"), tmp.resolve("bin")))
+                assertFalse(Files.exists(p), c.getKey() + ": made " + p + ": " + r.output());
+        }
+    }
+
+    /**
+     * A home the user database gives that this user can't write fails, naming the record's folder in it, whatever
+     * FORNAX_HOME and FORNAX_BIN_DIR say (the record is always there); one FORNAX_BIN_DIR names that can't be made fails
+     * saying to set it elsewhere.
+     */
+    @Test
+    void failsOnAHomeItCantWriteAndSaysWhatToDo() throws Exception {
+        assumeTrue((Integer) Files.getAttribute(tmp, "unix:uid") != 0, "run as root");
+        Path readOnly = Files.createDirectories(tmp.resolve("read-only-home"));
+        chmod("555", readOnly);
+        try {
+            account = readOnly;
+            Run r = install(Map.of("FORNAX_HOME", tmp.resolve("fx").toString(),
+                    "FORNAX_BIN_DIR", tmp.resolve("bin").toString()));
+            assertEquals(1, r.code(), r.output());
+            assertTrue(r.output().contains("can't make " + readOnly + "/.local/share/fornax, where the install record"
+                    + " goes under the home of the user "), r.output());
+            assertTrue(r.output().contains("Give "), r.output());
+            assertFalse(Files.exists(tmp.resolve("fx")) || Files.exists(tmp.resolve("bin")), r.output());
+        } finally {
+            chmod("755", readOnly);
+        }
+
+        account = null;
+        Path blocked = Files.writeString(tmp.resolve("a-file"), "");
+        Run r = install(Map.of("FORNAX_BIN_DIR", blocked.resolve("bin").toString()));
+        assertEquals(1, r.code(), r.output());
+        assertTrue(r.output().contains("or " + blocked.resolve("bin")
+                + ": set FORNAX_HOME or FORNAX_BIN_DIR to a folder you can write"), r.output());
+        assertFalse(Files.exists(data().resolve("current")), r.output());
+    }
+
+    /**
      * An install an earlier install.sh made under XDG_DATA_HOME is left as it is and named, with where the new one is
      * and how to remove the old (and what its server folder is); the old link to it is replaced by the new one's.
      */

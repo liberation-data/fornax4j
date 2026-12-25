@@ -1,6 +1,7 @@
 package org.fornax4j.server;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.fornax4j.Audio;
 import org.fornax4j.ModelPool;
 import org.fornax4j.hub.FornaxHub;
@@ -31,7 +32,12 @@ import static org.fornax4j.Json.get;
  * base.en and FLUX.2 klein, each skipped unless it is in the Hugging Face cache. The contract suite's Remote*IT check
  * the routes against the in-process side; these check what only the server does: warm through the runtime, the WAV it
  * sends, the whole transcript, and close() stopping what is under way.
+ * <p>
+ * 30 minutes a test, not the build's 10 (#1290): a close test waits up to 5 minutes for its model to load and its call
+ * to get under way, then up to 90 s for close and 20 s for the call, and closeStopsAnImageUnderWay has run out that
+ * first wait (300 s). Its own bound's message says more than a JUnit timeout would.
  */
+@Timeout(value = 30, unit = TimeUnit.MINUTES)
 class ProviderEnginesIT {
     static final HttpClient HTTP = HttpClient.newHttpClient();
 

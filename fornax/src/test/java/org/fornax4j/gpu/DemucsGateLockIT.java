@@ -6,9 +6,11 @@ import org.fornax4j.api.Stems;
 import org.fornax4j.api.Track;
 import org.fornax4j.demucs.DemucsModel;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.util.Random;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -23,6 +25,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * <p>On a GPU backend only, with htdemucs, whisper-base.en and Kokoro in the Hugging Face cache; skipped otherwise. A
  * 60-second synthetic mix, several passes.
  */
+// 40 minutes a test, not the build's 10 (#1290): BatchParkLock.check waits up to 10 minutes to run, 5 to park, 30 s to
+// transcribe and 20 to finish, and its own message says more than a JUnit timeout.
+@Timeout(value = 40, unit = TimeUnit.MINUTES)
 class DemucsGateLockIT {
     static final String STEMS = "thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32.gguf";
 

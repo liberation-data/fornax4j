@@ -5,6 +5,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.fornax4j.http.TestHttpServers;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.HubException;
 import org.fornax4j.hub.ModelFolders;
@@ -13,8 +14,6 @@ import org.fornax4j.hub.ModelSet.Kind;
 import org.fornax4j.hub.ModelSet.Part;
 
 import java.io.OutputStream;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -74,7 +73,7 @@ class PullsTest {
         files.put("o/tiny/vae.gguf", bytes(100_000, 2));
         files.put("o/tiny/extra.gguf", bytes(70_000, 4));
         files.put("gated/locked/model.safetensors", bytes(50_000, 3));
-        hub = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        hub = TestHttpServers.loopback();
         hub.createContext("/", ex -> {
             String auth = ex.getRequestHeaders().getFirst("Authorization");
             if (auth != null) authorizations.add(auth);
@@ -123,7 +122,7 @@ class PullsTest {
         if (h != null) h.countDown();   // a transfer still held: let it go, so the Hub stops
         server.stop();
         studio.close();
-        hub.stop(0);
+        TestHttpServers.stop(hub);
     }
 
     static byte[] bytes(int n, int seed) {
@@ -619,7 +618,7 @@ class PullsTest {
     }
 
     @Test void aPullThatCantReachTheHubSaysSo() throws Exception {
-        hub.stop(0);
+        TestHttpServers.stop(hub);
         var error = event(call("POST", "/api/models/pull", "{\"id\": \"tiny\"}").body(), "error");
         assertEquals("IO", error.get("reason"), error.toString());
         assertEquals("tiny", error.get("id"));

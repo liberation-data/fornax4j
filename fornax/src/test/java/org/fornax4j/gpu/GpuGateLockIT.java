@@ -11,6 +11,7 @@ import org.fornax4j.sd.DiffusionModel;
 import org.fornax4j.tts.TtsModel;
 import org.fornax4j.whisper.WhisperModel;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.util.List;
 import java.util.Locale;
@@ -31,6 +32,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * <p>On a GPU backend only ({@code -Pfornax.backend=vulkan}, or metal, hip, cuda), with flux2-klein, whisper-base.en and
  * Kokoro (which says the audio) in the Hugging Face cache; skipped otherwise. A 256x256 draw of a few steps.
  */
+// 25 minutes a test, not the build's 10 (#1290): the draw gets up to 10 minutes to park and 10 to finish, and its own message says more than a JUnit timeout.
+@Timeout(value = 25, unit = TimeUnit.MINUTES)
 class GpuGateLockIT {
     static final String IMAGE = "flux2-klein", TRANSCRIPTION = "whisper-base.en";
     static final int STEPS = 6;
