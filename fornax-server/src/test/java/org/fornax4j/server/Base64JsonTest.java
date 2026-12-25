@@ -1,5 +1,6 @@
 package org.fornax4j.server;
 
+import org.fornax4j.http.TestHttpServers;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
@@ -53,7 +54,7 @@ class Base64JsonTest {
 
     /** What a client has from a server whose one handler sends this body through Base64Json.send. */
     static HttpResponse<String> sent(Object body) throws Exception {
-        var server = com.sun.net.httpserver.HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var server = TestHttpServers.create(new InetSocketAddress("127.0.0.1", 0));
         server.createContext("/", ex -> {
             try { Base64Json.send(ex, body); }
             catch (Base64Json.Cut cut) { throw cut; }   // as FornaxServer.handle: out, the exchange not closed
@@ -63,7 +64,7 @@ class Base64JsonTest {
         try (var http = HttpClient.newHttpClient()) {
             return http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/")).build(),
                     HttpResponse.BodyHandlers.ofString());
-        } finally { server.stop(0); }
+        } finally { TestHttpServers.stop(server); }
     }
 
     /** A whole reply is a chunked 200 with no Content-Length, its JSON whole. */

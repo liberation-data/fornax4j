@@ -5,6 +5,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.fornax4j.LocalModels.Found;
 import org.fornax4j.api.Capability;
 import org.fornax4j.api.internal.SharedState;
+import org.fornax4j.http.TestHttpServers;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.GgufHeaderTest;
 import org.fornax4j.hub.HubException;
@@ -432,8 +433,7 @@ class LocalRuntimeTest {
         String reference = LocalRuntime.EMBEDDINGS.get("bge-m3");
         var ref = ModelRef.parse(reference);
         String otherHash = "d".repeat(64);
-        var api = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var api = TestHttpServers.loopback();
         api.createContext("/", x -> {
             x.getResponseHeaders().add("X-Repo-Commit", ref.revision());
             x.getResponseHeaders().add("X-Linked-Etag", "\"" + otherHash + "\"");
@@ -453,7 +453,7 @@ class LocalRuntimeTest {
             assertTrue(e.getMessage().contains(otherHash) && e.getMessage().contains(LocalRuntime.EMBEDDING_SHA256.get(reference)),
                     e.getMessage());
             assertEquals(Optional.empty(), r.models().fileByName("bge-m3"), "nothing downloaded");
-        } finally { api.stop(0); }
+        } finally { TestHttpServers.stop(api); }
     }
 
     /**
@@ -516,8 +516,7 @@ class LocalRuntimeTest {
         Files.createDirectories(snapshot);
         byte[] header = GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L);
         Files.write(snapshot.resolve("bge-m3-Q8_0.gguf"), header);
-        var api = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var api = TestHttpServers.loopback();
         api.createContext("/", x -> {
             byte[] body = ("{\"sha\":\"" + commit + "\",\"siblings\":[{\"rfilename\":\"bge-m3-Q8_0.gguf\",\"size\":"
                     + header.length + "}]}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
@@ -541,7 +540,7 @@ class LocalRuntimeTest {
             assertEquals(1, leased.size());
             assertEquals(Capability.EMBEDDING, leased.getFirst().use());
             assertEquals(Capability.EMBEDDING, r.models().use(ref));
-        } finally { api.stop(0); }
+        } finally { TestHttpServers.stop(api); }
     }
 
     /**
@@ -556,8 +555,7 @@ class LocalRuntimeTest {
         Files.createDirectories(snapshot);
         byte[] header = GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L);
         Files.write(snapshot.resolve("Scorer-Q8_0.gguf"), header);
-        var api = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var api = TestHttpServers.loopback();
         api.createContext("/", x -> {
             byte[] body = ("{\"sha\":\"" + commit + "\",\"siblings\":[{\"rfilename\":\"Scorer-Q8_0.gguf\",\"size\":"
                     + header.length + "}]}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
@@ -580,7 +578,7 @@ class LocalRuntimeTest {
             r.warm();
             assertEquals(1, leased.size());
             assertEquals(Capability.RERANK, leased.getFirst().use());
-        } finally { api.stop(0); }
+        } finally { TestHttpServers.stop(api); }
     }
 
     /**
@@ -595,8 +593,7 @@ class LocalRuntimeTest {
         Files.createDirectories(snapshot);
         byte[] header = GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
         Files.write(snapshot.resolve("Scorer-Reranker-Q8_0.gguf"), header);
-        var api = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var api = TestHttpServers.loopback();
         api.createContext("/", x -> {
             byte[] body = ("{\"sha\":\"" + commit + "\",\"siblings\":[{\"rfilename\":\"Scorer-Reranker-Q8_0.gguf\",\"size\":"
                     + header.length + "}]}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
@@ -620,7 +617,7 @@ class LocalRuntimeTest {
             assertEquals(1, leased.size());
             assertEquals(Capability.CHAT, leased.getFirst().use());
             assertEquals(Capability.CHAT, r.models().use(ref), "after: its header, which has no rank pooling");
-        } finally { api.stop(0); }
+        } finally { TestHttpServers.stop(api); }
     }
 
     /**
