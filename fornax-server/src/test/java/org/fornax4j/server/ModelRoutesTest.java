@@ -8,6 +8,7 @@ import org.fornax4j.Audio;
 import org.fornax4j.LocalRuntime;
 import org.fornax4j.MemoryReader;
 import org.fornax4j.api.spi.LocalProvider;
+import org.fornax4j.http.TestHttpServers;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelFolders;
@@ -1090,7 +1091,7 @@ class ModelRoutesTest {
             for (String ref : List.of(RANK_REF, STEMS_REF)) assertFalse(isListed(ref), ref + ": not downloaded");
         } finally {
             server.close();
-            api.stop(0);
+            TestHttpServers.stop(api);
             hubEndpoint = null;
         }
         assertEquals(List.of(), fake.loaded);
@@ -1546,7 +1547,7 @@ class ModelRoutesTest {
         blob.write(("blob " + gguf.length + "\0").getBytes(java.nio.charset.StandardCharsets.UTF_8));
         blob.write(gguf);
         String etag = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-1").digest(blob.toByteArray()));
-        var api = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var api = TestHttpServers.loopback();
         api.createContext("/", x -> {
             try (x) {
                 byte[] body = x.getRequestURI().getPath().startsWith("/api/models/")
@@ -1581,7 +1582,7 @@ class ModelRoutesTest {
             assertEquals(List.of(ref), saved());
         } finally {
             server.close();
-            api.stop(0);
+            TestHttpServers.stop(api);
         }
     }
 
@@ -2504,7 +2505,7 @@ class ModelRoutesTest {
      */
     private com.sun.net.httpserver.HttpServer hub(Map<String, byte[]> files) throws Exception {
         String commit = "c".repeat(40);
-        var api = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var api = TestHttpServers.loopback();
         api.createContext("/", x -> {
             try (x) {
                 String path = x.getRequestURI().getPath();
@@ -2572,7 +2573,7 @@ class ModelRoutesTest {
             download(STEMS_REF);
         } finally {
             server.close();
-            api.stop(0);
+            TestHttpServers.stop(api);
             hubEndpoint = null;
         }
     }

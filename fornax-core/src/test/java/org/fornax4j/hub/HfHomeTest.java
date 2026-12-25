@@ -1,12 +1,10 @@
 package org.fornax4j.hub;
 
-import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.fornax4j.HfCache;
+import org.fornax4j.http.TestHttpServers;
 
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -134,7 +132,7 @@ class HfHomeTest {
 
     /** Which token was refused, so that the user knows which to replace; never the token. */
     @Test void aRefusalSaysWhereTheTokenCameFrom() throws Exception {
-        var hub = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        var hub = TestHttpServers.loopback();
         hub.createContext("/", ex -> { ex.sendResponseHeaders(403, -1); ex.close(); });
         hub.start();
         try {
@@ -163,7 +161,7 @@ class HfHomeTest {
                     assertFalse(bad.get(at).toString().contains("hf_"), bad.toString());
                 }
             }
-        } finally { hub.stop(0); }
+        } finally { TestHttpServers.stop(hub); }
     }
 
     /** An HF_ENDPOINT that can't be used doesn't stop the standard hub: the cache is served, and the Hub refused unrepeated. */

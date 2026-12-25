@@ -10,6 +10,7 @@ import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
 import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
 import dev.langchain4j.model.output.FinishReason;
 import io.micrometer.observation.ObservationRegistry;
+import org.fornax4j.http.TestHttpServers;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -121,7 +122,7 @@ class ClientReadersTest {
         StringBuilder sse = new StringBuilder();
         for (String d : deltas) sse.append(event(d, null));
         sse.append(event("{}", "tool_calls")).append("data: [DONE]\n\n");
-        HttpServer interleaving = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer interleaving = TestHttpServers.create(new InetSocketAddress("127.0.0.1", 0));
         interleaving.createContext("/v1/chat/completions", ex -> {
             ex.getRequestBody().readAllBytes();
             byte[] body = sse.toString().getBytes(StandardCharsets.UTF_8);
@@ -135,7 +136,7 @@ class ClientReadersTest {
             var failed = assertThrows(ExecutionException.class, () -> langChain4j(base));
             assertTrue(String.valueOf(failed.getCause().getMessage()).contains("name cannot be null or blank"), failed.getCause().toString());
         } finally {
-            interleaving.stop(0);
+            TestHttpServers.stop(interleaving);
         }
     }
 
