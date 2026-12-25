@@ -1,12 +1,13 @@
 ---
 title: Shared server config
-description: Where the shared Fornax4j Server keeps its data and finds its models, set for the machine or the account in shared-server.properties.
+description: Where the shared Fornax4j Server keeps its data, finds its models and downloads them from, set for the machine or the account in shared-server.properties.
 ---
 
 The [shared server](/docs/guides/fornax-api/#join-the-shared-server) is one per account on a machine, so where it
 keeps its data (its pins, its `server.json`) and finds its models are settings of the machine and the account, never
 of the app that happens to start it. An app with a home of its own (a sandbox, a per-app `HOME`) starts and finds the
-same server as every other app. `shared-server.properties` sets those places, for the whole machine or for one account.
+same server as every other app. `shared-server.properties` sets those places, and the Hub it downloads models from,
+for the whole machine or for one account.
 
 ## Where the file goes
 
@@ -35,6 +36,9 @@ library-path = /opt/rocm/lib
 # the natives to run, as FORNAX_BACKEND names them, and whether a GPU build may run on the CPU (FORNAX_ALLOW_CPU)
 backend = vulkan
 allow-cpu = false
+# the Hub models are downloaded from, as HF_ENDPOINT names it, and whether to ask it at all (HF_HUB_OFFLINE)
+hub-endpoint = https://hf-mirror.example
+offline = false
 # the machine's file only: let each account's file set these instead (default false)
 allow-user-config = true
 ```
@@ -59,7 +63,17 @@ allow-user-config = true
   `hip`, `cuda`, `metal`, `cpu`). By default Fornax4j's own choice. No app's `FORNAX_BACKEND` reaches the shared server.
 - `allow-cpu`: `true` or `false`, as `FORNAX_ALLOW_CPU` and `-Dfornax.allowCpu` say: whether a GPU build may run on
   the CPU when it finds no GPU. By default `false`. With no GPU, the shared server's error names this key and its file.
+- `hub-endpoint`: the Hub the shared server downloads models from, as `HF_ENDPOINT` names it: a mirror, or a Hub
+  inside your network. An `http` or `https` URL with a host, and nothing after its path (no `?`, `#`, user name or
+  password: Fornax4j never sends those). By default `https://huggingface.co`. No app's `HF_ENDPOINT` reaches the
+  shared server. The model cache's token is sent to it, as to `https://huggingface.co`.
+- `offline`: `true` or `false`, as `HF_HUB_OFFLINE` says: `true` asks no Hub at all, for an air-gapped machine, so a
+  model that isn't in the cache or a model folder fails to load at once, saying so. By default `false`. No app's
+  `HF_HUB_OFFLINE` reaches the shared server.
 - `allow-user-config`: only in the machine's file, `true` or `false`.
+
+The shared server's workers (`fornax.isolation=process`) and the server `fornax server --detach` starts are given
+`hub-endpoint` as `HF_ENDPOINT` and `offline = true` as `HF_HUB_OFFLINE=1`, in place of the caller's.
 
 A path, and each of `model-dirs`' and `library-path`'s, is a full one, or starts with `~/`. `~` is the account's home from the OS
 ([below](#the-accounts-home-on-each-os)), never the `HOME` or `user.home` of whatever started the server. A
@@ -85,7 +99,7 @@ No variable of the caller's moves these places, nor the fine-tune sets
 says once that it ignores one that names another place (`HF_HUB_CACHE`, `HF_HOME`, `XDG_CACHE_HOME`,
 a `FORNAX_MODEL_DIRS` listing a folder that isn't in `model-dirs`), a `FORNAX_HOME` whose `sets/` holds fine-tune sets
 (which aren't the account's: running install.sh again moves them), or a token variable that is set. Nor does the caller's `HF_ENDPOINT` or `HF_HUB_OFFLINE` reach it: the shared server asks
-`https://huggingface.co`, online, as one app's mirror or offline setting shouldn't be every app's.
+its `hub-endpoint`, online unless `offline = true`, as one app's mirror or offline setting shouldn't be every app's.
 
 The launcher is given only an allowlist of the caller's environment: the system's basics (`PATH`, `HOME`, the locale,
 `TMPDIR`, Windows' own), `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` (to start it as a user service), the GPU
@@ -105,8 +119,8 @@ shared server's own data directory that way is still the shared server.
 
 So is a `FornaxServer` an app builds itself with `discovery(true)` and the shared server's data directory: its
 `build()` applies this file as `fornax server` does, whoever builds it. Its models are in `model-cache`, with that
-cache's token file, the account's fine-tune sets and `model-dirs`; the Hub is `https://huggingface.co`, online; the
-workers its models run in (`fornax.isolation=process`) are given the same, by the server, so an app's own server in
+cache's token file, the account's fine-tune sets and `model-dirs`; the Hub is `hub-endpoint`, online unless `offline`
+is `true`; the workers its models run in (`fornax.isolation=process`) are given the same, by the server, so an app's own server in
 the same JVM gives its workers its own. What the app gives its builder wins: a hub built with its own `cacheRoot`,
 `token` or `tokenFile`, `sets` or `home`, `modelFolders`, `endpoint` or `offline` keeps each of those, and the file
 fills in the rest. `Builder.effectiveHub()` returns the hub the server will use, for an app that downloads models
@@ -123,7 +137,8 @@ fails the start there too. Start the shared server in its own JVM (`fornax serve
 ## How strict it is
 
 Nothing else is taken. A key the file doesn't take, one given twice, a value missing, a path that isn't a full one,
-`allow-user-config` in an account's file, or a file someone else could change is a failure that names the file and
+a `hub-endpoint` that isn't an `http` or `https` URL with a host (the message doesn't repeat it, as it might hold a
+password), an `offline` or `allow-cpu` that isn't `true` or `false`, `allow-user-config` in an account's file, or a file someone else could change is a failure that names the file and
 says why. It is never passed over for the next place, as whoever wrote it meant it. Someone else could change the file
 when it, or a folder on its path, isn't root's or the account's, or its group or others may write it, as sshd's
 StrictModes has it: they could move the server's data, where it loads plugins from, to a folder of theirs.
@@ -138,7 +153,10 @@ shared server's, which the file decides, so it fails as well. So do `fornax pull
 `fornax pull`, `fornax list`, `fornax info`, and the commands that load or remove a model, use the shared server's
 places, found as the shared server finds them: its `model-cache` (its token file with it), its `model-dirs`, and the
 account's fine-tune sets, `~/.local/share/fornax/sets`. So a model you pull is one the shared server serves, and
-`fornax list` shows what it sees. `HF_HUB_CACHE`, `HF_HOME`, `XDG_CACHE_HOME`, `HF_TOKEN`, `FORNAX_HOME` and
+`fornax list` shows what it sees. They ask the shared server's `hub-endpoint`, and nothing when `offline = true`, so a
+pull fills the cache from the mirror the shared server uses; a command's own `HF_ENDPOINT` or `HF_HUB_OFFLINE` wins
+over the file, each apart, as it is what that one command was asked to do. `fornax info`'s `Hub` line shows the Hub,
+`offline` when no Hub is asked, and which file set them. `HF_HUB_CACHE`, `HF_HOME`, `XDG_CACHE_HOME`, `HF_TOKEN`, `FORNAX_HOME` and
 `FORNAX_MODEL_DIRS` don't move them: a command warns once when one of them names another place (for `FORNAX_HOME`,
 when its `sets/` holds sets; or a token variable is set), in the shared server's words. Each says which cache and folders it used, and why:
 `shared-server.properties (<file>)` or `the shared server's default`. Only where the shared server's places can't be
@@ -176,6 +194,19 @@ starts it, and `fornax pull` use it:
 ```properties
 # ~/.config/fornax4j/shared-server.properties
 model-cache = /big/hf
+```
+
+**An air-gapped machine** whose models are copied in, and a machine that downloads through a mirror:
+
+```properties
+# /etc/fornax4j/shared-server.properties on the air-gapped machine
+model-cache = /srv/models/huggingface
+offline = true
+```
+
+```properties
+# /etc/fornax4j/shared-server.properties behind a mirror
+hub-endpoint = https://hf-mirror.internal.example
 ```
 
 **A user whose data directory was under a custom `XDG_DATA_HOME`** (`/data/fornax/server`), which no longer moves it,

@@ -108,6 +108,38 @@ class SharedCacheTest {
         assertEquals(List.of(), hub.modelFolders().dirs());
     }
 
+    /**
+     * The commands ask the Hub the shared server's config names, offline where it says so (#1274), and fornax info
+     * says so and where from; but a command's own HF_ENDPOINT or HF_HUB_OFFLINE wins, each apart, as what that one
+     * command was asked. With neither in a config, the environment's, as before.
+     */
+    @Test void theCommandsAskTheConfigsHubUnlessTheirOwnEnvironmentNamesOne() throws Exception {
+        var l = configured("hub-endpoint = https://mirror.example/hf\noffline = true\n");
+        String file = "shared-server.properties (" + tmp.resolve("account/.config/fornax4j/shared-server.properties") + ")";
+        var c = choose(() -> l, Map.<String, String>of()::get, err);
+        var hub = c.hub();
+        assertEquals(URI.create("https://mirror.example/hf"), hub.endpoint());
+        assertTrue(hub.offline());
+        assertEquals("hub-endpoint from " + file + "; offline from " + file, c.hubWhy());
+        assertEquals("Hub       https://mirror.example/hf, offline (hub-endpoint from " + file + "; offline from " + file
+                + ")", Info.hubLine(hub, c.hubWhy()));
+
+        var own = choose(() -> l, Map.of("HF_ENDPOINT", "http://127.0.0.1:9")::get, err);
+        assertNull(own.endpoint(), "the command's HF_ENDPOINT wins");
+        assertEquals(Boolean.TRUE, own.offline(), "the config's offline still applies");
+        assertEquals("offline from " + file, own.hubWhy());
+        var online = choose(() -> l, Map.of("HF_HUB_OFFLINE", "0")::get, err);
+        assertEquals(URI.create("https://mirror.example/hf"), online.hub().endpoint());
+        assertNull(online.offline(), "the command's HF_HUB_OFFLINE wins");
+
+        var plain = configured("model-dirs = /mnt/models\n");
+        var none = choose(() -> plain, Map.<String, String>of()::get, err);
+        assertNull(none.endpoint());
+        assertNull(none.offline());
+        assertNull(none.hubWhy());
+        assertEquals("", said(), "nothing to warn of");
+    }
+
     /** A user's config the machine's passes over is in fornax info, said once. */
     @Test void aUsersConfigPassedOverIsInInfo() throws Exception {
         Path machine = Files.createDirectories(tmp.resolve("etc"));

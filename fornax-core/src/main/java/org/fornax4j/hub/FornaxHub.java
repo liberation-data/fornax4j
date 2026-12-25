@@ -142,35 +142,39 @@ public final class FornaxHub {
      * {@code HF_ENDPOINT} and {@code HF_HUB_OFFLINE}.
      */
     public FornaxHub forShared(Path cacheRoot, Path tokenFile, Path sets, ModelFolders folders) {
-        return shared(cacheRoot, tokenFile, sets, folders, false);
+        return shared(cacheRoot, tokenFile, sets, folders, URI.create(DEFAULT_ENDPOINT), false, false);
     }
 
     /**
-     * {@link #forShared}, but each of the cache, the token, the fine-tune sets and the model folders this hub's builder
-     * was given ({@link Builder#cacheRoot}, {@link Builder#token(String)} or {@link Builder#tokenFile},
-     * {@link Builder#sets} or {@link Builder#home}, {@link Builder#modelFolders}) is kept: the shared server's
-     * locations take the place of only what its app left to the defaults, which would be the environment's. How a
-     * {@code FornaxServer} built for the shared server's data directory takes them (#1273): what its builder was
-     * given, then {@code shared-server.properties}, then the account's defaults.
+     * {@link #forShared}, but each of the cache, the token, the fine-tune sets, the model folders, the Hub and the
+     * offline setting this hub's builder was given ({@link Builder#cacheRoot}, {@link Builder#token(String)} or
+     * {@link Builder#tokenFile}, {@link Builder#sets} or {@link Builder#home}, {@link Builder#modelFolders},
+     * {@link Builder#endpoint}, {@link Builder#offline}) is kept: the shared server's locations take the place of only
+     * what its app left to the defaults, which would be the environment's, with the Hub at {@code endpoint} and asked
+     * nothing when {@code offline}. How a {@code FornaxServer} built for the shared server's data directory takes them
+     * (#1273, #1274): what its builder was given, then {@code shared-server.properties}, then the account's defaults.
      */
-    public FornaxHub forSharedUnlessGiven(Path cacheRoot, Path tokenFile, Path sets, ModelFolders folders) {
-        return shared(cacheRoot, tokenFile, sets, folders, true);
+    public FornaxHub forSharedUnlessGiven(Path cacheRoot, Path tokenFile, Path sets, ModelFolders folders, URI endpoint,
+            boolean offline) {
+        return shared(cacheRoot, tokenFile, sets, folders, java.util.Objects.requireNonNull(endpoint, "endpoint"),
+                offline, true);
     }
 
-    private FornaxHub shared(Path cacheRoot, Path tokenFile, Path sets, ModelFolders folders, boolean keepGiven) {
+    private FornaxHub shared(Path cacheRoot, Path tokenFile, Path sets, ModelFolders folders, URI endpoint,
+            boolean offline, boolean keepGiven) {
         java.util.Objects.requireNonNull(folders, "folders");
         Builder b = settings.copy();
         if (!keepGiven || b.cacheRoot == null) b.cacheRoot(cacheRoot);
         if (!keepGiven || b.token == null) b.tokenFile(tokenFile);
         if (!keepGiven || b.sets == null && b.home == null) b.sets(sets);
         if (!keepGiven || b.folders == null) b.modelFolders(folders);
-        if (b.endpoint == null) b.endpoint(URI.create(DEFAULT_ENDPOINT));
-        if (b.offline == null) b.offline(false);
+        if (b.endpoint == null) b.endpoint(endpoint);
+        if (b.offline == null) b.offline(offline);
         return b.build();
     }
 
     /** The Hub asked when {@code HF_ENDPOINT} is unset, and always by the shared server. */
-    public static final String DEFAULT_ENDPOINT = "https://huggingface.co";
+    public static final String DEFAULT_ENDPOINT = org.fornax4j.api.SharedLocations.DEFAULT_HUB_ENDPOINT;
 
     /**
      * Whether this hub sends the Hub a token: the one its builder was given, or with none given, the one
@@ -183,7 +187,16 @@ public final class FornaxHub {
     public ModelFolders modelFolders() { return folders; }
 
     /** Whether this hub asks the Hub nothing ({@link Builder#offline}). */
-    boolean offline() { return offline; }
+    public boolean offline() { return offline; }
+
+    /**
+     * The Hub this hub asks ({@link Builder#endpoint}, else {@code HF_ENDPOINT}, else {@value #DEFAULT_ENDPOINT}), as
+     * {@link RepoIndex#endpoint(URI)} has it: without a trailing {@code /}, a user name or a password.
+     *
+     * @throws IllegalArgumentException for one it can't use, as each use of the Hub throws, saying why without
+     *         repeating it
+     */
+    public URI endpoint() { return http.endpoint().get(); }
 
     // ---- find ----
 

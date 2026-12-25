@@ -114,6 +114,37 @@ class FornaxHubTest {
     }
 
     /**
+     * For the shared server (#1274): the Hub and offline setting it is handed (shared-server.properties', or the
+     * default) where the hub's builder was given neither; each one the builder was given wins, apart.
+     */
+    @Test void forSharedUnlessGivenTakesTheHubAndOfflineItIsHandedUnlessGivenThem() {
+        var mirror = java.net.URI.create("https://mirror.example");
+        var none = FornaxHub.builder().cacheRoot(dir.resolve("a")).build()
+                .forSharedUnlessGiven(dir.resolve("hub"), dir.resolve("token"), dir.resolve("sets"), ModelFolders.none(),
+                        mirror, true);
+        assertEquals(mirror, none.endpoint(), "not given: the one handed");
+        assertTrue(none.offline(), "not given: the one handed");
+        assertTrue(none.toString().endsWith(", https://mirror.example]"), none.toString());
+
+        var given = FornaxHub.builder().endpoint(java.net.URI.create("http://127.0.0.1:9/")).offline(false).build()
+                .forSharedUnlessGiven(dir.resolve("hub"), dir.resolve("token"), dir.resolve("sets"), ModelFolders.none(),
+                        mirror, true);
+        assertEquals(java.net.URI.create("http://127.0.0.1:9"), given.endpoint(), "given: the builder's");
+        assertFalse(given.offline(), "given false: the builder's, over the true handed");
+
+        var offlineOnly = FornaxHub.builder().offline(true).build().forSharedUnlessGiven(dir.resolve("hub"),
+                dir.resolve("token"), dir.resolve("sets"), ModelFolders.none(), URI_DEFAULT, false);
+        assertTrue(offlineOnly.offline(), "given true: the builder's, over the false handed");
+        assertEquals(URI_DEFAULT, offlineOnly.endpoint(), "the endpoint not given: the one handed");
+
+        var unusable = FornaxHub.builder().endpoint(java.net.URI.create("someone:pw@hub.example")).build();
+        var e = assertThrows(IllegalArgumentException.class, unusable::endpoint);
+        assertFalse(e.getMessage().contains("pw"), e.getMessage());
+    }
+
+    private static final java.net.URI URI_DEFAULT = java.net.URI.create(FornaxHub.DEFAULT_ENDPOINT);
+
+    /**
      * Its index asks the Hub with the token its pulls send: for the shared cache, the token file's alone, so that
      * {@code fornax pull} reads a gated repo's files with the token it downloads them with (#1261).
      */

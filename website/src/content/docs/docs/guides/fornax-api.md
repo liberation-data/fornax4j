@@ -597,7 +597,8 @@ No variable of the app's moves these places, nor those sets
 ([the account's home](/docs/guides/shared-server-config/#the-accounts-home-on-each-os); `XDG_DATA_HOME`
 still finds an install made before 0.4.9): not `HOME`, `HF_HOME`, `HF_HUB_CACHE`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`,
 `LOCALAPPDATA`, `FORNAX_HOME`, `-Dfornax.home` or `FORNAX_MODEL_DIRS`; nor do the app's `HF_ENDPOINT` and `HF_HUB_OFFLINE` reach it: it
-asks `https://huggingface.co`, online. The shared server reads its models from that cache itself, however it was started
+asks the `hub-endpoint` its [config](/docs/guides/shared-server-config/) names, by default `https://huggingface.co`,
+online unless the config says `offline = true`. The shared server reads its models from that cache itself, however it was started
 (by an app, in a shell, by an installed unit), and says once at start which of those variables it ignored. The launcher
 passes the cache on as `HF_HOME` too.
 

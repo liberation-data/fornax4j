@@ -22,7 +22,10 @@ import java.util.function.Supplier;
  * {@code HF_HUB_CACHE}, {@code HF_HOME}, {@code XDG_CACHE_HOME}, {@code HF_TOKEN}, {@code FORNAX_HOME} and
  * {@code FORNAX_MODEL_DIRS} don't move them: what is set and names another place is said once, as the shared server
  * says it ({@link SharedLocations#ignoredVariables}). Not {@code fornax server}, whose cache is the shared server's for
- * the shared data directory, and its environment's for another ({@link Server#shared}).
+ * the shared data directory, and its environment's for another ({@link Server#shared}). The Hub, and whether to ask it,
+ * are the shared server's {@code hub-endpoint} and {@code offline} where a config sets them (#1274), so a pull asks the
+ * mirror the shared server does, or nothing on an air-gapped machine; but a command's own {@code HF_ENDPOINT} or
+ * {@code HF_HUB_OFFLINE} wins, as a hub's builder's does for a server, being what this one command was asked to do.
  *
  * <p>Only where the shared server's can't be known, a config that isn't taken or an account whose home the OS can't
  * give, are the environment's used, as before #1261, with a warning: these commands start no server, and that one
@@ -41,8 +44,20 @@ import java.util.function.Supplier;
  *                   {@code user.home}'s where the OS can't give the account's home)
  * @param note       what {@code fornax info} says of a user's config that isn't read
  *                   ({@link SharedLocations#userConfigSkipped}); null for none
+ * @param endpoint   the Hub a config names ({@link SharedLocations#hubEndpoint}); null for none, or where the
+ *                   environment's {@code HF_ENDPOINT} wins, as it is set
+ * @param offline    whether to ask the Hub nothing, as a config says it ({@link SharedLocations#offline}); null for
+ *                   none, or where the environment's {@code HF_HUB_OFFLINE} wins, as it is set
+ * @param hubWhy     where {@code endpoint} and {@code offline} came from, as {@code fornax info} says it; null for
+ *                   neither
  */
-record CliCache(Path root, String why, Path tokenFile, List<Path> folders, String foldersWhy, Path sets, String note) {
+record CliCache(Path root, String why, Path tokenFile, List<Path> folders, String foldersWhy, Path sets, String note,
+        java.net.URI endpoint, Boolean offline, String hubWhy) {
+    /** The cache, its folders, sets and note, with the Hub and offline setting the environment's. */
+    CliCache(Path root, String why, Path tokenFile, List<Path> folders, String foldersWhy, Path sets, String note) {
+        this(root, why, tokenFile, folders, foldersWhy, sets, note, null, null, null);
+    }
+
     /** Where a shared location that no config names came from, as the commands say it. */
     static final String SHARED_DEFAULT = "the shared server's default";
 
@@ -71,8 +86,20 @@ record CliCache(Path root, String why, Path tokenFile, List<Path> folders, Strin
         }
         String ignored = l.ignoredVariables(env::apply, s);
         if (ignored != null) err.println("[fornax] warning: " + ignored);
+        boolean endpoint = !SharedLocations.DEFAULT.equals(l.hubEndpointFrom()) && unset(env, "HF_ENDPOINT"),
+                offline = !SharedLocations.DEFAULT.equals(l.offlineFrom()) && unset(env, "HF_HUB_OFFLINE");
+        List<String> hubWhy = new java.util.ArrayList<>();
+        if (endpoint) hubWhy.add(SharedLocations.HUB_ENDPOINT + " from " + from(l.hubEndpointFrom()));
+        if (offline) hubWhy.add(SharedLocations.OFFLINE + " from " + from(l.offlineFrom()));
         return new CliCache(l.hubCache(), from(l.modelCacheFrom()), l.tokenFile(), l.modelDirs(),
-                from(l.modelDirsFrom()), s, l.userConfigSkipped());
+                from(l.modelDirsFrom()), s, l.userConfigSkipped(), endpoint ? l.hubEndpoint() : null,
+                offline ? l.offline() : null, hubWhy.isEmpty() ? null : String.join("; ", hubWhy));
+    }
+
+    /** Whether {@code env} leaves {@code name} unset (or blank), so that a config's setting applies in its place. */
+    private static boolean unset(Function<String, String> env, String name) {
+        String v = env.apply(name);
+        return v == null || v.isBlank();
     }
 
     /** A shared location's {@code from} as the commands say it. */
@@ -80,12 +107,17 @@ record CliCache(Path root, String why, Path tokenFile, List<Path> folders, Strin
         return SharedLocations.DEFAULT.equals(from) ? SHARED_DEFAULT : SharedLocations.FILE + " (" + from + ")";
     }
 
-    /** The hub for these commands: on this cache, and for the shared server's, with its token, folders and sets. */
+    /**
+     * The hub for these commands: on this cache, and for the shared server's, with its token, folders and sets, and
+     * the Hub and offline setting its config sets ({@link #endpoint}, {@link #offline}).
+     */
     FornaxHub hub() {
         var b = FornaxHub.builder().cacheRoot(root);
         if (tokenFile != null) b.tokenFile(tokenFile);
         if (sets != null) b.sets(sets);
         if (folders != null) b.modelFolders(new ModelFolders(folders));
+        if (endpoint != null) b.endpoint(endpoint);
+        if (offline != null) b.offline(offline);
         return b.build();
     }
 

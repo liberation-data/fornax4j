@@ -1,6 +1,5 @@
 package org.fornax4j.cli;
 
-import org.fornax4j.hub.RepoIndex;
 import org.fornax4j.HfCache;
 import org.fornax4j.NativeLibrary;
 import org.fornax4j.hub.HubToken;
@@ -57,6 +56,15 @@ final class Info {
      * isn't read ({@link CliCache#note}), on a line of its own after the cache's; null for none.
      */
     static int run(FornaxHub hub, String cacheWhy, Path tokenFile, String foldersWhy, String note, PrintStream out) {
+        return run(hub, cacheWhy, tokenFile, foldersWhy, note, null, out);
+    }
+
+    /**
+     * {@link #run(FornaxHub, String, Path, String, String, PrintStream)}, the Hub's address and offline setting said to
+     * come from {@code hubWhy}, the shared server's config ({@link CliCache#hubWhy}); null for the environment's.
+     */
+    static int run(FornaxHub hub, String cacheWhy, Path tokenFile, String foldersWhy, String note, String hubWhy,
+            PrintStream out) {
         String v = Info.class.getPackage().getImplementationVersion();
         out.println("Fornax      " + (v == null ? "(development build)" : v));
         out.println("Java      " + System.getProperty("java.runtime.version") + " (" + System.getProperty("java.vendor")
@@ -94,11 +102,20 @@ final class Info {
         String folders = foldersLine(hub, foldersWhy);
         if (folders != null) out.println(folders);
         if (note != null) out.println(configLine(note));
-        String endpoint;   // one that isn't usable is said so, never repeated: it may hold a password
-        try { endpoint = RepoIndex.endpoint().toString(); }
-        catch (IllegalArgumentException e) { endpoint = "unusable: " + e.getMessage() + " (models on disk still work)"; }
-        out.println("Hub       " + endpoint + ", token " + tokenWords(hub, tokenFile));
+        out.println(hubLine(hub, hubWhy) + ", token " + tokenWords(hub, tokenFile));
         return 0;
+    }
+
+    /**
+     * The Hub line's start: the hub's address, which one that isn't usable says so without repeating (it may hold a
+     * password), {@code offline} when it asks the Hub nothing, and where they came from ({@code hubWhy}), when a
+     * config set them.
+     */
+    static String hubLine(FornaxHub hub, String hubWhy) {
+        String endpoint;
+        try { endpoint = hub.endpoint().toString(); }
+        catch (IllegalArgumentException e) { endpoint = "unusable: " + e.getMessage() + " (models on disk still work)"; }
+        return "Hub       " + endpoint + (hub.offline() ? ", offline" : "") + (hubWhy != null ? " (" + hubWhy + ")" : "");
     }
 
     /** The Config line: a user's shared-server config that isn't read, and why ({@link CliCache#note}). */

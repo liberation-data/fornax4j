@@ -183,7 +183,7 @@ public final class Main {
                     yield Info.run(hub, cacheWhy != null ? cacheWhy : "as given",
                             cache != null ? cache.tokenFile() : null,
                             cache != null ? cache.foldersWhy() : org.fornax4j.hub.ModelFolders.ENV,
-                            cache != null ? cache.note() : null, out);
+                            cache != null ? cache.note() : null, cache != null ? cache.hubWhy() : null, out);
                 }
                 default -> throw new IllegalStateException(cmd);
             };
