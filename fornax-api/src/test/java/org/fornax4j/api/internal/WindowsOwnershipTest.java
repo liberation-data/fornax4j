@@ -299,13 +299,15 @@ class WindowsOwnershipTest {
     /**
      * The docs' fix, run as they say: an administrator's folder with SYSTEM and Administrators in full and Users
      * reading, and a file in it of Administrators'. Only an elevated process can give Administrators a file, so
-     * elsewhere this is skipped. GitHub's Windows runners are elevated.
+     * elsewhere this is skipped. GitHub's Windows runners are elevated: on CI it must run, never skip unseen.
      */
     @Test @EnabledOnOs(OS.WINDOWS)
     void aFolderFixedAsTheDocsSayIsTaken() throws Exception {
         Path dir = Files.createDirectories(tmp.resolve("fornax4j"));
-        assumeTrue(icacls(dir.toString(), "/setowner", "*S-1-5-32-544") == 0,
-                "not elevated: can't give Administrators a folder");
+        boolean elevated = elevated();
+        if ("true".equals(System.getenv("CI"))) assertTrue(elevated, "CI's Windows runner isn't elevated: this would skip");
+        assumeTrue(elevated, "not elevated: can't give Administrators a folder");
+        assertEquals(0, icacls(dir.toString(), "/setowner", "*S-1-5-32-544"), "elevated, yet /setowner failed");
         assertEquals(0, icacls(dir.toString(), "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F",
                 "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX"));
         Path f = Files.writeString(dir.resolve(SharedLocations.FILE), "offline = true\n");
@@ -328,6 +330,15 @@ class WindowsOwnershipTest {
         assertTrue(p.waitFor(60, TimeUnit.SECONDS), "icacls hung");
         if (p.exitValue() != 0) System.err.println("icacls " + String.join(" ", args) + ": " + out);
         return p.exitValue();
+    }
+
+    /** Whether this process is elevated: its token's integrity level is High (S-1-16-12288) or System (S-1-16-16384). */
+    private static boolean elevated() throws Exception {
+        Process p = new ProcessBuilder("whoami", "/groups", "/fo", "csv", "/nh").redirectErrorStream(true).start();
+        String out = new String(p.getInputStream().readAllBytes());
+        assertTrue(p.waitFor(60, TimeUnit.SECONDS), "whoami hung");
+        assertEquals(0, p.exitValue(), out);
+        return out.contains("\"S-1-16-12288\"") || out.contains("\"S-1-16-16384\"");
     }
 
     /** This process's user's SID, as {@code whoami /user /fo csv /nh} prints it: {@code "machine\name","S-1-5-21-..."}. */
