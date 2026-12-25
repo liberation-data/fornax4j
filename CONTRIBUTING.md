@@ -61,6 +61,13 @@ are; `-Pfornax.natives.pack=true` packs them into one `natives.tar.xz`, as a rel
   `samples/hello-fornax`), taking `<sum>` for the `-bin.zip` from https://gradle.org/release-checksums/. Run it twice:
   the second run, on the new Gradle, updates `gradle-wrapper.jar` and the scripts too. CI fails if the two
   `gradle-wrapper.properties` differ.
+- **Workflow changes go through zizmor.** The "Workflow audit" check (`.github/workflows/zizmor.yml`) runs
+  [zizmor](https://docs.zizmor.sh) over `.github/workflows/` and `.github/actions/` on every pull request and shows its
+  findings in the job summary. It is report-only until the first findings are triaged (#1304): findings don't fail
+  it, but a failed download, checksum or run does. zizmor is the release binary pinned in `.github/tool-pins.txt` by
+  version and SHA-256, checked before it runs, like the JDKs in `.github/jdk-pins.txt`. To bump it, take the new
+  release's `zizmor-x86_64-unknown-linux-gnu.tar.gz` and its SHA-256 from GitHub's asset digest
+  (`gh api repos/zizmorcore/zizmor/releases/tags/v<version>`, `.assets[].digest`), as the file's header says.
 - **Numbers for performance claims.** Say what got faster, by how much, on what hardware, and give the command that
   produced the numbers (for example `./gradlew bench --args='out/bench acestep'` from `fornax-bench`, or the
   integration test's own timing output), so a reviewer can rerun it.
