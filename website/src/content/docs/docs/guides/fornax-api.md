@@ -749,7 +749,9 @@ for the server it finds to prove itself and say its version. `start(false)`, to 
 - `ServerBusy`: a server is running for the data directory (its `server.json` names a live process, and it holds the
   data directory's lock), but it didn't prove itself within the timeout, loading a model, say. Nothing is started, as
   a second server couldn't serve beside it, and its token is never sent to it before it has proved itself; a later
-  connect joins it once it answers. `url()`, `pid()` and `timeout()`. `start(false)` waits for a busy server too.
+  connect joins it once it answers. `url()`, `pid()` and `timeout()`. One holding the lock with no `server.json` yet,
+  still starting, is waited for the same way, and is a `StartTimedOut` if it doesn't serve in time. `start(false)`
+  waits for both too.
 - `SharedServerException` itself: a server that wouldn't say its version, or a wait that was interrupted (a start under way goes on, for the next call to join).
 
 **Windows:** not yet. A server already running is joined; with none, `connect` throws an

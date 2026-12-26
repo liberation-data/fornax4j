@@ -23,8 +23,8 @@ public class SharedServerException extends IllegalStateException {
 
     /**
      * No server is running for the data directory, and {@link SharedServer.Options.Builder#start start(false)} said
-     * not to start one. A server running but busy is waited for, as with {@code start(true)}, and is a
-     * {@link ServerBusy} if it doesn't answer in time.
+     * not to start one. A server running but busy, or one starting (the data directory's lock held), is waited for, as
+     * with {@code start(true)}, and is a {@link ServerBusy} or {@link StartTimedOut} if it doesn't answer in time.
      */
     public static final class NotRunning extends SharedServerException {
         private static final long serialVersionUID = 1L;
@@ -167,8 +167,9 @@ public class SharedServerException extends IllegalStateException {
     }
 
     /**
-     * The server started isn't serving within the timeout ({@link SharedServer.Options.Builder#timeout}). It is left to
-     * go on starting, and found by the next {@link SharedServer#connect} once it serves.
+     * The server started isn't serving within the timeout ({@link SharedServer.Options.Builder#timeout}), or one that
+     * another start began, which holds the data directory's lock and is named by no {@code server.json} yet. It is left
+     * to go on starting, and found by the next {@link SharedServer#connect} once it serves.
      */
     public static final class StartTimedOut extends SharedServerException {
         private static final long serialVersionUID = 1L;
@@ -187,7 +188,10 @@ public class SharedServerException extends IllegalStateException {
         /** The timeout that passed. */
         public Duration timeout() { return timeout; }
 
-        /** The last lines the launcher wrote to stderr (it names the server's pid and log), empty for none. */
+        /**
+         * The last lines the launcher wrote to stderr (it names the server's pid and log), empty for none; or, where
+         * none was run, as another start's server held the lock, a line saying so.
+         */
         public String output() { return output; }
     }
 }

@@ -54,11 +54,12 @@ import java.util.function.Supplier;
  *       ({@link Options.Builder#versions}). The data directory is {@link Options.Builder#dataDir}'s, else
  *       {@value ServerDiscovery#DATA_DIR_ENV}'s, else the shared server's ({@link SharedLocations}: the machine's
  *       config, the user's, or the platform's place under the account's home), which no other variable of this app's
- *       environment moves, so every app finds the same server. A server running there that is too busy to prove itself
- *       in time (loading a model, say: its {@code server.json} names a live process, and the data directory's lock is
- *       held) is looked for again until it answers, up to {@link Options.Builder#timeout}, and never sent its token
- *       until it has proved itself; nothing is started meanwhile, as a second server would only wait on the lock, then
- *       exit. One that doesn't answer in time is a {@link SharedServerException.ServerBusy}.
+ *       environment moves, so every app finds the same server. While the data directory's lock is held by a server
+ *       that hasn't proved itself (one running, too busy to answer in time, loading a model, say; or one still
+ *       starting), it is looked for again until it answers, up to {@link Options.Builder#timeout}, and never sent its
+ *       token until it has proved itself; nothing is started meanwhile, as a second server would only wait on the
+ *       lock, then exit. One that doesn't answer in time is a {@link SharedServerException.ServerBusy} when its
+ *       {@code server.json} names a live process, else a {@link SharedServerException.StartTimedOut}.
  *   <li>If there is none, and {@link Options.Builder#start} allows, a launcher: {@value #SERVER_COMMAND_ENV} (an
  *       override, for tests and operators), else the one Fornax4j's installer recorded in its install record
  *       ({@code install.json} under the account's home), else the one it put in place ({@link #installPaths}), else
@@ -270,23 +271,35 @@ public final class SharedServer {
     }
 
     /**
-     * The server for {@code data} ({@link ServerDiscovery#find(Path)}); or, while one runs there too busy to prove
-     * itself in time ({@link ServerLock#busy}: its process alive, the data directory's lock held), that one, looked
-     * for again until it answers or {@code deadline}. Empty when there is none, or the busy one has gone (its process
-     * ended, or the lock let go), for a server to be started: a launcher's run while one is busy would only start a
-     * second server that waits on the lock, then exits 3 (#1215).
+     * The server for {@code data} ({@link ServerDiscovery#find(Path)}); or, while the data directory's lock is held
+     * ({@link ServerLock#locked}) by a server that hasn't proved itself (one running too busy to answer in time, or one
+     * still starting, with no {@code server.json} yet), that one, looked for again until it answers or
+     * {@code deadline}. Empty when there is none, or the lock has been let go, for a server to be started: a launcher's
+     * run while it is held would only start a second server that waits on the lock, then exits 3 (#1215).
      *
-     * @throws ServerBusy when the busy one hasn't answered by {@code deadline}; it is left running
+     * @throws ServerBusy    when it hasn't answered by {@code deadline}, and {@code server.json} names it, alive; it is
+     *                       left running
+     * @throws StartTimedOut when it hasn't served by {@code deadline}, and isn't named: one still starting goes on
      */
     static Optional<RunningServer> find(Path data, Duration timeout, long deadline) {
         while (true) {
             Optional<RunningServer> s = ServerDiscovery.find(data);
             if (s.isPresent()) return s;
-            Optional<RunningServer> busy = ServerLock.busy(data);
-            if (busy.isEmpty()) return Optional.empty();
-            if (System.nanoTime() - deadline >= 0) throw new ServerBusy(busy.get().url(), busy.get().pid(), timeout);
+            if (!ServerLock.locked(data)) return Optional.empty();
+            if (System.nanoTime() - deadline >= 0) throw holding(data, timeout, "a Fornax4j server holds "
+                    + ServerLock.file(data) + " and hasn't served yet; nothing was started beside it");
             pause(data);
         }
+    }
+
+    /**
+     * The failure for the server holding {@code data}'s lock that hasn't proved itself within {@code timeout}: a
+     * {@link ServerBusy} naming it when its {@code server.json} names a live process ({@link ServerLock#busy}), else a
+     * {@link StartTimedOut} with {@code said}, as one still starting.
+     */
+    private static SharedServerException holding(Path data, Duration timeout, String said) {
+        return ServerLock.busy(data).<SharedServerException>map(b -> new ServerBusy(b.url(), b.pid(), timeout))
+                .orElseGet(() -> new StartTimedOut(timeout, said));
     }
 
     /** {@link #POLL}'s sleep between looks at {@code data}'s server, failing as interrupted. */
@@ -579,9 +592,7 @@ public final class SharedServer {
                     + "said it serves, but no server answers for " + data, launcher.toString(), code, said));
             // another start's server holds the data directory: join it, once it serves; one that was running all
             // along, too busy to answer, is said as such
-            case ALREADY_RUNNING -> await(data, deadline).orElseThrow(() -> ServerLock.busy(data)
-                    .<SharedServerException>map(b -> new ServerBusy(b.url(), b.pid(), o.timeout()))
-                    .orElseGet(() -> new StartTimedOut(o.timeout(), said)));
+            case ALREADY_RUNNING -> await(data, deadline).orElseThrow(() -> holding(data, o.timeout(), said));
             case STILL_STARTING -> throw new StartTimedOut(o.timeout(), said);
             case USAGE -> throw new ServerStartFailed(launcher + " server --detach refused its arguments as a usage "
                     + "mistake (exit 2), which connect never makes: is it a Fornax4j launcher of a version with "

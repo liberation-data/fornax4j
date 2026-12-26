@@ -238,8 +238,9 @@ final class Detach {
      * @param err  where the rest is said, for people
      * @return 0 once the child serves
      * @throws Main.Failure with {@link Server#ALREADY_RUNNING} when a server is running for {@code dataDir} already,
-     *                      naming it (one too busy to answer at once is waited for, up to {@code wait}, and named as
-     *                      busy if it doesn't answer: {@link #awaitBusy}), or the child exits with it; with 1 and the
+     *                      naming it (one holding the data directory's lock, too busy to answer at once or still
+     *                      starting, is waited for, up to {@code wait}, and said as busy or starting if it doesn't
+     *                      answer: {@link #awaitBusy}), or the child exits with it; with 1 and the
      *                      log's last lines when it exits otherwise before serving, its code in the message; or with
      *                      {@link #STILL_STARTING} when it is still starting after {@code wait}
      */
@@ -334,30 +335,33 @@ final class Detach {
     }
 
     /**
-     * Waits while a server runs for {@code data} too busy to prove itself in time ({@link ServerLock#busy}: its
-     * {@code server.json} names a live process, and it holds the data directory's lock), as a child started then would
-     * only wait on the lock and exit 3, having started nothing (#1215). Returns, for a server to be started, once there
-     * is none such: it has gone (its process ended, or the lock let go).
+     * Waits while the data directory's lock is held ({@link ServerLock#locked}) by a server that hasn't proved itself:
+     * one running too busy to answer in time ({@link ServerLock#busy}: its {@code server.json} names a live process),
+     * or one still starting, named by no {@code server.json} yet. A child started then would only wait on the lock and
+     * exit 3, having started nothing (#1215). Returns, for a server to be started, once the lock is let go.
      *
-     * @throws Main.Failure with {@link Server#ALREADY_RUNNING}, naming it, once it answers; or, saying it is busy, when
-     *                      {@code wait} passes first
+     * @throws Main.Failure with {@link Server#ALREADY_RUNNING}, naming it, once it answers; or, saying it is busy or
+     *                      starting, when {@code wait} passes first
      */
     static void awaitBusy(Path data, Duration wait) {
         long deadline = System.nanoTime() + wait.toNanos();
         while (true) {
-            var busy = ServerLock.busy(data);
-            if (busy.isEmpty()) return;
+            if (!ServerLock.locked(data)) return;
             var found = ServerDiscovery.find(data);
             if (found.isPresent()) throw alreadyRunning(found.get());
-            if (System.nanoTime() - deadline >= 0)
-                throw new Main.Failure("a Fornax4j server is already running at " + busy.get().url() + " (pid "
-                        + busy.get().pid() + "), but is busy: it didn't answer within " + wait.toSeconds() + " s; "
-                        + "nothing is started", Server.ALREADY_RUNNING);
+            if (System.nanoTime() - deadline >= 0) {
+                var busy = ServerLock.busy(data);
+                throw new Main.Failure(busy.isPresent()
+                        ? "a Fornax4j server is already running at " + busy.get().url() + " (pid " + busy.get().pid()
+                                + "), but is busy: it didn't answer within " + wait.toSeconds() + " s; nothing is "
+                                + "started"
+                        : "a Fornax4j server is starting: one holds " + ServerLock.file(data) + " but hasn't served "
+                                + "within " + wait.toSeconds() + " s; nothing is started", Server.ALREADY_RUNNING);
+            }
             try { Thread.sleep(POLL); }
             catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw new Main.Failure("interrupted waiting for the busy Fornax4j server (pid " + busy.get().pid()
-                        + ")");
+                throw new Main.Failure("interrupted waiting for the Fornax4j server holding " + ServerLock.file(data));
             }
         }
     }

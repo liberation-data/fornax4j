@@ -79,22 +79,31 @@ public final class ServerLock {
     }
 
     /**
+     * Whether the data directory {@code dataDir}'s lock is held ({@link #held}): a server is running or starting there,
+     * so a second one started now would only wait for it, and exit 3. False when it can't be looked at, as for no lock:
+     * the launcher's server, which takes it, then says why.
+     */
+    public static boolean locked(Path dataDir) {
+        try {
+            return held(file(dataDir));
+        } catch (IOException | UnsupportedOperationException | SecurityException e) {
+            return false;
+        }
+    }
+
+    /**
      * The server the discovery file of {@code dataDir} names, when it is running but hasn't proved itself
-     * ({@link ServerDiscovery#find(Path)} gave none): its process alive and the data directory's lock held. A server
-     * loading a model, say, may be too busy to answer discovery's check in time; a second one started then would only
-     * wait for it, and exit 3. Empty when the file isn't there or isn't taken ({@link ServerDiscovery#read}), its
-     * process is gone, the lock is free (a file a crash left, its pid since given to another process), or the lock
-     * can't be looked at. Never asks the server anything: what it returns hasn't proved it holds its token, so the
-     * token isn't to be sent to it.
+     * ({@link ServerDiscovery#find(Path)} gave none): its process alive and the data directory's lock held
+     * ({@link #locked}). A server loading a model, say, may be too busy to answer discovery's check in time; a second
+     * one started then would only wait for it, and exit 3. Empty when the file isn't there or isn't taken
+     * ({@link ServerDiscovery#read}), its process is gone (the lock's holder is then one still starting), or the lock is
+     * free (a file a crash left, its pid since given to another process). Never asks the server anything: what it
+     * returns hasn't proved it holds its token, so the token isn't to be sent to it.
      */
     public static Optional<RunningServer> busy(Path dataDir) {
         Optional<RunningServer> listed = ServerDiscovery.read(ServerDiscovery.file(dataDir));
         if (listed.isEmpty() || !ProcessHandle.of(listed.get().pid()).map(ProcessHandle::isAlive).orElse(false))
             return Optional.empty();
-        try {
-            return held(file(dataDir)) ? listed : Optional.empty();
-        } catch (IOException | UnsupportedOperationException | SecurityException e) {
-            return Optional.empty();   // as for no lock: the launcher's server, which takes it, then says why
-        }
+        return locked(dataDir) ? listed : Optional.empty();
     }
 }

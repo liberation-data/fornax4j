@@ -577,6 +577,7 @@ class SharedServerTest {
      * busy to prove its token within {@link ServerDiscovery#HEALTH_TIMEOUT}: looked for again, rather than taken for
      * none, and joined once it answers in time. No launcher is run, as a second server would only wait on the lock.
      */
+    @SuppressWarnings("try")   // the lock is held for the block, not used in it
     @Test void aBusyServerIsWaitedForAndJoinedOnceItAnswersWithoutStartingOne() throws Exception {
         running();
         slowHealth.set(1);
@@ -594,6 +595,7 @@ class SharedServerTest {
      * The same server, still busy when the timeout passes: a ServerBusy naming it, not a StartTimedOut, as it was
      * running all along; nothing started, and its server.json left as it was.
      */
+    @SuppressWarnings("try")   // the lock is held for the block, not used in it
     @Test void aServerBusyUntilTheTimeoutIsServerBusy() throws Exception {
         running();
         slowHealth.set(Integer.MAX_VALUE);
@@ -614,6 +616,7 @@ class SharedServerTest {
     }
 
     /** start(false) waits for a busy server too, as it is running: a ServerBusy, not a NotRunning. */
+    @SuppressWarnings("try")   // the lock is held for the block, not used in it
     @Test void startFalseWaitsForABusyServerToo() throws Exception {
         running();
         slowHealth.set(Integer.MAX_VALUE);
@@ -629,6 +632,7 @@ class SharedServerTest {
      * Several apps connecting at once to a busy server each wait for it, and join it once it answers: none runs a
      * launcher, so no JVM is started for a second server that couldn't serve.
      */
+    @SuppressWarnings("try")   // the lock is held for the block, not used in it
     @Test void connectsAtOnceToABusyServerAllJoinItAndStartNone() throws Exception {
         running();
         int apps = 3;
@@ -689,18 +693,83 @@ class SharedServerTest {
     }
 
     /**
-     * A launcher that exits 3, its race lost to a server that then stays too busy to answer until the timeout: a
-     * ServerBusy, as that server runs, rather than a StartTimedOut saying one is still starting.
+     * A launcher that exits 3, its race lost to a server that takes the lock once the launcher has run, then stays too
+     * busy to answer until the timeout: a ServerBusy, as that server runs, rather than a StartTimedOut saying one is
+     * still starting.
      */
     @Test void exit3ToAServerThatStaysBusyIsServerBusy() throws Exception {
         slowHealth.set(Integer.MAX_VALUE);
-        Path l = launcher(serves(3));
-        try (var lock = holdLock()) {
+        Path taken = tmp.resolve("taken");
+        // it waits (up to 10 s) for the lock to be taken before it puts server.json in place and says exit 3
+        Path l = launcher("i=0; while [ ! -e '" + taken + "' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done\n"
+                + serves(3));
+        var lock = new java.util.concurrent.CompletableFuture<java.nio.channels.FileChannel>();
+        Thread.ofVirtual().start(() -> {
+            try {
+                while (!ran(l)) Thread.sleep(10);
+                lock.complete(holdLock());
+                Files.createFile(taken);
+            } catch (Exception e) {
+                lock.completeExceptionally(e);
+            }
+        });
+        try {
             var e = assertThrows(SharedServerException.ServerBusy.class, () -> SharedServer.connect(
                     options().serverCommand(l).timeout(Duration.ofMillis(500)).build(), env()));
             assertEquals(port, e.url().getPort());
+        } finally {
+            lock.get(30, java.util.concurrent.TimeUnit.SECONDS).close();
         }
-        assertTrue(ran(l), "no server.json at first: none was running, so the launcher ran");
+        assertTrue(ran(l), "no server.json nor lock at first: none was running, so the launcher ran");
+        noTokenSent();
+    }
+
+    /**
+     * A server starting, holding the data directory's lock with no server.json yet: waited for and joined once it
+     * serves, rather than a launcher run, whose server would only wait on the lock, then exit 3.
+     */
+    @SuppressWarnings("try")   // the lock is held for the block, not used in it
+    @Test void aServerStartingWithTheLockHeldIsWaitedForAndJoinedWithoutStartingOne() throws Exception {
+        Path l = launcher(serves(0));
+        try (var lock = holdLock()) {
+            var serves = Thread.ofVirtual().start(() -> {
+                try {
+                    Thread.sleep(300);
+                    running();
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+            var s = SharedServer.connect(options().serverCommand(l).build(), env());
+            serves.join();
+            assertEquals(port, s.port());
+        }
+        assertFalse(ran(l), "a server starting is no reason to start another");
+        noTokenSent();
+    }
+
+    /**
+     * A server still starting when the timeout passes, holding the lock with no server.json, or one a crash left that
+     * names a process gone: a StartTimedOut naming the lock, start(false)'s too, and no launcher run.
+     */
+    @SuppressWarnings("try")   // the lock is held for the block, not used in it
+    @Test void aServerStillStartingAtTheTimeoutIsStartTimedOutAndNoneStarted() throws Exception {
+        Process gone = new ProcessBuilder("true").start();
+        gone.waitFor();
+        Path l = launcher(serves(0));
+        Duration t = Duration.ofMillis(300);
+        try (var lock = holdLock()) {
+            var e = assertThrows(StartTimedOut.class, () -> SharedServer.connect(
+                    options().serverCommand(l).timeout(t).build(), env()));
+            assertTrue(e.output().contains(ServerLock.file(data()).toString()), e.output());
+            assertThrows(StartTimedOut.class, () -> SharedServer.connect(options().start(false).timeout(t).build(),
+                    env()));
+            ServerDiscoveryTest.ownerOnly(ServerDiscovery.file(data()),
+                    ServerDiscoveryTest.file("http://127.0.0.1:" + port, port, gone.pid(), ""));
+            assertThrows(StartTimedOut.class, () -> SharedServer.connect(
+                    options().serverCommand(l).timeout(t).build(), env()));
+        }
+        assertFalse(ran(l), "nothing started while a server holds the lock");
         noTokenSent();
     }
 

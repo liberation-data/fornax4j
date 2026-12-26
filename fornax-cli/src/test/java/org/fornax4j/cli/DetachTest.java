@@ -332,32 +332,54 @@ class DetachTest {
         assertEquals(List.of("server"), Detach.serverArgs(a));   // the wait is this command's, not the server's
     }
 
-    @Test
-    void aChildStillStartingWhenTheWaitEndsExits4AndGoesOn() throws Exception {
-        // a lock held without a server.json keeps the child waiting (10 s) for it: longer than a 1 s wait
-        Path hostDir = Detach.log(ServerDiscovery.hostDir(data().toAbsolutePath())).getParent();
-        try (var ch = java.nio.channels.FileChannel.open(hostDir.toRealPath().resolve("server.lock"),
-                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE)) {
-            ch.lock();
-            // looking at the lock in this JVM never lets it go: a channel closed to look would free it (#1215)
-            assertTrue(org.fornax4j.api.internal.ServerLock.held(hostDir.toRealPath().resolve("server.lock")));
-            Run run = fornax("server", "--port", "0", "--detach", "--wait", "1");
-            assertEquals(Detach.STILL_STARTING, run.code(), run::toString);
-            assertTrue(run.err().contains("is still starting after 1 s, and goes on"), run::toString);
-            assertEquals("", run.out());
-        }
+    /** {@code fornax args} with the child started through {@code launcher}, a stand-in ({@link Detach#LAUNCHER_PROPERTY}). */
+    Run fornaxThrough(Path launcher, String... args) throws Exception {
+        Files.setPosixFilePermissions(launcher, PosixFilePermissions.fromString("rwx------"));
+        var pb = ChildJvm.builder(tmp, SESSION, "-D" + Detach.LAUNCHER_PROPERTY + "=" + launcher.toAbsolutePath(),
+                Main.class.getName());
+        pb.command().addAll(List.of(args));
+        return finish(pb);
     }
 
     @Test
-    void aChildThatFindsTheDataDirectoryLockedSaysSoWithItsCode() throws Exception {
-        // a server holding the lock, still starting so no server.json yet: the child waits for it, then exits 3
+    void aChildStillStartingWhenTheWaitEndsExits4AndGoesOn() throws Exception {
+        // a child that doesn't serve within a 1 s wait
+        Path slow = Files.writeString(tmp.resolve("slow-fornax"), "#!/bin/sh\nexec sleep 60\n");
+        Run run = fornaxThrough(slow, "server", "--port", "0", "--detach", "--wait", "1");
+        assertEquals(Detach.STILL_STARTING, run.code(), run::toString);
+        assertTrue(run.err().contains("is still starting after 1 s, and goes on"), run::toString);
+        assertEquals("", run.out());
+    }
+
+    @Test
+    void aChildThatExits3SaysSoWithItsCode() throws Exception {
+        // a child that lost the race for the lock to another start's server, and exits 3 as the server does
+        Path lost = Files.writeString(tmp.resolve("lost-fornax"),
+                "#!/bin/sh\necho 'fornax server: a Fornax4j server is starting'\nexit 3\n");
+        Run run = fornaxThrough(lost, "server", "--port", "0", "--detach");
+        assertEquals(Server.ALREADY_RUNNING, run.code(), run::toString);
+        assertTrue(run.err().contains("exited with code 3 before serving; the end of its log"), run::toString);
+    }
+
+    @Test
+    void aServerStartingWithTheLockHeldIsWaitedForAndNoChildStarted() throws Exception {
+        // a server holding the lock, still starting so no server.json yet: a child would only wait for it, then exit 3
         Path hostDir = Detach.log(ServerDiscovery.hostDir(data().toAbsolutePath())).getParent();
-        try (var ch = java.nio.channels.FileChannel.open(hostDir.toRealPath().resolve("server.lock"),
-                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE)) {
+        Path lock = hostDir.toRealPath().resolve("server.lock");
+        try (var ch = java.nio.channels.FileChannel.open(lock, java.nio.file.StandardOpenOption.CREATE,
+                java.nio.file.StandardOpenOption.WRITE)) {
             ch.lock();   // released as the channel closes
-            Run run = fornax("server", "--port", "0", "--detach");
+            // looking at the lock in this JVM never lets it go: a channel closed to look would free it for the
+            // command below, which would then start a server that serves (#1215)
+            assertTrue(org.fornax4j.api.internal.ServerLock.held(lock));
+            Run run = fornax("server", "--port", "0", "--detach", "--wait", "1");
             assertEquals(Server.ALREADY_RUNNING, run.code(), run::toString);
-            assertTrue(run.err().contains("exited with code 3 before serving; the end of its log"), run::toString);
+            assertTrue(run.err().contains("a Fornax4j server is starting: one holds "), run::toString);
+            assertTrue(run.err().contains("server.lock but hasn't served within 1 s; nothing is started"),
+                    run::toString);
+            assertEquals("", run.out());
+            assertFalse(Files.readString(hostDir.resolve(Detach.LOG_NAME)).contains("fornax server --detach"),
+                    "no child started");
         }
     }
 
