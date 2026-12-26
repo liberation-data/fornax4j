@@ -377,6 +377,10 @@ const theme = 'vitesse-dark';
             .intro { padding: 96px 32px 40px; text-align: center; }
             .embabel { background: var(--tint); padding-bottom: 96px; }
             .embabel .embabel-links { font-size: 16px; }
+            /* Its row of links: each a 44 px target (inline, so a link still wraps with its dots), lines 44 px apart where
+               the row wraps, the row where it was. */
+            .intro.embabel p.embabel-links { margin: -7px 0; line-height: 44px; }
+            .embabel-links a { padding: 12px 0; }
             .intro .wrap { max-width: 860px; display: flex; flex-direction: column; align-items: center; gap: 18px; }
             .intro p.accent { margin: -6px 0 0; font-family: 'Noto Serif', Georgia, serif; font-style: italic; font-size: 22px; line-height: 1.4; color: var(--ember); }
             .intro p:not(.eyebrow, .accent, .unplayable) { margin: 0; font-size: 18px; line-height: 1.65; color: var(--muted); }
@@ -411,7 +415,7 @@ const theme = 'vitesse-dark';
             /* Letterboxed, not cropped, in fullscreen on a screen that isn't 16:9: the player itself is 16:9. */
             .player video { object-fit: contain; }
             .player .play { position: absolute; inset: 0; display: flex; align-items: flex-end; justify-content: flex-start; padding: 24px; border: 0; cursor: pointer; background: transparent; }
-            .player .play > span { display: inline-flex; align-items: center; gap: 10px; min-height: 52px; padding: 0 22px 0 16px; border-radius: 999px; background: var(--accent); color: var(--abyss); font: 700 17px Ubuntu, sans-serif; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35); transition: transform 0.15s ease; }
+            .player .play > span { display: inline-flex; align-items: center; gap: 10px; min-height: 52px; padding: 0 22px 0 16px; border-radius: 999px; background: var(--accent); color: var(--abyss); font: 700 17px Ubuntu, sans-serif; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35); transition: transform 0.12s ease; }
             .player .play:hover > span, .player .play:focus-visible > span { transform: scale(1.05); }
             .player .play:focus-visible { outline: 3px solid #fff; outline-offset: -6px; }
             /* Loading, while the video comes in under the poster. */
@@ -482,7 +486,9 @@ const theme = 'vitesse-dark';
             /* Comments: vitesse-dark's #758575dd is 4.0:1 on the panel; this is 5.4:1, still well under the code's 11.9:1. */
             .panel pre.astro-code span[style*='#758575'] { color: #7a8a79 !important; }
             .tabs { display: flex; gap: 4px; padding: 10px 12px; border-bottom: 1px solid #3a2519; background: #1d110a; }
-            .tabs button { padding: 8px 14px; border: 0; border-radius: 8px; background: transparent; color: #cdb6a5; font: 500 15px Ubuntu, sans-serif; cursor: pointer; }
+            .tabs button { position: relative; padding: 8px 14px; border: 0; border-radius: 8px; background: transparent; color: #cdb6a5; font: 500 15px Ubuntu, sans-serif; cursor: pointer; }
+            /* A 44 px target round each 33 px tab, inside the bar's padding. */
+            .tabs button::before { content: ''; position: absolute; inset: -6px 0; }
             .tabs button[aria-pressed='true'] { background: #3a2519; color: #fff; }
             .panel pre.astro-code { margin: 0; padding: 22px 24px; font-size: 14px; line-height: 1.65; overflow-x: auto; background: transparent !important; }
             .panel .note { margin: 0; padding: 12px 24px 16px; font-size: 14px; color: #b39c8c; border-top: 1px solid #2a1a10; }
@@ -498,7 +504,7 @@ const theme = 'vitesse-dark';
             /* A model card's engine badge lands here: the tile it names is marked. */
             .engine-list li:target { border-color: var(--ember); outline: 2px solid var(--ember); outline-offset: 0; }
             .engine-list li:focus-visible { outline: 2px solid var(--ember); }
-            @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+            @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .player .play > span { transition: none; transform: none !important; } }
             .engine-intro { margin: 0 0 16px; max-width: 68ch; font-size: 16px; line-height: 1.6; color: var(--muted); }
             .engine-notes { margin: 16px 0 0; max-width: 68ch; font-size: 14px; line-height: 1.6; color: var(--muted); }
 
