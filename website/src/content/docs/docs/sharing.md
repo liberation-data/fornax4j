@@ -51,6 +51,8 @@ gives the full rules. In short:
 
 ### What the file holds
 
+An example (every value in it is made up):
+
 ```json
 {
   "format": 1,
@@ -191,7 +193,9 @@ the install record names, then where install.sh puts it, then the app's own `ser
 refuses an installed launcher that someone else could change
 ([Join the shared server](/docs/guides/fornax-api/#join-the-shared-server)).
 
-The install record is `~/.local/share/fornax/install.json`, under the account's home, written by install.sh:
+The install record is `~/.local/share/fornax/install.json` under the account's home, on Linux and macOS alike, whatever
+`HOME`, `XDG_DATA_HOME` or `FORNAX_HOME` say. install.sh writes it there, and `SharedServer` reads it there. An
+example (the path, version and time are made up):
 
 ```json
 {"format": 1, "launcher": "/home/jo/.local/share/fornax/fornax-cli-0.4.9/bin/fornax", "version": "0.4.9",
@@ -208,7 +212,14 @@ the ones it installed before.
 
 ### The first-run offer
 
-When no server runs and none is installed, an app MAY offer to install Fornax4j. It MUST NOT bundle the server in its
+When no server runs and none is installed, an app MAY offer to install Fornax4j.
+
+**Planned ([#1216](https://github.com/liberation-data/fornax4j/issues/1216)):** an app MAY then download and install
+the server itself, once it has verified the release manifest's minisign signature against the pinned key (below).
+Until signing ships, install.sh is the interim way: the app SHOULD send the person to
+[install.sh](/docs/guides/cli/#installing-it), and offer the rest of this section once it can make the checks.
+
+An app MUST NOT bundle the server in its
 own package, and MUST NOT download anything before the person says yes. If the person declines, the app SHOULD keep
 the offer in its settings, and MUST NOT ask again at every start.
 
@@ -238,13 +249,15 @@ place of the signature.
 
 **Planned ([#1216](https://github.com/liberation-data/fornax4j/issues/1216)):** release signing with minisign, the
 public key published for pinning, and the signed manifest below. Until they ship, no app can make these checks, so an
-app SHOULD send the person to [install.sh](/docs/guides/cli/#installing-it) rather than download the server itself.
+app SHOULD send the person to [install.sh](/docs/guides/cli/#installing-it) rather than download the server itself
+(see [The first-run offer](#the-first-run-offer)).
 
 ### The release manifest
 
 **Planned ([#1216](https://github.com/liberation-data/fornax4j/issues/1216)).** Each release attaches a
 `manifest.json` and its `manifest.json.minisig`, and a stable URL always gives the latest one, so an installer never
-reads release pages. A proposal:
+reads release pages. A proposal, with example values (the version, date, sizes and digests are made up; the asset
+names are examples, as release archives don't have these names yet):
 
 ```json
 {
@@ -303,28 +316,26 @@ reads release pages. A proposal:
 }
 ```
 
-The sizes are in bytes, for the offer above. The values shown are examples, not measurements. An installer MUST refuse
+The sizes are in bytes, for the offer above. An installer MUST refuse
 a manifest whose `version` isn't the one it asked for, or whose platform entry it doesn't find.
 
 ### Where it goes
 
-**Planned ([#1216](https://github.com/liberation-data/fornax4j/issues/1216)).** Per user, in Fornax4j's own place,
-never inside an app's folder:
+Per user, in Fornax4j's own place, never inside an app's folder: `~/.local/share/fornax` under the account's home, on
+Linux and macOS alike. It is a fixed place, so every app finds it without anyone's environment: `HOME` and
+`XDG_DATA_HOME` don't move it.
 
-| OS | Install folder |
-|---|---|
-| Linux | `$XDG_DATA_HOME/fornax4j`, by default `~/.local/share/fornax4j` |
-| macOS | `~/Library/Application Support/Fornax4j` |
+Today install.sh puts each version in its own folder there (`fornax-cli-0.4.9/`), points a `current` link at the one
+in use, and writes the install record (`install.json`, above) beside them, where `SharedServer` reads it.
+`FORNAX_HOME` may put the versions elsewhere, but the record always stays in `~/.local/share/fornax`.
 
-Inside it, one folder per version (`0.4.10/`, `0.4.11/`) and a `current` link to the one in use, switched by an atomic
-rename, so an update or a rollback is a switch, not an overwrite. The installer MUST write the install record
-(`install.json`, above) naming the new version's launcher by its real path, never through `current`, and MUST make the
-folders the user's own and written by no one else, as `SharedServer` refuses a launcher others could change.
+An installer MUST write the install record in `~/.local/share/fornax/install.json`, naming the new version's launcher
+by its real path, never through `current`, and MUST make the folders the user's own and written by no one else, as
+`SharedServer` refuses a launcher others could change.
 
-Today install.sh uses `~/.local/share/fornax` for the same layout (versions beside a `current` link), and the record
-is read only from `~/.local/share/fornax/install.json`. Which folder the new installer uses, and whether an app's own
-`XDG_DATA_HOME` may move it (the data directory and the record ignore it, so every app finds the same place), is
-settled with #1216.
+**Planned ([#1216](https://github.com/liberation-data/fornax4j/issues/1216)):** the new installer keeps earlier
+versions beside the new one in the same place, and switches `current` by an atomic rename, so an update or a rollback
+is a switch, not an overwrite.
 
 ### Its own Java
 
@@ -362,6 +373,9 @@ through Fornax4j.
   version or later (`[0.4.9,0.5)` for an app on 0.4.9); `versions("0.4")` or an interval says another. A bare version
   is refused, as it could mean "exactly" or "or later".
 - A server outside the range is `IncompatibleServer`, and is left running.
+- There are two checks, one each way. The app's own range, through `SharedServer.Options`' `versions(...)`, says the
+  lowest server version it works with; the manifest's `minimumClient` (planned, #1216) says the oldest client library
+  the server still serves.
 
 ### Who decides
 
@@ -394,7 +408,8 @@ going back is switching `current` to it, with no download. Today install.sh dele
 fresh install of the earlier version.
 
 An app that bundles a launcher of its own MAY ask fornax-api to pass over an installed launcher older than its range
-(`olderInstall(...)`), and MUST then offer to update the install. A running server is never passed over.
+(`SharedServer.Options`' `olderInstall(...)`), and MUST then offer to update the install. A running server is never
+passed over.
 
 ## 5. The client registry
 
@@ -561,47 +576,54 @@ An app conforms to format 1 when it does each of these. Items for planned parts 
 
 **Finding and joining**
 
-1. Finds the data directory from the account's home and `shared-server.properties`, not from `HOME` or
+1. Treats a `server.json` or `install.json` of a format it doesn't know as missing, and ignores fields it doesn't know.
+2. Finds the data directory from the account's home and `shared-server.properties`, not from `HOME` or
    `XDG_DATA_HOME`; honours `FORNAX_DATA_DIR`.
-2. Names the machine's folder by the normalisation rules, matching every test vector.
-3. Refuses a `server.json` that is a link, another user's, readable or writable by others, on a path others could
+3. Names the machine's folder by the normalisation rules, matching every test vector.
+4. Refuses a `server.json` that is a link, another user's, readable or writable by others, on a path others could
    change, or with a `url` that isn't a literal loopback address on its `port`.
-4. Treats a dead pid as stale without a call.
-5. Sends the token only after the `/health` proof passes, directly, never through a proxy.
-6. Never deletes a stale `server.json`.
-7. Checks the version with `GET /v1/info` against a declared range, and leaves an incompatible server running.
-8. Starts a server only with `<launcher> server --detach`, never by running one some other way, and never a `fornax`
+5. Treats a dead pid as stale without a call.
+6. Sends the token only after the `/health` proof passes, directly, never through a proxy.
+7. Never deletes a stale `server.json`.
+8. Checks the version with `GET /v1/info` against a declared range, and leaves an incompatible server running.
+9. Starts a server only with `<launcher> server --detach`, never by running one some other way, and never a `fornax`
    found on `PATH`.
-9. Waits for a busy or starting server instead of starting another.
-10. Reads `server.json` again, with the proof, after a 401 or a refused connection, and never sends again a request that
+10. Waits for a busy or starting server instead of starting another.
+11. Reads `server.json` again, with the proof, after a 401 or a refused connection, and never sends again a request that
     may have reached the old server.
-11. Never logs the token or puts it in a URL.
+12. Never logs the token or puts it in a URL.
 
 **Installing and updating**
 
-12. Never bundles the server, and downloads nothing before the person says yes.
-13. Says the version, download size, size on disk, where it goes, that it keeps running and is shared, and that models
+13. Never bundles the server, downloads nothing before the person says yes, and doesn't ask again at every start
+    once the person declines.
+14. Says the version, download size, size on disk, where it goes, that it keeps running and is shared, and that models
     come separately.
-14. Downloads over HTTPS from GitHub releases only, checks the minisign signature against a pinned key and the SHA-256,
-    and refuses with the reason on a mismatch.
-15. Installs into Fornax4j's own per-user folder, never the app's, and writes the install record.
-16. Leaves an install a package manager owns to that manager.
-17. Lets the person decide on updates, names the apps an update affects, and offers rollback.
-18. Never touches the server when the app is uninstalled.
+15. If it downloads the server itself, does so over HTTPS from GitHub releases only, checks the minisign signature
+    against a pinned key and the SHA-256, and refuses with the reason on a mismatch.
+16. Installs into `~/.local/share/fornax` under the account's home, never the app's folder, and writes the install
+    record there.
+17. Leaves an install a package manager owns to that manager, and names the manager in its prompts.
+18. Declares the range of versions it works with. Lets the person decide on updates, says an update is for every app
+    and names the apps it affects; if it passes over an older install, offers to update it.
+19. Never touches the server when the app is uninstalled.
 
 **Sharing**
 
-19. Registers its name and range through Fornax4j, and never writes the registry itself.
-20. Uses the shared model cache, through the server, and asks before each model download.
-21. Sends `X-Fornax-Priority: background` for work nobody waits for.
-22. Never stops the shared server on its own exit.
-23. If it opts out, uses its own data directory with `--no-discovery`.
+20. Registers its name and range through Fornax4j, and never writes the registry itself.
+21. Keeps no copy of a model the server has, and says the size and asks before each model download.
+22. Sends `X-Fornax-Priority: background` for work nobody waits for.
+23. Never stops the shared server on its own exit.
+24. If it opts out, uses its own data directory, inside its own folder, with `--no-discovery`.
 
 ## 12. Worked example
 
+**Planned ([liberation-data/mail#402](https://github.com/liberation-data/mail/issues/402),
+[liberation-data/mail#31](https://github.com/liberation-data/mail/issues/31)).**
 [Liberation Mail](https://liberation-data.com/mail/), a Liberation Data app
-([code](https://github.com/liberation-data/mail)), is a client app written against this contract: it uses the
-shared server rather than a copy of its own, and offers to install Fornax4j on first run.
+([code](https://github.com/liberation-data/mail)), is to be a client app written against this contract: from its next
+releases it joins the shared server with `Fornax.shared()` rather than running a copy of its own, and offers to
+install Fornax4j on first run.
 
 :::note
 Screenshots of its first-run wizard and of Settings › On-device AI will be added here.
