@@ -1,9 +1,10 @@
 ---
 /**
  * The landing page: the splash, which says in one line what Fornax4j is, its two ways in (the library from Java, and
- * Fornax4j Studio for everyone else), then what Fornax is, the code, the models and their engines, what it measured, the
- * all-in-one demo, Fornax4j Studio and its downloads, and how to build it. Every number here comes from the repository's
- * README, from out/bench/results.md, or (the Studio's) from its screenshot.
+ * Fornax4j Studio for everyone else), then what it is for (each use with its models), what you get, the video, the code,
+ * the models and a credits row of their engines, one line each into the docs for what it measured, where it runs and how
+ * it compares, Fornax4j Studio and its downloads, and how to start. Every number here comes from the docs (the
+ * guides, Benchmarks, src/data/catalog.json's measured peaks) or (the Studio's) from its screenshot.
  */
 import '@fontsource/ubuntu/latin-400.css';
 import '@fontsource/ubuntu/latin-500.css';
@@ -27,6 +28,8 @@ import Share from '../components/Share.astro';
 import ElementsFooter from '../components/elements-footer/ElementsFooter.astro';
 import ModelShowcase from '../components/ModelShowcase.astro';
 import { ENGINES, engineAnchor } from '../lib/engines';
+import catalogData from '../data/catalog.json';
+import { formatBytes, type Catalog } from '../lib/catalog';
 
 const REPO = 'https://github.com/liberation-data/fornax4j';
 
@@ -39,6 +42,14 @@ const stars = (n?: number) => (!n ? '' : `★ ${n.toLocaleString('en')}`);
 // Download Fornax4j Studio (the hero, the closing call) goes to the buttons, or to the section that says they are coming.
 const studioHref = studio ? '#get-studio' : '#studio';
 const linuxInstalls = studioInstalls(studio);
+// What you get's example: three models loaded together, and their measured peaks added up, from the catalogue (the
+// release's, as the model cards below). Left out unless all three are there and measured.
+const TRIO = ['qwen3-4b', 'whisper-large-v3-turbo', 'kokoro'].map((id) => (catalogData as unknown as Catalog).models.find((m) => m.id === id));
+const trioPeak = TRIO.every((m) => m?.memory.basis === 'measured') ? formatBytes(TRIO.reduce((sum, m) => sum + m!.memory.bytes, 0)) : undefined;
+// A docs page main has and the latest release may not yet (fornax4j.org builds the docs from the release, README.md):
+// linked only when the build has it, so the link is never a 404.
+const hasDocsPage = (slug: string) => ['md', 'mdx'].some((ext) => existsSync(`src/content/docs/docs/${slug}.${ext}`));
+const hasCompare = hasDocsPage('compare');
 const DESCRIPTION = 'Open models as plain Java calls: chat, vision, documents, images, songs, video and speech, running on your GPU, inside your JVM.';
 
 // The link preview: the video's title card (logo, fornax4j, tagline), 1200×630, at an absolute URL on the site's domain.
@@ -215,11 +226,8 @@ const QS_STEPS: [string, string, string][] = [
     ['more', 'Add another engine', 'Speech, images, songs, transcripts: the same shape.'],
 ];
 
-// The fornax command's two ways in, under the quick start: the CLI guide's own commands (docs/guides/cli.md).
-const CLI = [
-    { name: 'install.sh', command: 'curl -fsSL https://fornax4j.org/install.sh | sh', note: 'Linux x86_64 (Vulkan) and Apple silicon Macs (Metal). It needs no root, checks the download against the release’s SHA256SUMS, and installs into your home folder. It uses the Java 22 or newer you have, and if there’s none, tells you how to get one. Run it again to update. <a href="/docs/guides/cli/#installing-it">Or read it first</a>.' },
-    { name: 'JBang', command: 'jbang fornax@fornax4j chat qwen3-4b "Write a haiku about a kiln"', note: '<a href="https://www.jbang.dev">JBang</a> runs Java programs without installing them, as npx does for JavaScript. This one command fetches <code>fornax</code>, and Java too if you have none.' }
-];
+// The fornax command's one-line install, under the quick start: the CLI guide's own (docs/guides/cli.md).
+const CLI_INSTALL = 'curl -fsSL https://fornax4j.org/install.sh | sh';
 const installs = ['implementation("org.fornax4j:fornax-llama:0.4.9")', 'fornax pull qwen3-4b'];
 const theme = 'vitesse-dark';
 ---
@@ -359,6 +367,15 @@ const theme = 'vitesse-dark';
             .intro .wrap { max-width: 860px; display: flex; flex-direction: column; align-items: center; gap: 18px; }
             .intro p.accent { margin: -6px 0 0; font-family: 'Noto Serif', Georgia, serif; font-style: italic; font-size: 22px; line-height: 1.4; color: var(--ember); }
             .intro p:not(.eyebrow, .accent) { margin: 0; font-size: 18px; line-height: 1.65; color: var(--muted); }
+            /* What it's for: each use with its models, then one line for the rest; then what you get. */
+            .pitch { padding-bottom: 48px; }
+            .pitch .wrap > p, .gets .wrap > p { max-width: 68ch; }
+            .intro .wrap.uses { margin-top: 48px; max-width: 1200px; display: grid; align-items: stretch; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 32px; text-align: left; }
+            .uses .feature a { display: inline-flex; align-items: center; min-height: 44px; margin-top: auto; font-size: 16px; font-weight: 500; }
+            .uses .feature a::after { content: ' →'; white-space: pre; }
+            .intro .uses p { font-size: 16px; line-height: 1.6; }
+            .intro p.also { margin-top: 32px; }
+            .gets { padding-top: 32px; padding-bottom: 48px; }
             .backing { padding: 24px 32px 88px; }
             .explainer { padding: 0 32px 88px; scroll-margin-top: 24px; }
             .explainer .wrap { max-width: 960px; display: flex; flex-direction: column; gap: 18px; }
@@ -425,49 +442,27 @@ const theme = 'vitesse-dark';
             .panel pre.astro-code { margin: 0; padding: 22px 24px; font-size: 14px; line-height: 1.65; overflow-x: auto; background: transparent !important; }
             .panel .note { margin: 0; padding: 12px 24px 16px; font-size: 14px; color: #b39c8c; border-top: 1px solid #2a1a10; }
 
-            .engines { padding: 56px 32px 72px; }
-            .engines h2 { font-size: clamp(22px, 2.2vw, 28px); margin-bottom: 20px; }
-            .engine-list { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(250px, 100%), 1fr)); gap: 10px; }
-            .engine-list li { display: flex; flex-direction: column; gap: 2px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); font-size: 15px; color: var(--muted); scroll-margin-top: 96px; }
-            .engine-list .kind { font-size: 12px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: #5a3420; }
-            .engine-list code { font-family: 'JetBrains Mono', monospace; font-size: 15px; font-weight: 500; color: var(--ink); background: none; padding: 0; }
+            /* The engines: a compact credits row. A model card's engine badge links to its module's chip. */
+            .engines { padding: 48px 32px; }
+            .engines h2 { font-size: 16px; font-weight: 500; color: var(--muted); margin: 0 0 16px; }
+            .engine-list { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 8px; }
+            .engine-list li { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; box-sizing: border-box; padding: 0 16px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); font-size: 14px; color: var(--muted); scroll-margin-top: 96px; }
+            .engine-list a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 500; }
+            .engine-list code { font-family: 'JetBrains Mono', monospace; font-size: 13px; color: var(--muted); background: none; padding: 0; }
             /* A model card's engine badge lands here: the tile it names is marked. */
             .engine-list li:target { border-color: var(--ember); outline: 2px solid var(--ember); outline-offset: 0; }
             .engine-list li:focus-visible { outline: 2px solid var(--ember); }
             @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
-            .engine-notes { margin: 16px 0 0; max-width: 820px; font-size: 15px; line-height: 1.6; color: var(--muted); }
+            .engine-notes { margin: 16px 0 0; max-width: 68ch; font-size: 14px; line-height: 1.6; color: var(--muted); }
 
-            .results { padding: 96px 32px; background: #fff; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-            .results .text > p:not(.eyebrow) { margin: 0; font-size: 18px; line-height: 1.65; color: var(--muted); }
-            .results .split .text { gap: 18px; }
-            table { width: 100%; border-collapse: collapse; font-size: 16px; }
-            th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
-            th { font-size: 13px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
-            td.num { font-weight: 700; white-space: nowrap; }
-            .table-card { flex: 1.3 1 520px; min-width: 0; overflow-x: auto; border: 1px solid var(--line); border-radius: 16px; padding: 8px 12px 12px; background: var(--paper); }
-            .table-card caption { caption-side: bottom; text-align: left; padding: 12px 14px 4px; font-size: 14px; line-height: 1.5; color: var(--muted); }
-            .vs { margin-top: 56px; display: flex; flex-wrap: wrap; gap: 40px; align-items: flex-start; }
-            .vs .text { flex: 1 1 320px; display: flex; flex-direction: column; gap: 14px; }
-            .vs h3 { margin: 0; font-size: 26px; }
-            .vs p.eyebrow { color: var(--ember); font-size: 14px; font-weight: 700; }
-            .vs p { margin: 0; font-size: 17px; line-height: 1.6; color: var(--muted); }
-            .bars { flex: 1.3 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 18px; }
-            .bar-group h4 { margin: 0 0 8px; font-size: 14px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
-            .bar { display: grid; grid-template-columns: 92px 1fr; align-items: center; gap: 12px; margin-bottom: 6px; font-size: 15px; }
-            .bar .track { position: relative; height: 30px; }
-            .bar .fill { height: 100%; border-radius: 6px; display: flex; align-items: center; justify-content: flex-end; padding-right: 10px; font-weight: 700; font-size: 14px; min-width: 64px; }
-            .bar .fill.fornax { background: linear-gradient(90deg, #f6b25a, var(--accent)); color: var(--abyss); }
-            .bar .fill.other { background: #e2d5c9; color: var(--ink); }
-            .platforms { margin-top: 72px; padding-top: 56px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 28px 56px; align-items: center; }
-            .platforms .text { flex: 1 1 420px; display: flex; flex-direction: column; gap: 14px; }
-            .platforms .text > p:not(.eyebrow) { margin: 0; font-size: 18px; line-height: 1.65; color: var(--muted); }
-            .platforms h3 { margin: 0; font-size: 26px; }
-            .platforms .backends { flex: 1 1 360px; }
-            .backends { display: flex; flex-wrap: wrap; gap: 10px; }
-            .backends span { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--paper); font-size: 15px; font-weight: 500; }
-            .backends .ok { border-color: #e8a26a; background: #fff1e3; }
-            .backends small { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
-            .backends .ok small { color: var(--ember); }
+            /* Measured, runs on, compared: one line each, into the docs. */
+            .results { padding: 48px 32px; background: #fff; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+            .facts { display: flex; flex-direction: column; gap: 16px; }
+            .facts p { margin: 0; max-width: 68ch; font-size: 18px; line-height: 1.6; color: var(--muted); }
+            .facts strong { color: var(--ink); }
+            /* Each line's link: a 44 px target without moving the line. */
+            .facts a { display: inline-block; padding: 8px 0; margin: -8px 0; white-space: nowrap; font-weight: 500; }
+            .facts a::after { content: ' →'; }
 
             .steps { margin: 0; padding: 0; list-style: none; counter-reset: step; display: flex; flex-direction: column; gap: 16px; }
             .steps li { counter-increment: step; display: grid; grid-template-columns: 40px 1fr; gap: 14px; align-items: start; font-size: 17px; line-height: 1.5; color: #ecdccf; }
@@ -560,10 +555,8 @@ const theme = 'vitesse-dark';
             .start-section { padding: 96px 32px; background: #fff; border-top: 1px solid var(--line); }
             .cli { margin-top: 48px; padding-top: 40px; border-top: 1px solid var(--line); }
             .cli h3 { margin: 0 0 10px; font-size: 24px; line-height: 1.2; }
-            .cli > p { margin: 0 0 24px; max-width: 820px; font-size: 17px; line-height: 1.6; color: var(--muted); }
-            .cli-ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 28px 40px; }
-            .cli-way { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; min-width: 0; }
-            .cli-way h4 { margin: 0; font-size: 16px; }
+            .cli .copy { max-width: 560px; margin-bottom: 12px; }
+            .cli > p { margin: 0; max-width: 820px; font-size: 17px; line-height: 1.6; color: var(--muted); }
             .start-section header { max-width: 820px; display: flex; flex-direction: column; gap: 16px; margin-bottom: 40px; }
             .start-section header p:not(.eyebrow) { margin: 0; font-size: 18px; line-height: 1.65; color: var(--muted); }
             /* The quick start: a step list beside one frame at a time, with Back and Next. Without script every frame shows,
@@ -646,16 +639,14 @@ const theme = 'vitesse-dark';
             @media (max-width: 600px) {
                 .intro, .backing, .explainer, .why, .dark, .engines, .results, .studio, .how, .start-section, .roadmap, footer { padding-left: 16px; padding-right: 16px; }
                 .intro { padding-top: 64px; }
-                .dark, .engines, .results, .studio, .how, .start-section { padding-top: 64px; padding-bottom: 64px; }
+                .dark, .studio, .how, .start-section { padding-top: 64px; padding-bottom: 64px; }
+                .engines, .results { padding-top: 48px; padding-bottom: 48px; }
+                .gets { padding-top: 16px; padding-bottom: 48px; }
                 .card { padding: 26px 22px; }
-                .panel, .table-card, .bars { flex-basis: 100%; }
+                .panel { flex-basis: 100%; }
                 .split { gap: 36px; }
                 .hero { min-height: 680px; }
                 .copy code { font-size: 13px; }
-                .table-card thead { display: none; }
-                .table-card tr { display: flex; flex-direction: column; gap: 4px; padding: 12px 6px; border-bottom: 1px solid var(--line); }
-                .table-card td { padding: 0; border: 0; }
-                .table-card td.num { white-space: normal; color: var(--ember); }
                 .explainer { padding-bottom: 64px; }
                 .explainer .play { padding: 10px; }
                 .explainer .play > span { min-height: 36px; padding: 0 14px 0 10px; gap: 6px; font-size: 13px; }
@@ -747,16 +738,52 @@ const theme = 'vitesse-dark';
                 </div>
             </section>
 
-            <section class="intro">
+            <section class="intro pitch" aria-labelledby="pitch-title">
                 <div class="wrap">
-                    <p class="eyebrow">Zero overhead</p>
-                    <h2>Native inference. No middleman.</h2>
-                    <p class="accent">Straight from the JVM to the GPU.</p>
+                    <p class="eyebrow">What it’s for</p>
+                    <h2 id="pitch-title">Named models for real work, called from Java.</h2>
                     <p>
-                        Fornax4j runs open-weight models in-process, through Java’s Foreign Function &amp; Memory API: language and
-                        vision models, speech, images, songs and video, for business, industrial, medical and creative work, or
-                        anywhere a specialized model earns its keep. A model is an object, a generation is a method call, and the weights stay on your GPU between
-                        calls. There is no Python, no model server, no HTTP, no JSON round trip and no second process.
+                        Fornax4j runs open-weight models inside your JVM, through Java’s Foreign Function &amp; Memory API.
+                        A model is an object. A generation is a method call. The weights stay loaded between calls.
+                        No Python, no second process, no HTTP.
+                    </p>
+                </div>
+                <div class="wrap uses">
+                    <article class="feature">
+                        <h3>Parts and defects</h3>
+                        <p>Grounding DINO finds what you name in a photo, as boxes. SAM 2.1 outlines each find as a mask you can measure.</p>
+                        <a href="/docs/guides/detection/">Detection</a>
+                    </article>
+                    <article class="feature">
+                        <h3>Medical text and images</h3>
+                        <p>MedGemma 1.5 4B reads and summarises clinical notes and images, for a person to review. Its terms say that using it to diagnose or treat patients may need a health regulator’s authorization.</p>
+                        <a href="/docs/guides/vision/">Vision</a>
+                    </article>
+                    <article class="feature">
+                        <h3>Speech</h3>
+                        <p>Whisper large-v3-turbo transcribes 55 s of speech in 1.8 s on a Radeon 8060S, with a time for every word, in 99 languages.</p>
+                        <a href="/docs/guides/speech-to-text/">Speech to text</a>
+                    </article>
+                    <article class="feature">
+                        <h3>Search</h3>
+                        <p>Qwen3 Embedding 0.6B embeds about 420 short passages a second for search and RAG. BGE-M3 puts a text and its translation close together.</p>
+                        <a href="/docs/guides/embeddings/">Embeddings</a>
+                    </article>
+                </div>
+                <div class="wrap">
+                    <p class="also">Chat and tool calls with Qwen3 4B or gpt-oss-20b, images with FLUX.2 [klein] base 4B, songs with ACE-Step 1.5 and video with LTX-2.5 run the same way.</p>
+                </div>
+            </section>
+
+            <section class="intro gets" aria-labelledby="gets-title">
+                <div class="wrap">
+                    <p class="eyebrow">What you get</p>
+                    <h2 id="gets-title">Several models on one GPU, without juggling memory.</h2>
+                    <p>
+                        Load Qwen3 4B for chat, Whisper large-v3-turbo for transcripts and Kokoro for speech in one JVM.{' '}
+                        {trioPeak && <Fragment>Their measured peaks add up to {trioPeak}. </Fragment>}
+                        Each model loads the first time you use it, stays loaded while there is room, and makes way for the next
+                        when it sits idle. Calls from Java, or requests from any app through one OpenAI-compatible server.
                     </p>
                 </div>
             </section>
@@ -840,100 +867,23 @@ const theme = 'vitesse-dark';
 
             <section class="engines" id="engines" aria-labelledby="engines-title">
                 <div class="wrap">
-                    <h2 id="engines-title">Engines: one module each, several in one JVM.</h2>
+                    <h2 id="engines-title">Built on these engines, one module each:</h2>
                     <ul class="engine-list">
                         {ENGINES.map((e) => (
-                            <li id={engineAnchor(e.module)} tabindex="-1">
-                                <span class="kind">{e.kind}</span>
-                                <span><code>{e.module}</code> on <a href={e.url}>{e.engine}</a></span>
+                            <li id={engineAnchor(e.module)} tabindex="-1" title={e.kind}>
+                                <a href={e.url}>{e.engine}</a> <code>{e.module}</code>
                             </li>
                         ))}
                     </ul>
-                    <p class="engine-notes">Check each model’s license before you use what it makes. Some are non-commercial: YuE2’s weights are CC BY-NC 4.0, for example. fornax-onnx runs on the CPU for now; it finds and measures <a href="/docs/guides/detection/">roofs, pools, solar panels</a> and more in a photo.</p>
+                    <p class="engine-notes">Check each model’s license before you use what it makes. Some are non-commercial: YuE2’s weights are CC BY-NC 4.0, for example.</p>
                 </div>
             </section>
 
-            <section class="results" id="results">
-                <div class="wrap">
-                    <div class="split">
-                        <div class="text">
-                            <p class="eyebrow">Measured</p>
-                            <h2>Fast enough to build on.</h2>
-                            <p>
-                                A 4B model streams about 70 tokens a second into a Java callback. A one-minute song takes 15 seconds,
-                                55 seconds of speech is transcribed word by word in under two, and a whole track splits into four stems in
-                                26. All from plain Java calls: no Python, no server.
-                            </p>
-                            <p style="font-size: 16px">
-                                Measured on our reference machine, a Ryzen AI Max+ 395 laptop on Vulkan. <a href="/docs/benchmarks/">Benchmarks</a> has
-                                the commands behind the chat, image and song figures, and sets them against the engine’s own tool and
-                                ComfyUI; the guides give the rest.
-                            </p>
-                        </div>
-                        <div class="table-card">
-                            <table>
-                                <thead><tr><th scope="col">Model</th><th scope="col">Result</th></tr></thead>
-                                <tbody>
-                                    <tr><td>Qwen3 4B Instruct (Q4_K_M)</td><td class="num">~70 tokens/s</td></tr>
-                                    <tr><td>ACE-Step 1.5 XL turbo</td><td class="num">3 min 20 s song in 57 s</td></tr>
-                                    <tr><td>ACE-Step 1.5 turbo</td><td class="num">60 s song in ~15 s</td></tr>
-                                    <tr><td>YuE2 3B (Q8_0)</td><td class="num">60 s song in ~60 s</td></tr>
-                                    <tr><td>FLUX.2 [klein] base 4B (fp8)</td><td class="num">768×768, 12 steps in ~130 s</td></tr>
-                                    <tr><td>Qwen-Image 2512 (fp8)</td><td class="num">1024×1024, 20 steps in ~13 min</td></tr>
-                                    <tr><td>Whisper large-v3-turbo (q5_0)</td><td class="num">55 s of speech in 1.8 s, timed word by word</td></tr>
-                                    <tr><td>HTDemucs v4</td><td class="num">3 min 9 s song into four stems in 26 s</td></tr>
-                                </tbody>
-                                <caption>Reference machine: AMD Ryzen AI Max+ 395 (Radeon 8060S, 128 GB unified memory), Linux, Vulkan.</caption>
-                            </table>
-                        </div>
-                    </div>
-
-                    <div class="vs">
-                        <div class="text">
-                            <p class="eyebrow">Against ComfyUI</p>
-                            <h3>The same song job, side by side.</h3>
-                            <p>
-                                ACE-Step 1.5 turbo with its 4B LM, writing a 60 s song, on the same machine. Cold is the first run with
-                                nothing loaded, weights included. Warm is the second run with the weights resident (seed + 1, so ComfyUI
-                                doesn’t return its cached result).
-                            </p>
-                            <p style="font-size: 15px">
-                                Not quite like for like: ComfyUI ran the bf16 safetensors DiT, Fornax4j the GGUF Q8_0 weights. One run each,
-                                from <code>fornax-bench</code>.
-                            </p>
-                        </div>
-                        <div class="bars" role="img" aria-label="Cold: ComfyUI 38.2 s, Fornax4j 17.3 s. Warm: ComfyUI 23.0 s, Fornax4j 14.7 s.">
-                            <div class="bar-group">
-                                <h4>Cold</h4>
-                                <div class="bar"><span>Fornax4j</span><div class="track"><div class="fill fornax" style={`width: ${(17.3 / 38.2) * 100}%`}>17.3 s</div></div></div>
-                                <div class="bar"><span>ComfyUI</span><div class="track"><div class="fill other" style="width: 100%">38.2 s</div></div></div>
-                            </div>
-                            <div class="bar-group">
-                                <h4>Warm</h4>
-                                <div class="bar"><span>Fornax4j</span><div class="track"><div class="fill fornax" style={`width: ${(14.7 / 38.2) * 100}%`}>14.7 s</div></div></div>
-                                <div class="bar"><span>ComfyUI</span><div class="track"><div class="fill other" style={`width: ${(23.0 / 38.2) * 100}%`}>23.0 s</div></div></div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="platforms">
-                        <div class="text">
-                            <p class="eyebrow">Runs on</p>
-                            <h3>Your GPU, your OS.</h3>
-                            <p>
-                                One Java API, and the native libraries for your platform. Vulkan and ROCm on AMD, and Metal on Apple silicon,
-                                run the full test suite every night. The natives jar you add picks the backend; for ROCm, you build the engines once.{' '}
-                                <a href="/docs/platforms/">Set up on your platform</a> has the steps for each.
-                            </p>
-                        </div>
-                        <div class="backends">
-                            <span class="ok">Linux · Vulkan <small>tested nightly</small></span>
-                            <span class="ok">Linux · ROCm <small>tested nightly</small></span>
-                            <span class="ok">macOS · Metal <small>tested nightly</small></span>
-                            <span>CUDA <small>next</small></span>
-                            <span>Windows <small>planned</small></span>
-                        </div>
-                    </div>
+            <section class="results" id="results" aria-label="Measured, platforms and comparison">
+                <div class="wrap facts">
+                    <p><strong>Measured.</strong> Qwen3 4B streams 70 tokens a second into a Java callback, within 3% of llama.cpp’s own <code>llama-bench</code>, on a Radeon 8060S with Vulkan. <a href="/docs/benchmarks/">Benchmarks</a></p>
+                    <p><strong>Runs on.</strong> Vulkan and ROCm on AMD, and Metal on Apple silicon, each tested every night. <a href="/docs/platforms/">Set up on your platform</a></p>
+                    {hasCompare && <p><strong>Compared.</strong> Next to ComfyUI, Ollama and LM Studio, with a source for every claim. <a href="/docs/compare/">How Fornax4j compares</a></p>}
                 </div>
             </section>
 
@@ -1139,19 +1089,11 @@ const theme = 'vitesse-dark';
                     </div>
                     <div class="cli" id="command">
                         <h3>Or start from the command line. {cli && <a class="version" href={cli.url} aria-label={`The fornax command ${cli.version}: release notes`}>{cli.version}</a>}</h3>
-                        <p>The <code>fornax</code> command chats, makes images and songs, speaks, transcribes and serves models, with no project to set up. <a href="/docs/guides/cli/#installing-it">More about installing it</a>. Claude Code can run it for you too, with the <a href="/docs/guides/claude-code/">Fornax4j skills</a>.</p>
-                        <div class="cli-ways">
-                            {CLI.map((way) => (
-                                <div class="cli-way">
-                                    <h4>{way.name}</h4>
-                                    <button type="button" class="copy light" data-copy={way.command} aria-label={`Copy the ${way.name} command`}>
-                                        <code>{way.command}</code>
-                                        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 1H6a2 2 0 0 0-2 2v12h2V3h10zm3 4H10a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H10V7h9z" fill="currentColor" /></svg>
-                                    </button>
-                                    <p class="install-hint" set:html={way.note} />
-                                </div>
-                            ))}
-                        </div>
+                        <button type="button" class="copy light" data-copy={CLI_INSTALL} aria-label="Copy the fornax command's install line">
+                            <code>{CLI_INSTALL}</code>
+                            <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 1H6a2 2 0 0 0-2 2v12h2V3h10zm3 4H10a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H10V7h9z" fill="currentColor" /></svg>
+                        </button>
+                        <p>Linux (Vulkan) and Apple silicon Macs (Metal). <a href="/docs/guides/cli/">The <code>fornax</code> command</a> chats, makes images and songs, transcribes and serves models, with no project to set up.</p>
                     </div>
                 </div>
             </section>
