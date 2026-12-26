@@ -99,7 +99,10 @@ class SharedLocationsServerTest {
         return ((ProviderEngines) server.engines()).runtime().settings().hub();
     }
 
-    /** Each location from the file: the cache, its token, the folders, its data-dir's sets, the one Hub; the backend. */
+    /**
+     * Each location from the file: the cache, its token, the folders, the one Hub; the backend. The sets are the
+     * account's though the file sets data-dir, so nothing is kept in its sets folder (#1275; moving them is #1330).
+     */
     @Test void aServerForTheSharedDataDirectoryTakesTheConfigsLocations() throws Exception {
         var b = builder(data);
         FornaxHub hub = b.effectiveHub();
@@ -107,7 +110,9 @@ class SharedLocationsServerTest {
         assertSame(hub, runtimeHub(server), "the runtime's is the one said before the build");
         assertEquals(cache.resolve("hub"), hub.cacheRoot());
         assertEquals(List.of(comfy), hub.modelFolders().dirs());
-        assertEquals(data.resolve("sets"), hub.setsFolder(), "its data-dir's (#1275)");
+        assertEquals(SharedLocations.accountSets(System.getProperty("os.name"), AccountHome.home()), hub.setsFolder(),
+                "the account's, not the data-dir's (#1275)");
+        assertFalse(Files.exists(data.resolve("sets")), "nothing in the data-dir's sets folder");
         assertTrue(hub.sendsToken(), "the model cache's token file's");
         assertTrue(hub.toString().endsWith(", " + FornaxHub.DEFAULT_ENDPOINT + "]"), hub.toString());
         assertEquals(List.of(), asked, "built: its backend is asked for as it starts");
@@ -157,7 +162,8 @@ class SharedLocationsServerTest {
         assertEquals(own, hub.cacheRoot(), "given: the builder's");
         assertTrue(hub.toString().endsWith(", http://127.0.0.1:9]"), "given: the builder's " + hub);
         assertEquals(List.of(comfy), hub.modelFolders().dirs(), "not given: the file's");
-        assertEquals(data.resolve("sets"), hub.setsFolder(), "not given: the file's data-dir's");
+        assertEquals(SharedLocations.accountSets(System.getProperty("os.name"), AccountHome.home()), hub.setsFolder(),
+                "not given: the account's");
         closing.removeLast().close();
 
         var folders = FornaxHub.builder().modelFolders(new ModelFolders(List.of(folder))).build();

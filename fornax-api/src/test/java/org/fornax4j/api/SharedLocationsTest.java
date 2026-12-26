@@ -137,36 +137,21 @@ class SharedLocationsTest {
     }
 
     /**
-     * The fine-tune sets (#1275): with no data-dir, the account's, in ~/.local/share/fornax on Linux, macOS and the
-     * others as before, and on Windows in the app-data folder beside the default data directory, from the home, never
-     * LOCALAPPDATA; with a data-dir from either config, its sets folder, on every OS.
+     * The fine-tune sets (#1275): the account's, in ~/.local/share/fornax on Linux, macOS and the others as before, and
+     * on Windows in the app-data folder beside the default data directory, from the home, never LOCALAPPDATA.
      */
-    @Test void theSetsAreTheAccountsOrInTheConfigsDataDir() throws IOException {
-        assertEquals(Path.of(home(), ".local/share/fornax/sets"), resolve().sets("Linux", home()));
+    @Test void theSetsAreTheAccountsInAppDataOnWindows() {
+        assertEquals(Path.of(home(), ".local/share/fornax/sets"), SharedLocations.setsInUse("Linux", home()));
         assertEquals(SharedLocations.accountSets(home()), SharedLocations.accountSets("Linux", home()));
-        assertEquals(Path.of("/Users/jb/.local/share/fornax/sets"), SharedLocations.resolve(tmp.resolve("none"),
-                tmp.resolve("none"), "Mac OS X", "/Users/jb").sets("Mac OS X", "/Users/jb"), "macOS as before");
+        assertEquals(Path.of("/Users/jb/.local/share/fornax/sets"), SharedLocations.accountSets("Mac OS X", "/Users/jb"),
+                "macOS as before");
         assertEquals(Path.of("/home/jb/.local/share/fornax/sets"), SharedLocations.accountSets("FreeBSD", "/home/jb"));
 
         var windows = SharedLocations.resolve(tmp.resolve("none"), tmp.resolve("none"), "Windows 11", "C:\\Users\\jb");
         Path appData = Path.of("C:\\Users\\jb", "AppData", "Local", "fornax");
-        assertEquals(appData.resolve("sets"), windows.sets("Windows 11", "C:\\Users\\jb"));
         assertEquals(appData.resolve("sets"), SharedLocations.accountSets("Windows 11", "C:\\Users\\jb"));
-        assertEquals(windows.dataDir().resolveSibling("sets"), windows.sets("Windows 11", "C:\\Users\\jb"),
+        assertEquals(windows.dataDir().resolveSibling("sets"), SharedLocations.accountSets("Windows 11", "C:\\Users\\jb"),
                 "beside the default data directory");
-
-        Path f = write(user(), "data-dir = ~/srv/fornax\n");
-        var l = resolve();
-        assertEquals(f.toString(), l.dataDirFrom());
-        assertEquals(Path.of(home(), "srv/fornax/sets"), l.sets("Linux", home()), "the user's data-dir");
-        write(machine(), "data-dir = /srv/fornax/server\n");
-        assertEquals(Path.of("/srv/fornax/server/sets"), resolve().sets("Linux", home()), "the machine's");
-
-        Path h = tmp.resolve("Users/jb");
-        Path dir = SharedLocations.userConfigDir("Windows 11", h.toString());
-        write(dir, "data-dir = ~/fx\n");
-        assertEquals(h.resolve("fx/sets"), SharedLocations.resolve(null, dir, "Windows 11", h.toString())
-                .sets("Windows 11", h.toString()), "on Windows too");
     }
 
     /** No variable of the caller's moves them: only the home given, the account's from the OS. */
@@ -723,15 +708,6 @@ class SharedLocationsTest {
                 + " Hugging Face token is the one in " + l.tokenFile(),
                 l.ignoredVariables(Map.of("FORNAX_HOME", fh, "HF_TOKEN", "hf_x")::get, sets));
 
-        // with a data-dir (#1275) its sets aren't where install.sh moves them: the message doesn't say it does
-        write(user(), "data-dir = /srv/fornax\n");
-        var d = resolve();
-        Path dirSets = d.sets("Linux", home());
-        assertEquals("the shared server's models are in " + d.hubCache() + " (model-cache from the default); ignoring "
-                + "the fine-tune sets in " + f.resolve("sets") + " (FORNAX_HOME=" + fh + "), which aren't the shared"
-                + " server's (those are in " + dirSets + "): move the ones to keep there",
-                d.ignoredVariables(Map.of("FORNAX_HOME", fh)::get, dirSets));
-
         // on Windows, where install.sh doesn't run, the account's aren't where it moves them either (#1275)
         Path winSets = SharedLocations.accountSets("Windows 11", home());
         assertEquals("the shared server's models are in " + l.hubCache() + " (model-cache from the default); ignoring "
@@ -743,33 +719,28 @@ class SharedLocationsTest {
     }
 
     /**
-     * The folder the shared server's sets are used from (#1275), the launcher's answer and the server's: its sets
-     * folder, but the account's ~/.local/share/fornax/sets, where it kept them before whatever its data-dir or OS, while
-     * only that holds sets (a pull's lock file isn't a set). Nothing made or moved.
+     * The folder the account's sets are used from (#1275), the launcher's answer and the server's: on Windows the
+     * app-data folder, but ~\.local\share\fornax\sets, where they were kept before, while only that holds sets (a
+     * pull's lock file isn't a set); elsewhere the one folder. Nothing made or moved.
      */
     @Test void theSetsInUseAreTheEarlierFolderWhileOnlyItHoldsSets() throws IOException {
-        Path account = SharedLocations.accountSets(home());
-        write(user(), "data-dir = " + tmp.resolve("srv") + "\n");
-        var d = resolve();
-        Path dirSets = tmp.resolve("srv/sets");
-        assertEquals(dirSets, d.setsInUse("Linux", home()), "sets in neither");
-        Files.createDirectories(account);
-        Files.writeString(account.resolve(".names.lock"), "");
-        assertEquals(dirSets, d.setsInUse("Linux", home()), "a lock file alone");
-        Files.writeString(account.resolve("a.json"), "{}");
-        assertEquals(account, d.setsInUse("Linux", home()), "only the earlier folder has sets");
-        assertFalse(Files.exists(dirSets), "nothing made");
-        Path winSets = SharedLocations.accountSets("Windows 11", home());
-        assertEquals(account, SharedLocations.resolve(tmp.resolve("none"), tmp.resolve("none"), "Windows 11", home())
-                .setsInUse("Windows 11", home()), "on Windows with no data-dir");
-        Files.createDirectories(dirSets);
-        Files.writeString(dirSets.resolve("b.json"), "{}");
-        assertEquals(dirSets, d.setsInUse("Linux", home()), "both: the folder of now");
+        String w = "Windows 11";
+        Path earlier = SharedLocations.accountSets(home()), now = SharedLocations.accountSets(w, home());
+        assertEquals(now, SharedLocations.setsInUse(w, home()), "sets in neither");
+        Files.createDirectories(earlier);
+        Files.writeString(earlier.resolve(".names.lock"), "");
+        assertEquals(now, SharedLocations.setsInUse(w, home()), "a lock file alone");
+        Files.writeString(earlier.resolve("a.json"), "{}");
+        assertEquals(earlier, SharedLocations.setsInUse(w, home()), "only the earlier folder has sets");
+        assertFalse(Files.exists(now), "nothing made");
+        assertEquals(earlier, SharedLocations.setsInUse("Linux", home()), "on Linux, the one folder");
+        Files.createDirectories(now);
+        Files.writeString(now.resolve("b.json"), "{}");
+        assertEquals(now, SharedLocations.setsInUse(w, home()), "both: the folder of now");
         List<Path> asked = new java.util.ArrayList<>();
-        assertEquals(dirSets, d.setsInUse("Linux", home(), (a, b) -> { asked.addAll(List.of(a, b)); return b; }));
-        assertEquals(List.of(account, dirSets), asked, "the pick is given the earlier folder, then the one of now");
-        assertTrue(Files.exists(account.resolve("a.json")), "nothing moved");
-        assertFalse(Files.exists(winSets), "nothing made");
+        assertEquals(now, SharedLocations.setsInUse(w, home(), (a, b) -> { asked.addAll(List.of(a, b)); return b; }));
+        assertEquals(List.of(earlier, now), asked, "the pick is given the earlier folder, then the one of now");
+        assertTrue(Files.exists(earlier.resolve("a.json")), "nothing moved");
     }
 
     /**

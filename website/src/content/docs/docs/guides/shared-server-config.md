@@ -27,7 +27,7 @@ Windows it is local, not roaming, as it names this machine's disks. Neither is m
 ## The keys
 
 ```properties
-# where the shared server keeps its pins, its server.json and its fine-tune sets
+# where the shared server keeps its pins and its server.json
 data-dir = /srv/fornax/server
 # the Hugging Face home whose hub folder holds the models: what HF_HOME would name
 model-cache = ~/models/huggingface
@@ -48,14 +48,10 @@ allow-user-config = true
 ```
 
 - `data-dir`: the shared server's data directory. By default `~/.local/share/fornax/server`
-  (`~/Library/Application Support/fornax/server` on macOS, `~\AppData\Local\fornax\server` on Windows). When a
-  file sets it, the shared server's fine-tune sets are in its `sets` folder, and so are those of `fornax`'s own
-  commands ([below](#the-clis-own-commands)). Without it they are in the account's data folder:
-  `~/.local/share/fornax/sets` on Linux and macOS, `~\AppData\Local\fornax\sets` on Windows. An app's own sets
-  (`Fornax.open`, a server of an app's own) stay in the account's data folder either way, as an app's model cache
-  stays its own. Sets in `~/.local/share/fornax/sets` (`~\.local\share\fornax\sets` on Windows), where the shared
-  server kept them before, are still used while the new folder has none, with a warning that says how to
-  [move them](/docs/guides/models/#moving-fine-tune-sets-from-an-earlier-folder).
+  (`~/Library/Application Support/fornax/server` on macOS, `~\AppData\Local\fornax\server` on Windows). The
+  fine-tune sets stay in the account's data folder whatever it says, `~/.local/share/fornax/sets`
+  (`~\AppData\Local\fornax\sets` on Windows): moving them with it is
+  [#1330](https://github.com/liberation-data/fornax4j/issues/1330).
 - `model-cache`: a Hugging Face home, the folder `HF_HOME` would name; the models are in its `hub` folder. By default
   `~/.cache/huggingface`. For a cache named today by `HF_HUB_CACHE=/x/hub`, it is `/x`.
 - `model-dirs`: folders searched for models after the cache, such as a ComfyUI `models` folder, in order, separated
@@ -132,8 +128,8 @@ No variable of the caller's moves these places, nor the fine-tune sets
 says once that it ignores one that names another place (`HF_HUB_CACHE`, `HF_HOME`, `XDG_CACHE_HOME`,
 a `FORNAX_MODEL_DIRS` listing a folder that isn't in `model-dirs`), a `FORNAX_HOME` whose `sets/` holds fine-tune sets
 (which aren't the account's: running install.sh again moves them, but on Windows, where install.sh doesn't run,
-move them yourself; with a `data-dir`, which aren't the shared server's: move them into its `sets` yourself; never the
-folder the shared server still uses while it kept them there [before](#the-keys)), or a token variable that is set. Nor does the caller's `HF_ENDPOINT` or `HF_HUB_OFFLINE` reach it: the shared server asks
+move them yourself; never the folder the shared server still uses while it kept them there
+[before](/docs/guides/models/#moving-fine-tune-sets-from-an-earlier-folder)), or a token variable that is set. Nor does the caller's `HF_ENDPOINT` or `HF_HUB_OFFLINE` reach it: the shared server asks
 its `hub-endpoint`, online unless `offline = true`, as one app's mirror or offline setting shouldn't be every app's.
 
 The launcher is given only an allowlist of the caller's environment: the system's basics (`PATH`, `HOME`, the locale,
@@ -159,7 +155,7 @@ shared server's own data directory that way is still the shared server.
 
 So is a `FornaxServer` an app builds itself with `discovery(true)` and the shared server's data directory: its
 `build()` applies this file as `fornax server` does, whoever builds it. Its models are in `model-cache`, with that
-cache's token file, its fine-tune sets (where [`data-dir`](#the-keys) puts them) and `model-dirs`; the Hub is `hub-endpoint`, online unless `offline`
+cache's token file, the account's fine-tune sets and `model-dirs`; the Hub is `hub-endpoint`, online unless `offline`
 is `true`; the workers its models run in (`fornax.isolation=process`) are given the same, by the server, so an app's own server in
 the same JVM gives its workers its own. What the app gives its builder wins: a hub built with its own `cacheRoot`,
 `token` or `tokenFile`, `sets` or `home`, `modelFolders`, `endpoint` or `offline` keeps each of those, and the file
@@ -383,9 +379,8 @@ administrator deletes `%ProgramData%\fornax4j` and everything in it, makes it ag
 ## The CLI's own commands
 
 `fornax pull`, `fornax list`, `fornax info`, and the commands that load or remove a model, use the shared server's
-places, found as the shared server finds them: its `model-cache` (its token file with it), its `model-dirs`, and its
-fine-tune sets (the `sets` folder of its [`data-dir`](#the-keys) when a file sets one, else the account's
-`~/.local/share/fornax/sets`, `~\AppData\Local\fornax\sets` on Windows). So a model you pull is one the shared
+places, found as the shared server finds them: its `model-cache` (its token file with it), its `model-dirs`, and the
+account's fine-tune sets, `~/.local/share/fornax/sets` (`~\AppData\Local\fornax\sets` on Windows). So a model you pull is one the shared
 server serves, and `fornax list` shows what it sees. They ask the shared server's `hub-endpoint`, and nothing when `offline = true`, so a
 pull fills the cache from the mirror the shared server uses; a command's own `HF_ENDPOINT` or `HF_HUB_OFFLINE` wins
 over the file, each apart, as it is what that one command was asked to do. That includes `HF_HUB_OFFLINE=0` over the
@@ -496,8 +491,7 @@ starts the user's install.
 
 Fine-tune sets now always live in your account's data folder (`~/.local/share/fornax/sets`;
 `~\AppData\Local\fornax\sets` on Windows), for every app: the shared server, `fornax`'s commands, `Fornax.open` and
-a server of an app's own; for the shared server and `fornax`'s commands, in its `data-dir`'s `sets` when a file sets
-[`data-dir`](#the-keys). install.sh moves them into `~/.local/share/fornax/sets` from an
+a server of an app's own. install.sh moves them into `~/.local/share/fornax/sets` from an
 earlier `FORNAX_HOME` or `XDG_DATA_HOME` install. No app's `FORNAX_HOME`, `-Dfornax.home` or `XDG_DATA_HOME`, and no
 install record, moves them, and the launcher takes `FORNAX_HOME` out of the shared server's environment.
 

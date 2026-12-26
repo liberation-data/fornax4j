@@ -378,23 +378,31 @@ class SharedServerTest {
     }
 
     /**
-     * With a data-dir set and the sets the shared server kept before #1275 still only in the account's folder, which
-     * an explicit FORNAX_HOME names, the server uses those (FornaxHome.sharedSets): the launcher mustn't say it ignores
-     * them (#1275).
+     * A config's data-dir doesn't move the fine-tune sets (#1275; moving them is #1330): the launcher's are the
+     * account's, as the server's are (FornaxHome.sharedSets), never the data-dir's sets folder. So a FORNAX_HOME naming
+     * the account's folder is nothing to say, and sets in the data-dir's sets folder are said to be ignored.
      */
-    @Test void theLauncherDoesntSayItIgnoresTheSetsTheServerUses() throws Exception {
-        Path account = SharedLocations.accountSets(home().toString());
+    @Test void aConfiguredDataDirDoesntMoveTheSets() throws Exception {
+        String os = System.getProperty("os.name");
+        Path account = SharedLocations.accountSets(os, home().toString()), srv = tmp.resolve("srv");
         Files.createDirectories(account);
         Files.writeString(account.resolve("a.json"), "{}");
-        Path userConfig = SharedLocations.userConfigDir(System.getProperty("os.name"), home().toString());
+        Path userConfig = SharedLocations.userConfigDir(os, home().toString());
         Files.createDirectories(userConfig);
-        Files.writeString(userConfig.resolve(SharedLocations.FILE), "data-dir = " + tmp.resolve("srv") + "\n");
+        Files.writeString(userConfig.resolve(SharedLocations.FILE), "data-dir = " + srv + "\n");
         var e = env(Map.of("FORNAX_HOME", account.getParent().toString()));
         var shared = e.locations();
-        assertEquals(tmp.resolve("srv"), shared.dataDir());
+        assertEquals(srv, shared.dataDir(), "the config is read");
         Path sets = SharedServer.sets(e, shared);
-        assertEquals(account, sets, "the account's, while the data-dir's has none, as the server has it");
-        assertNull(shared.ignoredVariables(e.variables()::get, sets), "the launcher says nothing of the sets it uses");
+        assertEquals(account, sets, "the account's, not the data-dir's");
+        assertNull(shared.ignoredVariables(e.variables()::get, sets), "the launcher says nothing of the sets in use");
+
+        Files.createDirectories(srv.resolve("sets"));
+        Files.writeString(srv.resolve("sets/b.json"), "{}");
+        var f = env(Map.of("FORNAX_HOME", srv.toString()));
+        assertEquals(account, SharedServer.sets(f, f.locations()), "sets in the data-dir's folder don't move them");
+        String said = f.locations().ignoredVariables(f.variables()::get, account);
+        assertTrue(said.contains("ignoring the fine-tune sets in " + srv.resolve("sets")), said);
     }
 
     /**

@@ -48,7 +48,7 @@ class SharedCacheTest {
     /** {@link CliCache#choose} with the tests' account's sets. */
     CliCache choose(java.util.function.Supplier<SharedLocations> shared, java.util.function.Function<String, String> env,
             PrintStream err) {
-        return CliCache.choose(shared, l -> sets(), env, err);
+        return CliCache.choose(shared, this::sets, env, err);
     }
 
     final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
@@ -74,16 +74,19 @@ class SharedCacheTest {
     }
 
     /**
-     * A config that sets data-dir moves the commands' sets into its sets folder, as it does the shared server's
-     * (#1275): the commands' own choice, FornaxHome.sharedSets, not the tests' stand-in. A set is in it already, so
-     * whatever the tests' account folder holds, it is the one used.
+     * A config that sets data-dir doesn't move the commands' sets (#1275; moving them is #1330): they are the
+     * account's, as the shared server's are, by the commands' own choice, FornaxHome.sharedSets, not the tests'
+     * stand-in. A set in the data-dir's sets folder doesn't draw them there.
      */
-    @Test void aConfiguredDataDirHoldsTheCommandsSets() throws Exception {
+    @Test void aConfiguredDataDirLeavesTheCommandsSetsTheAccounts() throws Exception {
         Path srv = tmp.resolve("srv");
         Files.createDirectories(srv.resolve("sets"));
         Files.writeString(srv.resolve("sets/b.json"), "{}");
         var l = configured("data-dir = " + srv + "\n");
-        assertEquals(srv.resolve("sets"), CliCache.choose(() -> l, Map.<String, String>of()::get, err).sets());
+        assertEquals(srv, l.dataDir(), "the config is read");
+        assertEquals(SharedLocations.accountSets(System.getProperty("os.name"),
+                org.fornax4j.api.internal.AccountHome.home()), CliCache.choose(() -> l, Map.<String, String>of()::get, err)
+                .sets());
     }
 
     /**

@@ -391,9 +391,8 @@ The set is put together from the repo's file list and the files' headers, before
 
 A pull pins the set: the revision (default `main`) resolves to its commit, and each part to its sha256. It is kept as
 a small JSON manifest in your account's data folder, `~/.local/share/fornax/sets` (`~\AppData\Local\fornax\sets` on
-Windows), for every app: the shared server, `fornax`'s commands, `Fornax.open` and a server of an app's own alike,
-but that the shared server and `fornax`'s commands keep theirs in the `sets` folder of the shared server's `data-dir`
-when its [config](/docs/guides/shared-server-config/#the-keys) sets one (sets an earlier Fornax4j kept elsewhere: see
+Windows), for every app: the shared server, `fornax`'s commands, `Fornax.open` and a server of an app's own alike
+(sets an earlier Fornax4j kept elsewhere: see
 [below](#moving-fine-tune-sets-from-an-earlier-folder)). From then on its reference names it offline too:
 `ModelCatalog.byName` and `hub.named` find it, `fornax list`, a server's `GET /v1/models` and `ModelCatalog.withSaved()`
 list it beside the catalogue's sets, titled after its base, repo and variant ("LTX-2.5 22B distilled, some/fine-tune
@@ -428,10 +427,9 @@ that isn't a full path, such as `~/fx` or `fx`, named that folder: Fornax4j stil
 your account's folder has none, but a later release stops looking there. Up to 0.4.8, a full-path `FORNAX_HOME` or
 `-Dfornax.home` kept them in its `sets/`: neither moves the sets now, and Fornax4j reads those the same way, while your
 account's folder has none (running install.sh again moves its own install's). And since
-[#1275](https://github.com/liberation-data/fornax4j/issues/1275), the shared server keeps its sets in its `data-dir`'s
-`sets` when a `shared-server.properties` sets `data-dir`, and on Windows your account's sets are in
-`~\AppData\Local\fornax\sets`: sets in `~/.local/share/fornax/sets` (`~\.local\share\fornax\sets`), where they
-were kept before, are read the same way while the new folder has none. Either way, move them. The warning names both folders. To move them:
+[#1275](https://github.com/liberation-data/fornax4j/issues/1275), on Windows your account's sets are in
+`~\AppData\Local\fornax\sets`: sets in `~\.local\share\fornax\sets`, where they were kept before, are read the same
+way while the new folder has none. Either way, move them. The warning names both folders. To move them:
 
 1. Stop Fornax4j: every app, server, Studio and `fornax` command using it. One still running keeps using the old
    folder until it restarts.

@@ -617,12 +617,12 @@ public final class SharedServer {
     }
 
     /**
-     * The fine-tune sets the shared server of {@code shared}'s locations uses, for {@code env}'s OS and account home
-     * ({@link SharedLocations#setsInUse}, as the server finds them), which the launcher says what it ignores beside
-     * ({@link SharedLocations#ignoredVariables}); null for no shared server.
+     * The fine-tune sets the shared server uses, for {@code env}'s OS and account home ({@link SharedLocations#setsInUse},
+     * as the server finds them, whatever {@code shared}'s {@code data-dir}), which the launcher says what it ignores
+     * beside ({@link SharedLocations#ignoredVariables}); null for no shared server.
      */
     static Path sets(Environment env, SharedLocations shared) {
-        return shared == null ? null : shared.setsInUse(env.osName(), env.home());
+        return shared == null ? null : SharedLocations.setsInUse(env.osName(), env.home());
     }
 
     /**

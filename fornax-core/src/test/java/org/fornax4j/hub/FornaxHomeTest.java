@@ -260,48 +260,20 @@ class FornaxHomeTest {
     }
     // ---- the shared server's sets (#1261) ----
 
-    /** The shared server's locations under {@code home}: the defaults, or {@code dataDir} from a config, {@code /c}. */
-    org.fornax4j.api.SharedLocations locations(String home, Path dataDir) {
-        var l = org.fornax4j.api.SharedLocations.resolve(null, tmp.resolve("no-config"), "Linux", home);
-        return dataDir == null ? l : new org.fornax4j.api.SharedLocations(dataDir, "/c", l.modelCache(),
-                l.modelCacheFrom(), l.modelDirs(), l.modelDirsFrom());
-    }
-
     /**
-     * The shared server's sets (#1275): with no data-dir, the account's, nothing looked at on Linux; with a data-dir
-     * from a config, its {@code sets}. Sets the account's folder kept before, the shared server's whatever data-dir
-     * said, are used while the data-dir's has none, by reads and pulls alike, with the one warning saying where to move
-     * them; with sets in both, the data-dir's are used, the account's named. Nothing is made or moved. Each case its
-     * own data-dir, as the folder found is settled once a process for each pair.
+     * The shared server's sets (#1275) are the account's, every app's: on Linux the one folder, nothing looked at, so
+     * nothing said and nothing made. No config is asked, so its data-dir moves nothing (moving them with it is #1330).
      */
-    @Test void theSharedServersSetsAreInItsDataDirTheAccountsEarlierOnesFound() throws Exception {
+    @Test void theSharedServersSetsAreTheAccounts() throws Exception {
         String home = tmp.resolve("home").toString();
         Map<Path, String> before = everything(tmp);
         assertEquals(List.of(), logged(() -> {
-            assertEquals(newSets(), FornaxHome.sharedSets(locations(home, null), "Linux", home), "the default");
-            assertEquals(tmp.resolve("none/sets"), FornaxHome.sharedSets(locations(home, tmp.resolve("none")), "Linux",
-                    home), "sets at neither: the data-dir's");
+            assertEquals(newSets(), FornaxHome.sharedSets("Linux", home));
+            assertEquals(org.fornax4j.api.SharedLocations.setsInUse("Linux", home), FornaxHome.sharedSets("Linux", home),
+                    "the launcher's answer too");
             return null;
         }));
         assertEquals(before, everything(tmp), "nothing made");
-
-        manifest(newSets(), "a.json");   // kept by the shared server before #1275, whatever its data-dir
-        Path[] found = new Path[1];
-        Path only = tmp.resolve("only");
-        List<String> said = logged(() -> {
-            found[0] = FornaxHome.sharedSets(locations(home, only), "Linux", home);
-            return FornaxHome.sharedSets(locations(home, only), "Linux", home);
-        });
-        assertEquals(newSets(), found[0], "the account's, while the data-dir's has none");
-        assertEquals(found[0], locations(home, only).setsInUse("Linux", home), "the launcher's answer too");
-        assertEquals(List.of(using(newSets(), only.resolve("sets"))), said);
-
-        Path both = tmp.resolve("both");
-        manifest(both.resolve("sets"), "b.json");
-        said = logged(() -> found[0] = FornaxHome.sharedSets(locations(home, both), "Linux", home));
-        assertEquals(both.resolve("sets"), found[0]);
-        assertEquals(found[0], locations(home, both).setsInUse("Linux", home), "the launcher's answer too");
-        assertEquals(List.of(unused(newSets(), both.resolve("sets"))), said);
     }
 
     /**
@@ -320,7 +292,7 @@ class FornaxHomeTest {
                 neither)));
         assertEquals(appData, found[0]);
         assertEquals(appData, FornaxHome.accountSets(w, neither));
-        assertEquals(appData, FornaxHome.sharedSets(locations(neither, null), w, neither), "the shared server's too");
+        assertEquals(appData, FornaxHome.sharedSets(w, neither), "the shared server's too");
 
         String old = tmp.resolve("old").toString();
         Path oldSets = tmp.resolve("old/.local/share/fornax/sets");
@@ -329,7 +301,7 @@ class FornaxHomeTest {
         Map<Path, String> before = everything(tmp);
         List<String> said = logged(() -> {
             found[0] = FornaxHome.sets(w, old, null, Map.<String, String>of()::get, old);
-            assertEquals(found[0], FornaxHome.sharedSets(locations(old, null), w, old), "the shared server's alike");
+            assertEquals(found[0], FornaxHome.sharedSets(w, old), "the shared server's alike");
             return null;
         });
         assertEquals(oldSets, found[0], "the old folder, while the new has none");

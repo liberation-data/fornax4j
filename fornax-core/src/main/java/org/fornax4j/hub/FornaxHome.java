@@ -49,10 +49,10 @@ public final class FornaxHome {
     /**
      * Where the fine-tune sets are kept, for every app (#1261): {@code sets/} in the account's own data folder,
      * {@code ~/.local/share/fornax} under the account's home from the OS ({@link #accountSets()}), on Linux, macOS and
-     * the others, {@code ~\AppData\Local\fornax} on Windows (#1275), as the shared server (unless its config sets
-     * {@code data-dir}: {@link #sharedSets}), {@code fornax}'s commands, {@code Fornax.open} and a server of an app's
-     * own all have it. Neither {@value #PROPERTY} nor {@value #ENV} moves them, nor {@code XDG_DATA_HOME}: those
-     * place only an install's versions ({@link #root()}); an app that keeps its sets elsewhere says so to its hub
+     * the others, {@code ~\AppData\Local\fornax} on Windows (#1275), as the shared server ({@link #sharedSets}),
+     * {@code fornax}'s commands, {@code Fornax.open} and a server of an app's own all have it. Neither
+     * {@value #PROPERTY} nor {@value #ENV} moves them, nor {@code XDG_DATA_HOME}: those place only an install's
+     * versions ({@link #root()}); an app that keeps its sets elsewhere says so to its hub
      * ({@link FornaxHub.Builder#sets}, {@link FornaxHub.Builder#home}). When the OS can't give the account's home (a
      * container's uid with no passwd entry, say) it is {@code user.home}'s, with a warning, as it was before, so that
      * no app that can't find the account fails for that alone.
@@ -75,19 +75,18 @@ public final class FornaxHome {
     }
 
     /**
-     * {@link #sets()} on the OS {@code osName}: the account's on {@code osName} ({@link #accountSets(String, String)}),
-     * or the folder every OS had before #1275 ({@link #accountSets(String)}) while it alone has sets, the two one but
-     * on Windows; then, from that, the earlier places {@link #sets(String, String, Function, String)} finds, so a
+     * {@link #sets()} on the OS {@code osName}: the account's in use ({@link #sharedSets(String, String)}, the shared
+     * server's); then, from that, the earlier places {@link #sets(String, String, Function, String)} finds, so a
      * warning names the folder used now.
      */
     static Path sets(String osName, String accountHome, String property, Function<String, String> env,
             String userHome) {
-        return sets(earlierOr(accountSets(accountHome), accountSets(osName, accountHome)), property, env, userHome);
+        return sets(sharedSets(osName, accountHome), property, env, userHome);
     }
 
     /**
-     * The account's fine-tune sets' folder, every app's ({@link #sets()}, #1261), and the shared server's when its
-     * config sets no {@code data-dir} ({@link #sharedSets}): {@code sets/} in the account's own data folder,
+     * The account's fine-tune sets' folder, every app's ({@link #sets()}, #1261), and the shared server's
+     * ({@link #sharedSets}): {@code sets/} in the account's own data folder,
      * {@code ~/.local/share/fornax} under the account's home from the OS
      * ({@link org.fornax4j.api.internal.AccountHome}), {@code ~\AppData\Local\fornax} on Windows
      * ({@link SharedLocations#accountSets(String, String)}). Never from {@code user.home},
@@ -115,23 +114,22 @@ public final class FornaxHome {
 
     /**
      * The shared server's fine-tune sets' folder, for the shared server and {@code fornax}'s commands, which use what
-     * it does (#1275): {@code sets} in the {@code data-dir} its config {@code l} sets, else the account's
-     * ({@link SharedLocations#sets}). Sets kept before #1275 in the account's
-     * {@code ~/.local/share/fornax/sets} ({@link #accountSets(String)}), the shared server's folder whatever its config
-     * said, aren't lost: while that folder alone has sets it is used, by reads and pulls alike. The choice is
-     * {@link SharedLocations#setsInUse}'s, the launcher's too, settled once a process and warned of
-     * here, with how to move them, as {@link #sets()} finds an earlier place ({@link #find}). Without {@link #sets()}'s
-     * other fallbacks, which follow an app's own settings: no app's environment moves the shared server's sets.
+     * it does: the account's ({@link #accountSets()}), whatever its config's {@code data-dir} says (moving them with it
+     * is #1330). Sets kept before #1275 in {@code ~\.local\share\fornax\sets} on Windows ({@link #accountSets(String)})
+     * aren't lost: while that folder alone has sets it is used, by reads and pulls alike. The choice is
+     * {@link SharedLocations#setsInUse}'s, the launcher's too, settled once a process and warned of here, with how to
+     * move them, as {@link #sets()} finds an earlier place ({@link #find}). Without {@link #sets()}'s other fallbacks,
+     * which follow an app's own settings: no app's environment moves the shared server's sets.
      *
      * @throws org.fornax4j.api.internal.AccountHome.Unknown when the OS can't give the account's home
      */
-    public static Path sharedSets(SharedLocations l) {
-        return sharedSets(l, System.getProperty("os.name"), org.fornax4j.api.internal.AccountHome.home());
+    public static Path sharedSets() {
+        return sharedSets(System.getProperty("os.name"), org.fornax4j.api.internal.AccountHome.home());
     }
 
-    /** {@link #sharedSets(SharedLocations)} on the OS {@code osName}, for {@code accountHome}. */
-    static Path sharedSets(SharedLocations l, String osName, String accountHome) {
-        return l.setsInUse(osName, accountHome, FornaxHome::earlierOr);
+    /** {@link #sharedSets()} on the OS {@code osName}, for the account's home {@code accountHome}. */
+    static Path sharedSets(String osName, String accountHome) {
+        return SharedLocations.setsInUse(osName, accountHome, FornaxHome::earlierOr);
     }
 
     /**
