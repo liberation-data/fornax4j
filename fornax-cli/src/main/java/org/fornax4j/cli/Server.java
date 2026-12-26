@@ -447,7 +447,7 @@ final class Server {
         if (shared != null) {
             formerDataDir = formerDataDir(shared, System::getenv, System.getProperty("os.name"), AccountHome.home());
             if (formerDataDir != null) err.println("[fornax] " + formerDataDir);
-            for (String line : sharedNotes(shared, System::getenv, org.fornax4j.hub.FornaxHome.accountSets()))
+            for (String line : sharedNotes(shared, System::getenv, org.fornax4j.hub.FornaxHome.sharedSets(shared)))
                 err.println("[fornax] " + line);
         }
         return Detach.start(a, dataDir, shared, formerDataDir, wait, out, err);

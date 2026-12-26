@@ -117,10 +117,13 @@ class FornaxHomeTest {
     Path newSets() { return tmp.resolve("home/.local/share/fornax/sets"); }
 
     /** The warning that names sets at {@code old}, where an earlier Fornax4j kept them, unused. */
-    String unused(Path old) {
+    String unused(Path old) { return unused(old, newSets()); }
+
+    /** {@link #unused(Path)}, the sets used those in {@code now}. */
+    static String unused(Path old, Path now) {
         return "WARNING: Fine-tune sets in " + old + ", where an earlier Fornax4j kept them, aren't used: Fornax4j"
-                + " uses those in " + newSets() + " now. To use the old ones, stop Fornax4j and move them into "
-                + newSets() + ", checking first for sets of the same name: see " + FornaxHome.MOVING + " (#1261)";
+                + " uses those in " + now + " now. To use the old ones, stop Fornax4j and move them into "
+                + now + ", checking first for sets of the same name: see " + FornaxHome.MOVING + " (#1261)";
     }
 
     /** {@link FornaxHome#sets(String, String, java.util.function.Function, String)} for {@link #env()}, twice. */
@@ -150,10 +153,13 @@ class FornaxHomeTest {
     }
 
     /** The warning that says sets at {@code old}, where an earlier Fornax4j kept them, are used, and how to move them. */
-    String using(Path old) {
+    String using(Path old) { return using(old, newSets()); }
+
+    /** {@link #using(Path)}, the sets now kept in {@code now}. */
+    static String using(Path old, Path now) {
         return "WARNING: Using Fornax4j's fine-tune sets from " + old + ", where an earlier Fornax4j kept them."
-                + " Fornax4j keeps them in " + newSets() + " now, and a later release stops looking there:"
-                + " to move them, stop Fornax4j and move the contents of " + old + " into " + newSets() + ": see"
+                + " Fornax4j keeps them in " + now + " now, and a later release stops looking there:"
+                + " to move them, stop Fornax4j and move the contents of " + old + " into " + now + ": see"
                 + " https://fornax4j.org/docs/guides/models/#moving-fine-tune-sets-from-an-earlier-folder (#1204)";
     }
 
@@ -253,6 +259,89 @@ class FornaxHomeTest {
         assertEquals(newSets(), FornaxHome.sets(home, "/a\0b", Map.<String, String>of()::get, home));
     }
     // ---- the shared server's sets (#1261) ----
+
+    /** The shared server's locations under {@code home}: the defaults, or {@code dataDir} from a config, {@code /c}. */
+    org.fornax4j.api.SharedLocations locations(String home, Path dataDir) {
+        var l = org.fornax4j.api.SharedLocations.resolve(null, tmp.resolve("no-config"), "Linux", home);
+        return dataDir == null ? l : new org.fornax4j.api.SharedLocations(dataDir, "/c", l.modelCache(),
+                l.modelCacheFrom(), l.modelDirs(), l.modelDirsFrom());
+    }
+
+    /**
+     * The shared server's sets (#1275): with no data-dir, the account's, nothing looked at on Linux; with a data-dir
+     * from a config, its {@code sets}. Sets the account's folder kept before, the shared server's whatever data-dir
+     * said, are used while the data-dir's has none, by reads and pulls alike, with the one warning saying where to move
+     * them; with sets in both, the data-dir's are used, the account's named. Nothing is made or moved. Each case its
+     * own data-dir, as the folder found is settled once a process for each pair.
+     */
+    @Test void theSharedServersSetsAreInItsDataDirTheAccountsEarlierOnesFound() throws Exception {
+        String home = tmp.resolve("home").toString();
+        Map<Path, String> before = everything(tmp);
+        assertEquals(List.of(), logged(() -> {
+            assertEquals(newSets(), FornaxHome.sharedSets(locations(home, null), "Linux", home), "the default");
+            assertEquals(tmp.resolve("none/sets"), FornaxHome.sharedSets(locations(home, tmp.resolve("none")), "Linux",
+                    home), "sets at neither: the data-dir's");
+            return null;
+        }));
+        assertEquals(before, everything(tmp), "nothing made");
+
+        manifest(newSets(), "a.json");   // kept by the shared server before #1275, whatever its data-dir
+        Path[] found = new Path[1];
+        Path only = tmp.resolve("only");
+        List<String> said = logged(() -> {
+            found[0] = FornaxHome.sharedSets(locations(home, only), "Linux", home);
+            return FornaxHome.sharedSets(locations(home, only), "Linux", home);
+        });
+        assertEquals(newSets(), found[0], "the account's, while the data-dir's has none");
+        assertEquals(List.of(using(newSets(), only.resolve("sets"))), said);
+
+        Path both = tmp.resolve("both");
+        manifest(both.resolve("sets"), "b.json");
+        said = logged(() -> found[0] = FornaxHome.sharedSets(locations(home, both), "Linux", home));
+        assertEquals(both.resolve("sets"), found[0]);
+        assertEquals(List.of(unused(newSets(), both.resolve("sets"))), said);
+    }
+
+    /**
+     * On Windows the account's sets are in its app-data folder, {@code ~\AppData\Local\fornax\sets}, every app's
+     * and the shared server's alike (#1275). Sets kept in {@code ~\.local\share\fornax\sets} before are used while
+     * the new folder has none, with the one warning; with sets in both, the new folder's, the old named. Each case its
+     * own home, as the folder found is settled once a process for each pair. On Linux, which takes the name
+     * "Windows 11" as Windows does, as the rest of the code does.
+     */
+    @Test void onWindowsTheSetsAreInAppDataTheEarlierOnesFound() throws Exception {
+        String w = "Windows 11";
+        String neither = tmp.resolve("neither").toString();
+        Path appData = tmp.resolve("neither/AppData/Local/fornax/sets");
+        Path[] found = new Path[1];
+        assertEquals(List.of(), logged(() -> found[0] = FornaxHome.sets(w, neither, null, Map.<String, String>of()::get,
+                neither)));
+        assertEquals(appData, found[0]);
+        assertEquals(appData, FornaxHome.accountSets(w, neither));
+        assertEquals(appData, FornaxHome.sharedSets(locations(neither, null), w, neither), "the shared server's too");
+
+        String old = tmp.resolve("old").toString();
+        Path oldSets = tmp.resolve("old/.local/share/fornax/sets");
+        Path newSets = tmp.resolve("old/AppData/Local/fornax/sets");
+        manifest(oldSets, "a.json");
+        Map<Path, String> before = everything(tmp);
+        List<String> said = logged(() -> {
+            found[0] = FornaxHome.sets(w, old, null, Map.<String, String>of()::get, old);
+            assertEquals(found[0], FornaxHome.sharedSets(locations(old, null), w, old), "the shared server's alike");
+            return null;
+        });
+        assertEquals(oldSets, found[0], "the old folder, while the new has none");
+        assertEquals(List.of(using(oldSets, newSets)), said, "once, for every app and the shared server");
+        assertEquals(before, everything(tmp), "nothing made or moved");
+
+        String both = tmp.resolve("both").toString();
+        manifest(tmp.resolve("both/.local/share/fornax/sets"), "a.json");
+        manifest(tmp.resolve("both/AppData/Local/fornax/sets"), "b.json");
+        said = logged(() -> found[0] = FornaxHome.sets(w, both, null, Map.<String, String>of()::get, both));
+        assertEquals(tmp.resolve("both/AppData/Local/fornax/sets"), found[0]);
+        assertEquals(List.of(unused(tmp.resolve("both/.local/share/fornax/sets"),
+                tmp.resolve("both/AppData/Local/fornax/sets"))), said);
+    }
 
     /** An install record at {@code home}, naming {@code launcher}, as install.sh writes it: 0644. */
     static void record(Path home, Path launcher) throws IOException {

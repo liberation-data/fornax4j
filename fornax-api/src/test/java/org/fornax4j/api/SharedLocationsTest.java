@@ -136,6 +136,39 @@ class SharedLocationsTest {
                 "the others as Linux");
     }
 
+    /**
+     * The fine-tune sets (#1275): with no data-dir, the account's, in ~/.local/share/fornax on Linux, macOS and the
+     * others as before, and on Windows in the app-data folder beside the default data directory, from the home, never
+     * LOCALAPPDATA; with a data-dir from either config, its sets folder, on every OS.
+     */
+    @Test void theSetsAreTheAccountsOrInTheConfigsDataDir() throws IOException {
+        assertEquals(Path.of(home(), ".local/share/fornax/sets"), resolve().sets("Linux", home()));
+        assertEquals(SharedLocations.accountSets(home()), SharedLocations.accountSets("Linux", home()));
+        assertEquals(Path.of("/Users/jb/.local/share/fornax/sets"), SharedLocations.resolve(tmp.resolve("none"),
+                tmp.resolve("none"), "Mac OS X", "/Users/jb").sets("Mac OS X", "/Users/jb"), "macOS as before");
+        assertEquals(Path.of("/home/jb/.local/share/fornax/sets"), SharedLocations.accountSets("FreeBSD", "/home/jb"));
+
+        var windows = SharedLocations.resolve(tmp.resolve("none"), tmp.resolve("none"), "Windows 11", "C:\\Users\\jb");
+        Path appData = Path.of("C:\\Users\\jb", "AppData", "Local", "fornax");
+        assertEquals(appData.resolve("sets"), windows.sets("Windows 11", "C:\\Users\\jb"));
+        assertEquals(appData.resolve("sets"), SharedLocations.accountSets("Windows 11", "C:\\Users\\jb"));
+        assertEquals(windows.dataDir().resolveSibling("sets"), windows.sets("Windows 11", "C:\\Users\\jb"),
+                "beside the default data directory");
+
+        Path f = write(user(), "data-dir = ~/srv/fornax\n");
+        var l = resolve();
+        assertEquals(f.toString(), l.dataDirFrom());
+        assertEquals(Path.of(home(), "srv/fornax/sets"), l.sets("Linux", home()), "the user's data-dir");
+        write(machine(), "data-dir = /srv/fornax/server\n");
+        assertEquals(Path.of("/srv/fornax/server/sets"), resolve().sets("Linux", home()), "the machine's");
+
+        Path h = tmp.resolve("Users/jb");
+        Path dir = SharedLocations.userConfigDir("Windows 11", h.toString());
+        write(dir, "data-dir = ~/fx\n");
+        assertEquals(h.resolve("fx/sets"), SharedLocations.resolve(null, dir, "Windows 11", h.toString())
+                .sets("Windows 11", h.toString()), "on Windows too");
+    }
+
     /** No variable of the caller's moves them: only the home given, the account's from the OS. */
     @Test void theCallersEnvironmentMovesNothing() {
         Map<String, String> env = Map.of("HOME", "/sandbox", "HF_HOME", "/sandbox/hf", "HF_HUB_CACHE", "/sandbox/hub",

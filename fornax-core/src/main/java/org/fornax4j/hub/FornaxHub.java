@@ -164,8 +164,9 @@ public final class FornaxHub {
      * place of only what its app left to the defaults, which would be the environment's: its model cache's {@code hub}
      * folder and {@code token} file, its model folders, its Hub, and its offline setting, a refusal for which names the
      * file ({@link org.fornax4j.api.SharedLocations#offlineWhy}), as a Hub it can't reach says to set it there; and
-     * {@code sets}, the account's. How a {@code FornaxServer} built for the shared server's data directory takes them
-     * (#1273, #1274): what its builder was given, then {@code shared-server.properties}, then the account's defaults.
+     * {@code sets}, the shared server's ({@link FornaxHome#sharedSets}). How a {@code FornaxServer} built for the
+     * shared server's data directory takes them (#1273, #1274): what its builder was given, then
+     * {@code shared-server.properties}, then the account's defaults.
      */
     public FornaxHub forSharedUnlessGiven(org.fornax4j.api.SharedLocations l, Path sets) {
         Builder b = shared(l.hubCache(), l.tokenFile(), sets, new ModelFolders(l.modelDirs()), true);
@@ -1646,7 +1647,7 @@ public final class FornaxHub {
         /**
          * The fine-tune sets' folder itself, in place of the account's ({@link FornaxHome#sets()}) and of
          * {@code sets/} in {@link #home}: for an app that keeps its sets elsewhere, and the shared server, which names
-         * the account's own ({@link FornaxHome#accountSets}) without {@link FornaxHome#sets()}'s fallbacks.
+         * its own ({@link FornaxHome#sharedSets}), not {@link FornaxHome#sets()}, which follows an app's settings.
          */
         public Builder sets(Path sets) { this.sets = java.util.Objects.requireNonNull(sets, "sets"); return this; }
 

@@ -50,10 +50,11 @@ public final class FornaxHome {
 
     /**
      * Where the fine-tune sets are kept, for every app (#1261): {@code sets/} in the account's own data folder,
-     * {@code ~/.local/share/fornax} under the account's home from the OS ({@link #accountSets()}), on every OS, as the
-     * shared server, {@code fornax}'s commands, {@code Fornax.open} and a server of an app's own all have it. Neither
-     * {@value #PROPERTY} nor {@value #ENV} moves them, nor {@code XDG_DATA_HOME}: those place only an install's
-     * versions ({@link #root()}); an app that keeps its sets elsewhere says so to its hub
+     * {@code ~/.local/share/fornax} under the account's home from the OS ({@link #accountSets()}), on Linux, macOS and
+     * the others, {@code ~\AppData\Local\fornax} on Windows (#1275), as the shared server (unless its config sets
+     * {@code data-dir}: {@link #sharedSets}), {@code fornax}'s commands, {@code Fornax.open} and a server of an app's
+     * own all have it. Neither {@value #PROPERTY} nor {@value #ENV} moves them, nor {@code XDG_DATA_HOME}: those
+     * place only an install's versions ({@link #root()}); an app that keeps its sets elsewhere says so to its hub
      * ({@link FornaxHub.Builder#sets}, {@link FornaxHub.Builder#home}). When the OS can't give the account's home (a
      * container's uid with no passwd entry, say) it is {@code user.home}'s, with a warning, as it was before, so that
      * no app that can't find the account fails for that alone.
@@ -64,30 +65,85 @@ public final class FornaxHome {
      * some, the old one is used, by reads and pulls alike, and a warning says how to move them ({@link #find}). The
      * same for sets in the {@code sets/} of a full-path {@value #ENV} or {@value #PROPERTY}, where 0.4.8 kept them, so
      * that an app whose user never reruns install.sh (which moves its own) keeps its sets. Those under a
-     * {@code user.home} other than the account's home, 0.4.8's default there, aren't looked at. Nothing is moved
-     * here: a move that fails half-way, or races a pull, could lose a set, and leaving them where they are loses
-     * nothing.
+     * {@code user.home} other than the account's home, 0.4.8's default there, aren't looked at. On Windows, where
+     * they were kept in {@code ~\.local\share\fornax\sets} before #1275, that folder is found the same way, as the
+     * earlier place, while the new one has none. Nothing is moved here: a move that fails half-way, or races a pull,
+     * could lose a set, and leaving them where they are loses nothing.
      */
     public static Path sets() {
         String userHome = System.getProperty("user.home");
-        return sets(accountHome(org.fornax4j.api.internal.AccountHome::home, userHome), System.getProperty(PROPERTY),
-                System::getenv, userHome);
+        return sets(System.getProperty("os.name"), accountHome(org.fornax4j.api.internal.AccountHome::home, userHome),
+                System.getProperty(PROPERTY), System::getenv, userHome);
     }
 
     /**
-     * The fine-tune sets' folder of the shared server, and of every app ({@link #sets()}, #1261): {@code sets/} in
-     * the account's own data folder, {@code ~/.local/share/fornax} under the account's home from the OS
-     * ({@link org.fornax4j.api.internal.AccountHome}), on every OS. Never from {@code user.home}, {@value #PROPERTY},
-     * {@value #ENV}, {@code XDG_DATA_HOME} or an install record, so no app that starts the shared server, or runs
-     * {@code fornax}'s commands for it, and no install made elsewhere, moves them: {@value #ENV} places only an
-     * install's versions. install.sh moves sets kept in an earlier {@value #ENV} or {@code XDG_DATA_HOME} install here.
+     * {@link #sets()} on the OS {@code osName}: the folder {@link #sets(String, String, Function, String)} finds as
+     * every OS had it before #1275, kept while it alone has sets, else the account's on {@code osName}
+     * ({@link #accountSets(String, String)}); the two are one but on Windows.
+     */
+    static Path sets(String osName, String accountHome, String property, Function<String, String> env,
+            String userHome) {
+        return earlierOr(sets(accountHome, property, env, userHome), accountSets(osName, accountHome));
+    }
+
+    /**
+     * The account's fine-tune sets' folder, every app's ({@link #sets()}, #1261), and the shared server's when its
+     * config sets no {@code data-dir} ({@link #sharedSets}): {@code sets/} in the account's own data folder,
+     * {@code ~/.local/share/fornax} under the account's home from the OS
+     * ({@link org.fornax4j.api.internal.AccountHome}), {@code ~\AppData\Local\fornax} on Windows
+     * ({@link org.fornax4j.api.SharedLocations#accountSets(String, String)}). Never from {@code user.home},
+     * {@value #PROPERTY}, {@value #ENV}, {@code XDG_DATA_HOME} or an install record, so no app that starts the shared
+     * server, or runs {@code fornax}'s commands for it, and no install made elsewhere, moves them: {@value #ENV}
+     * places only an install's versions. install.sh moves sets kept in an earlier {@value #ENV} or
+     * {@code XDG_DATA_HOME} install here.
      *
      * @throws org.fornax4j.api.internal.AccountHome.Unknown when the OS can't give the account's home
      */
-    public static Path accountSets() { return accountSets(org.fornax4j.api.internal.AccountHome.home()); }
+    public static Path accountSets() {
+        return accountSets(System.getProperty("os.name"), org.fornax4j.api.internal.AccountHome.home());
+    }
 
-    /** {@link #accountSets()} for the account's home {@code accountHome}. */
+    /** {@link #accountSets()} on the OS {@code osName}, for the account's home {@code accountHome}. */
+    static Path accountSets(String osName, String accountHome) {
+        return org.fornax4j.api.SharedLocations.accountSets(osName, accountHome);
+    }
+
+    /**
+     * The account's sets' folder as every OS had it before #1275, {@code ~/.local/share/fornax/sets} under the
+     * account's home {@code accountHome}: still the account's on Linux, macOS and the others.
+     */
     static Path accountSets(String accountHome) { return org.fornax4j.api.SharedLocations.accountSets(accountHome); }
+
+    /**
+     * The shared server's fine-tune sets' folder, for the shared server and {@code fornax}'s commands, which use what
+     * it does (#1275): {@code sets} in the {@code data-dir} its config {@code l} sets, else the account's
+     * ({@link org.fornax4j.api.SharedLocations#sets}). Sets kept before #1275 in the account's
+     * {@code ~/.local/share/fornax/sets} ({@link #accountSets(String)}), the shared server's folder whatever its config
+     * said, aren't lost: while that folder alone has sets it is used, by reads and pulls alike, with a warning that
+     * says how to move them, as {@link #sets()} finds an earlier place ({@link #find}). Without {@link #sets()}'s
+     * other fallbacks, which follow an app's own settings: no app's environment moves the shared server's sets.
+     *
+     * @throws org.fornax4j.api.internal.AccountHome.Unknown when the OS can't give the account's home
+     */
+    public static Path sharedSets(org.fornax4j.api.SharedLocations l) {
+        return sharedSets(l, System.getProperty("os.name"), org.fornax4j.api.internal.AccountHome.home());
+    }
+
+    /** {@link #sharedSets(org.fornax4j.api.SharedLocations)} on the OS {@code osName}, for {@code accountHome}. */
+    static Path sharedSets(org.fornax4j.api.SharedLocations l, String osName, String accountHome) {
+        return earlierOr(accountSets(accountHome), l.sets(osName, accountHome));
+    }
+
+    /**
+     * {@code sets}, or {@code earlier} while it alone has sets ({@link #find}): settled once a process for the pair
+     * ({@link #FOUND}). No file is looked at when the two are one folder by name, the usual case.
+     */
+    private static Path earlierOr(Path earlier, Path sets) {
+        if (earlier.toAbsolutePath().normalize().equals(sets.toAbsolutePath().normalize())) return sets;
+        synchronized (FOUND) {
+            return FOUND.computeIfAbsent(List.of(earlier, sets), k -> find(earlier, sets));
+        }
+    }
 
     /**
      * The account's home from {@code account} (the OS's), else, when it can't be had, {@code userHome} with a warning:
@@ -125,12 +181,8 @@ public final class FornaxHome {
         } catch (InvalidPathException e) {   // no path at all, which 0.4.7 failed on: it kept no sets there
             return sets;
         }
-        if (legacy.normalize().equals(sets.normalize())) return sets;   // the usual case: no file is looked at
-        // 0.4.8's default, under user.home, isn't looked at either: only a place the user named is worth a warning
-        if (!named) return sets;
-        synchronized (FOUND) {
-            return FOUND.computeIfAbsent(List.of(legacy, sets), k -> find(legacy, sets));
-        }
+        // 0.4.8's default, under user.home, isn't looked at: only a place the user named is worth a warning
+        return named ? earlierOr(legacy, sets) : sets;
     }
 
     /**
@@ -146,13 +198,15 @@ public final class FornaxHome {
      * {@link #root} as Fornax4j up to 0.4.7 resolved it, before it took install.sh's rule (#1204): a leading {@code ~}
      * expanded, a relative value taken against the working folder, a blank one as unset, and each value trimmed; for
      * a full path, also where 0.4.8 kept the sets. Used only by {@link #sets()}, to find sets kept there. It goes in
-     * #1209 ("Remove finding fine-tune sets at their pre-0.4.8 place"), with all the finding: this method,
-     * {@link #expandHome(String, String)}, {@link #FOUND}, {@link #find}, {@link #MOVING}, {@link #hasSets} and
-     * {@link #sameFolder}, {@link #sets(String, String, Function, String)}'s last three parameters, the imports only
-     * they use, and FornaxHomeTest's tests of them; then {@link #sets(String, String, Function, String)} is
-     * {@link #accountSets(String)}, {@link FineTunes#LOCK}, used only by {@link #hasSets}, can be the literal in
-     * {@code FineTunes.locked} again, and the models guide's "Moving fine-tune sets from an earlier folder" can go,
-     * with the links to it: its environment table's sentence on earlier sets, and the changelog's.
+     * #1209 ("Remove finding fine-tune sets at their pre-0.4.8 place"), with this method,
+     * {@link #expandHome(String, String)}, {@link #sets(String, String, Function, String)}'s last three parameters,
+     * the imports only they use, and FornaxHomeTest's tests of them; then
+     * {@link #sets(String, String, Function, String)} is {@link #accountSets(String)}. The rest of the finding,
+     * {@link #earlierOr}, {@link #FOUND}, {@link #find}, {@link #MOVING}, {@link #hasSets} and {@link #sameFolder},
+     * and the models guide's "Moving fine-tune sets from an earlier folder", stay while #1275's earlier place is found ({@link #sharedSets}, and Windows' {@link #sets()}):
+     * when that goes too, {@link FineTunes#LOCK}, used only by {@link #hasSets}, can be the literal in
+     * {@code FineTunes.locked} again, and the guide's section can go, with the links to it: its environment table's
+     * sentence on earlier sets, and the changelog's.
      */
     private static Path legacyRoot(String property, Function<String, String> env, String userHome) {
         if (property != null && !property.isBlank()) return expandHome(property, userHome);

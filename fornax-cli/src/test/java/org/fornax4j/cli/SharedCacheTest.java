@@ -48,7 +48,7 @@ class SharedCacheTest {
     /** {@link CliCache#choose} with the tests' account's sets. */
     CliCache choose(java.util.function.Supplier<SharedLocations> shared, java.util.function.Function<String, String> env,
             PrintStream err) {
-        return CliCache.choose(shared, this::sets, env, err);
+        return CliCache.choose(shared, l -> sets(), env, err);
     }
 
     final ByteArrayOutputStream bytes = new ByteArrayOutputStream();

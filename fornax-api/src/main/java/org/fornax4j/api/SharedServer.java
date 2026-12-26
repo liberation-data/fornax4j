@@ -610,7 +610,7 @@ public final class SharedServer {
      * said once in this JVM, as a warning.
      */
     static Map<String, String> childEnvironment(Environment env, SharedLocations shared, Path launcher) {
-        return childEnvironment(env.variables(), shared, shared == null ? null : SharedLocations.accountSets(env.home()),
+        return childEnvironment(env.variables(), shared, shared == null ? null : shared.sets(env.osName(), env.home()),
                 launcher, env::home, m -> {
                     if (IGNORED_WARNED.compareAndSet(false, true))
                         System.getLogger(SharedServer.class.getName()).log(System.Logger.Level.WARNING, m);

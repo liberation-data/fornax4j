@@ -99,7 +99,7 @@ class SharedLocationsServerTest {
         return ((ProviderEngines) server.engines()).runtime().settings().hub();
     }
 
-    /** Each location from the file: the cache, its token, the folders, the account's sets, the one Hub; the backend. */
+    /** Each location from the file: the cache, its token, the folders, its data-dir's sets, the one Hub; the backend. */
     @Test void aServerForTheSharedDataDirectoryTakesTheConfigsLocations() throws Exception {
         var b = builder(data);
         FornaxHub hub = b.effectiveHub();
@@ -107,7 +107,7 @@ class SharedLocationsServerTest {
         assertSame(hub, runtimeHub(server), "the runtime's is the one said before the build");
         assertEquals(cache.resolve("hub"), hub.cacheRoot());
         assertEquals(List.of(comfy), hub.modelFolders().dirs());
-        assertEquals(SharedLocations.accountSets(AccountHome.home()), hub.setsFolder());
+        assertEquals(data.resolve("sets"), hub.setsFolder(), "its data-dir's (#1275)");
         assertTrue(hub.sendsToken(), "the model cache's token file's");
         assertTrue(hub.toString().endsWith(", " + FornaxHub.DEFAULT_ENDPOINT + "]"), hub.toString());
         assertEquals(List.of(), asked, "built: its backend is asked for as it starts");
@@ -157,7 +157,7 @@ class SharedLocationsServerTest {
         assertEquals(own, hub.cacheRoot(), "given: the builder's");
         assertTrue(hub.toString().endsWith(", http://127.0.0.1:9]"), "given: the builder's " + hub);
         assertEquals(List.of(comfy), hub.modelFolders().dirs(), "not given: the file's");
-        assertEquals(SharedLocations.accountSets(AccountHome.home()), hub.setsFolder(), "not given: the account's");
+        assertEquals(data.resolve("sets"), hub.setsFolder(), "not given: the file's data-dir's");
         closing.removeLast().close();
 
         var folders = FornaxHub.builder().modelFolders(new ModelFolders(List.of(folder))).build();

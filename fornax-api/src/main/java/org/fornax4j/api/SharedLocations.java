@@ -52,7 +52,7 @@ import java.util.TreeMap;
  *
  * <p>The file is a {@link Properties} file of these keys, nothing else taken, and none given twice:
  * <pre>
- * # the shared server's data directory: its pins, its discovery file (server.json)
+ * # the shared server's data directory: its pins, its discovery file (server.json), its fine-tune sets (sets)
  * data-dir = /srv/fornax/server
  * # the Hugging Face home whose hub folder holds the models: what HF_HOME would name
  * model-cache = ~/models/huggingface
@@ -89,7 +89,8 @@ import java.util.TreeMap;
  * doesn't take or a value it can't, naming the line. An account whose home the OS can't give is an
  * {@link AccountHome.Unknown}.
  *
- * @param dataDir        the shared server's data directory
+ * @param dataDir        the shared server's data directory; its {@code sets} the fine-tune sets when a config sets
+ *                       it ({@link #sets})
  * @param dataDirFrom    where that came from: a config file's path, or {@code "the default"}
  * @param modelCache     the Hugging Face home the shared server reads and downloads models in ({@code HF_HOME}): its
  *                       {@code hub} folder is the cache itself
@@ -646,7 +647,7 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
      * and that the shared server ignores, as it reads these locations: each that is set and names another place,
      * {@code HF_HUB_CACHE} ({@link #hubCache}), {@code HF_HOME} ({@link #modelCache}), {@code XDG_CACHE_HOME} when
      * {@code HF_HOME} isn't set (it is read for the cache only then), {@code FORNAX_HOME} when its {@code sets} holds sets and isn't
-     * {@code sets} (the account's, {@link #accountSets}; null not to ask), as those aren't the account's, each of {@link #MODEL_DIRS_VARIABLES} that
+     * {@code sets} (the shared server's, {@link #sets}; null not to ask), as those aren't the account's, each of {@link #MODEL_DIRS_VARIABLES} that
      * lists a folder not in {@link #modelDirs}, and {@code HF_TOKEN} or
      * {@code HUGGING_FACE_HUB_TOKEN}, set at all ({@link #tokenFile} is read in their place); null for none. The one
      * message the launcher, {@code fornax server} and {@code fornax}'s other commands say, each once.
@@ -686,12 +687,35 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
     }
 
     /**
-     * The fine-tune sets of the shared server, and of every app (#1261): {@code sets/} in the account's own data
-     * folder, {@code ~/.local/share/fornax} under the account's home {@code home}, on every OS. Never moved by
-     * {@code FORNAX_HOME} or {@code XDG_DATA_HOME}.
+     * {@code sets/} in {@code ~/.local/share/fornax} under the account's home {@code home}: the account's fine-tune
+     * sets on Linux, macOS and the others, and where Windows kept them too before #1275 (now
+     * {@link #accountSets(String, String)}). Never moved by {@code FORNAX_HOME} or {@code XDG_DATA_HOME}.
      */
     public static Path accountSets(String home) {
         return Path.of(home).resolve(".local").resolve("share").resolve("fornax").resolve("sets");
+    }
+
+    /**
+     * The account's fine-tune sets on the OS {@code osName}, those of every app and of the shared server when no
+     * config sets {@value #DATA_DIR} ({@link #sets}), under the account's home {@code home} (#1261): on Windows
+     * {@code sets} in the app-data folder of the shared server's default data directory,
+     * {@code ~\AppData\Local\fornax\sets}, beside its {@code server} ({@link ServerDiscovery#defaultDataDir} with no
+     * environment, so never moved by {@code LOCALAPPDATA}), as the Linux one is beside it in
+     * {@code ~/.local/share/fornax} (#1275); elsewhere {@link #accountSets(String)}.
+     */
+    public static Path accountSets(String osName, String home) {
+        return windows(osName) ? ServerDiscovery.defaultDataDir(osName, n -> null, home).resolveSibling("sets")
+                : accountSets(home);
+    }
+
+    /**
+     * The shared server's fine-tune sets: {@code sets} in {@link #dataDir} when a config sets {@value #DATA_DIR}, so an
+     * administrator who moves its data moves them with it (#1275); else the account's on the OS {@code osName}, under
+     * the account's home {@code home} ({@link #accountSets(String, String)}). Where sets kept before #1275 are still
+     * found is fornax-core's {@code FornaxHome.sharedSets}.
+     */
+    public Path sets(String osName, String home) {
+        return DEFAULT.equals(dataDirFrom) ? accountSets(osName, home) : dataDir.resolve("sets");
     }
 
     private static String blankAsNone(String s) { return s == null || s.isBlank() ? null : s; }
@@ -741,7 +765,7 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
     /**
      * The variable that says where install.sh puts Fornax4j's versions, and that moved the fine-tune sets up to 0.4.8
      * ({@code FORNAX_HOME}): it doesn't reach the shared server, whose sets are in the account's own data folder, as
-     * every app's are ({@link #accountSets}).
+     * every app's are, or its config's {@value #DATA_DIR} ({@link #sets}).
      */
     public static final List<String> FORNAX_HOME_VARIABLES = List.of("FORNAX_HOME");
 
