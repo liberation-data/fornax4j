@@ -49,6 +49,28 @@ class EngineFailureTest {
     }
 
     /**
+     * Only the code the engine writes at its message's start counts (#1059): an (rc=N) further on (a file's name, the
+     * text of a model's reply quoted in a message with no code, or after a code the pattern doesn't read) is no code,
+     * so a reply that quotes "(rc=18)" or "(rc=7)" is neither the model's unreadable reply nor the request's fault.
+     */
+    @Test
+    void onlyTheCodeAtTheMessagesStartCounts() {
+        for (var e : java.util.List.of(new IllegalStateException("fornax_llama_create: can't open /m/x (rc=18): y.gguf"),
+                new IllegalStateException("the reply was \"see (rc=7): bad input\""),
+                new IllegalStateException("llama chat failed (rc=-1): the reply said (rc=18): no"))) {
+            assertEquals(OptionalInt.empty(), EngineFailure.code(e), e.getMessage());
+            assertFalse(EngineFailure.byRequest(e), e.getMessage());
+            assertFalse(EngineFailure.replyUnreadable(e), e.getMessage());
+            assertSame(e, EngineFailure.typed(e), e.getMessage());
+            assertEquals(e.getMessage(), EngineFailure.withoutCode(e), "kept whole: it has no code to take away");
+        }
+        // what the engine writes after its code is the message, (rc=N) and all
+        var quoted = new IllegalStateException("llama chat failed (rc=7): the reply said (rc=18): no");
+        assertEquals(OptionalInt.of(7), EngineFailure.code(quoted));
+        assertEquals("the reply said (rc=18): no", EngineFailure.withoutCode(quoted));
+    }
+
+    /**
      * Each code as its type: a prompt longer than the context is fornax-core's ContextFullException, and so
      * fornax-api's, and the request's other faults an IllegalArgumentException of no narrower type; each with the message
      * without its code and the engine's failure as its cause.
