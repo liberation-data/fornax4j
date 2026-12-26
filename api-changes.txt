@@ -1,0 +1,18 @@
+# Changes that break binary compatibility with the last release on Maven Central, each on purpose (#1315).
+#
+# ./gradlew apiCompat (CI runs it on every pull request) compares each published module with the same module of the
+# baseline release: the newest on Maven Central older than gradle.properties' version. It fails on a change that breaks
+# binary compatibility unless that change's element is listed here, with the reason. CONTRIBUTING.md says when a break
+# is worth it.
+#
+# The `baseline` line names the release the entries break against. Each entry is the element the check names, then
+# the reason, which a user upgrading should be able to act on:
+#
+#   baseline 0.4.9
+#   org.fornax4j.x.Foo                          the class: removed, or its superclass or interfaces changed
+#   org.fornax4j.x.Foo#bar(java.lang.String,int) a method
+#   org.fornax4j.x.Foo#<init>(int)              a constructor
+#   org.fornax4j.x.Foo#BAR                      a field
+#
+# Once the baseline passes the line's release (the release that published these changes is out, and main is on the
+# next -SNAPSHOT), the check ignores the entries and says so: take them out then, and the baseline line with them.

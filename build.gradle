@@ -983,6 +983,110 @@ gradle.taskGraph.whenReady { graph ->
                 + 'that no test-only provider ships (#1261): it may not be left out')
 }
 
+// ./gradlew apiCompat: the binary-compatibility check (#1315). Each published module's jar (the keys of `published`;
+// not the BOM or the natives POMs and jars, which hold no Java API) against the same module's jar of the baseline, the
+// newest release on Maven Central older than this build's version: gradle.properties' 0.4.10-SNAPSHOT checks against
+// 0.4.9, and when step 11 of RELEASING.md moves main to the next -SNAPSHOT, the release it follows is the baseline. It
+// fails on a change that breaks binary compatibility unless api-changes.txt lists it, with the reason
+// (scripts/ApiCompat.java, japicmp; CONTRIBUTING.md). Not part of `check`: it needs Maven Central, where the release
+// builds offline, so CI runs it in a job of its own. The baseline jars are trusted in gradle/verification-metadata.xml,
+// since they change with every release.
+def apiModules = published.keySet().sort()
+def apiRelease = version.toString() - '-SNAPSHOT'
+// the JDK both tasks run: the root project isn't a Java project, so the toolchains of one that is
+def apiJava = project(':fornax-api').extensions.getByType(JavaToolchainService).launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+configurations {
+    // japicmp, which the check runs on: a fixed version, so its checksums are in gradle/verification-metadata.xml
+    japicmp {
+        canBeConsumed = false
+        canBeResolved = true
+        attributes {
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_RUNTIME))
+            attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category, Category.LIBRARY))
+            attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements, LibraryElements.JAR))
+            attribute(TargetJvmEnvironment.TARGET_JVM_ENVIRONMENT_ATTRIBUTE, objects.named(TargetJvmEnvironment, TargetJvmEnvironment.STANDARD_JVM))
+        }
+    }
+}
+dependencies {
+    japicmp 'com.github.siom79.japicmp:japicmp:1.0.0'
+}
+// ./gradlew apiCompatTest: scripts/api-compat-test.sh, the check's script against jars it compiles, with japicmp
+tasks.register('apiCompatTest', Exec) {
+    group = 'verification'
+    description = 'Tests scripts/ApiCompat.java, the binary-compatibility check, against jars made up for it'
+    inputs.files(configurations.japicmp, 'scripts/ApiCompat.java', 'scripts/api-compat-test.sh')
+    def stamp = layout.buildDirectory.file('api-compat-test.ok')
+    outputs.file(stamp)
+    workingDir = rootProject.projectDir
+    executable = 'bash'
+    args 'scripts/api-compat-test.sh'
+    doFirst {
+        def bin = apiJava.get().metadata.installationPath.dir('bin').asFile
+        environment 'JAPICMP_CLASSPATH', configurations.japicmp.asPath
+        ['JAVA': 'java', 'JAVAC': 'javac', 'JAR': 'jar'].each { k, v -> environment k, new File(bin, v).absolutePath }
+    }
+    doLast { stamp.get().asFile.text = 'ok' }
+}
+tasks.register('apiCompat', Exec) {
+    group = 'verification'
+    description = "Fails on a change that breaks a published module's binary compatibility with the last release, " +
+            'unless api-changes.txt lists it'
+    apiModules.each { dependsOn project(":$it").tasks.named('jar', Jar) }
+    workingDir = rootProject.projectDir
+    executable = apiJava.get().executablePath.asFile
+    doFirst {
+        // The baseline's jars, without their dependencies: each module's newest version older than this build's. A
+        // detached configuration, not one of the root project's: that project is org.fornax4j:fornax itself, so it
+        // would take the fornax module for its own. Not resolved by resolveDependencies, so no release fetches them,
+        // and a module new since the baseline fails nothing there. Lenient, so that such a module resolves to nothing
+        // here; anything else that fails to resolve (Maven Central down, a checksum) still fails the check.
+        def baselineConfig = configurations.detachedConfiguration(apiModules.collect {
+            dependencies.create("org.fornax4j:$it:(,$apiRelease)")
+        } as Dependency[])
+        baselineConfig.transitive = false
+        baselineConfig.attributes {
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_API))
+            attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category, Category.LIBRARY))
+            attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements, LibraryElements.JAR))
+        }
+        def view = baselineConfig.incoming.artifactView { lenient = true }
+        def baselineJars = [:]
+        view.artifacts.artifacts.each { a ->
+            def id = a.id.componentIdentifier
+            if (id instanceof ModuleComponentIdentifier) baselineJars[id.module] = [file: a.file, version: id.version]
+        }
+        // Gradle's ModuleVersionNotFoundException (internal, so by name): every repository answered, none has it
+        def missing = []
+        view.artifacts.failures.each { f ->
+            def m = apiModules.find { f.message?.contains("org.fornax4j:$it:") }
+            if (m && f.class.simpleName == 'ModuleVersionNotFoundException') missing << m
+            else throw new GradleException("apiCompat: the baseline didn't resolve: ${f.message}", f)
+        }
+        def baseline = baselineJars['fornax-api']?.version
+        if (!baseline) throw new GradleException("apiCompat: no release of org.fornax4j:fornax-api older than $apiRelease on Maven Central")
+        def other = baselineJars.findAll { it.value.version != baseline }
+        if (other) throw new GradleException("apiCompat: the baseline is $baseline, but ${other.collect { "${it.key} resolved to ${it.value.version}" }.join(', ')}")
+        // What each version's classes refer to, the module's own jar among them: the baseline's jars, or this build's,
+        // then the third-party jars this build's module takes (the baseline's own may have been older ones)
+        def thirdParty = { p ->
+            p.configurations.runtimeClasspath.incoming.artifactView { componentFilter { it instanceof ModuleComponentIdentifier } }.files.files
+        }
+        def a = ['--class-path', configurations.japicmp.asPath, 'scripts/ApiCompat.java',
+                 '--baseline', baseline, '--allowed', rootProject.file('api-changes.txt').absolutePath]
+        apiModules.each { name ->
+            if (name in missing) { a += ['--new-module', name]; return }
+            def p = project(":$name")
+            a += ['--module', name,
+                  '--old', baselineJars[name].file.absolutePath,
+                  '--new', p.tasks.jar.archiveFile.get().asFile.absolutePath,
+                  '--old-classpath', (baselineJars.values()*.file + thirdParty(p)).collect { it.absolutePath }.join(File.pathSeparator),
+                  '--new-classpath', ([p.tasks.jar.archiveFile.get().asFile] + p.configurations.runtimeClasspath.files).collect { it.absolutePath }.join(File.pathSeparator)]
+        }
+        args(a)
+    }
+}
+
 project(':fornax-bench') {
     dependencies {
         implementation project(':fornax-acestep')

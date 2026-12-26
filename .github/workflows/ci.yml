@@ -302,3 +302,29 @@ jobs:
           TASKS: ${{ matrix.shard.tasks }}
         # TASKS unquoted, to split into words: one task, or a task, -x and the task it leaves out
         run: ./gradlew --no-daemon $TASKS -Pfornax.testJdk=22 -Porg.gradle.java.installations.fromEnv=JAVA_HOME_22_X64
+
+  # The binary-compatibility check (#1315): each module published to Maven Central against the same module of the last
+  # release there (the newest older than gradle.properties' version), with japicmp. Its log lists, module by module,
+  # each change that breaks code compiled against that release, or says there are none. A break fails it unless
+  # api-changes.txt lists it with the reason (CONTRIBUTING.md). A job of its own, beside the build's, which has little
+  # of its 30 minutes to spare; its script's own test first.
+  api-compat:
+    name: Check binary compatibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-jdk
+        with:
+          version: 25
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          # the build job's cache serves this job too; it only reads it
+          cache-read-only: true
+
+      - name: Check binary compatibility
+        run: ./gradlew --no-daemon apiCompatTest apiCompat

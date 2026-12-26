@@ -42,6 +42,27 @@ are; `-Pfornax.natives.pack=true` packs them into one `natives.tar.xz`, as a rel
   that changes a version and its checksum together passes with any hash. Read the file's diff as part of the change:
   every changed entry follows from a version or dependency changed in the build files, and a hash that changes for a
   version that didn't is a reason to stop and ask.
+- **Binary compatibility with the last release.** Code compiled against the last release must still link against
+  yours. CI's "Check binary compatibility" step runs `./gradlew apiCompat`, which compares each module published to
+  Maven Central (the keys of `published` in `build.gradle`) with the same module of the baseline: the newest release
+  on Maven Central older than `gradle.properties`' version. So `0.4.10-SNAPSHOT` checks against 0.4.9, and the
+  baseline moves on by itself when a release moves main to the next `-SNAPSHOT` (`RELEASING.md` step 11). The API
+  is every public and protected class and member, except in `*.internal` packages, which aren't API. It fails on a
+  change that breaks binary compatibility (a public method, constructor, field or class removed or made less
+  accessible, a changed return or parameter type, a method made static, and the like), naming each in the job log.
+  Keep the old element instead where you can: deprecate it and have it call the new one, as `SharedLocations` keeps
+  its 0.4.9 constructor. When a break is the right call, list it in `api-changes.txt`, one line per element: the
+  element as the check names it, then the reason, which a user upgrading should be able to act on. Above the first
+  entry, a `baseline <version>` line names the release they break against:
+  ```
+  baseline 0.4.9
+  org.fornax4j.hub.FornaxHub$Builder#token(java.lang.String) call token(token, null), which does the same
+  ```
+  An entry that matches no change fails the check, so a mistyped one shows. Once the baseline has passed the
+  file's `baseline` (the release that published those changes is out, and main is on the next `-SNAPSHOT`), the
+  check ignores its entries and says so: take them out, with the `baseline` line. Name the break in the pull request
+  and in its changelog fragment too, since users read those. Third-party classes are taken at this build's
+  versions on both sides, so a change that only a dependency's own upgrade makes isn't seen.
 - **Tests.** A new branch or failure path needs a test that drives it. A bug fix needs a test that failed before it.
 - **Docs in the same pull request.** If behaviour a user can see changes, update the Javadoc, the README and the
   guide under `website/src/content/docs/` that describes it.
