@@ -210,9 +210,8 @@ public final class FornaxHome {
      * {@link #earlierOr}, {@link #FOUND}, {@link #find} and {@link #MOVING}, with
      * {@link SharedLocations#earlierOr} and {@link SharedLocations#holdsSets}, and
      * the models guide's "Moving fine-tune sets from an earlier folder", stay while #1275's earlier place is found
-     * ({@link #sharedSets}, and Windows' {@link #sets()}): when that goes too, {@link FineTunes#LOCK}, which
-     * {@code holdsSets} passes over, can be the literal in {@code FineTunes.locked} again, and the guide's section can
-     * go, with the links to it: its environment table's sentence on earlier sets, and the changelog's.
+     * ({@link #sharedSets}, and Windows' {@link #sets()}): when that goes too, the guide's section can go, with the
+     * links to it: its environment table's sentence on earlier sets, and the changelog's.
      */
     private static Path legacyRoot(String property, Function<String, String> env, String userHome) {
         if (property != null && !property.isBlank()) return expandHome(property, userHome);

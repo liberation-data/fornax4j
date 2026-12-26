@@ -234,9 +234,10 @@ public final class FineTunes {
 
     /**
      * The file in the folder whose lock is held while a manifest is written ({@link #locked}): left behind, so that
-     * {@link org.fornax4j.api.SharedLocations#holdsSets}, asking whether a folder has sets, passes over it by this name.
+     * {@link org.fornax4j.api.SharedLocations#holdsSets}, asking whether a folder has sets, passes over it
+     * ({@link org.fornax4j.api.SharedLocations#SETS_LOCK}, the name's one home).
      */
-    static final String LOCK = ".names.lock";
+    static final String LOCK = org.fornax4j.api.SharedLocations.SETS_LOCK;
 
     /** The names' lock held by one thread of this JVM at a time (a file lock is the process's): {@link #locked}. */
     private static final Object NAMING = new Object();

@@ -760,18 +760,24 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
 
     /**
      * Whether {@code dir} is a folder with fine-tune sets in it: anything but the lock file a pull leaves behind
-     * ({@code .names.lock}, fornax-core's {@code FineTunes.LOCK}); false when it can't be listed. Follows a link to
+     * ({@link #SETS_LOCK}); false when it can't be listed. Follows a link to
      * list where it leads. Public so that fornax-core's {@code FornaxHome} warns of the sets {@link #earlierOr} passes
      * over by the same test.
      */
     public static boolean holdsSets(Path dir) {
         if (!Files.isDirectory(dir)) return false;
         try (var in = Files.list(dir)) {
-            return in.anyMatch(p -> !p.getFileName().toString().equals(".names.lock"));
+            return in.anyMatch(p -> !p.getFileName().toString().equals(SETS_LOCK));
         } catch (IOException | RuntimeException e) {
             return false;
         }
     }
+
+    /**
+     * The file in a fine-tune sets' folder whose lock a pull holds while it writes a manifest, left behind: not a set
+     * ({@link #holdsSets}). Its one home, fornax-core's {@code FineTunes} locks it by this name.
+     */
+    public static final String SETS_LOCK = ".names.lock";
 
     private static String blankAsNone(String s) { return s == null || s.isBlank() ? null : s; }
 
