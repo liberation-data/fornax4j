@@ -16,7 +16,7 @@ ships, the text describes the plan, and it may change before then.
 - **Spec format 1, draft.** It tracks [#1024](https://github.com/liberation-data/fornax4j/issues/1024).
 - Within format 1, changes only add things: new fields, new steps an app MAY take, new parts moved from Planned to
   built. A field's meaning never changes. Anything that would break an app that follows format 1 becomes format 2.
-- The discovery file (`server.json`) and the install record (`install.json`) carry their own `"format": 1`. A reader
+- <a id="rule-1-1" href="#rule-1-1">**Rule 1.1**</a> The discovery file (`server.json`) and the install record (`install.json`) carry their own `"format": 1`. A reader
   MUST treat a file of a format it doesn't know as missing, and MUST ignore fields it doesn't know.
 
 ## 2. Find and join the running server
@@ -37,15 +37,15 @@ gives the full rules. In short:
 | macOS | `~/Library/Application Support/fornax/server` |
 | Windows | `~\AppData\Local\fornax\server` |
 
-- `~` MUST be the account's home as the OS records it (the passwd entry on Linux and macOS, the profile folder on
+- <a id="rule-2-1" href="#rule-2-1">**Rule 2.1**</a> `~` MUST be the account's home as the OS records it (the passwd entry on Linux and macOS, the profile folder on
   Windows), never `HOME`, `user.home` or `XDG_DATA_HOME`. An app in a sandbox with its own `HOME` still finds the same
   server.
-- The data directory MUST be read from `data-dir` in `shared-server.properties` when that sets it: the machine's file,
+- <a id="rule-2-2" href="#rule-2-2">**Rule 2.2**</a> The data directory MUST be read from `data-dir` in `shared-server.properties` when that sets it: the machine's file,
   then the account's, with the machine's winning unless it allows the account's
   ([Shared server config](/docs/guides/shared-server-config/)).
-- `FORNAX_DATA_DIR` names another data directory, and so another server, of the app's own. An app SHOULD honour it, as
+- <a id="rule-2-3" href="#rule-2-3">**Rule 2.3**</a> `FORNAX_DATA_DIR` names another data directory, and so another server, of the app's own. An app SHOULD honour it, as
   the Java client does.
-- `<host>` is the normalised host name, by the five steps and test vectors on the
+- <a id="rule-2-4" href="#rule-2-4">**Rule 2.4**</a> `<host>` is the normalised host name, by the five steps and test vectors on the
   [`server.json`](/docs/guides/openai-server/#find-the-running-server-serverjson) page. A client MUST get the same
   folder name as the Java client for every input in those vectors.
 
@@ -88,7 +88,7 @@ As a JSON schema:
 }
 ```
 
-`pidStarted` is left out where the OS doesn't report it, and is information only: a client MUST NOT use it in place of
+<a id="rule-2-5" href="#rule-2-5">**Rule 2.5**</a> `pidStarted` is left out where the OS doesn't report it, and is information only: a client MUST NOT use it in place of
 the proof below.
 
 ### How the server writes it
@@ -107,7 +107,7 @@ The server, not the app, does this. An app relies on it:
 
 ### How an app reads it
 
-An app MUST take these steps, in order, before it sends the token anywhere:
+<a id="rule-2-6" href="#rule-2-6">**Rule 2.6**</a> An app MUST take these steps, in order, before it sends the token anywhere:
 
 1. **Read the file without following links.** No file, or not format 1: no server.
 2. **Check the file.** It is no server, and the app MUST NOT use it, when any of these holds:
@@ -136,7 +136,7 @@ An app MUST take these steps, in order, before it sends the token anywhere:
    take `server.json`'s `version`. If the version is outside the range the app works with, the app MUST leave the
    server running (it is other apps' too) and tell the person (section 4).
 
-A file that fails step 3, 4 or 5 is stale. The app MUST NOT delete it: the next server replaces it under its lock.
+<a id="rule-2-7" href="#rule-2-7">**Rule 2.7**</a> A file that fails step 3, 4 or 5 is stale. The app MUST NOT delete it: the next server replaces it under its lock.
 The test vector for the proof is on the [`server.json`](/docs/guides/openai-server/#find-the-running-server-serverjson)
 page and in [#939](https://github.com/liberation-data/fornax4j/issues/939).
 
@@ -150,11 +150,11 @@ uses the discovery file's token.
 
 ### A busy or starting server: wait, never launch
 
-A server that is loading a model may take longer than 2 s to answer the proof, and one that is starting has no
+<a id="rule-2-8" href="#rule-2-8">**Rule 2.8**</a> A server that is loading a model may take longer than 2 s to answer the proof, and one that is starting has no
 `server.json` yet, though it holds the lock. An app MUST NOT start a second server in either case, and MUST NOT start
 one by any route but `<launcher> server --detach` (section 3), which settles who serves through the server's lock.
 
-- If `server.json` names a live pid but the proof doesn't come in time, the app SHOULD ask for the proof again, every
+- <a id="rule-2-9" href="#rule-2-9">**Rule 2.9**</a> If `server.json` names a live pid but the proof doesn't come in time, the app SHOULD ask for the proof again, every
   100 ms or so, until its own timeout, and then say the server is busy.
 - `Fornax.shared()` and `SharedServer.connect()` today can take a busy server for none: they run the launcher, whose
   server exits 3 on the held lock, and the call ends with `StartTimedOut`
@@ -165,7 +165,7 @@ one by any route but `<launcher> server --detach` (section 3), which settles who
 
 ### Errors an app shows
 
-Each failure to join is a `SharedServerException` in Java
+<a id="rule-2-10" href="#rule-2-10">**Rule 2.10**</a> Each failure to join is a `SharedServerException` in Java
 ([When it fails](/docs/guides/fornax-api/#join-the-shared-server)). An app in any language SHOULD tell these states
 apart, and say them to the person in its own words:
 
@@ -178,7 +178,7 @@ apart, and say them to the person in its own words:
 | Didn't start in time | `StartTimedOut` | It goes on starting; try again later. |
 | Busy | `ServerBusy` (in review, #1346) | Busy, for example loading a model; try again. |
 
-A server can be stopped or restarted by any app, and a restarted one has a new token and may have a new port. An app on
+<a id="rule-2-11" href="#rule-2-11">**Rule 2.11**</a> A server can be stopped or restarted by any app, and a restarted one has a new token and may have a new port. An app on
 its own HTTP client MUST read `server.json` again, with the proof, after a 401 or a refused connection. It MUST NOT
 send again a request that may have reached the old server (one lost after it was sent). `Fornax.shared()` does this
 itself ([When the shared server restarts](/docs/guides/fornax-api/#join-the-shared-server)).
@@ -202,7 +202,7 @@ example (the path, version and time are made up):
  "installedBy": "install.sh", "installedAt": "2026-12-25T01:02:03Z"}
 ```
 
-`installedBy` says which installer or package manager owns the install. The server reports it as `installed` in
+<a id="rule-3-1" href="#rule-3-1">**Rule 3.1**</a> `installedBy` says which installer or package manager owns the install. The server reports it as `installed` in
 `GET /v1/info`. An app's installer or updater MUST leave an install that a package manager owns to that manager, and
 name the manager in its prompts.
 
@@ -214,16 +214,16 @@ the ones it installed before.
 
 When no server runs and none is installed, an app MAY offer to install Fornax4j.
 
-**Planned ([#1216](https://github.com/liberation-data/fornax4j/issues/1216)):** an app MAY then download and install
+<a id="rule-3-2" href="#rule-3-2">**Rule 3.2**</a> **Planned ([#1216](https://github.com/liberation-data/fornax4j/issues/1216)):** an app MAY then download and install
 the server itself, once it has verified the release manifest's minisign signature against the pinned key (below).
 Until signing ships, install.sh is the interim way: the app SHOULD send the person to
 [install.sh](/docs/guides/cli/#installing-it), and offer the rest of this section once it can make the checks.
 
-An app MUST NOT bundle the server in its
+<a id="rule-3-3" href="#rule-3-3">**Rule 3.3**</a> An app MUST NOT bundle the server in its
 own package, and MUST NOT download anything before the person says yes. If the person declines, the app SHOULD keep
 the offer in its settings, and MUST NOT ask again at every start.
 
-The offer MUST say:
+<a id="rule-3-4" href="#rule-3-4">**Rule 3.4**</a> The offer MUST say:
 
 - the Fornax4j version it will install;
 - the download size;
@@ -235,7 +235,7 @@ The offer MUST say:
 
 ### What the installer checks
 
-An app that downloads Fornax4j MUST:
+<a id="rule-3-5" href="#rule-3-5">**Rule 3.5**</a> An app that downloads Fornax4j MUST:
 
 1. fetch the manifest and the archive over HTTPS from GitHub's release download URLs only, never over plain HTTP or
    from a mirror the app chose;
@@ -244,13 +244,12 @@ An app that downloads Fornax4j MUST:
 3. check the archive's SHA-256 against the signed manifest, and its own signature against the same key;
 4. on any mismatch, refuse to install, delete what it downloaded, and tell the person which check failed.
 
-A `SHA256SUMS` from the same release page shows the bytes arrived whole, not who made them: an app MUST NOT take it in
+<a id="rule-3-6" href="#rule-3-6">**Rule 3.6**</a> A `SHA256SUMS` from the same release page shows the bytes arrived whole, not who made them: an app MUST NOT take it in
 place of the signature.
 
 **Planned ([#1216](https://github.com/liberation-data/fornax4j/issues/1216)):** release signing with minisign, the
-public key published for pinning, and the signed manifest below. Until they ship, no app can make these checks, so an
-app SHOULD send the person to [install.sh](/docs/guides/cli/#installing-it) rather than download the server itself
-(see [The first-run offer](#the-first-run-offer)).
+public key published for pinning, and the signed manifest below. Until they ship, no app can make these checks, and
+[Rule 3.2](#rule-3-2) sends the person to install.sh instead.
 
 ### The release manifest
 
@@ -316,7 +315,7 @@ names are examples, as release archives don't have these names yet):
 }
 ```
 
-The sizes are in bytes, for the offer above. An installer MUST refuse
+<a id="rule-3-7" href="#rule-3-7">**Rule 3.7**</a> The sizes are in bytes, for the offer above. An installer MUST refuse
 a manifest whose `version` isn't the one it asked for, or whose platform entry it doesn't find.
 
 ### Where it goes
@@ -329,7 +328,7 @@ Today install.sh puts each version in its own folder there (`fornax-cli-0.4.9/`)
 in use, and writes the install record (`install.json`, above) beside them, where `SharedServer` reads it.
 `FORNAX_HOME` may put the versions elsewhere, but the record always stays in `~/.local/share/fornax`.
 
-An installer MUST write the install record in `~/.local/share/fornax/install.json`, naming the new version's launcher
+<a id="rule-3-8" href="#rule-3-8">**Rule 3.8**</a> An installer MUST put the server in this place, never inside an app's folder, MUST write the install record in `~/.local/share/fornax/install.json`, naming the new version's launcher
 by its real path, never through `current`, and MUST make the folders the user's own and written by no one else, as
 `SharedServer` refuses a launcher others could change.
 
@@ -357,7 +356,7 @@ offer, with its own yes.
 
 ### Uninstalling an app
 
-Uninstalling an app MUST NOT remove, stop or change the shared server, its install folder, its data directory or the
+<a id="rule-3-9" href="#rule-3-9">**Rule 3.9**</a> Uninstalling an app MUST NOT remove, stop or change the shared server, its install folder, its data directory or the
 model cache. Other apps use them. An app's uninstaller MAY remove only its own entry in the client registry (section 5),
 through Fornax4j.
 
@@ -369,7 +368,7 @@ through Fornax4j.
   `GET /v1/info` says it as `line`, and fornax-api's `CompatibilityLine.of(version)` computes it.
 - Within a line, a release never breaks an app that works with an earlier release of that line. A breaking change
   starts a new line.
-- An app MUST declare the range it works with, not only a minimum. fornax-api's default is the app's own line at its
+- <a id="rule-4-1" href="#rule-4-1">**Rule 4.1**</a> An app MUST declare the range it works with, not only a minimum. fornax-api's default is the app's own line at its
   version or later (`[0.4.9,0.5)` for an app on 0.4.9); `versions("0.4")` or an interval says another. A bare version
   is refused, as it could mean "exactly" or "or later".
 - A server outside the range is `IncompatibleServer`, and is left running.
@@ -383,7 +382,7 @@ through Fornax4j.
 and never blocks.
 
 - **Not installed:** the first-run offer (section 3).
-- **Installed, older than the app needs:** the app offers the newer version. The prompt MUST say this updates Fornax4j
+- <a id="rule-4-2" href="#rule-4-2">**Rule 4.2**</a> **Installed, older than the app needs:** the app offers the newer version. The prompt MUST say this updates Fornax4j
   for every app, and MUST name each registered app whose range the new version falls outside, for example: "Fornax4j
   0.5 is needed by this app. Another app was built for 0.4 and may not work until it is updated." The choices are
   **Update anyway** and **Not now**.
@@ -407,13 +406,13 @@ update. It waits until no client has work in flight (a chat, a download, a rende
 going back is switching `current` to it, with no download. Today install.sh deletes earlier versions, so rollback is a
 fresh install of the earlier version.
 
-An app that bundles a launcher of its own MAY ask fornax-api to pass over an installed launcher older than its range
+<a id="rule-4-3" href="#rule-4-3">**Rule 4.3**</a> An app that bundles a launcher of its own MAY ask fornax-api to pass over an installed launcher older than its range
 (`SharedServer.Options`' `olderInstall(...)`), and MUST then offer to update the install. A running server is never
 passed over.
 
 ## 5. The client registry
 
-**Planned ([#1023](https://github.com/liberation-data/fornax4j/issues/1023),
+<a id="rule-5-1" href="#rule-5-1">**Rule 5.1**</a> **Planned ([#1023](https://github.com/liberation-data/fornax4j/issues/1023),
 [#1024](https://github.com/liberation-data/fornax4j/issues/1024)).** Each app registers its name and the range of
 Fornax4j versions it works with, so that update prompts can name the apps an update affects. Fornax4j owns the file
 and writes it. An app MUST NOT write the file itself, nor any other app's entry. How an app registers (a server route,
@@ -467,14 +466,14 @@ A proposal for the file, in Fornax4j's install folder:
 
 ## 6. Models
 
-- **One cache.** The shared server downloads and reads models in one Hugging Face cache, by default
+- <a id="rule-6-1" href="#rule-6-1">**Rule 6.1**</a> **One cache.** The shared server downloads and reads models in one Hugging Face cache, by default
   `~/.cache/huggingface` under the account's home, or the `model-cache` that `shared-server.properties` names
   ([Shared server config](/docs/guides/shared-server-config/)). An app MUST NOT keep its own copy of a model the server
   has, and SHOULD download models through the server
   ([Downloading a model](/docs/guides/openai-server/#downloading-a-model)), so the person sees one download and one copy.
-- **Ask before downloading.** A model is a separate step from installing Fornax4j: the app MUST say its size and ask
+- <a id="rule-6-2" href="#rule-6-2">**Rule 6.2**</a> **Ask before downloading.** A model is a separate step from installing Fornax4j: the app MUST say its size and ask
   first.
-- **Load, unload and pin through the server** ([Load, unload and pin](/docs/guides/openai-server/#load-unload-and-pin)).
+- <a id="rule-6-3" href="#rule-6-3">**Rule 6.3**</a> **Load, unload and pin through the server** ([Load, unload and pin](/docs/guides/openai-server/#load-unload-and-pin)).
   An app SHOULD pin only what the person asked to keep loaded.
 - **Asking by role and size. Planned ([#941](https://github.com/liberation-data/fornax4j/issues/941)):** an app asks for
   "a chat model for summaries, the largest that fits this machine" rather than a model's name, and Fornax4j picks from
@@ -497,7 +496,7 @@ Every call's GPU work has a class, most urgent first:
 - An app says the class of a request with `X-Fornax-Priority: live`, `interactive`, `batch` or `background`
   ([Background work](/docs/guides/openai-server/#background-work-x-fornax-priority)). The header only lowers: a request
   runs at the lower of its own class and the header's. In Java, `Priority.where(Priority.BACKGROUND, ...)` sends it.
-- An app MUST send `background` for work nobody waits for (indexing, tagging, bulk embeddings), and SHOULD send it on
+- <a id="rule-7-1" href="#rule-7-1">**Rule 7.1**</a> An app MUST send `background` for work nobody waits for (indexing, tagging, bulk embeddings), and SHOULD send it on
   every request of such work.
 - The server's GPU gate (`GpuGate` in fornax-gpu-arbiter) gives one turn per device. Live and interactive calls start
   at once. A batch call parks at its next step while a higher class runs, with a bound so it still advances. A
@@ -514,7 +513,7 @@ Every call's GPU work has a class, most urgent first:
   meanwhile.
 - The server's log line for each request says the class it ran at and its time parked
   (`batch parked 318.0s/12 starved 4`), and `GET /health` says each gate's state (`gpu`).
-- An app SHOULD show work waiting at `batch` or `background` as waiting, not as failed, and SHOULD use timeouts long
+- <a id="rule-7-2" href="#rule-7-2">**Rule 7.2**</a> An app SHOULD show work waiting at `batch` or `background` as waiting, not as failed, and SHOULD use timeouts long
   enough for it ([How long a server is waited for](/docs/guides/fornax-api/#how-long-a-server-is-waited-for)).
 
 ### Planned
@@ -533,7 +532,7 @@ Every call's GPU work has a class, most urgent first:
 
 ## 8. Opting out
 
-An app that must keep a server of its own (its own models, data or keys) MAY run one, and MUST keep it apart from the
+<a id="rule-8-1" href="#rule-8-1">**Rule 8.1**</a> An app that must keep a server of its own (its own models, data or keys) MAY run one, and MUST keep it apart from the
 shared one:
 
 - its own data directory, through `--data-dir` (or `FORNAX_DATA_DIR`), inside the app's own folder;
@@ -553,7 +552,7 @@ route the sandbox allows, and run a private one as above only when there is none
 - A shared server started by an app is detached: it keeps running after that app quits, so the next app joins it.
 - There is no idle exit. A model unused for 15 minutes is unloaded (`--idle-minutes`), unless it is pinned, so
   quitting every app doesn't leave models holding memory.
-- It stops when someone stops it: Fornax4j Studio's Stop server, `kill <pid>`, or `systemctl --user stop` for a unit.
+- <a id="rule-9-1" href="#rule-9-1">**Rule 9.1**</a> It stops when someone stops it: Fornax4j Studio's Stop server, `kill <pid>`, or `systemctl --user stop` for a unit.
   An app MUST NOT stop the shared server on its own exit.
 - The login service (section 3) starts it at login, when installed; otherwise the first app that needs it starts it.
 
@@ -572,52 +571,50 @@ from `%ProgramData%\fornax4j\shared-server.properties`; reading them from Group 
 
 ## 11. Conformance checklist
 
-An app conforms to format 1 when it does each of these. Items for planned parts apply once those parts ship.
+Each rule an app follows is numbered once, where it is stated in sections 1–9, and only there. This list names each
+rule and links to it; the rule's own words are the requirement. An app conforms to format 1 when it meets every rule
+here, its MUSTs always and its SHOULDs as RFC 2119 says. Rules for planned parts apply once those parts ship.
 
 **Finding and joining**
 
-1. Treats a `server.json` or `install.json` of a format it doesn't know as missing, and ignores fields it doesn't know.
-2. Finds the data directory from the account's home and `shared-server.properties`, not from `HOME` or
-   `XDG_DATA_HOME`; SHOULD honour `FORNAX_DATA_DIR`.
-3. Names the machine's folder by the normalisation rules, matching every test vector.
-4. Refuses a `server.json` that is a link or not a regular file, another user's, readable or writable by others, on a
-   path others could change, takes more than 2 s to read, lacks a required field, has a `token` with characters outside
-   base64url, or has a `url` that isn't a literal loopback address on its `port`.
-5. Treats a dead pid as stale without a call.
-6. Sends the token only after the `/health` proof passes, directly, never through a proxy.
-7. Never deletes a stale `server.json`.
-8. Checks the version with `GET /v1/info` against a declared range, leaves an incompatible server running, and tells the person.
-9. Starts a server only with `<launcher> server --detach`, never by running one some other way.
-10. Waits for a busy or starting server instead of starting another.
-11. Reads `server.json` again, with the proof, after a 401 or a refused connection, and never sends again a request that
-    may have reached the old server.
-12. Never logs the token or puts it in a URL.
+- [Rule 1.1](#rule-1-1): formats and fields it doesn't know
+- [Rule 2.1](#rule-2-1): the account's home
+- [Rule 2.2](#rule-2-2): the data directory from `shared-server.properties`
+- [Rule 2.3](#rule-2-3): `FORNAX_DATA_DIR`
+- [Rule 2.4](#rule-2-4): the machine's folder name
+- [Rule 2.5](#rule-2-5): `pidStarted`
+- [Rule 2.6](#rule-2-6): reading `server.json`, steps 1–7
+- [Rule 2.7](#rule-2-7): a stale `server.json`
+- [Rule 2.8](#rule-2-8): a busy or starting server, and how a server is started
+- [Rule 2.9](#rule-2-9): asking a busy server again
+- [Rule 2.10](#rule-2-10): the errors it shows
+- [Rule 2.11](#rule-2-11): a restarted server
 
 **Installing and updating**
 
-13. Never bundles the server, downloads nothing before the person says yes, and doesn't ask again at every start
-    once the person declines.
-14. Says the version, download size, size on disk, where it goes, that it keeps running and is shared, and that models
-    come separately, each asked for with its own size, into the shared model cache.
-15. If it downloads the server itself, does so over HTTPS from GitHub releases only, checks the minisign signatures of
-    the manifest and the archive against a pinned key and the archive's SHA-256, refuses a manifest of another version or
-    without its platform, and on a mismatch refuses to install, deletes the download and says which check failed.
-16. Installs into `~/.local/share/fornax` under the account's home, never the app's folder, and writes the install
-    record there, naming the launcher by its real path, in folders only the user can write.
-17. Leaves an install a package manager owns to that manager, and names the manager in its prompts.
-18. Declares the range of versions it works with. Lets the person decide on updates, says an update is for every app
-    and names the apps it affects; if it passes over an older install, offers to update it.
-19. Never removes, stops or changes the shared server, its install folder, its data directory or the model cache when
-    the app is uninstalled.
+- [Rule 3.1](#rule-3-1): an install a package manager owns
+- [Rule 3.2](#rule-3-2): install.sh until signing ships
+- [Rule 3.3](#rule-3-3): bundling, asking first, and a declined offer
+- [Rule 3.4](#rule-3-4): what the offer says
+- [Rule 3.5](#rule-3-5): the installer's checks
+- [Rule 3.6](#rule-3-6): `SHA256SUMS`
+- [Rule 3.7](#rule-3-7): the manifest's version and platform
+- [Rule 3.8](#rule-3-8): where the server goes, the install record and its folders
+- [Rule 3.9](#rule-3-9): uninstalling an app
+- [Rule 4.1](#rule-4-1): the range of versions it works with
+- [Rule 4.2](#rule-4-2): the update prompt
+- [Rule 4.3](#rule-4-3): passing over an older install
 
 **Sharing**
 
-20. Registers its name and range through Fornax4j, and never writes the registry itself.
-21. Keeps no copy of a model the server has, and says the size and asks before each model download.
-22. Sends `X-Fornax-Priority: background` for work nobody waits for.
-23. Never stops the shared server on its own exit.
-24. If it opts out, uses its own data directory, inside its own folder, with `--no-discovery` and
-    `--exit-on-stdin-eof`.
+- [Rule 5.1](#rule-5-1): the client registry
+- [Rule 6.1](#rule-6-1): one model cache
+- [Rule 6.2](#rule-6-2): asking before a model download
+- [Rule 6.3](#rule-6-3): pinning
+- [Rule 7.1](#rule-7-1): `X-Fornax-Priority: background`
+- [Rule 7.2](#rule-7-2): work waiting for the GPU
+- [Rule 8.1](#rule-8-1): a server of its own
+- [Rule 9.1](#rule-9-1): the app's own exit
 
 ## 12. Worked example
 
