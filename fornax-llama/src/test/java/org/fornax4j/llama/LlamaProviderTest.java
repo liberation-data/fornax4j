@@ -981,6 +981,17 @@ class LlamaProviderTest {
         assertTrue(deltas.stream().noneMatch(d -> d.kind() == ChatDelta.Kind.TEXT), deltas.toString());
     }
 
+    /**
+     * A generic reply that ended before its call or answer was complete for another reason than max_tokens is the
+     * model's failure (#1059): in-process the engine's IllegalStateException, never the request's IllegalArgumentException.
+     */
+    @Test void aGenericReplyThatEndsIncompleteIsTheModelsFailure() {
+        String stopped = "{\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"answ\"},\"finish_reason\":\"stop\"}";
+        var x = assertThrows(IllegalStateException.class,
+                () -> LlamaProvider.streamed(new ChatAssembly(d -> {}), false, onContent -> GenericTools.reply(stopped, onContent, false)));
+        assertTrue(EngineFailure.replyUnreadable(x), x.getMessage());
+    }
+
     /** Images only to a vision model, refused before anything is loaded, as the server's 400 on messages words it. */
     @Test void aChatWithImagesNeedsAVisionModel() throws Exception {
         try (var p = provider()) {

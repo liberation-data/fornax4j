@@ -59,6 +59,8 @@ int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens,
 // aren't UTF-8: the content has U+FFFD for those (as the chat parser writes them), and leaves out a character the reply
 // ends inside of, and so its tokens. A logprobs that isn't a boolean, or a top_logprobs that isn't a whole
 // number from 0 to 20 or is above 0 without "logprobs": true, fails the call with 7; 0 without it asks for nothing.
+// A reply the chat parser can't read in the model's chat format (a tool call in a form it doesn't know, say) fails the
+// call with 18: the model's failure, not the request's (7), so the same request may succeed when sent again (#1059).
 // *out_response_json: {"message": {"role", "content", "reasoning_content", "tool_calls": [...]},
 //                      "finish_reason": "stop|length|tool_calls", "usage": {"prompt_tokens", "completion_tokens",
 //                      "prompt_tokens_details": {"cached_tokens"}}, "timings": {...}, "logprobs": [...] (with
@@ -216,7 +218,8 @@ int fornax_llama_rerank(fornax_llama * h, const char * query, const char ** docs
 // that request.
 typedef int (*fornax_llama_piece_cb)(int seq, const char * piece, size_t n, void * user);
 // Called once a request ends: rc 0 with its response JSON (as fornax_llama_chat_json's, or for a raw prompt
-// {"text", "finish_reason", "usage", "timings"}), or the error code and message. The slot is free again by then.
+// {"text", "finish_reason", "usage", "timings"}), or the error code and message (18 for a reply the chat parser can't
+// read, as fornax_llama_chat_json's). The slot is free again by then.
 typedef void (*fornax_llama_done_cb)(int seq, int rc, const char * response, void * user);
 
 // n_slots: 1 to llama_max_parallel_sequences(). n_ctx_slot: each slot's context (> 0). swa_full: as fornax_llama_create's.

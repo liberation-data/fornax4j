@@ -1,5 +1,6 @@
 package org.fornax4j.jitllm;
 
+import org.fornax4j.EngineFailure;
 import org.fornax4j.Json;
 import org.fornax4j.llama.ChatThinking;
 import org.fornax4j.llama.LlamaModel.Message;
@@ -21,8 +22,17 @@ final class ChatJson {
     private ChatJson() {}
 
     /** Return code 7 is what fornax-server reports as a 400 (bad input), as it does for llama.cpp's. */
-    static IllegalStateException badRequest(String message) {
-        return new IllegalStateException("jitllm (rc=7): " + message);
+    static final int BAD_REQUEST = 7;
+
+    /** A request's fault ({@link #BAD_REQUEST}), which fornax-server answers with a 400, as it does llama.cpp's. */
+    static IllegalStateException badRequest(String message) { return failure(BAD_REQUEST, message); }
+
+    /**
+     * jitllm's failure with an engine's code, written where {@link EngineFailure#code} reads it: every
+     * {@code "jitllm (rc=N): "} message is made here, so one test holds them all to the reader (#1059).
+     */
+    static IllegalStateException failure(int rc, String message) {
+        return new IllegalStateException("jitllm (rc=" + rc + "): " + message);
     }
 
     /**

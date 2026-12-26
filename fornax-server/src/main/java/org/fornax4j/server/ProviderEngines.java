@@ -452,9 +452,12 @@ final class ProviderEngines implements Engines {
     /**
      * A failure the request caused (rc 2: the prompt is longer than the context; 6: a bad schema; 7: bad input) as a
      * 400; a prompt too long has OpenAI's {@code context_length_exceeded} code, which clients check to trim a conversation.
-     * The codes are read once, by {@link EngineFailure#typed}, as an in-process caller gets them.
+     * The codes are read once, by {@link EngineFailure#typed}, as an in-process caller gets them. A model's reply the
+     * engine couldn't read (rc 18, {@link EngineFailure#REPLY_UNREADABLE}) is the server's failure, not the client's: a
+     * 500 with the code {@code model_reply_unreadable} ({@link ApiError#replyUnreadable}, #1059).
      */
     static RuntimeException engineError(IllegalStateException e) {
+        if (EngineFailure.replyUnreadable(e)) return ApiError.replyUnreadable(EngineFailure.withoutCode(e));
         RuntimeException typed = EngineFailure.typed(e);
         if (typed instanceof ContextFullException) return ApiError.contextLengthExceeded(typed.getMessage(), "messages");
         return typed instanceof IllegalArgumentException ? ApiError.badRequest(typed.getMessage(), null) : e;

@@ -219,7 +219,12 @@ check works for every caller. Listing them starts the GPU's runtime in the serve
 server from before each field leaves it out. Errors are OpenAI's: the HTTP status and
 `{"error": {"message": ..., "type": ..., "param": ..., "code": ...}}`, so a client's own exceptions work
 (`openai.NotFoundError` for a model that isn't there, for one). A prompt longer than the context (`--ctx`) is a 400
-with OpenAI's code, `context_length_exceeded`.
+with OpenAI's code, `context_length_exceeded`. A chat reply the model wrote in a form its chat format's parser can't
+read (a tool call in a form the parser doesn't know, say) is a 500, `server_error` with the code
+`model_reply_unreadable`, not a 400: the model failed, not the request, which may well succeed on its next sample, and
+OpenAI's clients send a 500 again by themselves. Once a stream has begun it is an error event with that type and code.
+fornax-api's client throws it as a `ServerFailedException` with that `code()`, and in-process the engine's
+`IllegalStateException`, never an `IllegalArgumentException`.
 
 ### Callers that may give up: close the connection
 
@@ -313,8 +318,9 @@ has none). A request takes:
   tools (`tool_choice: "none"`, or no `tools`). It does less than a template's own
   format: one tool call a turn; with `stream: true` the answer comes in one piece at the end, as it is JSON until the
   reply is complete; a request with both `tools` and `response_format` is a 400 on `tools`; and a reply cut off by
-  `max_tokens` before its call or answer is complete is a 400 that says so (finish reason `length`), rather than the
-  JSON written so far passed off as an answer
+  `max_tokens` before its call or answer is complete is a 400 that says so (finish reason `length`), and one that ended
+  otherwise before it was complete a 500 `model_reply_unreadable`, rather than the JSON written so far passed off as an
+  answer
 - `response_format`: `json_schema` (the reply is constrained to the schema) or `json_object`. An object in a schema,
   here or in a tool's parameters, can have at most 256 optional properties (a 400 says so), as llama.cpp's grammar can't take more
 - `temperature`, `top_p`, `seed`, `max_tokens` (or `max_completion_tokens`), and `top_k` and `min_p` beyond OpenAI's

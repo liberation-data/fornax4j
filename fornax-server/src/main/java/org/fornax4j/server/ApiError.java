@@ -80,6 +80,16 @@ final class ApiError extends RuntimeException {
     }
 
     /**
+     * A chat whose reply the model wrote in a form the engine can't read (a tool call its chat format's parser doesn't
+     * know, say): a 500, {@code server_error} with the code {@code model_reply_unreadable}, as the engine's other
+     * failures are 500s. The model failed, not the request, which may well succeed when sent again: a 400 would tell
+     * the client to drop it (#1059).
+     */
+    static ApiError replyUnreadable(String message) {
+        return new ApiError(500, "server_error", message, null, "model_reply_unreadable");
+    }
+
+    /**
      * A prompt longer than the model's context, chat's or a song's LM's: a 400 with OpenAI's
      * {@code context_length_exceeded}, which clients check to trim what they send.
      */

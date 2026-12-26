@@ -14,7 +14,12 @@ import java.util.regex.Pattern;
 public final class EngineFailure {
     private EngineFailure() {}
 
-    private static final Pattern RC = Pattern.compile("\\(rc=(\\d+)\\)");
+    /**
+     * The code where an engine writes it, at its message's start after a few words of its own and before its own text
+     * ({@code llama chat failed (rc=2): }, {@code jitllm (rc=7): }): never an {@code (rc=N)} further on, in a file's
+     * name or the text of a model's reply that a message quotes (#1059). Group 2 is the {@code ": "} its text follows.
+     */
+    private static final Pattern RC = Pattern.compile("^[\\w ]*\\(rc=(\\d+)\\)(: )?");
 
     /** The codes a request causes: 2, a prompt longer than the context; 6, a schema the grammar can't take; 7, bad input. */
     private static final Set<Integer> BY_REQUEST = Set.of(2, 6, 7);
@@ -22,10 +27,18 @@ public final class EngineFailure {
     /** The code a prompt longer than the context fails with, which OpenAI clients check for to trim a conversation. */
     public static final int CONTEXT_EXCEEDED = 2;
 
-    /** The engine's return code in the message ({@code (rc=N)}), or none for a failure that doesn't carry one. */
+    /**
+     * The code a chat fails with when the model's reply can't be read in its chat format (a tool call in a form the
+     * parser doesn't know, say): the model's failure, not the request's, which the same request may not meet when
+     * sent again. Fornax4j Server answers it with a 500 ({@code server_error}, code {@code model_reply_unreadable}),
+     * never a 400, so that a client doesn't take its request for a bad one (#1059).
+     */
+    public static final int REPLY_UNREADABLE = 18;
+
+    /** The engine's return code, where it writes it at its message's start, or none for a failure that carries none. */
     public static OptionalInt code(Throwable e) {
         Matcher m = RC.matcher(String.valueOf(e.getMessage()));
-        return m.find() ? OptionalInt.of(Integer.parseInt(m.group(1))) : OptionalInt.empty();
+        return m.lookingAt() ? OptionalInt.of(Integer.parseInt(m.group(1))) : OptionalInt.empty();
     }
 
     /** Whether the request caused it (its code is one of {@link #BY_REQUEST}), rather than the engine or the machine. */
@@ -34,11 +47,21 @@ public final class EngineFailure {
         return c.isPresent() && BY_REQUEST.contains(c.getAsInt());
     }
 
+    /**
+     * Whether the model's reply couldn't be read in its chat format (its code is {@link #REPLY_UNREADABLE}); never for a
+     * gate's refusal ({@link org.fornax4j.api.RefusedException}), whatever its reason says, as {@link #typed} reads it.
+     */
+    public static boolean replyUnreadable(Throwable e) {
+        if (e instanceof org.fornax4j.api.RefusedException) return false;
+        OptionalInt c = code(e);
+        return c.isPresent() && c.getAsInt() == REPLY_UNREADABLE;
+    }
+
     /** Its message without the {@code "engine (rc=N): "} before it: what to tell the caller. */
     public static String withoutCode(Throwable e) {
         String m = String.valueOf(e.getMessage());
-        int at = m.indexOf("): ");
-        return at < 0 ? m : m.substring(at + 3);
+        Matcher c = RC.matcher(m);
+        return c.lookingAt() && c.group(2) != null ? m.substring(c.end()) : m;
     }
 
     /**

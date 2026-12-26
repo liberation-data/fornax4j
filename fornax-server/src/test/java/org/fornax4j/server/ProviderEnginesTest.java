@@ -414,10 +414,20 @@ class ProviderEnginesTest {
         assertNull(input.code);
         assertNull(input.param);
         assertEquals("bad input", input.getMessage());
+        // the model's reply the parser couldn't read: the server's failure, not the client's (#1059)
+        var unread = (ApiError) ProviderEngines.engineError(new IllegalStateException(
+                "llama chat failed (rc=18): chat: the model's reply couldn't be read in its chat format (unparsed)"));
+        assertEquals(500, unread.status);
+        assertEquals("server_error", unread.type);
+        assertEquals("model_reply_unreadable", unread.code);
+        assertNull(unread.param);
+        assertEquals("chat: the model's reply couldn't be read in its chat format (unparsed)", unread.getMessage());
         for (var other : List.of(new IllegalStateException("llama chat failed (rc=3): llama_process failed: 1"),
                 new IllegalStateException("llama chat failed (rc=0): ok"), new IllegalStateException("llama chat failed (rc=99): ?"),
                 new IllegalStateException("this Fornax is closed"), new IllegalStateException(),
-                new ModelFailedException("llama chat failed (rc=-3): the GPU device was lost")))
+                new ModelFailedException("llama chat failed (rc=-3): the GPU device was lost"),
+                // a gate's refusal, whatever its reason says: its 403, never a reply that couldn't be read (#1059)
+                new org.fornax4j.GateRefusedException(null, org.fornax4j.Gate.Kind.RUN, "llama chat failed (rc=18): no")))
             assertSame(other, ProviderEngines.engineError(other), String.valueOf(other.getMessage()));
     }
 
@@ -1968,7 +1978,8 @@ class ProviderEnginesTest {
 
     /**
      * The engine's chat failures reach the server with their code: a prompt longer than the context is OpenAI's
-     * context_length_exceeded, a bad schema a plain 400, any other the engine's own exception (a 500, or a 503 for a
+     * context_length_exceeded, a bad schema a plain 400, a reply the parser couldn't read a 500 with the code
+     * model_reply_unreadable, any other the engine's own exception (a 500, or a 503 for a
      * model that failed), and a client that went away the CancellationException the route answers with 499.
      */
     @Test void theEnginesChatFailuresAreTheServersErrors() throws Exception {
@@ -1985,6 +1996,10 @@ class ProviderEnginesTest {
             assertNull(schema.code);
             assertNull(schema.param);
             assertEquals("bad schema", schema.getMessage());
+            fake.failure = new IllegalStateException("llama chat failed (rc=18): chat: the model's reply couldn't be read");
+            ApiError unread = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", false, false, null, new Stopper(), LoadListener.NONE));
+            assertEquals(500, unread.status, "the model's failure, not the client's (#1059)");
+            assertEquals("model_reply_unreadable", unread.code);
             var other = new IllegalStateException("llama chat failed (rc=3): llama_process failed: 1");
             fake.failure = other;
             assertSame(other, assertThrows(IllegalStateException.class, () -> e.chat("qwen3-0.6b", "{}", false, false, null, new Stopper(), LoadListener.NONE)));
