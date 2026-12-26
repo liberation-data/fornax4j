@@ -320,7 +320,7 @@ const theme = 'vitesse-dark';
             .nowrap { white-space: nowrap; }
             .backing { padding: 24px 32px 88px; }
             /* See it run: the explainer, under the three ways in. */
-            .explainer { padding: 96px 32px 0; scroll-margin-top: 24px; }
+            .explainer { padding: 96px 32px; background: #fff; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin-top: 96px; scroll-margin-top: 24px; }
             .explainer .wrap { max-width: 960px; display: flex; flex-direction: column; gap: 18px; }
             .explainer .explainer-head { display: flex; flex-direction: column; align-items: center; gap: 18px; margin-bottom: 14px; text-align: center; }
             .explainer .explainer-head h2 { text-wrap: balance; }
@@ -345,7 +345,6 @@ const theme = 'vitesse-dark';
             .explainer p.explainer-note { max-width: 68ch; margin: 6px auto 0; font-size: 18px; line-height: 1.65; }
             .pill svg { flex: none; }
             .backing p { text-align: center; color: var(--ink); background: var(--tint); border-radius: 14px; max-width: 880px; margin: 0 auto; padding: 26px 32px; font-size: 19px; line-height: 1.6; }
-            .why { padding: 0 32px 96px; }
             .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 28px; }
             .card { min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 36px; display: flex; flex-direction: column; gap: 14px; }
             .card .eyebrow { letter-spacing: 0.14em; font-size: 13px; }
@@ -510,7 +509,7 @@ const theme = 'vitesse-dark';
 
 
             @media (max-width: 600px) {
-                .intro, .backing, .explainer, .why, .dark, .engines, .results, .studio, .how, .start-section, .roadmap { padding-left: 16px; padding-right: 16px; }
+                .intro, .backing, .explainer, .dark, .engines, .results, .studio, .how, .start-section, .roadmap { padding-left: 16px; padding-right: 16px; }
                 .intro { padding-top: 64px; }
                 .dark, .studio, .how, .start-section { padding-top: 64px; padding-bottom: 64px; }
                 .engines, .results { padding-top: 48px; padding-bottom: 48px; }
@@ -519,7 +518,7 @@ const theme = 'vitesse-dark';
                 .panel { flex-basis: 100%; }
                 .split { gap: 36px; }
                 .hero { min-height: 680px; }
-                .explainer { padding-top: 64px; }
+                .explainer { padding-top: 64px; padding-bottom: 64px; margin-top: 64px; }
                 .explainer .play { padding: 10px; }
                 .explainer .play > span { min-height: 36px; padding: 0 14px 0 10px; gap: 6px; font-size: 13px; }
                 .explainer .play svg { width: 16px; height: 16px; }
@@ -685,26 +684,6 @@ const theme = 'vitesse-dark';
                 </div>
             </section>
 
-            <section class="why">
-                <div class="wrap row">
-                    <article class="card">
-                        <p class="eyebrow">Same engines</p>
-                        <h3>The native runners themselves</h3>
-                        <p>Fornax4j calls llama.cpp, stable-diffusion.cpp, whisper.cpp and the others directly, not through a server or a port.</p>
-                    </article>
-                    <article class="card">
-                        <p class="eyebrow">Tested every night</p>
-                        <h3>Runs on the GPU you have</h3>
-                        <p>Fornax4j runs on AMD (Vulkan, ROCm) and Apple Silicon (Metal), each tested every night. NVIDIA runs through Vulkan today; tested CUDA support is coming. Your code doesn’t change when you switch.</p>
-                    </article>
-                    <article class="card">
-                        <p class="eyebrow">One process</p>
-                        <h3>Nothing in between</h3>
-                        <p>A Fornax4j call is a native function call. Weights stay resident between calls, and tokens stream back to your callback as they are produced.</p>
-                    </article>
-                </div>
-            </section>
-
             <section class="dark" id="code">
                 <div class="flames" aria-hidden="true"><img src="/fire/f0.webp" alt="" loading="lazy" decoding="async" /></div>
                 <div class="wrap split">
@@ -713,6 +692,7 @@ const theme = 'vitesse-dark';
                         <h2>Models are objects. Generating is a method call.</h2>
                         <p>Open a model in a try-with-resources block, call it as often as you like, and close it to give the memory back.</p>
                         <ul class="dashes">
+                            <li><span>A call is a native function call: no server in between, and the weights stay loaded between calls.</span></li>
                             <li><span>Every model class is <code>AutoCloseable</code>: weights are freed on <code>close()</code>.</span></li>
                             <li><span>Text streams token by token to any callback, such as <code>System.out::print</code>.</span></li>
                             <li><span>Tool calling with <code>chatJson</code>: OpenAI-style messages and tools in, <code>tool_calls</code> out.</span></li>
@@ -741,7 +721,7 @@ const theme = 'vitesse-dark';
             <section class="engines" id="engines" aria-labelledby="engines-title">
                 <div class="wrap">
                     <h2 id="engines-title">The engines underneath</h2>
-                    <p class="engine-intro">An engine is the native C/C++ program that runs one family of models: it loads the weights and does the maths on your GPU. Each Fornax4j module wraps one engine as a Java API, so you get its speed and its model support.</p>
+                    <p class="engine-intro">An engine is the native C/C++ program that runs one family of models: it loads the weights and does the maths on your GPU. Each Fornax4j module wraps one engine as a Java API, so you get its speed and its model support. Fornax4j calls them directly, not through a server or a port.</p>
                     <ul class="engine-list">
                         {ENGINES.map((e) => (
                             <li id={engineAnchor(e.module)} tabindex="-1" title={e.kind}>
@@ -756,7 +736,7 @@ const theme = 'vitesse-dark';
             <section class="results" id="results" aria-label="Measured, platforms and comparison">
                 <div class="wrap result-lines">
                     <p><strong>Measured.</strong> Qwen3 4B streams 70 tokens a second into a Java callback, within 3% of llama.cpp’s own <code>llama-bench</code>, on a Radeon 8060S with Vulkan. <a href="/docs/benchmarks/">Benchmarks</a></p>
-                    <p><strong>Runs on.</strong> Vulkan and ROCm on AMD, and Metal on Apple silicon, each tested every night. <a href="/docs/platforms/">Set up on your platform</a></p>
+                    <p><strong>Runs on.</strong> Vulkan and ROCm on AMD, and Metal on Apple silicon, each tested every night. NVIDIA runs through Vulkan today; tested CUDA support is coming. <a href="/docs/platforms/">Set up on your platform</a></p>
                     {hasCompare && <p><strong>Compared.</strong> Next to ComfyUI, Ollama and LM Studio, with a source for every claim. <a href="/docs/compare/">How Fornax4j compares</a></p>}
                 </div>
             </section>
