@@ -13,19 +13,31 @@ const KEYWORD = /\b(?:MUST|SHOULD)\b/;
 const MARK = /<a id="rule-(\d+)-(\d+)" href="#rule-\1-\2">\*\*Rule \1\.\2\*\*<\/a> /;
 const ITEM = /^(\s*)(?:[-*+]|\d+[.)])\s/;
 
-type Block = { text: string; item: boolean; indent: number; covered: boolean };
+type Block = { text: string; content: number; covered: boolean };
+
+/** Whether a paragraph or item opens with a rule's mark. */
+const opensWithMark = (line: string) => MARK.exec(line.replace(ITEM, '').trimStart())?.index === 0;
 
 /**
- * The paragraphs and list items of Markdown, fenced code left out. A heading or a table row is a block of its own and
- * never covered: a rule is stated in prose. A paragraph or item is covered when it carries a rule's mark, is an item
- * inside a covered item, or is a top-level item of a list that a covered paragraph ending in ':' introduces.
+ * The paragraphs and list items of Markdown, as the site's CommonMark nests them; fenced code, HTML comments and
+ * admonitions' `:::` lines left out. A heading, a table row, a quote or an HTML block line is a block of its own and
+ * never covered: a rule is stated in prose. A paragraph or item is covered when it opens with a rule's mark, is an item
+ * inside a covered item, or is a top-level item of a list that a covered paragraph ending in ':' introduces. After a
+ * blank line, a line goes on the item it is indented under, or starts a paragraph outside the list.
  */
 const blocksOf = (markdown: string): Block[] => {
     const blocks: Block[] = [];
+    let list: Block[] = [];
     let current: Block | undefined;
     let intro: Block | undefined;
     let blank = true;
     let fence: string | undefined;
+    let comment = false;
+    const end = () => {
+        current = undefined;
+        intro = undefined;
+        list = [];
+    };
     for (const line of markdown.split('\n')) {
         const opens = /^\s*(`{3,}|~{3,})/.exec(line);
         if (fence !== undefined) {
@@ -34,40 +46,45 @@ const blocksOf = (markdown: string): Block[] => {
             }
             continue;
         }
-        if (opens) {
-            fence = opens[1];
-            current = undefined;
-            intro = undefined;
+        if (comment) {
+            comment = !line.includes('-->');
+            continue;
+        }
+        if (opens || /^\s*(?:<!--|:::)/.test(line)) {
+            fence = opens?.[1];
+            comment = /^\s*<!--/.test(line) && !line.includes('-->');
+            end();
             continue;
         }
         if (!line.trim()) {
             blank = true;
             continue;
         }
+        const indent = /^\s*/.exec(line)![0].length;
         const item = ITEM.exec(line);
-        if (/^\s*(?:#|\|)/.test(line)) {
-            blocks.push({ text: line, item: false, indent: 0, covered: false });
-            current = undefined;
-            intro = undefined;
-        } else if (item) {
-            const indent = item[1].length;
-            const parent = indent === 0
-                ? (current?.item ? intro : current && current.text.trimEnd().endsWith(':') ? current : undefined)
-                : blocks.findLast((b) => b.item && b.indent < indent);
-            if (indent === 0) {
-                intro = parent;
+        const under = list.findLast((b) => b.content <= indent);
+        // Inside a paragraph, only a bullet or "1." starts a list: "2." there is the paragraph's own text.
+        const starts = blank || !current || indent < current.content || /^\s*(?:[-*+]|1[.)])\s/.test(line);
+        if (/^\s*(?:#{1,6}(?:\s|$)|\||>|<\/?(?:aside|details|div|figure|p|section|table)\b)/.test(line)) {
+            blocks.push({ text: line, content: 0, covered: false });
+            end();
+        } else if (item && starts) {
+            if (!list.length) {
+                intro = current?.text.trimEnd().endsWith(':') ? current : undefined;
             }
-            current = { text: line, item: true, indent, covered: Boolean(parent?.covered) };
+            const covered = opensWithMark(line) || Boolean((under ?? intro)?.covered);
+            current = { text: line, content: item[0].length, covered };
+            list.push(current);
             blocks.push(current);
-        } else if (current && !(blank && !/^\s/.test(line))) {
+        } else if (current && !blank) {
+            current.text += `\n${line}`;
+        } else if (under) {
+            current = under;
             current.text += `\n${line}`;
         } else {
-            current = { text: line, item: false, indent: 0, covered: false };
-            intro = undefined;
+            end();
+            current = { text: line, content: 0, covered: opensWithMark(line) };
             blocks.push(current);
-        }
-        if (current && MARK.test(current.text)) {
-            current.covered = true;
         }
         blank = false;
     }
@@ -122,7 +139,7 @@ const mark = (id: string) => {
     return `<a id="${anchor}" href="#${anchor}">**Rule ${id}**</a> `;
 };
 
-test('a MUST or SHOULD is covered by a mark in its paragraph or item, or on the paragraph introducing its list', () => {
+test('a MUST or SHOULD is covered by a mark opening its paragraph or item, or the paragraph before its list', () => {
     assert.deepEqual(looseOf([
         `${mark('1.1')}An app MUST do this,`,
         'and SHOULD do that.',
@@ -149,6 +166,58 @@ test('a MUST or SHOULD is covered by a mark in its paragraph or item, or on the 
         '- a next item that SHOULD hold.',
     ].join('\n')), ['An app MUST do this unnumbered.', '- an item that MUST hold.',
         '- a next item that SHOULD hold.']);
+});
+
+test('a MUST is covered as CommonMark nests it: by a mark opening its block, or the item it sits under', () => {
+    assert.deepEqual(looseOf([
+        `${mark('1.1')}A rule, as planned in`,
+        '#1216, over a step',
+        '2. that MUST hold.',
+        '',
+        `- ${mark('1.2')}An item.`,
+        '',
+        '  Its second paragraph SHOULD hold.',
+    ].join('\n')), []);
+    assert.deepEqual(looseOf([
+        'An app MUST do this, as in',
+        `${mark('1.1')}a rule further on.`,
+        '',
+        `${mark('1.2')}A rule.`,
+        '',
+        '  An indented paragraph that MUST hold.',
+        '',
+        '- An item.',
+        `  - ${mark('1.3')}A sub-item.`,
+        '',
+        '  The item\'s own paragraph, which MUST hold.',
+        '',
+        `- ${mark('1.4')}A covered item.`,
+        '',
+        'A paragraph ends that list.',
+        '',
+        '  - so this item that MUST hold starts a new one.',
+    ].join('\n')), [`An app MUST do this, as in\n${mark('1.1')}a rule further on.`,
+        '  An indented paragraph that MUST hold.', '- An item.\n  The item\'s own paragraph, which MUST hold.',
+        '  - so this item that MUST hold starts a new one.']);
+});
+
+test('a quote, an HTML block or text after a note starts a block with no blank line; a comment is no rule', () => {
+    assert.deepEqual(looseOf([
+        `${mark('1.1')}A rule.`,
+        '> A quote that MUST hold.',
+        '',
+        `${mark('1.2')}A rule.`,
+        '<div>HTML that MUST hold.</div>',
+        '',
+        ':::note',
+        `${mark('1.3')}A rule in a note.`,
+        ':::',
+        'Text after the note that MUST hold.',
+        '',
+        '<!-- an old wording: apps MUST do this',
+        '     and SHOULD do that -->',
+    ].join('\n')), ['> A quote that MUST hold.', '<div>HTML that MUST hold.</div>',
+        'Text after the note that MUST hold.']);
 });
 
 test('a MUST in a heading or a table is loose, whatever covers the text above; one in fenced code is no rule', () => {
