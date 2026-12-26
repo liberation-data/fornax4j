@@ -77,18 +77,20 @@ plan() {
     "${gradle[@]}" -Pfornax.gpuMemory.plan=true > "$OUT/plan.log" 2>&1 || { tail -40 "$OUT/plan.log"; echo "the plan failed: $OUT/plan.log" >&2; exit 4; }
     collect > "$OUT/plan.tsv"
 }
-# A Hub file's size, without downloading it (repo, revision, path): x-linked-size for a file in LFS, else content-length
+# A Hub file's size, without downloading it (repo, revision, path): x-linked-size for a file in LFS, the Hub's own
+# answer, whatever its CDN says to a HEAD after it (no -f); else the content-length of the last answer, when a 2xx
 hub_size() {
     local url="https://huggingface.co/$1/resolve/$2/$3" headers
     if [ -n "${HF_TOKEN:-}" ]; then   # the token goes in as a file of headers, never on a command line
-        headers=$(curl -sfIL --max-time 30 -H @<(printf 'Authorization: Bearer %s\n' "$HF_TOKEN") "$url") || return 1
+        headers=$(curl -sIL --max-time 30 -H @<(printf 'Authorization: Bearer %s\n' "$HF_TOKEN") "$url") || return 1
     else
-        headers=$(curl -sfIL --max-time 30 "$url") || return 1
+        headers=$(curl -sIL --max-time 30 "$url") || return 1
     fi
     tr -d '\r' <<< "$headers" | awk -F': *' '
-        tolower($1) == "x-linked-size" && !l { l = $2 }
+        /^HTTP\// { split($0, w, " "); status = w[2]; c = "" }
+        tolower($1) == "x-linked-size" && l == "" { l = $2 }
         tolower($1) == "content-length" { c = $2 }
-        END { s = l != "" ? l : c; if (s !~ /^[0-9]+$/) exit 1; print s }'
+        END { s = l != "" ? l : (status ~ /^2/ ? c : ""); if (s !~ /^[0-9]+$/) exit 1; print s }'
 }
 
 echo "==> which tests of the $SET set fit (build/gpu-tests/plan.tsv): the natives and models aren't needed for this"
