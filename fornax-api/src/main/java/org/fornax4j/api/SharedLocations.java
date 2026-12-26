@@ -540,7 +540,7 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
      */
     public List<String> launcherNotes(java.util.function.UnaryOperator<String> env, Path sets, String osName,
             java.util.function.Supplier<String> accountHome) {
-        return java.util.stream.Stream.of(ignoredVariables(env, sets), ignoredDriverVariables(env, false),
+        return java.util.stream.Stream.of(ignoredVariables(env, sets, osName), ignoredDriverVariables(env, false),
                 ignoredHome(env, osName, accountHome)).filter(Objects::nonNull).toList();
     }
 
@@ -646,12 +646,18 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
      * and that the shared server ignores, as it reads these locations: each that is set and names another place,
      * {@code HF_HUB_CACHE} ({@link #hubCache}), {@code HF_HOME} ({@link #modelCache}), {@code XDG_CACHE_HOME} when
      * {@code HF_HOME} isn't set (it is read for the cache only then), {@code FORNAX_HOME} when its {@code sets} holds sets and isn't
-     * {@code sets} (the account's, {@link #accountSets}; null not to ask), as those aren't the account's, each of {@link #MODEL_DIRS_VARIABLES} that
+     * {@code sets} (the account's in use, {@link #setsInUse}; null not to ask), as those aren't the account's (where
+     * install.sh moves them only on Linux and macOS, as only there it runs), each of {@link #MODEL_DIRS_VARIABLES} that
      * lists a folder not in {@link #modelDirs}, and {@code HF_TOKEN} or
      * {@code HUGGING_FACE_HUB_TOKEN}, set at all ({@link #tokenFile} is read in their place); null for none. The one
      * message the launcher, {@code fornax server} and {@code fornax}'s other commands say, each once.
      */
     public String ignoredVariables(java.util.function.UnaryOperator<String> env, Path sets) {
+        return ignoredVariables(env, sets, System.getProperty("os.name"));
+    }
+
+    /** {@link #ignoredVariables(java.util.function.UnaryOperator, Path)} on the OS {@code osName}. */
+    String ignoredVariables(java.util.function.UnaryOperator<String> env, Path sets, String osName) {
         List<String> cache = new ArrayList<>();
         String hubCache = blankAsNone(env.apply("HF_HUB_CACHE")), hfHome = blankAsNone(env.apply(HF_HOME)),
                 xdg = blankAsNone(env.apply("XDG_CACHE_HOME")), fornaxHome = blankAsNone(env.apply("FORNAX_HOME"));
@@ -679,36 +685,103 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
                 .append(" in ").append(FILE).append(" to search them");
         if (setsMoved) b.append("; ignoring the fine-tune sets in ").append(otherSets).append(" (FORNAX_HOME=")
                 .append(fornaxHome).append("), which aren't the account's (those are in ").append(sets)
-                .append("), and running install.sh again moves them there");
+                .append(windows(osName) ? "): move the ones to keep there"
+                        : "), and running install.sh again moves them there");
         if (!tokens.isEmpty()) b.append("; ignoring ").append(String.join(" and ", tokens))
                 .append(", as its Hugging Face token is the one in ").append(tokenFile());
         return b.toString();
     }
 
     /**
-     * The fine-tune sets of the shared server, and of every app (#1261): {@code sets/} in the account's own data
-     * folder, {@code ~/.local/share/fornax} under the account's home {@code home}, on every OS. Never moved by
-     * {@code FORNAX_HOME} or {@code XDG_DATA_HOME}.
+     * {@code sets/} in {@code ~/.local/share/fornax} under the account's home {@code home}: the account's fine-tune
+     * sets on Linux, macOS and the others, and where Windows kept them too before #1275 (now
+     * {@link #accountSets(String, String)}). Never moved by {@code FORNAX_HOME} or {@code XDG_DATA_HOME}.
      */
     public static Path accountSets(String home) {
         return Path.of(home).resolve(".local").resolve("share").resolve("fornax").resolve("sets");
     }
 
+    /**
+     * The account's fine-tune sets on the OS {@code osName}, those of every app and of the shared server, under the
+     * account's home {@code home} (#1261): on Windows
+     * {@code sets} in the app-data folder of the shared server's default data directory,
+     * {@code ~\AppData\Local\fornax\sets}, beside its {@code server} ({@link ServerDiscovery#defaultDataDir} with no
+     * environment, so never moved by {@code LOCALAPPDATA}), as the Linux one is beside it in
+     * {@code ~/.local/share/fornax} (#1275); elsewhere {@link #accountSets(String)}.
+     */
+    public static Path accountSets(String osName, String home) {
+        return windows(osName) ? ServerDiscovery.defaultDataDir(osName, n -> null, home).resolveSibling("sets")
+                : accountSets(home);
+    }
+
+    /**
+     * The folder the account's fine-tune sets are read from and pulled into, on the OS {@code osName}, under the
+     * account's home {@code home}: {@link #accountSets(String, String)}, or, while only it holds sets,
+     * {@link #accountSets(String)}, where they were kept before #1275, the two one folder but on Windows
+     * ({@link #earlierOr}). The shared server's whatever a config's {@value #DATA_DIR} says: moving them with it is
+     * #1330. It exists so that one answer serves the launcher, which says what it ignores beside them
+     * ({@link #ignoredVariables}), and the shared server, {@code fornax}'s commands and every app, which use them
+     * (fornax-core's {@code FornaxHome.sharedSets} and {@code FornaxHome.sets()}): asked apart, the launcher could say
+     * it ignored sets the server used.
+     */
+    public static Path setsInUse(String osName, String home) {
+        return setsInUse(osName, home, SharedLocations::earlierOr);
+    }
+
+    /**
+     * {@link #setsInUse(String, String)} with {@code pick} choosing, from the earlier folder and the account's of now
+     * in that order, as {@link #earlierOr} does: so that fornax-core's {@code FornaxHome} can settle the choice once a
+     * process and warn of it, still asking here which two folders they are.
+     */
+    public static Path setsInUse(String osName, String home, java.util.function.BinaryOperator<Path> pick) {
+        return pick.apply(accountSets(home), accountSets(osName, home));
+    }
+
+    /**
+     * {@code now}, the folder fine-tune sets are kept in now, or {@code earlier}, where an earlier Fornax4j kept them,
+     * while only it holds sets ({@link #holdsSets}) and isn't {@code now} ({@link #same}): one of the two given. No
+     * file is looked at when they are one folder by name, the usual case. Only looks: nothing is made, moved or
+     * deleted, as a move that fails half-way, or races a pull, could lose a set. Public so that fornax-core's
+     * {@code FornaxHome}, which finds every app's earlier sets too, decides as {@link #setsInUse} does.
+     */
+    public static Path earlierOr(Path earlier, Path now) {
+        if (earlier.toAbsolutePath().normalize().equals(now.toAbsolutePath().normalize())) return now;
+        return holdsSets(earlier) && !same(earlier, now) && !holdsSets(now) ? earlier : now;
+    }
+
+    /**
+     * Whether {@code dir} is a folder with fine-tune sets in it: anything but the lock file a pull leaves behind
+     * ({@link #SETS_LOCK}); false when it can't be listed. Follows a link to
+     * list where it leads. Public so that fornax-core's {@code FornaxHome} warns of the sets {@link #earlierOr} passes
+     * over by the same test.
+     */
+    public static boolean holdsSets(Path dir) {
+        if (!Files.isDirectory(dir)) return false;
+        try (var in = Files.list(dir)) {
+            return in.anyMatch(p -> !p.getFileName().toString().equals(SETS_LOCK));
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * The file in a fine-tune sets' folder whose lock a pull holds while it writes a manifest, left behind: not a set
+     * ({@link #holdsSets}). Its one home, fornax-core's {@code FineTunes} locks it by this name.
+     */
+    public static final String SETS_LOCK = ".names.lock";
+
     private static String blankAsNone(String s) { return s == null || s.isBlank() ? null : s; }
 
     /**
-     * {@code sets/} in {@code fornaxHome} when it holds sets (anything but a pull's {@code .names.lock}) and isn't
-     * {@code sets}, the account's: sets an earlier Fornax4j kept there, which the shared server doesn't read; else
-     * null, as {@code FORNAX_HOME} is then only install.sh's place for the versions, nothing to warn of.
+     * {@code sets/} in {@code fornaxHome} when it holds sets ({@link #holdsSets}) and isn't {@code sets}, the
+     * account's: sets an earlier Fornax4j kept there, which the shared server doesn't read; else null, as
+     * {@code FORNAX_HOME} is then only install.sh's place for the versions, nothing to warn of.
      */
     private static Path fornaxHomeSets(String fornaxHome, Path sets) {
         try {
             Path dir = expandHome(fornaxHome).resolve("sets");
-            if (same(dir, sets) || !Files.isDirectory(dir)) return null;
-            try (var in = Files.list(dir)) {
-                return in.anyMatch(p -> !p.getFileName().toString().equals(".names.lock")) ? dir : null;
-            }
-        } catch (IOException | RuntimeException e) {
+            return same(dir, sets) || !holdsSets(dir) ? null : dir;
+        } catch (RuntimeException e) {
             return null;
         }
     }
@@ -741,7 +814,7 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
     /**
      * The variable that says where install.sh puts Fornax4j's versions, and that moved the fine-tune sets up to 0.4.8
      * ({@code FORNAX_HOME}): it doesn't reach the shared server, whose sets are in the account's own data folder, as
-     * every app's are ({@link #accountSets}).
+     * every app's are ({@link #setsInUse}).
      */
     public static final List<String> FORNAX_HOME_VARIABLES = List.of("FORNAX_HOME");
 

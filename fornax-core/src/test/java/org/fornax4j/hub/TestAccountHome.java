@@ -27,7 +27,7 @@ public final class TestAccountHome implements AccountHome.Source {
      */
     public static Path sets() {
         Path sets = FornaxHome.sets();
-        if (!sets.equals(HOME.resolve(".local/share/fornax/sets")))
+        if (!sets.equals(org.fornax4j.api.SharedLocations.accountSets(System.getProperty("os.name"), HOME.toString())))
             throw new IllegalStateException("the sets are in " + sets + ", not the tests' account home " + HOME);
         return sets;
     }

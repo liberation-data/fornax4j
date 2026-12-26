@@ -178,8 +178,8 @@ them. `fornax pull` downloads with [`FornaxHub`](/docs/guides/models/): into the
 the shared server's, found as the shared server finds it, so it serves what you pull: the `model-cache` a
 [`shared-server.properties`](/docs/guides/shared-server-config/) names, else `~/.cache/huggingface` under your
 account's home. `HF_HUB_CACHE`, `HF_HOME`, `XDG_CACHE_HOME` and `FORNAX_HOME` don't move it, nor the fine-tune sets
-(`~/.local/share/fornax/sets`): when one of them names another place, the command warns once, as the shared server
-does ([the CLI's own commands](/docs/guides/shared-server-config/#the-clis-own-commands)). `fornax pull`, `list` and
+(the account's, `~/.local/share/fornax/sets`, `~\AppData\Local\fornax\sets` on Windows): when one of them names
+another place, the command warns once, as the shared server does ([the CLI's own commands](/docs/guides/shared-server-config/#the-clis-own-commands)). `fornax pull`, `list` and
 `info` each say which cache, and why. To fill a cache of an app's own instead, use `hf download` with its `HF_HOME`.
 Files already in the cache, or in a [model folder](/docs/guides/models/#model-folders) (the shared server's
 `model-dirs`), are used as they are. An interrupted download

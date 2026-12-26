@@ -390,8 +390,9 @@ The set is put together from the repo's file list and the files' headers, before
   stable-diffusion.cpp, which LTX-2.5's 78-byte names fit), and one with a longer name is refused as too long.
 
 A pull pins the set: the revision (default `main`) resolves to its commit, and each part to its sha256. It is kept as
-a small JSON manifest in your account's data folder, `~/.local/share/fornax/sets`, for every app: the shared server,
-`fornax`'s commands, `Fornax.open` and a server of an app's own alike (sets an earlier Fornax4j kept elsewhere: see
+a small JSON manifest in your account's data folder, `~/.local/share/fornax/sets` (`~\AppData\Local\fornax\sets` on
+Windows), for every app: the shared server, `fornax`'s commands, `Fornax.open` and a server of an app's own alike
+(sets an earlier Fornax4j kept elsewhere: see
 [below](#moving-fine-tune-sets-from-an-earlier-folder)). From then on its reference names it offline too:
 `ModelCatalog.byName` and `hub.named` find it, `fornax list`, a server's `GET /v1/models` and `ModelCatalog.withSaved()`
 list it beside the catalogue's sets, titled after its base, repo and variant ("LTX-2.5 22B distilled, some/fine-tune
@@ -425,7 +426,10 @@ using them from there, or that it isn't. Up to 0.4.7, `-Dfornax.home`, `FORNAX_H
 that isn't a full path, such as `~/fx` or `fx`, named that folder: Fornax4j still finds the sets you pulled there while
 your account's folder has none, but a later release stops looking there. Up to 0.4.8, a full-path `FORNAX_HOME` or
 `-Dfornax.home` kept them in its `sets/`: neither moves the sets now, and Fornax4j reads those the same way, while your
-account's folder has none (running install.sh again moves its own install's). Either way, move them. The warning names both folders. To move them:
+account's folder has none (running install.sh again moves its own install's). And since
+[#1275](https://github.com/liberation-data/fornax4j/issues/1275), on Windows your account's sets are in
+`~\AppData\Local\fornax\sets`: sets in `~\.local\share\fornax\sets`, where they were kept before, are read the same
+way while the new folder has none. Either way, move them. The warning names both folders. To move them:
 
 1. Stop Fornax4j: every app, server, Studio and `fornax` command using it. One still running keeps using the old
    folder until it restarts.
@@ -466,4 +470,4 @@ own (`HF_HUB_CACHE`).
 | `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`, `HF_TOKEN_PATH` | the access token for gated repos |
 | `HF_ENDPOINT` | the Hub to download from (default `https://huggingface.co`), for a mirror. The shared server's is `hub-endpoint` in [its config](/docs/guides/shared-server-config/) instead |
 | `HF_HUB_OFFLINE` | when set to `1`, a pull that needs the network fails at once with reason `OFFLINE`. The shared server's is `offline` in [its config](/docs/guides/shared-server-config/) instead |
-| `-Dfornax.home`, `FORNAX_HOME` | `FORNAX_HOME` is where install.sh puts Fornax4j's versions (default `~/.local/share/fornax`; `XDG_DATA_HOME` no longer moves it), taken only as a full path, as the installer takes it: no `~`, nothing relative. Neither moves the [fine-tunes](#fine-tunes-of-a-set) pulls assemble, which every app keeps in your account's data folder (`~/.local/share/fornax/sets`; [the account's home](/docs/guides/shared-server-config/#the-accounts-home-on-each-os)): sets an earlier Fornax4j kept where such a value pointed are named in a warning that links [moving them](#moving-fine-tune-sets-from-an-earlier-folder). `FornaxHub.builder().sets(path)` names another folder for an app's own hub |
+| `-Dfornax.home`, `FORNAX_HOME` | `FORNAX_HOME` is where install.sh puts Fornax4j's versions (default `~/.local/share/fornax`; `XDG_DATA_HOME` no longer moves it), taken only as a full path, as the installer takes it: no `~`, nothing relative. Neither moves the [fine-tunes](#fine-tunes-of-a-set) pulls assemble, which every app keeps in your account's data folder (`~/.local/share/fornax/sets`, `~\AppData\Local\fornax\sets` on Windows; [the account's home](/docs/guides/shared-server-config/#the-accounts-home-on-each-os)): sets an earlier Fornax4j kept where such a value pointed are named in a warning that links [moving them](#moving-fine-tune-sets-from-an-earlier-folder). `FornaxHub.builder().sets(path)` names another folder for an app's own hub |

@@ -592,9 +592,10 @@ a shared place is needed; an account the OS gives no home for is an error that s
 `FORNAX_MODEL_DIRS`); the [shared server config](/docs/guides/shared-server-config/) page has the rest: precedence, how
 strict the file is, and examples.
 
-Fornax4j keeps fine-tune sets in your account's data folder (`~/.local/share/fornax/sets`), for every app: the shared
-server, `Fornax.open` and a server of an app's own alike. install.sh moves them there from an earlier `FORNAX_HOME` or
-`XDG_DATA_HOME` install.
+Fornax4j keeps fine-tune sets in your account's data folder (`~/.local/share/fornax/sets`;
+`~\AppData\Local\fornax\sets` on Windows), for every app: the shared server, `Fornax.open` and a server of an app's
+own alike. install.sh moves them into `~/.local/share/fornax/sets` from an earlier `FORNAX_HOME` or `XDG_DATA_HOME`
+install.
 No variable of the app's moves these places, nor those sets
 ([the account's home](/docs/guides/shared-server-config/#the-accounts-home-on-each-os); `XDG_DATA_HOME`
 still finds an install made before 0.4.9): not `HOME`, `HF_HOME`, `HF_HUB_CACHE`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`,

@@ -48,7 +48,10 @@ allow-user-config = true
 ```
 
 - `data-dir`: the shared server's data directory. By default `~/.local/share/fornax/server`
-  (`~/Library/Application Support/fornax/server` on macOS, `~\AppData\Local\fornax\server` on Windows).
+  (`~/Library/Application Support/fornax/server` on macOS, `~\AppData\Local\fornax\server` on Windows). The
+  fine-tune sets stay in the account's data folder whatever it says, `~/.local/share/fornax/sets`
+  (`~\AppData\Local\fornax\sets` on Windows): moving them with it is
+  [#1330](https://github.com/liberation-data/fornax4j/issues/1330).
 - `model-cache`: a Hugging Face home, the folder `HF_HOME` would name; the models are in its `hub` folder. By default
   `~/.cache/huggingface`. For a cache named today by `HF_HUB_CACHE=/x/hub`, it is `/x`.
 - `model-dirs`: folders searched for models after the cache, such as a ComfyUI `models` folder, in order, separated
@@ -124,7 +127,9 @@ No variable of the caller's moves these places, nor the fine-tune sets
 `XDG_CACHE_HOME`, `LOCALAPPDATA`, `FORNAX_HOME` or `FORNAX_MODEL_DIRS`. A shared server, or an app that starts it,
 says once that it ignores one that names another place (`HF_HUB_CACHE`, `HF_HOME`, `XDG_CACHE_HOME`,
 a `FORNAX_MODEL_DIRS` listing a folder that isn't in `model-dirs`), a `FORNAX_HOME` whose `sets/` holds fine-tune sets
-(which aren't the account's: running install.sh again moves them), or a token variable that is set. Nor does the caller's `HF_ENDPOINT` or `HF_HUB_OFFLINE` reach it: the shared server asks
+(which aren't the account's: running install.sh again moves them, but on Windows, where install.sh doesn't run,
+move them yourself; never the folder the shared server still uses while it kept them there
+[before](/docs/guides/models/#moving-fine-tune-sets-from-an-earlier-folder)), or a token variable that is set. Nor does the caller's `HF_ENDPOINT` or `HF_HUB_OFFLINE` reach it: the shared server asks
 its `hub-endpoint`, online unless `offline = true`, as one app's mirror or offline setting shouldn't be every app's.
 
 The launcher is given only an allowlist of the caller's environment: the system's basics (`PATH`, `HOME`, the locale,
@@ -375,8 +380,8 @@ administrator deletes `%ProgramData%\fornax4j` and everything in it, makes it ag
 
 `fornax pull`, `fornax list`, `fornax info`, and the commands that load or remove a model, use the shared server's
 places, found as the shared server finds them: its `model-cache` (its token file with it), its `model-dirs`, and the
-account's fine-tune sets, `~/.local/share/fornax/sets`. So a model you pull is one the shared server serves, and
-`fornax list` shows what it sees. They ask the shared server's `hub-endpoint`, and nothing when `offline = true`, so a
+account's fine-tune sets, `~/.local/share/fornax/sets` (`~\AppData\Local\fornax\sets` on Windows). So a model you pull is one the shared
+server serves, and `fornax list` shows what it sees. They ask the shared server's `hub-endpoint`, and nothing when `offline = true`, so a
 pull fills the cache from the mirror the shared server uses; a command's own `HF_ENDPOINT` or `HF_HUB_OFFLINE` wins
 over the file, each apart, as it is what that one command was asked to do. That includes `HF_HUB_OFFLINE=0` over the
 machine's `offline = true`: the file keeps the shared server off the network, but not a user's own `fornax pull`, so on
@@ -484,8 +489,9 @@ install.sh up to 0.4.8 installed when `XDG_DATA_HOME` was set, so such an instal
 account's home and names the old one, with the command that removes it. So an app with a home of its own still
 starts the user's install.
 
-Fine-tune sets now always live in your account's data folder (`~/.local/share/fornax/sets`), for every app: the
-shared server, `fornax`'s commands, `Fornax.open` and a server of an app's own. install.sh moves them there from an
+Fine-tune sets now always live in your account's data folder (`~/.local/share/fornax/sets`;
+`~\AppData\Local\fornax\sets` on Windows), for every app: the shared server, `fornax`'s commands, `Fornax.open` and
+a server of an app's own. install.sh moves them into `~/.local/share/fornax/sets` from an
 earlier `FORNAX_HOME` or `XDG_DATA_HOME` install. No app's `FORNAX_HOME`, `-Dfornax.home` or `XDG_DATA_HOME`, and no
 install record, moves them, and the launcher takes `FORNAX_HOME` out of the shared server's environment.
 

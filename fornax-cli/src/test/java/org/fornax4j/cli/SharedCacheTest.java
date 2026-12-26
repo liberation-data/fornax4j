@@ -74,6 +74,22 @@ class SharedCacheTest {
     }
 
     /**
+     * A config that sets data-dir doesn't move the commands' sets (#1275; moving them is #1330): they are the
+     * account's, as the shared server's are, by the commands' own choice, FornaxHome.sharedSets, not the tests'
+     * stand-in. A set in the data-dir's sets folder doesn't draw them there.
+     */
+    @Test void aConfiguredDataDirLeavesTheCommandsSetsTheAccounts() throws Exception {
+        Path srv = tmp.resolve("srv");
+        Files.createDirectories(srv.resolve("sets"));
+        Files.writeString(srv.resolve("sets/b.json"), "{}");
+        var l = configured("data-dir = " + srv + "\n");
+        assertEquals(srv, l.dataDir(), "the config is read");
+        assertEquals(SharedLocations.accountSets(System.getProperty("os.name"),
+                org.fornax4j.api.internal.AccountHome.home()), CliCache.choose(() -> l, Map.<String, String>of()::get, err)
+                .sets());
+    }
+
+    /**
      * With none named, the shared server's default, as the server resolves it (#1261), never the environment's:
      * HF_HOME, HF_HUB_CACHE, XDG_CACHE_HOME, FORNAX_HOME and FORNAX_MODEL_DIRS move nothing, and are warned of, once.
      */

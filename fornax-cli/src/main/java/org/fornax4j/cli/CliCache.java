@@ -15,7 +15,7 @@ import java.util.function.Supplier;
 /**
  * The Hugging Face cache, model folders, token and fine-tune sets {@code fornax}'s own commands ({@code pull},
  * {@code list}, {@code info}, and those that load or remove a model) use, and why (#1261): the shared server's, as it
- * resolves them itself ({@link SharedLocations}, {@link FornaxHome#accountSets}), so a model pulled is one the shared
+ * resolves them itself ({@link SharedLocations}, {@link FornaxHome#sharedSets}), so a model pulled is one the shared
  * server serves and {@code list} shows what it sees: its {@code model-cache} (the account's
  * {@code ~/.cache/huggingface} when no {@code shared-server.properties} names one), that cache's {@code token} file
  * ({@link SharedLocations#tokenFile}), its {@code model-dirs} and the account's fine-tune sets. The environment's
@@ -40,7 +40,8 @@ import java.util.function.Supplier;
  * @param folders    the shared server's model folders; null for the environment's ({@link ModelFolders#configured})
  * @param foldersWhy where the folders came from, as {@code why}: {@code shared-server.properties (<file>)},
  *                   {@code the shared server's default} or {@code FORNAX_MODEL_DIRS}
- * @param sets       the account's fine-tune sets; null for {@link FornaxHome#sets()}'s (the account's too, or
+ * @param sets       the shared server's fine-tune sets, the account's ({@link FornaxHome#sharedSets}); null for
+ *                   {@link FornaxHome#sets()}'s (the account's too, or
  *                   {@code user.home}'s where the OS can't give the account's home)
  * @param note       what {@code fornax info} says of a config that isn't read ({@link #note}): the machine's,
  *                   skipped as another account made it, or a user's the machine's passes over; null for none
@@ -63,9 +64,9 @@ record CliCache(Path root, String why, Path tokenFile, List<Path> folders, Strin
     /** Where a shared location that no config names came from, as the commands say it. */
     static final String SHARED_DEFAULT = "the shared server's default";
 
-    /** {@link #choose(Supplier, Supplier, Function, PrintStream)} with the account's sets ({@link FornaxHome#accountSets}). */
+    /** {@link #choose(Supplier, Supplier, Function, PrintStream)} with the shared server's sets ({@link FornaxHome#sharedSets}). */
     static CliCache choose(Supplier<SharedLocations> shared, Function<String, String> env, PrintStream err) {
-        return choose(shared, FornaxHome::accountSets, env, err);
+        return choose(shared, FornaxHome::sharedSets, env, err);
     }
 
     /**

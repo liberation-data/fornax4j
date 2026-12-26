@@ -2842,7 +2842,7 @@ public final class FornaxServer implements AutoCloseable {
             String os = System.getProperty("os.name");
             String former = locations.formerDataDir(env, os, org.fornax4j.api.internal.AccountHome.home());
             if (former != null) log.accept(former);
-            if (cacheIsTheConfigs()) locations.startNotes(env, org.fornax4j.hub.FornaxHome.accountSets()).forEach(log);
+            if (cacheIsTheConfigs()) locations.startNotes(env, org.fornax4j.hub.FornaxHome.sharedSets()).forEach(log);
             else {
                 if (locations.machineConfigNote() != null) log.accept(locations.machineConfigNote());
                 if (locations.userConfigSkipped() != null) log.accept(locations.userConfigSkipped());
@@ -3575,7 +3575,8 @@ public final class FornaxServer implements AutoCloseable {
          * the shared server ({@link #discovery} on, and the {@link #dataDir} the shared server's, #1273), that hub
          * with each of the cache, token, fine-tune sets and model folders its builder wasn't given taken from the shared
          * server's locations ({@link FornaxHub#forSharedUnlessGiven}): {@code model-cache} (its {@code hub} folder) and
-         * its {@code token} file, the account's sets, and {@code model-dirs}, from {@code shared-server.properties}, else
+         * its {@code token} file, the account's sets ({@link org.fornax4j.hub.FornaxHome#sharedSets}, whatever its
+         * {@code data-dir}), and {@code model-dirs}, from {@code shared-server.properties}, else
          * the account's defaults, never the environment's ({@code HF_HOME}, {@code HF_TOKEN},
          * {@code FORNAX_MODEL_DIRS}, ...); and unless the hub's builder was given them, the Hub and offline setting
          * of the file's {@code hub-endpoint} and {@code offline}, else {@value FornaxHub#DEFAULT_ENDPOINT}, online, never
@@ -3602,7 +3603,7 @@ public final class FornaxServer implements AutoCloseable {
             org.fornax4j.api.SharedLocations l = discovery && dataDir != null
                     ? org.fornax4j.api.SharedLocations.forServer(dataDir, org.fornax4j.api.SharedLocations::resolve, log) : null;
             shared = l == null ? null : new Shared(l, (hub != null ? hub : FornaxHub.standard()).forSharedUnlessGiven(
-                    l, org.fornax4j.hub.FornaxHome.accountSets()));
+                    l, org.fornax4j.hub.FornaxHome.sharedSets()));
             sharedFor = key;
             return shared;
         }
