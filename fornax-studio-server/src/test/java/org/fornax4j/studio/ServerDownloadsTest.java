@@ -838,6 +838,29 @@ class ServerDownloadsTest {
         assertTrue(message.contains("Studio's own failure") && message.contains(remote.url()), message);
     }
 
+    /**
+     * A download that fails with something whose words can't be read (its getMessage throws, as does that throw's) still
+     * ends: one error, in Studio's words, naming what failed; never a stream left waiting for an end.
+     */
+    @Test void aFailureWhoseWordsCantBeReadStillEndsIt() throws Exception {
+        serveOn(new ErrorProvider() {
+            @Override public org.fornax4j.api.Download download(String id, java.util.function.Consumer<org.fornax4j.api.DownloadProgress> p) {
+                return new org.fornax4j.api.Download(id, CompletableFuture.failedFuture(new Unsayable()), () -> {});
+            }
+        });
+        String s = pullAsync("qwen3-4b").get(10, TimeUnit.SECONDS);
+        assertEquals(1, events(s, "error").size(), s);
+        String message = (String) event(s, "error").get("message");
+        assertTrue(message.contains(Unsayable.class.getName()) && message.contains(remote.url()), message);
+    }
+
+    /** A failure whose words can't be read: asked for them, it throws another like it. */
+    private static final class Unsayable extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        @Override public String getMessage() { throw new Unsayable(); }
+    }
+
     /** A server whose downloads are {@code provider}'s, in-process ({@link Placement#hosted}), its health the stub's. */
     private void serveOn(ErrorProvider provider) throws Exception {
         serve(Placement.hosted(URI.create(remote.url()), null, org.fornax4j.api.internal.Hosting.over(List.of(provider))));

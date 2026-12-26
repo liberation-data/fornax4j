@@ -165,7 +165,9 @@ final class ServerDownloads implements ModelDownloads {
                 if (t instanceof CancellationException) return cancelled(id);
                 if (t instanceof RuntimeException e) return new End("error", failure(id, e));
             } catch (Throwable x) { t = x; }
-            return unreadable(t);
+            // its own words may not be readable either (its toString throwing): then its type's
+            try { return unreadable(String.valueOf(t)); }
+            catch (Throwable x) { return unreadable(t.getClass().getName()); }
         }
 
         /**
@@ -227,10 +229,10 @@ final class ServerDownloads implements ModelDownloads {
          * The end of a follow whose own end couldn't be worked out: an error, so that it ends whatever went wrong. Its
          * words are Studio's, naming the server, as Studio's own about the server are ({@link #failure}).
          */
-        private End unreadable(Throwable t) {
+        private End unreadable(String what) {
             String server = placement.server();
             return new End("error", Json.obj("id", id, "message", "Studio couldn't tell how the download"
-                    + (server == null ? "" : " on the server (" + server + ")") + " ended: " + t,
+                    + (server == null ? "" : " on the server (" + server + ")") + " ended: " + what,
                     "reason", "SERVER", "server", server));
         }
 
