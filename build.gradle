@@ -151,6 +151,33 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
         // ITs hold their latency targets (WhisperListenIT, StreamedSpeechIT) only on a free GPU: -Pfornax.gpu=true (or -D)
         def gpu = providers.gradleProperty('fornax.gpu').orElse(providers.systemProperty('fornax.gpu')).orNull
         if (gpu) systemProperty 'fornax.gpu', gpu
+        // -Pfornax.gpuMemory=16: the integration tests whose models fit a 16 GB GPU, by what the catalogue says each needs,
+        // and none of the rest, each skipped with why (#1335). fornax-test-memory's GpuMemoryCondition decides, from the
+        // models each test's code references; the decisions go to build/gpu-memory/<task>.tsv, and the skipped are listed
+        // at the end. -Pfornax.gpuMemory.plan=true decides and runs nothing: a list, without a GPU or models.
+        def gpuMemory = providers.gradleProperty('fornax.gpuMemory').orNull
+        if (gpuMemory) {
+            if (findProperty('fornax.testJdk')) throw new GradleException('-Pfornax.gpuMemory reads class files with JDK 25\'s class-file API: not with -Pfornax.testJdk')
+            def report = layout.buildDirectory.file("gpu-memory/${name}.tsv").get().asFile
+            def plan = providers.gradleProperty('fornax.gpuMemory.plan').getOrElse('false')
+            classpath += files({ project(':fornax-test-memory').sourceSets.main.runtimeClasspath })
+            systemProperty 'junit.jupiter.extensions.autodetection.enabled', 'true'
+            systemProperty 'fornax.gpuMemory', gpuMemory
+            systemProperty 'fornax.gpuMemory.catalog', rootProject.file('website/src/data/catalog.json').absolutePath
+            systemProperty 'fornax.gpuMemory.report', report.absolutePath
+            systemProperty 'fornax.gpuMemory.plan', plan
+            filter.failOnNoMatchingTests = false   // --tests '*IT' across every module, some of which have none
+            outputs.upToDateWhen { false }         // the decisions are made, written and shown on every run
+            doFirst { report.delete() }
+            afterSuite { desc, result ->
+                if (desc.parent != null || !report.exists()) return
+                def lines = report.readLines().findAll { !it.startsWith('fetch\t') }.collect { it.split('\t', 4) }
+                def shown = plan == 'true' ? lines : lines.findAll { it[0] == 'skip' }
+                println "gpu-memory, ${path}: ${lines.count { it[0] == 'run' }} run, ${lines.count { it[0] == 'skip' }} skipped, " +
+                        "${lines.count { it[0] == 'unknown' }} of unknown need (they run) for a ${gpuMemory} GB GPU; ${report}"
+                shown.each { println "  ${it[0].padRight(7)} ${it[1]}: ${it[2]} GB, ${it[3]}" }
+            }
+        }
     }
 
     if (name != 'fornax-core' && name != 'fornax-api' && name != 'fornax-gpu-arbiter' && !name.startsWith('fornax-natives-') && !name.startsWith('fornax-onnxruntime-') && !name.startsWith('fornax-ffmpeg-')) dependencies { api project(':fornax-core') }
@@ -547,6 +574,21 @@ project(':fornax-examples') {
                 if (cli.containsKey(p)) systemProperty p, cli[p]
             }
         }
+    }
+}
+
+// The selection behind -Pfornax.gpuMemory (above; not published). It reads the tests' class files with the JDK's
+// class-file API, final in JDK 24, so it is compiled for 25 and tested there.
+project(':fornax-test-memory') {
+    dependencies {
+        implementation platform('org.junit:junit-bom:5.13.4')
+        implementation 'org.junit.jupiter:junit-jupiter-api'
+    }
+    tasks.withType(JavaCompile).configureEach { options.release = 25 }
+    tasks.withType(Test).configureEach {
+        javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+        systemProperty 'fornax.repo', rootProject.projectDir.absolutePath   // for the catalogue's catalog.json
+        inputs.file(rootProject.file('website/src/data/catalog.json')).withPathSensitivity(PathSensitivity.RELATIVE)
     }
 }
 

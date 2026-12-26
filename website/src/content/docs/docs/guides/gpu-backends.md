@@ -120,6 +120,29 @@ native/build.sh cuda
 `-Dfornax.gpu.graphs` applies to CUDA too: Fornax4j turns ggml's CUDA graphs off by default, as on HIP. Whether CUDA
 needs that hasn't been tested; `-Dfornax.gpu.graphs=true` turns them back on.
 
+### Testing on a 16 GB GPU
+
+The full test suite assumes a machine with room for every model it tests (it runs nightly on 128 GB). On a smaller
+GPU, such as a rented T4 or L4 or a 16 GB desktop card, `-Pfornax.gpuMemory` runs only the integration tests (`*IT`)
+whose models fit:
+
+```sh
+./gradlew test --tests '*IT' -Pfornax.backend=cuda -Pfornax.gpuMemory=16
+```
+
+A test fits when what its models need is at most 80% of the GPU's memory (12.8 GB of 16), the rest being the
+driver's and the display's. What a model needs is the catalogue's figure, the peak measured where it was
+[measured](/docs/catalogue-benchmarks/), else 1.2 times its files; the models a test uses are read from its code. The
+others are skipped, each with what it needs, and listed at the end; a test whose need can't be told runs.
+`-Pfornax.gpuMemory.plan=true` lists the decisions and runs nothing, with no GPU, natives or models needed. On 16 GB,
+every engine is covered, among them chat and vision models up to Gemma 4 E4B and DeepSeek-R1 14B, embeddings,
+reranking, Whisper, Kokoro, FLUX 3 Image Klein images, ACE-Step turbo, YuE2, Demucs and the Real-ESRGAN upscaler;
+FLUX.2 [klein], ACE-Step with its language model, gpt-oss-20b, Qwen-Image and LTX video are over it.
+
+On a fresh Linux machine, `scripts/gpu16-run.sh` does it all: it builds the CUDA natives for the GPU it finds
+(`scripts/gpu16-run.sh vulkan` for Vulkan's), downloads the models the fitting tests use (about 70 GB), runs them, and
+writes `build/gpu16/summary.md`. The top of the script lists what the machine needs.
+
 ## Metal
 
 For Macs. The build embeds the Metal shader library in each engine, so there are no separate shader files to ship.
