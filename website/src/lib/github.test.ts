@@ -183,7 +183,7 @@ test('a used-up rate limit says so, when it resets, and that GITHUB_TOKEN raises
     await assert.rejects((await load()).githubJson(CLI), (e: Error) => e.message === `GitHub answered 403 for ${CLI}`);
 });
 
-test('each Linux installer has a copy command, and a command for the file the download button saves', async () => {
+test('each Linux system installs from the package repository first, and the file the download button saves just this once', async () => {
     github({
         'repos/liberation-data/fornax-studio': [200, { private: false }],
         'repos/liberation-data/fornax-studio/releases/latest': [200, { tag_name: '0.3.1', html_url: 'https://example.test/', assets: [asset('fornax-studio.deb'), asset('fornax-studio.rpm')] }],
@@ -191,8 +191,14 @@ test('each Linux installer has a copy command, and a command for the file the do
     const { studioInstalls, studioRelease } = await load();
     const installs = studioInstalls(await studioRelease());
     const by = Object.fromEntries(installs.map((it) => [it.kind, it]));
-    assert.equal(by.rpm.command, 'sudo dnf install https://example.test/fornax-studio.rpm');
+    assert.equal(by.rpm.repoCommand, 'sudo curl -fsSLo /etc/yum.repos.d/liberation-data.repo https://packages.liberation-data.com/liberation-data.repo && sudo dnf install fornax-studio');
+    assert.equal(by.rpm.upgradeCommand, 'sudo dnf upgrade');
     assert.equal(by.rpm.fileCommand, 'sudo dnf install ./fornax-studio.rpm');
-    assert.equal(by.deb.command, 'curl -LO https://example.test/fornax-studio.deb && sudo apt install ./fornax-studio.deb');
+    assert.equal(by.deb.repoCommand, 'sudo apt update && sudo apt install -y curl'
+        + ' && sudo curl -fsSLo /etc/apt/keyrings/liberation-data.asc https://packages.liberation-data.com/liberation-data.asc'
+        + ' && sudo curl -fsSLo /etc/apt/sources.list.d/liberation-data.sources https://packages.liberation-data.com/liberation-data.sources'
+        + ' && sudo apt update && sudo apt install fornax-studio');
+    assert.equal(by.deb.upgradeCommand, 'sudo apt update && sudo apt upgrade');
     assert.equal(by.deb.fileCommand, 'sudo apt install ./fornax-studio.deb');
+    assert.deepEqual(installs.map((it) => it.distro), ['Debian / Ubuntu', 'Fedora / RHEL']);
 });
