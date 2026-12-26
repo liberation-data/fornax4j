@@ -580,14 +580,14 @@ An app conforms to format 1 when it does each of these. Items for planned parts 
 2. Finds the data directory from the account's home and `shared-server.properties`, not from `HOME` or
    `XDG_DATA_HOME`; SHOULD honour `FORNAX_DATA_DIR`.
 3. Names the machine's folder by the normalisation rules, matching every test vector.
-4. Refuses a `server.json` that is a link, another user's, readable or writable by others, on a path others could
-   change, or with a `url` that isn't a literal loopback address on its `port`.
+4. Refuses a `server.json` that is a link or not a regular file, another user's, readable or writable by others, on a
+   path others could change, takes more than 2 s to read, lacks a required field, has a `token` with characters outside
+   base64url, or has a `url` that isn't a literal loopback address on its `port`.
 5. Treats a dead pid as stale without a call.
 6. Sends the token only after the `/health` proof passes, directly, never through a proxy.
 7. Never deletes a stale `server.json`.
 8. Checks the version with `GET /v1/info` against a declared range, leaves an incompatible server running, and tells the person.
-9. Starts a server only with `<launcher> server --detach`, never by running one some other way, and never a `fornax`
-   found on `PATH`.
+9. Starts a server only with `<launcher> server --detach`, never by running one some other way.
 10. Waits for a busy or starting server instead of starting another.
 11. Reads `server.json` again, with the proof, after a 401 or a refused connection, and never sends again a request that
     may have reached the old server.
@@ -598,16 +598,17 @@ An app conforms to format 1 when it does each of these. Items for planned parts 
 13. Never bundles the server, downloads nothing before the person says yes, and doesn't ask again at every start
     once the person declines.
 14. Says the version, download size, size on disk, where it goes, that it keeps running and is shared, and that models
-    come separately.
-15. If it downloads the server itself, does so over HTTPS from GitHub releases only, checks the minisign signature
-    against a pinned key and the SHA-256, refuses a manifest of another version or without its platform, and on a
-    mismatch deletes the download and says which check failed.
+    come separately, each asked for with its own size, into the shared model cache.
+15. If it downloads the server itself, does so over HTTPS from GitHub releases only, checks the minisign signatures of
+    the manifest and the archive against a pinned key and the archive's SHA-256, refuses a manifest of another version or
+    without its platform, and on a mismatch refuses to install, deletes the download and says which check failed.
 16. Installs into `~/.local/share/fornax` under the account's home, never the app's folder, and writes the install
     record there, naming the launcher by its real path, in folders only the user can write.
 17. Leaves an install a package manager owns to that manager, and names the manager in its prompts.
 18. Declares the range of versions it works with. Lets the person decide on updates, says an update is for every app
     and names the apps it affects; if it passes over an older install, offers to update it.
-19. Never touches the server when the app is uninstalled.
+19. Never removes, stops or changes the shared server, its install folder, its data directory or the model cache when
+    the app is uninstalled.
 
 **Sharing**
 
