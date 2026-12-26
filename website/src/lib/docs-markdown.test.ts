@@ -8,6 +8,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COMPONENTS } from './docs-components.ts';
+import { studioUrl } from './github.ts';
+import { PACKAGES_README, STUDIO_PACKAGE } from './packages.ts';
 import {
     FORMAT, FlattenError, SIDEBAR, UNRELEASED, absolute, docsZip, fixVersions, flatten, freezeProblemsOf, fullTextOf,
     fullTextOfZip, indexOf, isVersion, knownVersionsOf, manifestOf, nextLineOf, nextPagesOf, parseFrontMatter,
@@ -612,6 +614,13 @@ const docsDir = join(website, 'src/content/docs/docs');
 const files = (dir: string): string[] =>
     readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
         e.isDirectory() ? files(join(dir, e.name)) : /\.mdx?$/.test(e.name) ? [join(dir, e.name)] : []);
+
+test('StudioDownloads points at the latest release, and on Linux at the package repository\'s package and README', () => {
+    const out = body(flatten(page("import StudioDownloads from '../../../components/docs/StudioDownloads.astro';\n\n<StudioDownloads />"),
+        ctx({ components: COMPONENTS })));
+    assert.ok(out.includes(`${studioUrl}/releases/latest`), out);
+    assert.ok(out.includes(`\`${STUDIO_PACKAGE}\``) && out.endsWith(PACKAGES_README), out);
+});
 
 test('every real docs page flattens, with no component, import, expression or comment left outside code', () => {
     const all = files(docsDir);

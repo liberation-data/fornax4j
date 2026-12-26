@@ -1,17 +1,17 @@
 /**
  * Liberation Data's signed dnf and apt repository, packages.liberation-data.com, which carries Fornax4j Studio's Linux
  * packages: the lines that add it and install a package, so `dnf upgrade` or `apt upgrade` brings each new release. The
- * canonical lines, the key's fingerprint and how to remove the repository are in the packages README (README below);
+ * canonical lines, the key, older versions and how to remove the repository are in the packages README (README below);
  * these are its lines, kept here once for every page that shows them. Node's standard library only, so `npm test` covers it.
  */
 
 /** The repository's own site. */
 export const PACKAGES_SITE = 'https://packages.liberation-data.com';
 
-/** The canonical install lines, the key's fingerprint, and how to remove the repository. */
+/** The canonical install lines, the key, older versions, and how to remove the repository. The key's fingerprint is on PACKAGES_SITE. */
 export const PACKAGES_README = 'https://github.com/liberation-data/packages#readme';
 
-/** The repository's signing key, as dnf shows it when it imports the key. */
+/** The repository's signing key's fingerprint, as dnf shows it when it imports the key (PACKAGES_SITE shows it in groups of four). */
 export const PACKAGES_FINGERPRINT = 'F1B769C48B390A283C8C42F7110BB7F8963AB3E8';
 
 /** Fornax4j Studio's package name in the repository (it also installs the `fornax` command). */

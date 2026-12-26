@@ -7,7 +7,7 @@
  */
 import { Code } from '@astrojs/starlight/components';
 import { studioInstalls, studioRelease, studioRepoPublic, studioUrl } from '../../lib/github';
-import { PACKAGES_README } from '../../lib/packages';
+import { PACKAGES_FINGERPRINT, PACKAGES_README } from '../../lib/packages';
 
 const [studio, studioPublic] = await Promise.all([studioRelease(), studioRepoPublic()]);
 const mac = studio?.mac.appleSilicon;
@@ -26,7 +26,7 @@ const linux = studioInstalls(studio);
                 </li>
             ))}
         </ul>
-        {linux.length > 0 && <p>The <a href={PACKAGES_README}>package repository's README</a> has its key's fingerprint, older versions, and how to remove it.</p>}
+        {linux.length > 0 && <p>{linux.some((it) => it.kind === 'rpm') && <Fragment>dnf asks you to trust the repository's key: its fingerprint is <code>{PACKAGES_FINGERPRINT}</code>. </Fragment>}{linux.some((it) => it.kind === 'deb') && <Fragment>apt trusts the key for this repository only. </Fragment>}The <a href={PACKAGES_README}>package repository's README</a> has the key, older versions, and how to remove it.</p>}
     </div>
 ) : (
     <p>
