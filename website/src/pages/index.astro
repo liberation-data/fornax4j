@@ -530,7 +530,7 @@ const theme = 'vitesse-dark';
             <video class="hero-fire" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1" disablepictureinpicture></video>
             <div class="wash" aria-hidden="true"></div>
             <div class="shade" aria-hidden="true"></div>
-            <SiteNav page="home" />
+            <SiteNav />
             <div class="splash">
                 <div class="emblem"><div><img src={logoSmall.src} alt="The Fornax4j logo: a flame in a fornax's arched door" width="66" height="66" /></div></div>
                 <div class="rule" style="width: min(620px, 80%); margin-top: 32px" aria-hidden="true"></div>
@@ -580,7 +580,7 @@ const theme = 'vitesse-dark';
                         <p class="eyebrow">On your desktop</p>
                         <h2>Run Fornax4j Studio</h2>
                         <p>A desktop app for macOS and Linux that installs in one step. Get models by name, load them, and use them from its windows.</p>
-                        <a class="dl-button primary" href={studio ? '/studio/#download' : '/studio/'}>{studio ? 'Download Fornax4j Studio' : 'See Fornax4j Studio'}</a>
+                        <a class="dl-button primary" href={studioHref}>{studio ? 'Download Fornax4j Studio' : 'See Fornax4j Studio'}</a>
                     </article>
                 </div>
             </section>
@@ -764,6 +764,8 @@ const theme = 'vitesse-dark';
                             Fornax4j Studio is a desktop app around Fornax4j: chat with a GGUF model and watch the tokens per second,
                             watch it call tools, make an image or a song, and see what is loaded and how much memory it holds.
                             It runs Fornax4j in a JVM of its own, with its own Java, and finds the models in your Hugging Face cache.
+                            Turn on its server, and your own apps use the models it has loaded through the same OpenAI-compatible API
+                            (<a href="/docs/guides/local-model-server/">Studio as a local model server</a>).
                         </p>
                         <p>
                             Its Anatomy view draws each model in your cache as a plate: the parts it is made of, the file behind each part,

@@ -1,19 +1,13 @@
 ---
 /**
- * The nav of the site's own pages (the landing page, /studio/): Liberation Data's mark and the fornax4j brand, the
+ * The nav of the site's own pages (the landing page): Liberation Data's mark and the fornax4j brand, the
  * landing page's sections, Studio, the docs and a GitHub menu with each repo's stars, as on drivine.org. Light on a
- * dark band: the page puts it on one. `page` is the page it is on: the landing page's sections are linked by their
- * anchors there, and by the landing page's address elsewhere. Styled by styles/site.css.
+ * dark band: the page puts it on one. Styled by styles/site.css.
  */
 import { getImage } from 'astro:assets';
 import logo from '../assets/logo.png';
 import { FORNAX_REPO, STUDIO, repoStars, studioRepoPublic, studioUrl } from '../lib/github';
 
-interface Props {
-    page: 'home' | 'studio';
-}
-const { page } = Astro.props;
-const home = page === 'home' ? '' : '/';
 const REPO = `https://github.com/${FORNAX_REPO}`;
 const studioPublic = await studioRepoPublic();
 const [fornaxStars, studioStars] = await Promise.all([repoStars(FORNAX_REPO), studioPublic ? repoStars(STUDIO.repo) : Promise.resolve(undefined)]);
@@ -27,13 +21,13 @@ const logoSmall = await getImage({ src: logo, width: 144, format: 'png' });
         <a href="/" class="brand"><img src={logoSmall.src} alt="" width="34" height="34" /><span>fornax<span class="j">4j</span></span></a>
     </div>
     <div class="nav-links">
-        <a href={`${home}#code`} class="wide">Code</a>
-        <a href={`${home}#models`}>Models</a>
-        <a href={`${home}#results`} class="wide">Results</a>
-        <a href="/studio/" aria-current={page === 'studio' ? 'page' : undefined}>Studio</a>
-        <a href={`${home}#command`}>CLI</a>
+        <a href="#code" class="wide">Code</a>
+        <a href="#models">Models</a>
+        <a href="#results" class="wide">Results</a>
+        <a href="#studio">Studio</a>
+        <a href="#command">CLI</a>
         <a href="/docs/">Docs</a>
-        <a href={`${home}#start`}>Get started</a>
+        <a href="#start">Get started</a>
         <details class="repo-menu">
             <summary>GitHub</summary>
             <div class="menu">
