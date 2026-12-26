@@ -7,7 +7,8 @@
 #   scripts/gpu16-run.sh [basic|full] [cuda|vulkan]          e.g. FORNAX_GPU16_TESTS='*WhisperModelIT' scripts/gpu16-run.sh full
 #
 # basic (the default): the tests tagged basic, one or two of each engine's on small models (chat, embeddings, reranking,
-# Whisper, Kokoro, an upscaler, ACE-Step turbo, Demucs, Grounding DINO), about 7 GB of downloads: a quick check of a GPU.
+# Whisper, Kokoro, a FLUX 3 Image Klein image, an upscaler, ACE-Step turbo, Demucs, Grounding DINO), about 16 GB of
+# downloads: a quick check of a GPU.
 # full: every integration test that fits, about 90 GB of downloads on 16 GB.
 #
 # Needs JDK 25 (java on the PATH), git, CMake, Ninja and a C++17 compiler; for CUDA the toolkit with cuBLAS at

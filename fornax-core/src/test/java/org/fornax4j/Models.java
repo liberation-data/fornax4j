@@ -20,8 +20,8 @@ import java.lang.annotation.Target;
  * <p>On a class, for every test in it, nested classes and subclasses included; on a method, for that test, on top of
  * its class's. Name what the test loads, and nothing it only names: a test that shows {@code "flux2-klein"} is refused
  * by the wrong engine loads nothing of it. {@code @Models({})} says a test loads no model (it writes its own, or reads
- * only a file's header). {@code ./gradlew checkModels} fails while an {@code *IT} class has none, or names a model the
- * catalogue hasn't got.
+ * only a file's header). {@code ./gradlew checkModels} fails while a test of an {@code *IT} class is covered by none, or
+ * one names a model the catalogue hasn't got.
  */
 @Documented
 @Inherited

@@ -1,75 +1,101 @@
 package org.fornax4j;
 
+import org.junit.jupiter.api.Nested;
+import org.junit.platform.commons.annotation.Testable;
+import org.junit.platform.commons.support.AnnotationSupport;
+
 import java.io.IOException;
-import java.io.UncheckedIOException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.OptionalLong;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.stream.Stream;
 
 /**
- * {@code ./gradlew checkModels} (part of {@code check}): every integration test declares the models it loads, so that
- * {@code -Pfornax.gpuMemory} can tell what it needs (#1335). An {@code *IT} class is how this build names a test that
- * needs a downloaded model (CONTRIBUTING.md: they skip themselves without one), so each {@code *IT.java} under a
- * module's {@code src/test/java} has a {@link Models}, {@code @Models({})} when it loads none; and every entry of every
- * {@code @Models}, in any test, is a catalogue id or alias or an {@code org/repo/path} Hub file, given as string
- * literals, as the condition reads them. It reads the sources, so it needs nothing compiled but itself.
+ * {@code ./gradlew checkModels} (part of {@code check}): every test of every integration test declares the models it
+ * loads, so that {@code -Pfornax.gpuMemory} can tell what it needs (#1335). An {@code *IT} class is how this build names
+ * a test that needs a downloaded model (CONTRIBUTING.md: they skip themselves without one), so each test method of each
+ * {@code *IT} class, its {@code @Nested} classes' and the ones it inherits included, is covered by a {@link Models} on
+ * the method, its class (or a superclass) or a class it is nested in; {@code @Models({})} when it loads none. And every
+ * entry of every {@code @Models} met on the way is a catalogue id or alias or an {@code org/repo/path} Hub file. It
+ * reads the compiled tests of every module, as JUnit finds their tests, without initialising them.
  */
 public final class ModelsCheck {
-    /** A Models annotation, with what is between its brackets. */
-    private static final Pattern MODELS = Pattern.compile("@(?:org\\.fornax4j\\.)?Models\\s*\\(([^)]*)\\)");
-    private static final Pattern LITERALS = Pattern.compile("\\s*(?:\\{\\s*(.*?)\\s*}|(\"[^\"]*\"))\\s*", Pattern.DOTALL);
-    private static final Pattern STRING = Pattern.compile("\"([^\"]*)\"");
-
     private ModelsCheck() {}
 
-    /** Checks the repo at {@code args[0]} against its catalogue; exits 1, listing what's wrong, if anything is. */
+    /**
+     * Checks the {@code *IT} classes under the test class folders {@code args[1..]} against the catalogue at
+     * {@code args[0]}; exits 1, listing what's wrong, if anything is. They load from this JVM's class path.
+     */
     public static void main(String[] args) throws IOException {
-        Path root = Path.of(args[0]);
-        var needs = ModelNeeds.read(root.resolve("website/src/data/catalog.json"), (r, p) -> OptionalLong.empty());
-        List<String> problems = problems(root, needs);
+        var needs = ModelNeeds.read(Path.of(args[0]), (r, p) -> OptionalLong.empty());
+        Set<String> names = new TreeSet<>();
+        for (String dir : Arrays.asList(args).subList(1, args.length)) names.addAll(integrationTests(Path.of(dir)));
+        List<Class<?>> classes = new ArrayList<>();
+        for (String name : names) {
+            try { classes.add(Class.forName(name, false, ModelsCheck.class.getClassLoader())); }
+            catch (ClassNotFoundException e) { throw new IllegalStateException(name + " isn't on the class path", e); }
+        }
+        List<String> problems = problems(classes, needs);
+        System.out.println("checkModels: " + classes.size() + " integration test classes");
         if (problems.isEmpty()) return;
         System.err.println("checkModels: " + problems.size() + " problem(s) with the models tests declare (@Models, #1335):");
         problems.forEach(p -> System.err.println("  " + p));
         System.exit(1);
     }
 
-    /** What's wrong with the {@code @Models} of the tests in {@code root}'s modules' {@code src/test/java}, a line each. */
-    static List<String> problems(Path root, ModelNeeds needs) throws IOException {
-        List<Path> sources = new ArrayList<>();
-        try (Stream<Path> modules = Files.list(root)) {
-            for (Path tests : modules.map(m -> m.resolve("src/test/java")).filter(Files::isDirectory).toList()) {
-                try (Stream<Path> files = Files.walk(tests)) { files.filter(f -> f.toString().endsWith(".java")).forEach(sources::add); }
-            }
+    /** The top-level {@code *IT} classes compiled under {@code dir}, by name. */
+    static List<String> integrationTests(Path dir) throws IOException {
+        if (!Files.isDirectory(dir)) return List.of();
+        try (Stream<Path> files = Files.walk(dir)) {
+            return files.map(f -> dir.relativize(f).toString().replace('\\', '/'))
+                    .filter(f -> f.endsWith("IT.class") && !f.contains("$"))
+                    .map(f -> f.substring(0, f.length() - ".class".length()).replace('/', '.')).toList();
         }
+    }
+
+    /** What's wrong with the {@code @Models} of these test classes, a line each. */
+    static List<String> problems(List<Class<?>> classes, ModelNeeds needs) {
         List<String> out = new ArrayList<>();
-        for (Path f : sources.stream().sorted().toList()) {
-            String where = root.relativize(f).toString().replace('\\', '/');
-            Matcher m = MODELS.matcher(read(f));
-            boolean any = false;
-            while (m.find()) {
-                any = true;
-                Matcher literals = LITERALS.matcher(m.group(1));
-                if (!literals.matches()) {
-                    out.add(where + ": @Models" + "(" + m.group(1).strip() + ") isn't string literals");   // split, not to match itself
-                    continue;
-                }
-                Matcher s = STRING.matcher(literals.group(1) != null ? literals.group(1) : literals.group(2));
-                while (s.find()) needs.problem(s.group(1)).ifPresent(p -> out.add(where + ": " + p));
-            }
-            if (!any && f.getFileName().toString().endsWith("IT.java")) {
-                out.add(where + ": an integration test with no @Models: name the models it loads, or @Models({}) if none");
-            }
-        }
+        Set<String> bad = new HashSet<>();
+        for (Class<?> c : classes) check(c, needs, out, bad);
         return out;
     }
 
-    private static String read(Path f) {
-        try { return Files.readString(f); }
-        catch (IOException e) { throw new UncheckedIOException(e); }
+    /** A test class, as JUnit runs it: its test methods, its superclasses' included, then its {@code @Nested} classes. */
+    private static void check(Class<?> c, ModelNeeds needs, List<String> out, Set<String> bad) {
+        if (!Modifier.isAbstract(c.getModifiers())) {
+            for (Method m : testMethods(c)) {
+                boolean covered = m.isAnnotationPresent(Models.class);
+                for (Class<?> k = c; k != null && !covered; k = k.getEnclosingClass()) covered = k.isAnnotationPresent(Models.class);
+                if (!covered) out.add(GpuMemoryCondition.name(c, m) + ": no @Models on it, its class or a class it is in: "
+                        + "name the models it loads, or @Models({}) if none");
+                for (String e : GpuMemoryCondition.declared(c, m)) {   // each bad name once, at the first test that declares it
+                    needs.problem(e).filter(bad::add).ifPresent(p -> out.add(GpuMemoryCondition.name(c, m) + ": " + p));
+                }
+            }
+        }
+        for (Class<?> n : c.getDeclaredClasses()) if (n.isAnnotationPresent(Nested.class)) check(n, needs, out, bad);
+    }
+
+    /** A class's test methods, its superclasses' included, as JUnit finds them: annotated with a {@code @Testable} one. */
+    static List<Method> testMethods(Class<?> testClass) {
+        List<Method> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (Class<?> c = testClass; c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Method m : c.getDeclaredMethods()) {
+                if (Modifier.isPrivate(m.getModifiers()) || m.isSynthetic()) continue;
+                if (seen.add(m.getName() + Arrays.toString(m.getParameterTypes())) && AnnotationSupport.isAnnotated(m, Testable.class)) out.add(m);
+            }
+        }
+        out.sort(java.util.Comparator.comparing(Method::getName));
+        return out;
     }
 }

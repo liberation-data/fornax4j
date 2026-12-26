@@ -141,8 +141,8 @@ YuE2, Demucs and the Real-ESRGAN upscaler; FLUX.2 [klein], ACE-Step with its lan
 are over it.
 
 `-Pfornax.gpuTests=basic` runs a quick set instead: the tests tagged `basic`, one or two for each engine on a small
-model (chat, embeddings, reranking, speech to text, speech, upscaling, songs, stems and detection), about 7 GB of
-downloads. It goes with the memory switch:
+model (chat, embeddings, reranking, speech to text, speech, a FLUX 3 Image Klein image, upscaling, songs, stems and
+detection), about 16 GB of downloads. It goes with the memory switch:
 
 ```sh
 ./gradlew test --tests '*IT' -Pfornax.backend=cuda -Pfornax.gpuTests=basic -Pfornax.gpuMemory=16

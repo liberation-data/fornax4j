@@ -620,15 +620,17 @@ project(':fornax-core') {
         systemProperty 'fornax.repo', rootProject.projectDir.absolutePath   // ModelNeedsTest reads the catalogue's catalog.json
         inputs.file(rootProject.file('website/src/data/catalog.json')).withPathSensitivity(PathSensitivity.RELATIVE)
     }
-    // Every integration test declares the models it loads (@Models), by names the catalogue has (ModelsCheck, #1335)
+    // Every test of every integration test declares the models it loads (@Models), by names the catalogue has
+    // (ModelsCheck, #1335): it loads every module's compiled tests, as JUnit finds them
+    def testedModules = { rootProject.subprojects.findAll { it.file('src/test/java').isDirectory() && it.plugins.hasPlugin('java') } }
     def checkModels = tasks.register('checkModels', JavaExec) {
         group = 'verification'
-        description = 'Fails when an integration test (*IT) declares no @Models, or names a model the catalogue hasn\'t got'
-        classpath = sourceSets.test.runtimeClasspath
+        description = 'Fails when a test of an integration test (*IT) is covered by no @Models, or one names a model the catalogue hasn\'t got'
+        classpath = files({ testedModules().collect { it.sourceSets.test.runtimeClasspath } })
         mainClass = 'org.fornax4j.ModelsCheck'
-        args rootProject.projectDir.absolutePath
-        inputs.files(rootProject.fileTree(rootProject.projectDir) { include '*/src/test/java/**/*.java' },
-                rootProject.file('website/src/data/catalog.json')).withPathSensitivity(PathSensitivity.RELATIVE)
+        def catalog = rootProject.file('website/src/data/catalog.json')
+        inputs.file(catalog).withPathSensitivity(PathSensitivity.RELATIVE)
+        argumentProviders.add({ [catalog.absolutePath] + testedModules().collectMany { it.sourceSets.test.output.classesDirs.files*.absolutePath } } as CommandLineArgumentProvider)
         def stamp = layout.buildDirectory.file('check-models.ok')
         outputs.file(stamp)
         doLast { stamp.get().asFile.text = 'ok' }

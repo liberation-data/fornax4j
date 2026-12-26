@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * A model by reference ({@code owner/repo:TAG}) instead of a path. Runs when Qwen3 0.6B (as in LlamaIsolatedIT) is
  * in the Hugging Face cache, so the reference resolves there and nothing is downloaded.
  */
+@Models({})   // none but what a method names
 class LlamaRefIT {
     static final String REF = LlamaIsolatedIT.REPO + ":Q8_0";
 

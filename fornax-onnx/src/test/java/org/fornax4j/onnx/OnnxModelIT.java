@@ -27,6 +27,7 @@ import org.fornax4j.onnx.OnnxScanTest.Pb;
  * {@link OnnxModel} in process and in an isolation worker, the breaker, and the pins. Needs
  * {@code -Pfornax.onnx.library}; the MiniLM test needs MiniLM in the Hugging Face cache.
  */
+@Models({})   // none but what a method names
 class OnnxModelIT {
 
     static final String MINILM_SHA256 = "6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452";

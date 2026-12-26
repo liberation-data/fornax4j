@@ -18,8 +18,8 @@ class ModelNeedsTest {
     static final long GB = 1L << 30;
 
     /**
-     * Two sets that share a VAE, as image sets do, in catalog.json's shape; a small one and a big one, with ids of the
-     * real catalogue's, so that checkModels takes GpuMemoryConditionTest's fixtures, but sizes of their own.
+     * Two sets that share a VAE, as image sets do, in catalog.json's shape: a small one and a big one, named as two of
+     * the real catalogue's are, with sizes of their own.
      */
     static final String JSON = """
             {"models": [

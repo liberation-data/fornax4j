@@ -26,6 +26,7 @@ import org.fornax4j.onnx.OnnxScanTest.Pb;
  * {@code -Pfornax.onnx.library=<libonnxruntime>}, and for the embedding test MiniLM at its pinned commit in the
  * Hugging Face cache; skips without them.
  */
+@Models({})   // none but what a method names
 class OrtSessionIT {
 
     static final Path MINILM = Path.of(System.getProperty("user.home"), ".cache/huggingface/hub",

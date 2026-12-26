@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** AceStepModel by catalogue name and model reference: refusals need the native library only, loading the set. */
+@Models({})   // none but what a method names
 class AceStepReferencesIT {
     static void assumeLibrary() {
         String dir = System.getProperty("fornax.library.path");
