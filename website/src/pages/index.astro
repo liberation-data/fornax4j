@@ -37,8 +37,10 @@ const REPO = `https://github.com/${FORNAX_REPO}`;
 // Fornax4j Studio's latest release and the installers it attached, for the download buttons in the Studio section. None
 // (the repository still private, no release yet, or GitHub out of reach): the section says they are on their way.
 const [studio, cli, fornaxStars] = await Promise.all([studioRelease(), cliRelease(), repoStars(FORNAX_REPO)]);
-// Download Fornax4j Studio (the hero, the closing call) goes to the buttons, or to the section that says they are coming.
+// The links to Studio (the hero, its door, the closing call) say Download and go to the buttons, or, with none, say See and
+// go to the section that says they are coming.
 const studioHref = studio ? '#get-studio' : '#studio';
+const studioLabel = studio ? 'Download Fornax4j Studio' : 'See Fornax4j Studio';
 // What you get's example: three models loaded together, and their measured peaks added up, from the catalogue (the
 // release's, as the model cards below). Left out unless all three are there and measured.
 const TRIO = ['qwen3-4b', 'whisper-large-v3-turbo', 'kokoro'].map((id) => (catalogData as unknown as Catalog).models.find((m) => m.id === id));
@@ -327,7 +329,7 @@ const theme = 'vitesse-dark';
             .embabel .embabel-links { font-size: 16px; }
             .intro .wrap { max-width: 860px; display: flex; flex-direction: column; align-items: center; gap: 18px; }
             .intro p.accent { margin: -6px 0 0; font-family: 'Noto Serif', Georgia, serif; font-style: italic; font-size: 22px; line-height: 1.4; color: var(--ember); }
-            .intro p:not(.eyebrow, .accent) { margin: 0; font-size: 18px; line-height: 1.65; color: var(--muted); }
+            .intro p:not(.eyebrow, .accent, .unplayable) { margin: 0; font-size: 18px; line-height: 1.65; color: var(--muted); }
             /* What it's for: each use with its models, in two labelled rows of cards, Understand then Create. */
             .pitch { padding-bottom: 96px; }
             .pitch .wrap > p { max-width: 68ch; }
@@ -379,7 +381,7 @@ const theme = 'vitesse-dark';
             .intro p.player-caption { font-size: 16px; }
             /* Its ending is its still, whose top right corner is the speaker: Share goes in the clear sky above the title. */
             .embabel .player .ending-share { right: auto; left: 50%; transform: translateX(-50%); }
-            .explainer p:not(.eyebrow) { margin: 0; text-align: center; font-size: 16px; color: var(--muted); }
+            .explainer p:not(.eyebrow, .unplayable) { margin: 0; text-align: center; font-size: 16px; color: var(--muted); }
             .explainer p.explainer-note { max-width: 68ch; margin: 6px auto 0; font-size: 18px; line-height: 1.65; }
             .pill svg { flex: none; }
             .backing p { text-align: center; color: var(--ink); background: var(--tint); border-radius: 14px; max-width: 880px; margin: 0 auto; padding: 26px 32px; font-size: 19px; line-height: 1.6; }
@@ -613,7 +615,7 @@ const theme = 'vitesse-dark';
                     ))}
                     <span class="sr" role="status"></span>
                 </div>
-                <p class="status">Early · Apache 2.0 · a Liberation Data project · <a href={studioHref}>Download Fornax4j Studio</a></p>
+                <p class="status">Early · Apache 2.0 · a Liberation Data project · <a href={studioHref}>{studioLabel}</a></p>
             </div>
         </header>
 
@@ -645,7 +647,7 @@ const theme = 'vitesse-dark';
                                 <span>alpha {studio.version}</span>
                             </p>
                         )}
-                        <a class="dl-button primary" href={studioHref}>{studio ? 'Download Fornax4j Studio' : 'See Fornax4j Studio'}</a>
+                        <a class="dl-button primary" href={studioHref}>{studioLabel}</a>
                     </article>
                 </div>
             </section>
@@ -997,7 +999,7 @@ const theme = 'vitesse-dark';
                     <div class="actions">
                         <a href={REPO} class="button primary">★ Star Fornax4j on GitHub{fornaxStars ? <span class="cta-count">{fornaxStars.toLocaleString('en')}</span> : null}</a>
                         <a href="/docs/getting-started/" class="button ghost">Getting started</a>
-                        <a href={studioHref} class="button ghost">Download Fornax4j Studio</a>
+                        <a href={studioHref} class="button ghost">{studioLabel}</a>
                     </div>
                 </div>
             </section>
@@ -1060,21 +1062,14 @@ const theme = 'vitesse-dark';
             }
         </script>
         <script>
+            import { enableCopy } from '../lib/copy';
             const status = document.querySelector<HTMLElement>('.installs .sr');
             // The hero's and the command line's; the Studio downloads' own copy theirs (components/StudioDownload.astro).
-            for (const button of document.querySelectorAll<HTMLButtonElement>('.copy:not(.get-studio .copy)')) {
-                button.addEventListener('click', async () => {
-                    try {
-                        await navigator.clipboard.writeText(button.dataset.copy ?? '');
-                        button.classList.add('done');
-                        if (status) status.textContent = 'Copied';
-                        setTimeout(() => {
-                            button.classList.remove('done');
-                            if (status) status.textContent = '';
-                        }, 1200);
-                    } catch {
-                        /* No clipboard (an insecure context): the command is on screen to select. */
-                    }
+            for (const root of document.querySelectorAll('.installs, .cli')) {
+                enableCopy(root, () => {
+                    if (!status) return;
+                    status.textContent = 'Copied';
+                    setTimeout(() => (status.textContent = ''), 1200);
                 });
             }
             const tabs = document.querySelectorAll<HTMLButtonElement>('.tabs button');
