@@ -1626,6 +1626,7 @@ exit code says what happened:
   the same reason. A server holding the data directory's lock that hasn't proved itself (one running too busy to
   answer at once, its `server.json` naming a live process, or one still starting, with no `server.json` yet) is
   waited for, up to `--wait`, and named once it answers; if it doesn't, the message says it is busy, or starting.
+  If it lets go of the lock without serving, a server is started, with what is left of the same `--wait`.
 - **4:** it is still starting when the wait ends (`--wait N` seconds, 120 by default; downloading an `-m` model, say).
   It is left to go on: the message names its pid, or its unit, its log and how to stop it, and `server.json` names it
   once it serves.

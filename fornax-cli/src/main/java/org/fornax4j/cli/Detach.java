@@ -242,7 +242,8 @@ final class Detach {
      *                      starting, is waited for, up to {@code wait}, and said as busy or starting if it doesn't
      *                      answer: {@link #awaitBusy}), or the child exits with it; with 1 and the
      *                      log's last lines when it exits otherwise before serving, its code in the message; or with
-     *                      {@link #STILL_STARTING} when it is still starting after {@code wait}
+     *                      {@link #STILL_STARTING} when it is still starting after {@code wait}: one wait, a lock
+     *                      holder's included, so a child started once the holder lets go has only what is left of it
      */
     static int start(Args a, Path dataDir, SharedLocations shared, String note, Duration wait, PrintStream out,
             PrintStream err) throws IOException {
@@ -255,7 +256,9 @@ final class Detach {
         Path data = dataDir.toAbsolutePath();
         var running = ServerDiscovery.find(data);
         if (running.isPresent()) throw alreadyRunning(running.get());
-        awaitBusy(data, wait);
+        // one wait for both: a busy server's, then the child's
+        long deadline = System.nanoTime() + wait.toNanos();
+        awaitBusy(data, wait, deadline);
         Path log = log(ServerDiscovery.hostDir(data));
 
         Path through = launcher(launcher);
@@ -282,7 +285,7 @@ final class Detach {
         } else {
             started = DetachRoute.start(r, serverCommand(a, through), env, data, log, from, h);
         }
-        return await(started, data, wait, out, err);
+        return await(started, data, wait, deadline, out, err);
     }
 
     /**
@@ -290,7 +293,12 @@ final class Detach {
      * {@code wait} passes, failing as {@link #start} says: the one wait every route ends in.
      */
     static int await(DetachRoute.Started s, Path data, Duration wait, PrintStream out, PrintStream err) {
-        long deadline = System.nanoTime() + wait.toNanos();
+        return await(s, data, wait, System.nanoTime() + wait.toNanos(), out, err);
+    }
+
+    /** {@link #await} until {@code deadline}, a {@link System#nanoTime} that {@code wait} began from. */
+    static int await(DetachRoute.Started s, Path data, Duration wait, long deadline, PrintStream out,
+            PrintStream err) {
         try {
             while (true) {
                 var found = ServerDiscovery.find(data);
@@ -335,16 +343,16 @@ final class Detach {
     }
 
     /**
-     * Waits while the data directory's lock is held ({@link ServerLock#locked}) by a server that hasn't proved itself:
+     * Waits, until {@code deadline} ({@link System#nanoTime}; {@code wait} is how long it is from the start), while
+     * the data directory's lock is held ({@link ServerLock#locked}) by a server that hasn't proved itself:
      * one running too busy to answer in time ({@link ServerLock#busy}: its {@code server.json} names a live process),
      * or one still starting, named by no {@code server.json} yet. A child started then would only wait on the lock and
      * exit 3, having started nothing (#1215). Returns, for a server to be started, once the lock is let go.
      *
      * @throws Main.Failure with {@link Server#ALREADY_RUNNING}, naming it, once it answers; or, saying it is busy or
-     *                      starting, when {@code wait} passes first
+     *                      starting, when {@code deadline} passes first
      */
-    static void awaitBusy(Path data, Duration wait) {
-        long deadline = System.nanoTime() + wait.toNanos();
+    static void awaitBusy(Path data, Duration wait, long deadline) {
         while (true) {
             if (!ServerLock.locked(data)) return;
             var found = ServerDiscovery.find(data);

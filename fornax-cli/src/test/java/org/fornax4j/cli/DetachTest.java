@@ -384,6 +384,32 @@ class DetachTest {
     }
 
     /**
+     * A server holding the lock that lets it go without serving, late in the wait: the child then started has what is
+     * left of {@code --wait}, not a whole one more, so the command still ends within its wait (#1215).
+     */
+    @Test
+    void aLockLetGoLateInTheWaitLeavesTheChildOnlyWhatIsLeftOfIt() throws Exception {
+        Path hostDir = Detach.log(ServerDiscovery.hostDir(data().toAbsolutePath())).getParent();
+        var ch = java.nio.channels.FileChannel.open(hostDir.toRealPath().resolve("server.lock"),
+                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE);
+        ch.lock();
+        var letGo = Thread.ofVirtual().start(() -> {
+            try { Thread.sleep(4000); ch.close(); }
+            catch (Exception e) { throw new RuntimeException(e); }
+        });
+        try {
+            Path slow = Files.writeString(tmp.resolve("slow-fornax"), "#!/bin/sh\nexec sleep 60\n");
+            Run run = fornaxThrough(slow, "server", "--port", "0", "--detach", "--wait", "5");
+            assertEquals(Detach.STILL_STARTING, run.code(), run::toString);
+            // 4 s held and then a whole 5 s more for the child would be 9 s at least
+            assertTrue(run.took().toMillis() < 8000, () -> run.took() + "\n" + run);
+        } finally {
+            letGo.join();
+            ch.close();
+        }
+    }
+
+    /**
      * A stand-in for a server running for the data directory, as another process sees it: this JVM holds the data
      * directory's lock and is the pid its server.json names, and an HTTP server on loopback answers discovery's
      * challenge for the file's token, the first {@code slow} times past discovery's 2 seconds (3 s), as a server busy
