@@ -23,7 +23,8 @@ public class SharedServerException extends IllegalStateException {
 
     /**
      * No server is running for the data directory, and {@link SharedServer.Options.Builder#start start(false)} said
-     * not to start one.
+     * not to start one. A server running but busy is waited for, as with {@code start(true)}, and is a
+     * {@link ServerBusy} if it doesn't answer in time.
      */
     public static final class NotRunning extends SharedServerException {
         private static final long serialVersionUID = 1L;
@@ -130,6 +131,39 @@ public class SharedServerException extends IllegalStateException {
 
         /** The last lines it wrote to stderr, empty for none. */
         public String output() { return output; }
+    }
+
+    /**
+     * A server is running for the data directory, but didn't prove itself within the timeout
+     * ({@link SharedServer.Options.Builder#timeout}): its process is alive and it holds the data directory's lock, but
+     * it didn't answer discovery's check in time (loading a model, say). No server was started, as none could serve
+     * beside it. It is left running, and a later {@link SharedServer#connect} joins it once it answers. Its token was
+     * never sent to it, as nothing had proved it was the server.
+     */
+    public static final class ServerBusy extends SharedServerException {
+        private static final long serialVersionUID = 1L;
+
+        private final URI url;
+        private final long pid;
+        private final Duration timeout;
+
+        public ServerBusy(URI url, long pid, Duration timeout) {
+            super("the Fornax4j server running at " + url + " (pid " + pid + ") is busy: it didn't answer within "
+                    + Objects.requireNonNull(timeout, "timeout").toMillis() + " ms, and goes on; a later connect "
+                    + "joins it once it answers");
+            this.url = url;
+            this.pid = pid;
+            this.timeout = timeout;
+        }
+
+        /** The server's URL as its discovery file names it, without {@code /v1}. */
+        public URI url() { return url; }
+
+        /** The server's process, as its discovery file names it. */
+        public long pid() { return pid; }
+
+        /** The timeout that passed. */
+        public Duration timeout() { return timeout; }
     }
 
     /**

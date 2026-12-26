@@ -728,7 +728,8 @@ for the app to say so and offer to update the install, as Fornax4j Studio does. 
 launcher is never passed over, nor is a newer install, nor a running server: one too old is still an
 `IncompatibleServer`.
 
-**Other options:** `timeout(duration)`, how long to wait for one to start (30 seconds by default). The launcher is
+**Other options:** `timeout(duration)`, how long to wait for one to start, or for one running but busy to answer
+(30 seconds by default). The launcher is
 given 10 seconds past it to say how it went before it is killed, so `connect` can take that long more, and a few seconds
 for the server it finds to prove itself and say its version. `start(false)`, to join one only.
 
@@ -745,6 +746,10 @@ for the server it finds to prove itself and say its version. `start(false)`, to 
   last lines.
 - `StartTimedOut`: no server serves within the timeout. One still starting goes on, and a later connect finds it;
   `output()` names its pid and log.
+- `ServerBusy`: a server is running for the data directory (its `server.json` names a live process, and it holds the
+  data directory's lock), but it didn't prove itself within the timeout, loading a model, say. Nothing is started, as
+  a second server couldn't serve beside it, and its token is never sent to it before it has proved itself; a later
+  connect joins it once it answers. `url()`, `pid()` and `timeout()`. `start(false)` waits for a busy server too.
 - `SharedServerException` itself: a server that wouldn't say its version, or a wait that was interrupted (a start under way goes on, for the next call to join).
 
 **Windows:** not yet. A server already running is joined; with none, `connect` throws an

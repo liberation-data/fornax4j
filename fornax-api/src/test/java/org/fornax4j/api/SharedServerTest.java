@@ -3,6 +3,7 @@ package org.fornax4j.api;
 import com.sun.net.httpserver.HttpServer;
 import org.fornax4j.api.SharedServer.Environment;
 import org.fornax4j.api.internal.AccountHome;
+import org.fornax4j.api.internal.ServerLock;
 import org.fornax4j.api.SharedServer.Options;
 import org.fornax4j.api.SharedServerException.IncompatibleServer;
 import org.fornax4j.api.SharedServerException.NotInstalled;
@@ -50,11 +51,17 @@ class SharedServerTest {
     /** What the stand-in's /v1/info says: a version, or null for a 404, as a server from before #1187. */
     volatile String infoVersion = "0.4.5";
     /**
-     * How long the stand-in takes over each {@code /health}, and each {@code /v1/info}, before it answers: a server
-     * busy enough to miss discovery's token check ({@link ServerDiscovery#HEALTH_TIMEOUT}), or the version's
-     * ({@link SharedServer#INFO_TIMEOUT}).
+     * How long the stand-in takes over each {@code /v1/info} before it answers: a server busy enough to miss the
+     * version's check ({@link SharedServer#INFO_TIMEOUT}).
      */
-    volatile long healthDelayMillis, infoDelayMillis;
+    volatile long infoDelayMillis;
+    /**
+     * How many {@code /health} the stand-in answers late, past discovery's token check
+     * ({@link ServerDiscovery#HEALTH_TIMEOUT}), as a server busy loading a model does, before it answers in time.
+     */
+    final java.util.concurrent.atomic.AtomicInteger slowHealth = new java.util.concurrent.atomic.AtomicInteger();
+    /** How late a slow {@code /health} is answered: past discovery's 2 seconds. */
+    static final long SLOW_HEALTH_MILLIS = ServerDiscovery.HEALTH_TIMEOUT.toMillis() + 500;
     /** How many {@code /v1/models} the stand-in refuses (401) before it answers, as for a token it no longer takes. */
     final java.util.concurrent.atomic.AtomicInteger refuseModels = new java.util.concurrent.atomic.AtomicInteger();
     /** Each request the stand-in had, as "path Authorization". */
@@ -68,7 +75,9 @@ class SharedServerTest {
         server.createContext("/", ex -> {
             String path = ex.getRequestURI().getPath();
             requests.add(path + " " + ex.getRequestHeaders().getFirst("Authorization"));
-            long delay = path.equals("/health") ? healthDelayMillis : path.equals("/v1/info") ? infoDelayMillis : 0;
+            long delay = path.equals("/health")
+                    ? (slowHealth.getAndUpdate(n -> Math.max(0, n - 1)) > 0 ? SLOW_HEALTH_MILLIS : 0)
+                    : path.equals("/v1/info") ? infoDelayMillis : 0;
             if (delay > 0) try { Thread.sleep(delay); } catch (InterruptedException e) { return; }
             String challenge = ex.getRequestHeaders().getFirst("X-Desk-Challenge");
             if (path.equals("/health") && challenge != null && challenge.length() > 23) {
@@ -544,46 +553,155 @@ class SharedServerTest {
                 options().serverCommand(lost).timeout(Duration.ofMillis(500)).build(), env()));
     }
 
-    // ---- a server running, but too busy to answer in time (#1214) ----
+    // ---- a server running, but too busy to answer in time (#1215) ----
 
     /**
-     * A server running for the data directory, its process alive and its port open, that is too busy to prove its
-     * token within {@link ServerDiscovery#HEALTH_TIMEOUT}: discovery takes it for none, so connect runs the launcher.
-     * The real {@code fornax server --detach} then starts no second server, as the running one holds the data
-     * directory's lock, and exits 3 (fornax-cli's DetachTest pins that); so does this stand-in. Exit 3 is waited on as
-     * a race lost: the running server is joined once it answers in time, and until then nothing else, so connect ends
-     * in StartTimedOut, saying a server is still starting, though it was there all along.
+     * Holds the data directory's lock, as a running server does, until the returned channel is closed: in this JVM,
+     * which {@link ServerLock#held} sees as held without letting it go (fornax-cli's DetachTest has it held by another
+     * process).
      */
-    @Test void aServerTooBusyToProveItselfRunsTheLauncherAndIsWaitedForUntilTheTimeout() throws Exception {
-        running();
-        healthDelayMillis = ServerDiscovery.HEALTH_TIMEOUT.toMillis() + 500;
-        Path l = launcher("echo >&2 'fornax server: the detached server (pid 4242) exited with code 3 before serving'; "
-                + "exit 3");
-        var e = assertThrows(StartTimedOut.class, () -> SharedServer.connect(
-                options().serverCommand(l).timeout(Duration.ofSeconds(3)).build(), env()));
-        assertTrue(ran(l), "taken for none: the launcher is run");
-        assertTrue(e.output().contains("exited with code 3"), e.output());
-        assertTrue(ServerDiscovery.read(ServerDiscovery.file(data())).isPresent(), "its server.json is left as it was");
+    java.nio.channels.FileChannel holdLock() throws IOException {
+        var ch = java.nio.channels.FileChannel.open(ServerLock.file(data()), java.nio.file.StandardOpenOption.CREATE,
+                java.nio.file.StandardOpenOption.WRITE);
+        ch.lock();
+        return ch;
     }
 
-    /** The same server, once it answers in time again: exit 3's wait joins it, the one that was running. */
-    @Test void aServerTooBusyToProveItselfIsJoinedOnceItAnswersAgain() throws Exception {
+    /** That no request to the stand-in carried a token: nothing is sent it before it has proved itself. */
+    void noTokenSent() {
+        for (String r : requests) assertTrue(r.endsWith(" null"), "the token went with " + r + ": " + requests);
+    }
+
+    /**
+     * A server running for the data directory, its process alive and holding the data directory's lock, that is too
+     * busy to prove its token within {@link ServerDiscovery#HEALTH_TIMEOUT}: looked for again, rather than taken for
+     * none, and joined once it answers in time. No launcher is run, as a second server would only wait on the lock.
+     */
+    @Test void aBusyServerIsWaitedForAndJoinedOnceItAnswersWithoutStartingOne() throws Exception {
         running();
-        healthDelayMillis = ServerDiscovery.HEALTH_TIMEOUT.toMillis() + 500;
-        Path l = launcher("exit 3");
-        var busy = Thread.ofVirtual().start(() -> {
-            try { Thread.sleep(ServerDiscovery.HEALTH_TIMEOUT.toMillis() + 1000); }
-            catch (InterruptedException ignored) { return; }
-            healthDelayMillis = 0;
-        });
-        try {
+        slowHealth.set(1);
+        Path l = launcher(serves(0));
+        try (var lock = holdLock()) {
             var s = SharedServer.connect(options().serverCommand(l).build(), env());
             assertEquals(port, s.port());
             assertEquals(ProcessHandle.current().pid(), s.pid());
-            assertTrue(ran(l));
-        } finally {
-            busy.interrupt();
         }
+        assertFalse(ran(l), "a busy server is no reason to start one");
+        assertEquals(List.of("/health null", "/health null"), requests, "looked for again, never sent the token");
+    }
+
+    /**
+     * The same server, still busy when the timeout passes: a ServerBusy naming it, not a StartTimedOut, as it was
+     * running all along; nothing started, and its server.json left as it was.
+     */
+    @Test void aServerBusyUntilTheTimeoutIsServerBusy() throws Exception {
+        running();
+        slowHealth.set(Integer.MAX_VALUE);
+        Path l = launcher(serves(0));
+        SharedServerException.ServerBusy e;
+        try (var lock = holdLock()) {
+            e = assertThrows(SharedServerException.ServerBusy.class, () -> SharedServer.connect(
+                    options().serverCommand(l).timeout(Duration.ofMillis(500)).build(), env()));
+        }
+        assertFalse(ran(l));
+        assertEquals(URI.create("http://127.0.0.1:" + port), e.url());
+        assertEquals(ProcessHandle.current().pid(), e.pid());
+        assertEquals(Duration.ofMillis(500), e.timeout());
+        assertTrue(e.getMessage().contains("is busy"), e.getMessage());
+        assertFalse(e.getMessage().contains(TOKEN), e.getMessage());
+        noTokenSent();
+        assertEquals(discoveryFile(), Files.readString(ServerDiscovery.file(data())), "its server.json is left alone");
+    }
+
+    /** start(false) waits for a busy server too, as it is running: a ServerBusy, not a NotRunning. */
+    @Test void startFalseWaitsForABusyServerToo() throws Exception {
+        running();
+        slowHealth.set(Integer.MAX_VALUE);
+        try (var lock = holdLock()) {
+            assertThrows(SharedServerException.ServerBusy.class, () -> SharedServer.connect(
+                    options().start(false).timeout(Duration.ofMillis(500)).build(), env()));
+            slowHealth.set(1);
+            assertEquals(port, SharedServer.connect(options().start(false).build(), env()).port());
+        }
+    }
+
+    /**
+     * Several apps connecting at once to a busy server each wait for it, and join it once it answers: none runs a
+     * launcher, so no JVM is started for a second server that couldn't serve.
+     */
+    @Test void connectsAtOnceToABusyServerAllJoinItAndStartNone() throws Exception {
+        running();
+        int apps = 3;
+        slowHealth.set(apps);   // each one's first look is too late
+        Path l = launcher(serves(0));
+        try (var lock = holdLock(); var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var start = new java.util.concurrent.CountDownLatch(1);
+            List<java.util.concurrent.Future<ServerDiscovery.RunningServer>> joined = new ArrayList<>();
+            for (int i = 0; i < apps; i++)
+                joined.add(pool.submit(() -> {
+                    start.await();
+                    return SharedServer.connect(options().serverCommand(l).build(), env());
+                }));
+            start.countDown();
+            for (var j : joined) assertEquals(port, j.get(30, java.util.concurrent.TimeUnit.SECONDS).port());
+        }
+        assertFalse(ran(l), "no launcher run for a busy server");
+        noTokenSent();
+    }
+
+    /**
+     * A server.json a crash left, naming a process that is gone, beside a lock file nobody holds: no server, busy or
+     * not, so one is started.
+     */
+    @Test void aDeadServersFileAndAStaleLockStartOne() throws Exception {
+        Process gone = new ProcessBuilder("true").start();
+        gone.waitFor();
+        ServerDiscoveryTest.ownerOnly(ServerDiscovery.file(data()),
+                ServerDiscoveryTest.file("http://127.0.0.1:" + port, port, gone.pid(), ""));
+        holdLock().close();   // the lock file is there, held by none, as a crash leaves it
+        assertTrue(Files.exists(ServerLock.file(data())));
+        Path l = launcher(serves(0));
+        assertEquals(port, SharedServer.connect(options().serverCommand(l).build(), env()).port());
+        assertTrue(ran(l), "the dead server's file is passed over, and a server started");
+    }
+
+    /**
+     * A server.json naming a live process that isn't the server (a crashed server's pid given to another process), the
+     * lock held by none: as before, it can't prove the file's token, so it is passed over and a server started, and
+     * it is never sent the token. Liveness is the pid's alone ({@link ServerDiscovery#alive}); the challenge tells the
+     * process apart.
+     */
+    @Test void aLiveProcessThatIsntTheServerWithTheLockFreeStartsOne() throws Exception {
+        Process other = new ProcessBuilder("sleep", "60").start();
+        try {
+            // the stand-in on its port answers for another token, as another program, or another run, would
+            ServerDiscoveryTest.ownerOnly(ServerDiscovery.file(data()), ServerDiscoveryTest.file(
+                    "http://127.0.0.1:" + port, port, other.pid(), "").replace(TOKEN, TOKEN.replace('k', 'q')));
+            holdLock().close();
+            Path l = launcher(serves(0));
+            assertEquals(ProcessHandle.current().pid(),
+                    SharedServer.connect(options().serverCommand(l).build(), env()).pid());
+            assertTrue(ran(l));
+            noTokenSent();
+        } finally {
+            other.destroyForcibly().waitFor();
+        }
+    }
+
+    /**
+     * A launcher that exits 3, its race lost to a server that then stays too busy to answer until the timeout: a
+     * ServerBusy, as that server runs, rather than a StartTimedOut saying one is still starting.
+     */
+    @Test void exit3ToAServerThatStaysBusyIsServerBusy() throws Exception {
+        slowHealth.set(Integer.MAX_VALUE);
+        Path l = launcher(serves(3));
+        try (var lock = holdLock()) {
+            var e = assertThrows(SharedServerException.ServerBusy.class, () -> SharedServer.connect(
+                    options().serverCommand(l).timeout(Duration.ofMillis(500)).build(), env()));
+            assertEquals(port, e.url().getPort());
+        }
+        assertTrue(ran(l), "no server.json at first: none was running, so the launcher ran");
+        noTokenSent();
     }
 
     /**

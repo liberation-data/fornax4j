@@ -1623,7 +1623,9 @@ exit code says what happened:
 - **0:** it serves, at that URL, as that pid.
 - **3:** a server is running for the data directory already: `a Fornax4j server is already running at
   http://127.0.0.1:54154 (pid 40001)`. Nothing is started. It is the code a server in the foreground exits with for
-  the same reason.
+  the same reason. A server running there that is too busy to answer at once (its `server.json` names a live process,
+  and it holds the data directory's lock) is waited for, up to `--wait`, and named once it answers; if it doesn't,
+  the message says it is busy.
 - **4:** it is still starting when the wait ends (`--wait N` seconds, 120 by default; downloading an `-m` model, say).
   It is left to go on: the message names its pid, or its unit, its log and how to stop it, and `server.json` names it
   once it serves.
