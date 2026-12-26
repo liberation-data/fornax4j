@@ -22,6 +22,14 @@ public final class EngineFailure {
     /** The code a prompt longer than the context fails with, which OpenAI clients check for to trim a conversation. */
     public static final int CONTEXT_EXCEEDED = 2;
 
+    /**
+     * The code a chat fails with when the model's reply can't be read in its chat format (a tool call in a form the
+     * parser doesn't know, say): the model's failure, not the request's, which the same request may not meet when
+     * sent again. Fornax4j Server answers it with a 500 ({@code server_error}, code {@code model_reply_unreadable}),
+     * never a 400, so that a client doesn't take its request for a bad one (#1059).
+     */
+    public static final int REPLY_UNREADABLE = 18;
+
     /** The engine's return code in the message ({@code (rc=N)}), or none for a failure that doesn't carry one. */
     public static OptionalInt code(Throwable e) {
         Matcher m = RC.matcher(String.valueOf(e.getMessage()));
@@ -32,6 +40,12 @@ public final class EngineFailure {
     public static boolean byRequest(Throwable e) {
         OptionalInt c = code(e);
         return c.isPresent() && BY_REQUEST.contains(c.getAsInt());
+    }
+
+    /** Whether the model's reply couldn't be read in its chat format (its code is {@link #REPLY_UNREADABLE}). */
+    public static boolean replyUnreadable(Throwable e) {
+        OptionalInt c = code(e);
+        return c.isPresent() && c.getAsInt() == REPLY_UNREADABLE;
     }
 
     /** Its message without the {@code "engine (rc=N): "} before it: what to tell the caller. */

@@ -23,6 +23,22 @@ class EngineFailureTest {
         assertFalse(EngineFailure.byRequest(new IllegalStateException("llama chat failed (rc=1): out of memory")));
     }
 
+    /**
+     * A reply the chat parser can't read is the model's failure, not the request's (#1059): not by the request, typed
+     * as it is (an IllegalStateException, never an IllegalArgumentException), and told apart by replyUnreadable.
+     */
+    @Test
+    void aReplyTheParserCantReadIsTheModelsFailure() {
+        var unread = new IllegalStateException("llama chat failed (rc=" + EngineFailure.REPLY_UNREADABLE
+                + "): chat: the model's reply couldn't be read in its chat format (unparsed)");
+        assertEquals(18, EngineFailure.REPLY_UNREADABLE, "fornax_llama.cpp's REPLY_UNREADABLE");
+        assertFalse(EngineFailure.byRequest(unread));
+        assertTrue(EngineFailure.replyUnreadable(unread));
+        assertSame(unread, EngineFailure.typed(unread));
+        assertFalse(EngineFailure.replyUnreadable(new IllegalStateException("llama chat failed (rc=7): bad input")));
+        assertFalse(EngineFailure.replyUnreadable(new IllegalStateException("no code")));
+    }
+
     @Test
     void aFailureWithNoCodeIsTheEnginesAndKeepsItsMessage() {
         var e = new IllegalStateException("fornax_llama_create: no such file");

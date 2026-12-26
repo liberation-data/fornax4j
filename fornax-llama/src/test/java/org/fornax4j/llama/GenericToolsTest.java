@@ -288,9 +288,22 @@ class GenericToolsTest {
         assertEquals(List.of(), streamed);
         String call = "{\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"tool_call\\\": {\\\"name\"},\"finish_reason\":\"length\"}";
         assertThrows(IllegalStateException.class, () -> GenericTools.reply(call, null, false), "a call cut off too");
+    }
+
+    /**
+     * A reply that ended for any reason but max_tokens before its call or answer was complete is the model's failure, not
+     * the request's (#1059): a server's 500 with model_reply_unreadable, in-process the engine's IllegalStateException.
+     */
+    @Test void aReplyThatEndsIncompleteOtherwiseIsTheModelsFailure() {
         String stopped = "{\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"answ\"},\"finish_reason\":\"stop\"}";
-        assertEquals("the reply was cut off (finish_reason \"stop\") before its tool call or answer was complete",
-                EngineFailure.withoutCode(assertThrows(IllegalStateException.class, () -> GenericTools.reply(stopped, null, false))));
+        var x = assertThrows(IllegalStateException.class, () -> GenericTools.reply(stopped, null, false));
+        assertFalse(EngineFailure.byRequest(x), x.getMessage());
+        assertTrue(EngineFailure.replyUnreadable(x), x.getMessage());
+        assertEquals("the model's reply ended (finish_reason \"stop\") before its tool call or answer was complete; "
+                + "the request may succeed if sent again", EngineFailure.withoutCode(x));
+        String prose = "{\"message\":{\"role\":\"assistant\",\"content\":\"Paris.\"},\"finish_reason\":\"stop\"}";
+        assertTrue(EngineFailure.replyUnreadable(assertThrows(IllegalStateException.class, () -> GenericTools.reply(prose, null, false))),
+                "not the JSON asked for");
     }
 
     /**
