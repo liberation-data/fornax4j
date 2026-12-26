@@ -304,14 +304,15 @@ const theme = 'vitesse-dark';
             .intro .wrap { max-width: 860px; display: flex; flex-direction: column; align-items: center; gap: 18px; }
             .intro p.accent { margin: -6px 0 0; font-family: 'Noto Serif', Georgia, serif; font-style: italic; font-size: 22px; line-height: 1.4; color: var(--ember); }
             .intro p:not(.eyebrow, .accent) { margin: 0; font-size: 18px; line-height: 1.65; color: var(--muted); }
-            /* What it's for: each use with its models, then one line for the rest; then what you get. */
+            /* What it's for: each use with its models, in two rows of cards; then what you get. */
             .pitch { padding-bottom: 48px; }
             .pitch .wrap > p, .gets .wrap > p { max-width: 68ch; }
             .intro .wrap.uses { margin-top: 48px; max-width: 1200px; display: grid; align-items: stretch; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 32px; text-align: left; }
             .uses .feature a { display: inline-flex; align-items: center; min-height: 44px; margin-top: auto; font-size: 16px; font-weight: 500; }
             .uses .feature a::after { content: ' →'; white-space: pre; }
             .intro .uses p { font-size: 16px; line-height: 1.6; }
-            .intro p.also { margin-top: 32px; }
+            .intro .wrap.uses.more { margin-top: 32px; }
+            .nowrap { white-space: nowrap; }
             .gets { padding-top: 32px; padding-bottom: 48px; }
             .backing { padding: 24px 32px 88px; }
             .explainer { padding: 0 32px 88px; scroll-margin-top: 24px; }
@@ -343,9 +344,10 @@ const theme = 'vitesse-dark';
             .card h3 { margin: 0; font-size: 26px; font-weight: 700; }
             .card p { margin: 0; font-size: 17px; line-height: 1.6; color: var(--muted); }
 
-            /* The two ways in, under the splash: the library from Java, and Fornax4j Studio for everyone else. One action each. */
+            /* The three ways in, under the splash: the library from Java, the same models as a server, and Fornax4j Studio. One action each, Studio's the accent. */
             .doors { padding: 48px 32px 0; }
-            .doors .row { grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 24px; }
+            .doors .row { grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 24px; }
+            .door-cmd code { display: block; overflow-x: auto; white-space: pre; padding: 8px 12px; border-radius: 8px; font-size: 14px; }
             .door { padding: 32px; gap: 12px; }
             .door h2 { font-size: 30px; }
             .door p:last-of-type { margin-bottom: 12px; }
@@ -559,18 +561,25 @@ const theme = 'vitesse-dark';
         </header>
 
         <main>
-            <section class="doors" id="ways-in" aria-label="Two ways in">
+            <section class="doors" id="ways-in" aria-label="Three ways in">
                 <div class="wrap row">
                     <article class="card door">
                         <p class="eyebrow">In your JVM</p>
                         <h2>Use it from Java</h2>
                         <p>Add one dependency, and a model is a Java object. It runs in your process, on Metal, Vulkan or ROCm.</p>
-                        <a class="dl-button primary" href="/docs/getting-started/">Get started</a>
+                        <a class="dl-button" href="/docs/getting-started/">Get started</a>
                     </article>
                     <article class="card door">
-                        <p class="eyebrow">For any app</p>
+                        <p class="eyebrow">On any GPU box</p>
+                        <h2>Run it as a server</h2>
+                        <p>One OpenAI-compatible API for chat, speech, images, embeddings and more. Install the <code>fornax</code> command in one line, then:</p>
+                        <p class="door-cmd"><code>fornax server -m qwen3-4b</code></p>
+                        <a class="dl-button" href="/docs/guides/openai-server/">Run a server</a>
+                    </article>
+                    <article class="card door">
+                        <p class="eyebrow">On your desktop</p>
                         <h2>Run Fornax4j Studio</h2>
-                        <p>A desktop app for macOS and Linux that installs in one step. Its server gives any app an OpenAI-compatible API to the models it runs.</p>
+                        <p>A desktop app for macOS and Linux that installs in one step. Get models by name, load them, and use them from its windows.</p>
                         <a class="dl-button primary" href={studio ? '/studio/#download' : '/studio/'}>{studio ? 'Download Fornax4j Studio' : 'See Fornax4j Studio'}</a>
                     </article>
                 </div>
@@ -582,8 +591,10 @@ const theme = 'vitesse-dark';
                     <h2 id="pitch-title">Named models for real work, called from Java.</h2>
                     <p>
                         Fornax4j runs open-weight models inside your JVM, through Java’s Foreign Function &amp; Memory API.
-                        A model is an object. A generation is a method call. The weights stay loaded between calls.
-                        No Python, no second process, no HTTP.
+                        A model is an object and a generation is a method call, with no Python and no second process.
+                        Change one setting, <code>fornax.server</code>, and the same code calls a Fornax4j Server instead, with the same answers
+                        and exceptions (<a class="nowrap" href="/docs/guides/fornax-api/">fornax-api</a>). Prototype in-process on your laptop,
+                        then point production at a shared GPU server, with no code change.
                     </p>
                 </div>
                 <div class="wrap uses">
@@ -608,8 +619,27 @@ const theme = 'vitesse-dark';
                         <a href="/docs/guides/embeddings/">Embeddings</a>
                     </article>
                 </div>
-                <div class="wrap">
-                    <p class="also">Chat and tool calls with Qwen3 4B or gpt-oss-20b, images with FLUX.2 [klein] base 4B, songs with ACE-Step 1.5 and video with LTX-2.5 run the same way.</p>
+                <div class="wrap uses more">
+                    <article class="feature">
+                        <h3>Chat and tools</h3>
+                        <p>Qwen3 4B Instruct 2507 generates 70 tokens a second on a Radeon 8060S with Vulkan, and calls your tools. <span class="nowrap">gpt-oss-20b</span> reasons, then answers.</p>
+                        <a href="/docs/guides/language-models/">Language models</a>
+                    </article>
+                    <article class="feature">
+                        <h3>Images</h3>
+                        <p>FLUX.2 [klein] base 4B draws from a prompt, and composes from a reference. Z-Image Turbo makes an image in 8 steps.</p>
+                        <a href="/docs/guides/images/">Images</a>
+                    </article>
+                    <article class="feature">
+                        <h3>Songs</h3>
+                        <p>ACE-Step 1.5 turbo + 4B LM writes its own lyrics or sings yours. With the model loaded, a 60&nbsp;s song took 14.1&nbsp;s on a Radeon 8060S.</p>
+                        <a href="/docs/guides/songs/">Songs</a>
+                    </article>
+                    <article class="feature">
+                        <h3>Video</h3>
+                        <p>LTX-2.5 22B makes clips with sound, from a prompt or a first frame. A small 336×224 draft takes about 3&nbsp;minutes, so get it right small, then render big.</p>
+                        <a href="/docs/guides/video/">Video</a>
+                    </article>
                 </div>
             </section>
 
