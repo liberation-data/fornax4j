@@ -161,12 +161,9 @@ one by any route but `<launcher> server --detach` (section 3), which settles who
 - <a id="rule-2-9" href="#rule-2-9">**Rule 2.9**</a> If `server.json` names a live pid but the proof doesn't come in
   time, the app SHOULD ask for the proof again, every 100 ms or so, until its own timeout, and then say the server is
   busy.
-- `Fornax.shared()` and `SharedServer.connect()` today can take a busy server for none: they run the launcher, whose
-  server exits 3 on the held lock, and the call ends with `StartTimedOut`
-  ([#1215](https://github.com/liberation-data/fornax4j/issues/1215)). **In review
-  ([#1346](https://github.com/liberation-data/fornax4j/pull/1346)):** while the lock is held they wait and never launch,
-  and say `SharedServerException.ServerBusy` when the wait runs out with a live server named; `fornax server --detach`
-  waits the same way.
+- `Fornax.shared()` and `SharedServer.connect()` do this: while the lock is held they wait and never launch, and say
+  `SharedServerException.ServerBusy` when the wait runs out with a live server named, or `StartTimedOut` for one still
+  starting. `fornax server --detach` waits the same way.
 
 ### Errors an app shows
 
@@ -181,7 +178,7 @@ apart, and say them to the person in its own words:
 | Running, wrong version | `IncompatibleServer` (`found()`, `wanted()`) | The version found and the one needed (section 4). |
 | Failed to start | `ServerStartFailed` (`exitCode()`, `output()`) | The reason, from the end of the output. |
 | Didn't start in time | `StartTimedOut` | It goes on starting; try again later. |
-| Busy | `ServerBusy` (in review, #1346) | Busy, for example loading a model; try again. |
+| Busy | `ServerBusy` (`url()`, `pid()`) | Busy, for example loading a model; try again. |
 
 <a id="rule-2-11" href="#rule-2-11">**Rule 2.11**</a> A server can be stopped or restarted by any app, and a restarted
 one has a new token and may have a new port. An app on its own HTTP client MUST read `server.json` again, with the

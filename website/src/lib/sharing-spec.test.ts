@@ -42,9 +42,12 @@ const parse = (source: string): Part => ({ source, nodes: satteri.markdownToMdas
 
 const sourceOf = (source: string, node: Node) => source.slice(node.position!.start.offset, node.position!.end.offset);
 
-/** A node's text: text, inline code, and HTML as written less its comments, which a reader never sees. */
+/**
+ * A node's text: text, inline code, and HTML as written less its comments, which a reader never sees. A comment ends as
+ * a browser ends it: `<!-->` and `<!--->` are whole comments, and `--!>` closes one as `-->` does.
+ */
 const textOf = (node: Node): string =>
-    node.type === 'html' ? node.value!.replace(/<!--[\s\S]*?-->/g, '')
+    node.type === 'html' ? node.value!.replace(/<!--(?:-?>|[\s\S]*?--!?>)/g, '')
         : node.type === 'text' || node.type === 'inlineCode' ? node.value! : (node.children ?? []).map(textOf).join('');
 
 /** Whether a node is a paragraph that opens with a rule's mark. */
@@ -100,7 +103,7 @@ const rulesOf = ({ source, nodes }: Part): string[][] => {
     for (const [node, parent] of walk(nodes)) {
         if (node.type === 'heading' && node.depth === 2) {
             section = /^(\d+)\./.exec(textOf(node))?.[1] ?? '';
-        } else if (node.type === 'html' && /\bid="rule-/.test(node.value!)) {
+        } else if (node.type === 'html' && /\bid="rule-/.test(textOf(node))) {
             const mark = parent?.type === 'paragraph' && parent.children![0] === node
                 ? MARK.exec(sourceOf(source, parent)) : null;
             assert.ok(mark, `a rule's mark not opening its paragraph as <a id="rule-N-M" href="#rule-N-M">**Rule N.M**</a>: `
@@ -228,9 +231,15 @@ test('a quote, an HTML block or text after a note starts a block with no blank l
         '<!-- a note --> An app MUST see text after a comment on its line.',
         '',
         '> <p>A quoted HTML block that MUST hold.</p>',
+        '',
+        '<!--> An app MUST see text after an empty comment. <!-- a note -->',
+        '',
+        '<!-- a note --!> An app MUST see text after a comment closed so. -->',
     ]), ['> A quote that MUST hold.', '<div>HTML that MUST hold.</div>', 'Text after the note that MUST hold.',
         '<!-- a note --> An app MUST see text after a comment on its line.',
-        '> <p>A quoted HTML block that MUST hold.</p>']);
+        '> <p>A quoted HTML block that MUST hold.</p>',
+        '<!--> An app MUST see text after an empty comment. <!-- a note -->',
+        '<!-- a note --!> An app MUST see text after a comment closed so. -->']);
     assert.deepEqual(looseIn([':::note', 'An aside that MUST hold.', ':::']), ['An aside that MUST hold.']);
 });
 
@@ -267,6 +276,7 @@ test('rules are read with the section they sit in; a mark not in the one form, o
     assert.deepEqual(rulesOf(parse(`## 2. Two\n\n${mark('2.1')}A.\n\n## 3. Three\n\n- ${mark('2.2')}B.`)),
         [['2', '2', '1'], ['3', '2', '2']]);
     assert.deepEqual(rulesOf(parse(`## 2. Two\n\n\`\`\`\n${mark('2.1')}A.\n\`\`\``)), []);
+    assert.deepEqual(rulesOf(parse(`## 2. Two\n\n<!-- ${mark('2.1')}A rule taken out. -->\n\nText <!-- ${mark('2.2')} -->.`)), []);
     assert.throws(() => rulesOf(parse('## 2. Two\n\n<a id="rule-2-1" href="#rule-2-2">**Rule 2.1**</a> A.')));
     assert.throws(() => rulesOf(parse(`## 2. Two\n\nAs in ${mark('2.1')}A.`)));
     assert.throws(() => rulesOf(parse(`## 2. Two\n\n| ${mark('2.1')}A. |\n|---|`)));
