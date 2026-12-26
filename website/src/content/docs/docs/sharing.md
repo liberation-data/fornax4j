@@ -578,14 +578,14 @@ An app conforms to format 1 when it does each of these. Items for planned parts 
 
 1. Treats a `server.json` or `install.json` of a format it doesn't know as missing, and ignores fields it doesn't know.
 2. Finds the data directory from the account's home and `shared-server.properties`, not from `HOME` or
-   `XDG_DATA_HOME`; honours `FORNAX_DATA_DIR`.
+   `XDG_DATA_HOME`; SHOULD honour `FORNAX_DATA_DIR`.
 3. Names the machine's folder by the normalisation rules, matching every test vector.
 4. Refuses a `server.json` that is a link, another user's, readable or writable by others, on a path others could
    change, or with a `url` that isn't a literal loopback address on its `port`.
 5. Treats a dead pid as stale without a call.
 6. Sends the token only after the `/health` proof passes, directly, never through a proxy.
 7. Never deletes a stale `server.json`.
-8. Checks the version with `GET /v1/info` against a declared range, and leaves an incompatible server running.
+8. Checks the version with `GET /v1/info` against a declared range, leaves an incompatible server running, and tells the person.
 9. Starts a server only with `<launcher> server --detach`, never by running one some other way, and never a `fornax`
    found on `PATH`.
 10. Waits for a busy or starting server instead of starting another.
@@ -600,9 +600,10 @@ An app conforms to format 1 when it does each of these. Items for planned parts 
 14. Says the version, download size, size on disk, where it goes, that it keeps running and is shared, and that models
     come separately.
 15. If it downloads the server itself, does so over HTTPS from GitHub releases only, checks the minisign signature
-    against a pinned key and the SHA-256, and refuses with the reason on a mismatch.
+    against a pinned key and the SHA-256, refuses a manifest of another version or without its platform, and on a
+    mismatch deletes the download and says which check failed.
 16. Installs into `~/.local/share/fornax` under the account's home, never the app's folder, and writes the install
-    record there.
+    record there, naming the launcher by its real path, in folders only the user can write.
 17. Leaves an install a package manager owns to that manager, and names the manager in its prompts.
 18. Declares the range of versions it works with. Lets the person decide on updates, says an update is for every app
     and names the apps it affects; if it passes over an older install, offers to update it.
@@ -614,7 +615,8 @@ An app conforms to format 1 when it does each of these. Items for planned parts 
 21. Keeps no copy of a model the server has, and says the size and asks before each model download.
 22. Sends `X-Fornax-Priority: background` for work nobody waits for.
 23. Never stops the shared server on its own exit.
-24. If it opts out, uses its own data directory, inside its own folder, with `--no-discovery`.
+24. If it opts out, uses its own data directory, inside its own folder, with `--no-discovery` and
+    `--exit-on-stdin-eof`.
 
 ## 12. Worked example
 
