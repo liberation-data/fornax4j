@@ -798,7 +798,7 @@ const theme = 'vitesse-dark';
                         <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.search} />
                         <h3>Search</h3>
                         {/* Source: docs/guides/embeddings.md, Speed (also docs/index.mdx, Status) */}
-                        <p>Qwen3 Embedding 0.6B embeds about 420 short passages a second for search and RAG. BGE-M3 works across languages.</p>
+                        <p>Qwen3 Embedding 0.6B embeds about 420 short passages a second in batches on a Radeon 8060S, for search and RAG. BGE-M3 works across languages.</p>
                         <a href="/docs/guides/embeddings/">Embeddings</a>
                     </article>
                 </div>
@@ -819,7 +819,7 @@ const theme = 'vitesse-dark';
                     <article class="feature">
                         <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.songs} />
                         <h3>Songs</h3>
-                        <p>ACE-Step 1.5 writes lyrics or sings yours: a {songSeconds}&nbsp;s song in {songWarm} on a Radeon 8060S.</p>
+                        <p>ACE-Step 1.5 writes lyrics or sings yours: a {songSeconds}&nbsp;s song in {songWarm} on a Radeon 8060S, once loaded.</p>
                         <a href="/docs/guides/songs/">Songs</a>
                     </article>
                     <article class="feature">
