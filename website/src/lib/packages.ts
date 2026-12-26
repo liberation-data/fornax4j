@@ -25,4 +25,4 @@ export const repoInstall = (kind: 'rpm' | 'deb', pkg: string): string => kind ==
         + ` && sudo apt update && sudo apt install ${pkg}`;
 
 /** The command that brings a newer version of what the repository installed. */
-export const repoUpgrade = (kind: 'rpm' | 'deb'): string => kind === 'rpm' ? 'sudo dnf upgrade' : 'sudo apt upgrade';
+export const repoUpgrade = (kind: 'rpm' | 'deb'): string => kind === 'rpm' ? 'sudo dnf upgrade' : 'sudo apt update && sudo apt upgrade';

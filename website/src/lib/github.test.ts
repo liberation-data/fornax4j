@@ -197,7 +197,7 @@ test('each Linux system installs from the package repository first, and the file
     assert.equal(by.deb.repoCommand, 'sudo curl -fsSLo /etc/apt/keyrings/liberation-data.asc https://packages.liberation-data.com/liberation-data.asc'
         + ' && sudo curl -fsSLo /etc/apt/sources.list.d/liberation-data.sources https://packages.liberation-data.com/liberation-data.sources'
         + ' && sudo apt update && sudo apt install fornax-studio');
-    assert.equal(by.deb.upgradeCommand, 'sudo apt upgrade');
+    assert.equal(by.deb.upgradeCommand, 'sudo apt update && sudo apt upgrade');
     assert.equal(by.deb.fileCommand, 'sudo apt install ./fornax-studio.deb');
     assert.deepEqual(installs.map((it) => it.distro), ['Debian / Ubuntu', 'Fedora / RHEL']);
 });
