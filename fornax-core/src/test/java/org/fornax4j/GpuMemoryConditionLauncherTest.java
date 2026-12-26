@@ -36,11 +36,13 @@ class GpuMemoryConditionLauncherTest {
     static class Fixture {
         @Test void small() {}
         @Test @Models("qwen3-coder-30b") void big() {}
+        @Test @Models("org/nowhere/x.gguf") void hubSized() {}
     }
 
     @AfterEach
     void clear() {
-        for (String p : List.of(FIXTURE, "fornax.gpuMemory", "fornax.gpuMemory.catalog", "fornax.gpuMemory.report", "fornax.gpuMemory.plan"))
+        for (String p : List.of(FIXTURE, "fornax.gpuMemory", "fornax.gpuMemory.catalog", "fornax.gpuMemory.report", "fornax.gpuMemory.plan",
+                "fornax.gpuMemory.sizes"))
             System.clearProperty(p);
         GpuMemoryCondition.reset();
     }
@@ -84,6 +86,19 @@ class GpuMemoryConditionLauncherTest {
         var lines = Files.readAllLines(report);
         assertTrue(lines.contains("skip\tGpuMemoryConditionLauncherTest$Fixture#big\t20.0\tqwen3-coder-30b (peak measured)"), lines.toString());
         assertTrue(lines.contains("fetch\torg/small\tsmall.gguf\tr1"), lines.toString());
+        assertEquals("SUCCESSFUL", out.get("hubSized"), "of unknown size: at least small's, which fits; " + out);
+        assertTrue(lines.contains("unsized\torg/nowhere\tx.gguf\t-"), lines.toString());
+    }
+
+    /** -Dfornax.gpuMemory.sizes, as gpu-tests.sh passes the Hub's sizes: a file not downloaded is sized by them. */
+    @Test
+    void theHubsSizesFileSizesAFileNotDownloaded() throws Exception {
+        Path sizes = dir.resolve("sizes.tsv");
+        Files.writeString(sizes, "org/nowhere\tx.gguf\t" + 15 * ModelNeedsTest.GB + "\n");
+        var out = run(Map.of("fornax.gpuMemory", "16", "fornax.gpuMemory.report", dir.resolve("r.tsv").toString(),
+                "fornax.gpuMemory.sizes", sizes.toString()));
+        assertTrue(out.get("hubSized").startsWith("skipped: needs 18.0 GB, over the 12.8 GB"), out.toString());
+        assertEquals("SUCCESSFUL", out.get("small"), out.toString());
     }
 
     @Test

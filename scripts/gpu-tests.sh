@@ -59,7 +59,7 @@ if command -v nvidia-smi > /dev/null &&
         smi=$(nvidia-smi --query-gpu=name,memory.total,driver_version,compute_cap --format=csv,noheader,nounits | head -1) &&
         IFS=, read -r name mib driver cap <<< "$smi" && [[ ${mib// /} =~ ^[0-9]+$ ]]; then
     gpu="$name (driver ${driver# }, compute ${cap# })"
-    [ -n "$gb" ] || gb=$(awk -v m="$mib" 'BEGIN { printf "%.1f", m / 1024 }')
+    [ -n "$gb" ] || gb=$(LC_ALL=C awk -v m="$mib" 'BEGIN { printf "%.1f", m / 1024 }')
     [ -n "$arch" ] || arch=$(echo "$cap" | tr -d ' .')
 fi
 gb=${gb:-16}
