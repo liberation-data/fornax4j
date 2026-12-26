@@ -302,19 +302,28 @@ const theme = 'vitesse-dark';
             .intro .wrap { max-width: 860px; display: flex; flex-direction: column; align-items: center; gap: 18px; }
             .intro p.accent { margin: -6px 0 0; font-family: 'Noto Serif', Georgia, serif; font-style: italic; font-size: 22px; line-height: 1.4; color: var(--ember); }
             .intro p:not(.eyebrow, .accent) { margin: 0; font-size: 18px; line-height: 1.65; color: var(--muted); }
-            /* What it's for: each use with its models, in two rows of cards; then what you get. */
-            .pitch { padding-bottom: 48px; }
-            .pitch .wrap > p, .gets .wrap > p { max-width: 68ch; }
-            .intro .wrap.uses { margin-top: 48px; max-width: 1200px; display: grid; align-items: stretch; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 32px; text-align: left; }
+            /* What it's for: each use with its models, in two labelled rows of cards, Understand then Create. */
+            .pitch { padding-bottom: 96px; }
+            .pitch .wrap > p { max-width: 68ch; }
+            .intro .wrap.uses { margin-top: 48px; max-width: 1200px; display: grid; align-items: stretch; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 24px; text-align: left; }
+            /* The row's label: the eyebrow, smaller and on the left, across the row. */
+            .intro .uses .uses-label { grid-column: 1 / -1; margin-bottom: -8px; font-size: 13px; letter-spacing: 0.14em; line-height: 1.6; }
+            /* Each use a card, under a faint diagonal hatch (the hero's fine lines, in ink on white); Create's also
+               warm in its top corner. */
+            .uses .feature { min-width: 0; padding: 24px; border: 1px solid var(--line); border-radius: 16px; background: repeating-linear-gradient(45deg, rgba(42, 26, 18, 0.04) 0 1px, transparent 1px 7px), var(--card); }
+            .uses-create .feature { background: radial-gradient(circle at 100% 0, rgba(243, 154, 61, 0.09), rgba(243, 154, 61, 0) 60%), repeating-linear-gradient(45deg, rgba(42, 26, 18, 0.04) 0 1px, transparent 1px 7px), var(--card); }
             .uses .feature a { display: inline-flex; align-items: center; min-height: 44px; margin-top: auto; font-size: 16px; font-weight: 500; }
             .uses .feature a::after { content: ' →'; white-space: pre; }
             .intro .uses p { font-size: 16px; line-height: 1.6; }
             .intro .wrap.uses.more { margin-top: 32px; }
+            @media (max-width: 480px) { .uses .feature { padding: 16px; } }
             .nowrap { white-space: nowrap; }
-            .gets { padding-top: 32px; padding-bottom: 48px; }
             .backing { padding: 24px 32px 88px; }
-            .explainer { padding: 0 32px 88px; scroll-margin-top: 24px; }
+            /* See it run: the explainer, under the three ways in. */
+            .explainer { padding: 96px 32px 0; scroll-margin-top: 24px; }
             .explainer .wrap { max-width: 960px; display: flex; flex-direction: column; gap: 18px; }
+            .explainer .explainer-head { display: flex; flex-direction: column; align-items: center; gap: 18px; margin-bottom: 14px; text-align: center; }
+            .explainer .explainer-head h2 { text-wrap: balance; }
             .explainer .player { position: relative; aspect-ratio: 16 / 9; border-radius: 16px; overflow: hidden; background: var(--abyss); box-shadow: 0 18px 40px rgba(42, 20, 8, 0.18); }
             .explainer .player img, .explainer .player video { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; object-fit: cover; }
             /* Letterboxed, not cropped, in fullscreen on a screen that isn't 16:9: the player itself is 16:9. */
@@ -332,7 +341,8 @@ const theme = 'vitesse-dark';
             .explainer .player .ending-share { position: absolute; top: 16px; right: 16px; }
             .explainer .player .unplayable { position: absolute; left: 24px; bottom: 24px; margin: 0; padding: 12px 18px; border-radius: 14px; max-width: calc(100% - 48px); background: rgba(23, 13, 8, 0.85); color: #fff; font: 500 17px/1.5 Ubuntu, sans-serif; }
             .explainer .watch-share { display: flex; justify-content: center; }
-            .explainer p { margin: 0; text-align: center; font-size: 16px; color: var(--muted); }
+            .explainer p:not(.eyebrow) { margin: 0; text-align: center; font-size: 16px; color: var(--muted); }
+            .explainer p.explainer-note { max-width: 68ch; margin: 6px auto 0; font-size: 18px; line-height: 1.65; }
             .pill svg { flex: none; }
             .backing p { text-align: center; color: var(--ink); background: var(--tint); border-radius: 14px; max-width: 880px; margin: 0 auto; padding: 26px 32px; font-size: 19px; line-height: 1.6; }
             .why { padding: 0 32px 96px; }
@@ -390,6 +400,7 @@ const theme = 'vitesse-dark';
             .engine-list li:target { border-color: var(--ember); outline: 2px solid var(--ember); outline-offset: 0; }
             .engine-list li:focus-visible { outline: 2px solid var(--ember); }
             @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+            .engine-intro { margin: 0 0 16px; max-width: 68ch; font-size: 16px; line-height: 1.6; color: var(--muted); }
             .engine-notes { margin: 16px 0 0; max-width: 68ch; font-size: 14px; line-height: 1.6; color: var(--muted); }
 
             /* Measured, runs on, compared: one line each, into the docs. */
@@ -503,12 +514,12 @@ const theme = 'vitesse-dark';
                 .intro { padding-top: 64px; }
                 .dark, .studio, .how, .start-section { padding-top: 64px; padding-bottom: 64px; }
                 .engines, .results { padding-top: 48px; padding-bottom: 48px; }
-                .gets { padding-top: 16px; padding-bottom: 48px; }
+                .pitch { padding-bottom: 64px; }
                 .card { padding: 26px 22px; }
                 .panel { flex-basis: 100%; }
                 .split { gap: 36px; }
                 .hero { min-height: 680px; }
-                .explainer { padding-bottom: 64px; }
+                .explainer { padding-top: 64px; }
                 .explainer .play { padding: 10px; }
                 .explainer .play > span { min-height: 36px; padding: 0 14px 0 10px; gap: 6px; font-size: 13px; }
                 .explainer .play svg { width: 16px; height: 16px; }
@@ -563,14 +574,14 @@ const theme = 'vitesse-dark';
                 <div class="wrap row">
                     <article class="card door">
                         <p class="eyebrow">In your JVM</p>
-                        <h2>Use it from Java or Kotlin</h2>
-                        <p>Add one dependency, and a model is an object. It runs in your process, on Metal, Vulkan or ROCm.</p>
+                        <h2>Use it in your code</h2>
+                        <p>Add one dependency to your Java or Kotlin project, and a model is an object. It runs in your process, on Metal, Vulkan or ROCm.</p>
                         <a class="dl-button" href="/docs/getting-started/">Get started</a>
                     </article>
                     <article class="card door">
                         <p class="eyebrow">On any GPU box</p>
                         <h2>Run it as a server</h2>
-                        <p>One OpenAI-compatible API for chat, speech, images, embeddings and more. Install the <code>fornax</code> command in one line, then:</p>
+                        <p>One OpenAI-compatible API for any app. Your Java or Kotlin code moves onto it when you change one setting, not your code. Install the <code>fornax</code> command, then:</p>
                         <p class="door-cmd"><code>fornax server -m qwen3-4b</code></p>
                         <a class="dl-button" href="/docs/guides/openai-server/">Run a server</a>
                     </article>
@@ -583,80 +594,13 @@ const theme = 'vitesse-dark';
                 </div>
             </section>
 
-            <section class="intro pitch" aria-labelledby="pitch-title">
-                <div class="wrap">
-                    <p class="eyebrow">What it’s for</p>
-                    <h2 id="pitch-title">Named models for real work, called from Java or Kotlin.</h2>
-                    <p>
-                        Fornax4j runs open-weight models inside your JVM, through Java’s Foreign Function &amp; Memory API.
-                        A model is an object and a generation is a method call, with no Python and no second process.
-                        Change one setting, <code>fornax.server</code>, and the same code calls a Fornax4j Server instead, with the same answers
-                        and exceptions (<a class="nowrap" href="/docs/guides/fornax-api/">fornax-api</a>). Prototype in-process on your laptop,
-                        then point production at a shared GPU server, with no code change.
-                    </p>
-                </div>
-                <div class="wrap uses">
-                    <article class="feature">
-                        <h3>Parts and defects</h3>
-                        <p>Grounding DINO finds what you name in a photo, as boxes. SAM 2.1 outlines each find as a mask you can measure. Both run on the CPU for now.</p>
-                        <a href="/docs/guides/detection/">Detection</a>
-                    </article>
-                    <article class="feature">
-                        <h3>Medical text and images</h3>
-                        <p>MedGemma 1.5 4B reads and summarises clinical notes and images, for a person to review. Its terms say that using it to diagnose or treat patients may need a health regulator’s authorization.</p>
-                        <a href="/docs/guides/vision/">Vision</a>
-                    </article>
-                    <article class="feature">
-                        <h3>Speech</h3>
-                        <p>Whisper large-v3-turbo transcribes 55 s of speech in 1.8 s on a Radeon 8060S, with a time for every word, in 99 languages.</p>
-                        <a href="/docs/guides/speech-to-text/">Speech to text</a>
-                    </article>
-                    <article class="feature">
-                        <h3>Search</h3>
-                        <p>Qwen3 Embedding 0.6B embeds about 420 short passages a second for search and RAG. BGE-M3 puts a text and its translation close together.</p>
-                        <a href="/docs/guides/embeddings/">Embeddings</a>
-                    </article>
-                </div>
-                <div class="wrap uses more">
-                    <article class="feature">
-                        <h3>Chat and tools</h3>
-                        <p>Qwen3 4B Instruct 2507 generates 70 tokens a second on a Radeon 8060S with Vulkan, and calls your tools. <span class="nowrap">gpt-oss-20b</span> reasons, then answers.</p>
-                        <a href="/docs/guides/language-models/">Language models</a>
-                    </article>
-                    <article class="feature">
-                        <h3>Images</h3>
-                        <p>FLUX.2 [klein] base 4B draws from a prompt, and composes from a reference. Z-Image Turbo makes an image in 8 steps.</p>
-                        <a href="/docs/guides/images/">Images</a>
-                    </article>
-                    <article class="feature">
-                        <h3>Songs</h3>
-                        <p>ACE-Step 1.5 turbo + 4B LM writes its own lyrics or sings yours. With the model loaded, a 60&nbsp;s song took 14.1&nbsp;s on a Radeon 8060S.</p>
-                        <a href="/docs/guides/songs/">Songs</a>
-                    </article>
-                    <article class="feature">
-                        <h3>Video</h3>
-                        <p>LTX-2.5 22B makes clips with sound, from a prompt or a first frame. A small 336×224 draft takes about 3&nbsp;minutes, so get it right small, then render big.</p>
-                        <a href="/docs/guides/video/">Video</a>
-                    </article>
-                </div>
-            </section>
-
-            <section class="intro gets" aria-labelledby="gets-title">
-                <div class="wrap">
-                    <p class="eyebrow">What you get</p>
-                    <h2 id="gets-title">Several models on one GPU, without juggling memory.</h2>
-                    <p>
-                        Load Qwen3 4B for chat, Whisper large-v3-turbo for transcripts and Kokoro for speech in one JVM.{' '}
-                        {trioPeak && <Fragment>Their measured peaks add up to {trioPeak}. </Fragment>}
-                        Each model loads the first time you use it, stays loaded while there is room, and makes way for the next
-                        when it sits idle. Calls from Java or Kotlin, or requests from any app through one OpenAI-compatible server.
-                    </p>
-                </div>
-            </section>
-
             {hasExplainer && (
-                <section class="explainer" id="video">
+                <section class="explainer" id="video" aria-labelledby="video-title">
                     <div class="wrap">
+                        <header class="explainer-head">
+                            <p class="eyebrow">See it run</p>
+                            <h2 id="video-title">Several models on one GPU, without juggling memory.</h2>
+                        </header>
                         <div class="player" data-video={v('/video/explainer.mp4')} data-hls={VIDEO.hls} data-hls-init={VIDEO.hlsInit} data-captions={VIDEO.captions} data-title={VIDEO.title}>
                             <picture>
                                 {poster && <source type="image/avif" srcset={poster.avif} sizes={POSTER_SIZES} />}
@@ -672,18 +616,81 @@ const theme = 'vitesse-dark';
                         {VIDEO.end && <template id="video-end"><img src={VIDEO.end} alt="" width="1920" height="1080" decoding="async" /></template>}
                         <p>{VIDEO.title}: open generative models inside your JVM.{VIDEO.captions && ' With captions.'}</p>
                         <div class="watch-share"><Share label="Share the video" url={VIDEO.share} text={VIDEO.shareText} /></div>
+                        <p class="explainer-note">
+                            Qwen3 4B, Whisper large-v3-turbo and Kokoro in one JVM{trioPeak ? <Fragment>: {trioPeak} of measured peaks</Fragment> : ''}.
+                            Each model loads when first used, stays loaded while there’s room, and makes way when it sits idle.
+                        </p>
                         {/* The same, for the ending: moved into the player when the video ends, beside Watch again. */}
                         <div hidden><Share tone="dark" label="Share" url={VIDEO.share} text={VIDEO.shareText} class="ending-share" /></div>
                     </div>
                 </section>
             )}
 
+
+            <section class="intro pitch" aria-labelledby="pitch-title">
+                <div class="wrap">
+                    <p class="eyebrow">What it’s for</p>
+                    <h2 id="pitch-title">Named models for real work, called from Java or Kotlin.</h2>
+                    <p>
+                        Load a model as a Java object and generate with a method call, inside your JVM. Change one setting,
+                        <code>fornax.server</code>, and the same code calls a <a href="/docs/guides/fornax-api/">Fornax4j Server</a>: prototype
+                        on your laptop, then point production at a shared GPU server.
+                    </p>
+                </div>
+                <div class="wrap uses">
+                    <p class="eyebrow uses-label">Understand</p>
+                    <article class="feature">
+                        <h3>Parts and defects</h3>
+                        <p>Grounding DINO finds what you name in a photo; SAM 2.1 outlines each find as a mask. On the CPU for now.</p>
+                        <a href="/docs/guides/detection/">Detection</a>
+                    </article>
+                    <article class="feature">
+                        <h3>Medical text and images</h3>
+                        <p>MedGemma 1.5 4B summarises clinical notes and images for a person to review. Clinical use may need a regulator’s approval, per its terms.</p>
+                        <a href="/docs/guides/vision/">Vision</a>
+                    </article>
+                    <article class="feature">
+                        <h3>Speech</h3>
+                        <p>Whisper large-v3-turbo transcribes 55&nbsp;s of speech in 1.8&nbsp;s on a Radeon 8060S, with a time for every word.</p>
+                        <a href="/docs/guides/speech-to-text/">Speech to text</a>
+                    </article>
+                    <article class="feature">
+                        <h3>Search</h3>
+                        <p>Qwen3 Embedding 0.6B embeds about 420 passages a second for search and RAG. BGE-M3 works across languages.</p>
+                        <a href="/docs/guides/embeddings/">Embeddings</a>
+                    </article>
+                </div>
+                <div class="wrap uses more uses-create">
+                    <p class="eyebrow uses-label">Create</p>
+                    <article class="feature">
+                        <h3>Chat and tools</h3>
+                        <p>Qwen3 4B generates 70 tokens a second on a Radeon 8060S and calls your tools. <span class="nowrap">gpt-oss-20b</span> reasons first.</p>
+                        <a href="/docs/guides/language-models/">Language models</a>
+                    </article>
+                    <article class="feature">
+                        <h3>Images</h3>
+                        <p>FLUX.2 [klein] draws from a prompt or a reference. Z-Image Turbo needs only 8 steps.</p>
+                        <a href="/docs/guides/images/">Images</a>
+                    </article>
+                    <article class="feature">
+                        <h3>Songs</h3>
+                        <p>ACE-Step 1.5 writes lyrics or sings yours: a 60&nbsp;s song in 14.1&nbsp;s on a Radeon 8060S.</p>
+                        <a href="/docs/guides/songs/">Songs</a>
+                    </article>
+                    <article class="feature">
+                        <h3>Video</h3>
+                        <p>LTX-2.5 makes clips with sound from a prompt or a first frame. Draft small, then render big.</p>
+                        <a href="/docs/guides/video/">Video</a>
+                    </article>
+                </div>
+            </section>
+
             <section class="why">
                 <div class="wrap row">
                     <article class="card">
                         <p class="eyebrow">Same engines</p>
                         <h3>The native runners themselves</h3>
-                        <p>Fornax4j calls llama.cpp, stable-diffusion.cpp, acestep.cpp, yue2.cpp, whisper.cpp, stems.cpp and ONNX Runtime directly: the same C/C++ engines the CLIs and servers use, so you get their speed and their model support.</p>
+                        <p>Fornax4j calls llama.cpp, stable-diffusion.cpp, whisper.cpp and the others directly, not through a server or a port.</p>
                     </article>
                     <article class="card">
                         <p class="eyebrow">Tested every night</p>
@@ -733,7 +740,8 @@ const theme = 'vitesse-dark';
 
             <section class="engines" id="engines" aria-labelledby="engines-title">
                 <div class="wrap">
-                    <h2 id="engines-title">Built on these engines, one module each:</h2>
+                    <h2 id="engines-title">The engines underneath</h2>
+                    <p class="engine-intro">An engine is the native C/C++ program that runs one family of models: it loads the weights and does the maths on your GPU. Each Fornax4j module wraps one engine as a Java API, so you get its speed and its model support.</p>
                     <ul class="engine-list">
                         {ENGINES.map((e) => (
                             <li id={engineAnchor(e.module)} tabindex="-1" title={e.kind}>
