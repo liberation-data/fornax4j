@@ -32,6 +32,7 @@ import { ENGINES, engineAnchor } from '../lib/engines';
 import catalogData from '../data/catalog.json';
 import benchmarkData from '../data/benchmarks.json';
 import { formatBytes, type Catalog } from '../lib/catalog';
+import { benchCell, benchFigure, benchGroup, benchRow, type BenchGroup } from '../lib/benchmarks';
 
 const REPO = `https://github.com/${FORNAX_REPO}`;
 
@@ -52,30 +53,10 @@ const hasDocsPage = (slug: string) => ['md', 'mdx'].some((ext) => existsSync(`sr
 const hasCompare = hasDocsPage('compare');
 
 // Measured's bars: chat generation against llama-bench, and ACE-Step songs against ComfyUI, read from the Benchmarks
-// page's own data. A group, row, column or figure that isn't there fails the build rather than drawing a wrong bar.
-const benchGroup = (id: string) => {
-    const g = (benchmarkData.groups as any[]).find((x) => x.id === id);
-    if (!g) throw new Error(`index.astro: no benchmark group "${id}" in benchmarks.json`);
-    return g;
-};
-const benchRow = (g: any, runner: string, engine = '') => {
-    const r = (g.rows as any[]).find((x) => x.runner === runner && x.engine.startsWith(engine));
-    if (!r) throw new Error(`index.astro: no row "${runner}"${engine ? ` for ${engine}` : ''} in benchmark group "${g.id}"`);
-    return r;
-};
-const benchCell = (g: any, r: any, column: string) => {
-    const i = (g.columns as string[]).indexOf(column);
-    if (i < 0) throw new Error(`index.astro: no column "${column}" in benchmark group "${g.id}"`);
-    return r.values[i] as string;
-};
-const benchFigure = (g: any, r: any, column: string, unit: string) => {
-    const cell = benchCell(g, r, column);
-    const m = new RegExp(`^(\\d+(?:\\.\\d+)?) ${unit.replace('/', '\\/')}$`).exec(cell);
-    if (!m) throw new Error(`index.astro: "${cell}" in benchmark group "${g.id}" isn't a figure in ${unit}`);
-    return { value: Number(m[1]), text: cell };
-};
-const chatGroup = benchGroup('chat');
-const songsGroup = benchGroup('songs');
+// page's own data (src/lib/benchmarks.ts: a group, row, column or figure that isn't there fails the build).
+const benchmarks = benchmarkData as unknown as { groups: BenchGroup[] };
+const chatGroup = benchGroup(benchmarks, 'chat');
+const songsGroup = benchGroup(benchmarks, 'songs');
 const SONG_ENGINE = 'ACE-Step 1.5 turbo';
 const chatModel = chatGroup.title.replace(/^Chat:\s*/, '');
 const songEngine = benchRow(songsGroup, 'Fornax4j', SONG_ENGINE).engine as string;
@@ -86,6 +67,9 @@ const chatSets: MSet[] = [{
     bars: [['Fornax4j', true], ['llama-bench', false]].map(([runner, fornax]) =>
         ({ runner: runner as string, fornax: fornax as boolean, ...benchFigure(chatGroup, benchRow(chatGroup, runner as string), 'Generation', 'tok/s') })),
 }];
+// The Measured line beside the bars says the same figures: Fornax4j's rate, and how close it is to llama-bench's.
+const [chatFornax, chatBench] = chatSets[0].bars;
+const chatGap = Math.ceil(Math.abs(1 - chatFornax.value / chatBench.value) * 100);
 const songSets: MSet[] = ['Cold', 'Warm'].map((column) => ({
     label: column,
     bars: [['Fornax4j', true], ['ComfyUI', false]].map(([runner, fornax]) =>
@@ -529,7 +513,9 @@ const theme = 'vitesse-dark';
             .mchart-note { margin: 0; font-size: 14px; line-height: 1.6; color: var(--muted); }
             .mchart-note a { display: inline-block; padding: 12px 0; margin: -12px 0; white-space: nowrap; font-weight: 500; }
             .mchart-note a::after { content: ' →'; }
-            @media (max-width: 480px) { .mchart { padding: 16px; } .mchart-bar { grid-template-columns: 88px minmax(0, 1fr); } }
+            /* On a phone each runner sits over its bar, so the bars have the whole width: beside it, a short bar would stop at
+               the fill's min-width, and 14.1 s would draw as long as 17.9 s. */
+            @media (max-width: 480px) { .mchart { padding: 16px; } .mchart-bar { grid-template-columns: minmax(0, 1fr); gap: 4px; } }
 
             .steps { margin: 0; padding: 0; list-style: none; counter-reset: step; display: flex; flex-direction: column; gap: 16px; }
             .steps li { counter-increment: step; display: grid; grid-template-columns: 40px 1fr; gap: 14px; align-items: start; font-size: 17px; line-height: 1.5; color: #ecdccf; }
@@ -872,8 +858,8 @@ const theme = 'vitesse-dark';
             <section class="results" id="results" aria-label="Measured, platforms and comparison">
                 <div class="wrap mchart-layout">
                 <div class="result-lines">
-                    <p><strong>Measured.</strong> Qwen3 4B streams 70 tokens a second into a Java callback, within 3% of llama.cpp’s own <code>llama-bench</code>, on a Radeon 8060S with Vulkan. <a href="/docs/benchmarks/">Benchmarks</a></p>
-                    <p><strong>Runs on.</strong> Vulkan and ROCm on AMD, and Metal on Apple silicon, each tested every night. NVIDIA runs through Vulkan today; tested CUDA support is coming. <a href="/docs/platforms/">Set up on your platform</a></p>
+                    <p><strong>Measured.</strong> Qwen3 4B streams {Math.round(chatFornax.value)} tokens a second into a Java callback, within {chatGap}% of llama.cpp’s own <code>llama-bench</code>, on a Radeon 8060S with Vulkan. <a href="/docs/benchmarks/">Benchmarks</a></p>
+                    <p><strong>Runs on.</strong> Vulkan and ROCm on AMD, and Metal on Apple silicon, each tested every night. NVIDIA isn’t tested yet: Vulkan and CUDA both build for it, and testing CUDA is next. <a href="/docs/platforms/">Set up on your platform</a></p>
                     {hasCompare && <p><strong>Compared.</strong> Next to ComfyUI, Ollama and LM Studio, with a source for every claim. <a href="/docs/compare/">How Fornax4j compares</a></p>}
                 </div>
                 <div class="mchart-col">

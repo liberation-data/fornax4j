@@ -1,5 +1,5 @@
 /*
- * The site's own pages (the landing page, /studio/), not the docs (Starlight's, styles/docs.css): the palette, the
+ * The site's own pages (the landing page), not the docs (Starlight's, styles/docs.css): the palette, the
  * base type, the nav (components/SiteNav.astro), the footer (components/SiteFooter.astro), and the controls more than
  * one part of a page uses: copy buttons, download buttons and the version pill. Each page's own sections are styled
  * in the page.
