@@ -1,5 +1,6 @@
 package org.fornax4j.tts;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -24,6 +25,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * -DFORNAX_TEST_THROW), which no release is: skipped with any other. On the CPU, so that nothing is ever left running.
  */
 @Timeout(300)
+@Models({"ggml-org/tiny-voca-GGUF/tiny-voca-F32.gguf", "ggml-org/tiny-voca-GGUF/mmproj-tiny-voca-F32.gguf"})
 class TtsModelFailedIT {
     private static MethodHandle throwAt;
     private static final Options SHORT = Options.DEFAULT.withSeed(1).withMaxFrames(24);
@@ -70,6 +72,7 @@ class TtsModelFailedIT {
     private static final String LONG = "It was a bright cold day in April, and the clocks were striking thirteen.";
 
     /** LFM3-Audio, which streams a chunk a frame on the CPU: the smaller models' audio comes all at the end. */
+    @Models("lfm3-audio")
     @Test void aFailureBetweenChunks() {
         var w = TtsModel.Weights.LFM3_AUDIO;
         assumeTrue(w.downloaded(), "lfm3-audio not downloaded");

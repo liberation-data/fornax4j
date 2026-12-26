@@ -1,6 +1,7 @@
 package org.fornax4j.llama;
 
 import org.fornax4j.HfCache;
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -23,6 +24,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * An isolated model with slots: the worker process batches, and its requests reach it together. Against Qwen3 0.6B
  * when it's downloaded (or at -Dfornax.test.smallGguf) and the native library is built; skipped otherwise.
  */
+@Models("qwen3-0.6b")
 class IsolatedBatchedLlamaIT {
     static final List<Message> COUNT = List.of(Message.user("Count from 1 to 300, one number per line, nothing else. /no_think"));
     static final List<Message> FORNAX = List.of(Message.user("Reply with exactly the word: fornax /no_think"));

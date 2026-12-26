@@ -1,6 +1,7 @@
 package org.fornax4j.tts;
 
 import org.fornax4j.Audio;
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -16,6 +17,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * streams are delivered whole and that the outer consumer's exception still surfaces after the inner call. Runs
  * against Kokoro when it's in the Hugging Face cache; skipped otherwise.
  */
+@Models("kokoro")
 class TtsNestedCallIT {
     static final TtsModel.Weights W = TtsModel.Weights.KOKORO;
     static final String TEXT = "Fornax runs open generative models inside your Java application. It loads the weights once. "

@@ -1,5 +1,6 @@
 package org.fornax4j.cli;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -21,6 +22,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * alone is nothing. Skipped unless whisper-base.en and silero-vad are in the Hugging Face cache, with ffmpeg on the
  * PATH and the native library built.
  */
+@Models({"whisper-base.en", "silero-vad"})
 class TranscribeVadIT {
     @BeforeAll
     static void models() {

@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -32,6 +33,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * one without tools, it still renders, as it does with the user's own message straight after the result). At
  * temperature 0 with a seed. Skipped when the model isn't in the Hugging Face cache or the native library isn't built.
  */
+@Models("bartowski/gemma-2-2b-it-GGUF/gemma-2-2b-it-Q4_K_M.gguf")
 class GenericToolsIT {
     static final String REPO = "bartowski/gemma-2-2b-it-GGUF", FILE = "gemma-2-2b-it-Q4_K_M.gguf";
     static final List<Tool> TOOLS = List.of(new Tool("get_weather", "The current weather in a city", """

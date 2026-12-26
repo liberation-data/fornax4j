@@ -1,5 +1,6 @@
 package org.fornax4j.acestep;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
@@ -23,6 +24,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * The headers' figures {@link AceStepMemoryTest} sizes the catalogue's sets with are the real files': read from each
  * set downloaded (headers only: nothing loads), with the tile fornax_acestep.cpp decodes at.
  */
+@Models({})
 class AceStepMemoryIT {
     @Test
     void theRecordedShapesAreTheDownloadedFiles() {

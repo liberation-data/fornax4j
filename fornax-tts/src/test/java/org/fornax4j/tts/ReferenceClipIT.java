@@ -1,5 +1,6 @@
 package org.fornax4j.tts;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -14,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** How short a reference clip may be. Each clip has a JVM of its own, as one the engine can't take aborts the process. */
+@Models("voxcpm2")
 class ReferenceClipIT {
     static final TtsModel.Weights W = TtsModel.Weights.VOXCPM2;
     @TempDir Path dir;

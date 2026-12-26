@@ -1,5 +1,6 @@
 package org.fornax4j.server;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,7 @@ import static org.fornax4j.Json.get;
  * {@code POST /v1/rerank} with a real reranker, Qwen3-Reranker 0.6B, when it is in the Hugging Face cache; skipped
  * otherwise. The server is started with its file by path, so nothing is downloaded, and lists it as a reranker.
  */
+@Models("qwen3-reranker-0.6b")
 class RerankServerIT {
     static final Weights W = Weights.QWEN3_RERANKER_0_6B;
     static final String QUERY = "How hot does a kiln get?";

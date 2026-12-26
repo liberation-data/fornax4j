@@ -1,5 +1,6 @@
 package org.fornax4j.server;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.Json;
 import org.fornax4j.hub.FornaxHub;
@@ -24,6 +25,7 @@ import static org.fornax4j.Json.get;
  * A real llama.cpp load, as the server lists it and as its start reports it: Qwen3 4B, skipped unless it is in the
  * Hugging Face cache. llama.cpp reports how far its load has got, so the fraction is seen to rise from 0 to 1.
  */
+@Models("qwen3-4b")
 class LoadStateIT {
     static final HttpClient HTTP = HttpClient.newHttpClient();
     static final String MODEL = "qwen3-4b";

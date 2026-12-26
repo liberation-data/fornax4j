@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.fornax4j.Audio;
@@ -20,6 +21,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * KV cache. Skipped unless the model is in the Hugging Face cache, ffmpeg is on the PATH and the native library is
  * built.
  */
+@Models("qwen3-asr-0.6b")
 class SpeechRecognitionProviderIT {
     @TempDir Path dir;
 

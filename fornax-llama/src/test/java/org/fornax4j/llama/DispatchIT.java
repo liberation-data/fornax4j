@@ -1,6 +1,7 @@
 package org.fornax4j.llama;
 
 import org.fornax4j.HfCache;
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -34,6 +35,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * with the next request rerouted to the other worker. Prints its timings. Skipped without the model.
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+@Models("qwen3-0.6b")
 class DispatchIT {
     static final List<Message> FORNAX = LlamaIsolatedIT.FORNAX;
     static final List<Message> COUNT = LlamaIsolatedIT.COUNT;

@@ -1,5 +1,6 @@
 package org.fornax4j.cli;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -25,6 +26,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * them: one clip, and all seven twice over (4.3 minutes), which it hears in two pieces cut at a pause. Skipped unless
  * Qwen3-ASR 0.6B is in the Hugging Face cache, with ffmpeg on the PATH and the native library built.
  */
+@Models("qwen3-asr-0.6b")
 class TranscribeIT {
     static final Weights W = Weights.QWEN3_ASR_0_6B;
     static Path narration;

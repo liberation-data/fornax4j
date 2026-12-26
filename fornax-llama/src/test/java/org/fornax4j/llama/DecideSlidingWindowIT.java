@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.llama.LlamaModel.Weights;
 
@@ -16,6 +17,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * taken off or passed by the window, is zeroed before the next request reads it, so the cells a request masks hold what
  * they would on a fresh cache (#875). When the model is in the Hugging Face cache; skipped otherwise.
  */
+@Models("gemma4-e4b")
 class DecideSlidingWindowIT {
     static final Weights W = Weights.GEMMA4_E4B;
     @Test

@@ -16,6 +16,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -36,6 +37,7 @@ import org.fornax4j.onnx.OrtSession;
  * are compared too, not only the reference's sample of them. It draws the scene to fornax-onnx/build/florence2/scene.png
  * first, for the script.
  */
+@Models("florence-2-base")
 class Florence2IT {
 
     static final Path ROOT = Path.of("..").toAbsolutePath().normalize();

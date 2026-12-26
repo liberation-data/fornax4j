@@ -16,6 +16,7 @@ import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import org.fornax4j.Models;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -157,6 +158,7 @@ class OnnxModelIT {
     }
 
     @Test
+    @Models("sentence-transformers/all-MiniLM-L6-v2/onnx/model.onnx")
     void miniLmInAWorkerMatchesInProcess() throws Exception {
         assumeTrue(Files.exists(OrtSessionIT.MINILM), "MiniLM isn't in the HF cache");
         var source = new OnnxModel.Source(new OnnxModel.Pinned(OrtSessionIT.MINILM, MINILM_SHA256));

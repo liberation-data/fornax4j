@@ -1,0 +1,33 @@
+package org.fornax4j;
+
+import java.lang.annotation.Documented;
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Inherited;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
+
+/**
+ * The models an integration test loads: what it needs, never which GPUs it runs on, so that one declaration serves a
+ * 16 GB card, a 24 GB one and the 128 GB reference machine alike (#1335). {@link GpuMemoryCondition} reads it under
+ * {@code -Pfornax.gpuMemory=<GB>}, and the files it names are what {@code scripts/gpu16-run.sh} downloads.
+ *
+ * <p>Each entry is a catalogue id or alias ({@code "qwen3-0.6b"}, {@code "song:acestep-turbo"}), whose need is the
+ * catalogue's (website/src/data/catalog.json), or a Hub file outside the catalogue as {@code "org/repo/path/in/repo"},
+ * whose need is 1.2 times its size there or in the Hugging Face cache. A test needs the largest of what it declares,
+ * not the sum: its models load one after another, or are small beside the largest.
+ *
+ * <p>On a class, for every test in it, nested classes and subclasses included; on a method, for that test, on top of
+ * its class's. Name what the test loads, and nothing it only names: a test that shows {@code "flux2-klein"} is refused
+ * by the wrong engine loads nothing of it. {@code @Models({})} says a test loads no model (it writes its own, or reads
+ * only a file's header). {@code ./gradlew checkModels} fails while an {@code *IT} class has none, or names a model the
+ * catalogue hasn't got.
+ */
+@Documented
+@Inherited
+@Retention(RetentionPolicy.RUNTIME)
+@Target({ElementType.TYPE, ElementType.METHOD})
+public @interface Models {
+    /** Catalogue ids or aliases, and {@code org/repo/path} Hub files. */
+    String[] value();
+}

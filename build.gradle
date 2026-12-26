@@ -151,16 +151,21 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
         // ITs hold their latency targets (WhisperListenIT, StreamedSpeechIT) only on a free GPU: -Pfornax.gpu=true (or -D)
         def gpu = providers.gradleProperty('fornax.gpu').orElse(providers.systemProperty('fornax.gpu')).orNull
         if (gpu) systemProperty 'fornax.gpu', gpu
-        // -Pfornax.gpuMemory=16: the integration tests whose models fit a 16 GB GPU, by what the catalogue says each needs,
-        // and none of the rest, each skipped with why (#1335). fornax-test-memory's GpuMemoryCondition decides, from the
-        // models each test's code references; the decisions go to build/gpu-memory/<task>.tsv, and the skipped are listed
-        // at the end. -Pfornax.gpuMemory.plan=true decides and runs nothing: a list, without a GPU or models.
+        // -Pfornax.gpuTests=basic: the tests tagged basic (@Tag("basic")), a few of each engine's on small models: a quick
+        // check of a GPU or a backend (#1335). With -Pfornax.gpuMemory, the basic ones that fit.
+        def gpuTests = providers.gradleProperty('fornax.gpuTests').orNull
+        if (gpuTests) {
+            useJUnitPlatform { includeTags gpuTests }
+            filter.failOnNoMatchingTests = false   // across every module, some of which have none
+        }
+        // -Pfornax.gpuMemory=16: the tests whose models fit a 16 GB GPU, by what the catalogue says the models each declares
+        // (@Models) need, and none of the rest, each skipped with why (#1335). fornax-core's test GpuMemoryCondition
+        // decides; the decisions go to build/gpu-memory/<task>.tsv, and the skipped are listed at the end.
+        // -Pfornax.gpuMemory.plan=true decides and runs nothing: a list, without a GPU or models.
         def gpuMemory = providers.gradleProperty('fornax.gpuMemory').orNull
         if (gpuMemory) {
-            if (findProperty('fornax.testJdk')) throw new GradleException('-Pfornax.gpuMemory reads class files with JDK 25\'s class-file API: not with -Pfornax.testJdk')
             def report = layout.buildDirectory.file("gpu-memory/${name}.tsv").get().asFile
             def plan = providers.gradleProperty('fornax.gpuMemory.plan').getOrElse('false')
-            classpath += files({ project(':fornax-test-memory').sourceSets.main.runtimeClasspath })
             systemProperty 'junit.jupiter.extensions.autodetection.enabled', 'true'
             systemProperty 'fornax.gpuMemory', gpuMemory
             systemProperty 'fornax.gpuMemory.catalog', rootProject.file('website/src/data/catalog.json').absolutePath
@@ -508,6 +513,7 @@ project(':fornax-examples') {
         implementation project(':fornax-yue2')
         implementation project(':fornax-whisper')
         implementation project(':fornax-demucs')
+        testImplementation project(':fornax-core').sourceSets.test.output   // Models, for -Pfornax.gpuMemory
     }
     // The docs' Java blocks: src/snippets/java, compiled (never run) by every build, and copied into README.md and the
     // website's pages by scripts/Snippets.java. checkSnippets fails the build when a doc's block differs from its
@@ -577,26 +583,12 @@ project(':fornax-examples') {
     }
 }
 
-// The selection behind -Pfornax.gpuMemory (above; not published). It reads the tests' class files with the JDK's
-// class-file API, final in JDK 24, so it is compiled for 25 and tested there.
-project(':fornax-test-memory') {
-    dependencies {
-        implementation platform('org.junit:junit-bom:5.13.4')
-        implementation 'org.junit.jupiter:junit-jupiter-api'
-    }
-    tasks.withType(JavaCompile).configureEach { options.release = 25 }
-    tasks.withType(Test).configureEach {
-        javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
-        systemProperty 'fornax.repo', rootProject.projectDir.absolutePath   // for the catalogue's catalog.json
-        inputs.file(rootProject.file('website/src/data/catalog.json')).withPathSensitivity(PathSensitivity.RELATIVE)
-    }
-}
-
 project(':fornax-core') {
     dependencies {
         api project(':fornax-api')   // the capability types its pooling and the providers implement; the one Json
         api project(':fornax-gpu-arbiter')   // the GPU gate its engine calls enter, and the engines' yield points bind to
         testImplementation project(':fornax-gpu-arbiter').sourceSets.test.output   // GpuGateTesting, for the turns bound to a model's thread
+        testImplementation 'org.junit.platform:junit-platform-launcher'   // GpuMemoryCondition lists a plan as a test listener
         // XZ for Java (pure Java, 0BSD): unpacks a natives jar's natives.tar.xz (#794), as the JDK has no xz decoder
         implementation 'org.tukaani:xz:1.12'
     }
@@ -625,7 +617,23 @@ project(':fornax-core') {
     tasks.named('test', Test) {
         environment 'FORNAX_HOME', layout.buildDirectory.dir('tmp/test-fornax-home').get().asFile.absolutePath
         environment 'XDG_DATA_HOME', layout.buildDirectory.dir('tmp/test-xdg-data').get().asFile.absolutePath
+        systemProperty 'fornax.repo', rootProject.projectDir.absolutePath   // ModelNeedsTest reads the catalogue's catalog.json
+        inputs.file(rootProject.file('website/src/data/catalog.json')).withPathSensitivity(PathSensitivity.RELATIVE)
     }
+    // Every integration test declares the models it loads (@Models), by names the catalogue has (ModelsCheck, #1335)
+    def checkModels = tasks.register('checkModels', JavaExec) {
+        group = 'verification'
+        description = 'Fails when an integration test (*IT) declares no @Models, or names a model the catalogue hasn\'t got'
+        classpath = sourceSets.test.runtimeClasspath
+        mainClass = 'org.fornax4j.ModelsCheck'
+        args rootProject.projectDir.absolutePath
+        inputs.files(rootProject.fileTree(rootProject.projectDir) { include '*/src/test/java/**/*.java' },
+                rootProject.file('website/src/data/catalog.json')).withPathSensitivity(PathSensitivity.RELATIVE)
+        def stamp = layout.buildDirectory.file('check-models.ok')
+        outputs.file(stamp)
+        doLast { stamp.get().asFile.text = 'ok' }
+    }
+    tasks.named('check') { dependsOn checkModels }
 }
 
 project(':fornax-jitllm') {
@@ -805,6 +813,7 @@ project(':fornax') {
         api project(':fornax-yue2')
         api project(':fornax-demucs')
         testImplementation project(':fornax-server')
+        testImplementation project(':fornax-core').sourceSets.test.output   // Models, for -Pfornax.gpuMemory
     }
 }
 

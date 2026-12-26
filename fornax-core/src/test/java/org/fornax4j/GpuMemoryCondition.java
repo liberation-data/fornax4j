@@ -1,0 +1,165 @@
+package org.fornax4j;
+
+import org.fornax4j.ModelNeeds.Need;
+import org.junit.jupiter.api.extension.ConditionEvaluationResult;
+import org.junit.jupiter.api.extension.ExecutionCondition;
+import org.junit.jupiter.api.extension.ExtensionContext;
+import org.junit.platform.engine.support.descriptor.MethodSource;
+import org.junit.platform.launcher.TestExecutionListener;
+import org.junit.platform.launcher.TestIdentifier;
+import org.junit.platform.launcher.TestPlan;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.OptionalLong;
+import java.util.Set;
+
+/**
+ * Runs only the tests whose declared models ({@link Models}) fit a GPU of {@code -Dfornax.gpuMemory} GB, by what the
+ * catalogue says they need ({@link ModelNeeds}), and skips the rest, saying why (#1335). Gradle's
+ * {@code -Pfornax.gpuMemory=16} sets it up: it turns on JUnit's extension autodetection, which finds this in
+ * {@code META-INF/services}, and sets the properties below. A test that declares no model runs.
+ *
+ * <p>A test runs when what it needs is at most {@link #SHARE} of the GPU's memory: the rest is the driver's, the
+ * display's, and what a peak measured on another machine leaves out. Where what it needs can't be told (only files of
+ * unknown size: outside the catalogue and not yet downloaded), it runs, and skips itself as before when they aren't there.
+ *
+ * <p>Each decision is a line of {@code -Dfornax.gpuMemory.report} (tab-separated: run, skip or unknown, the test, what
+ * it needs in GB, and why), and each file a test that runs would load a {@code fetch} line (repo, file and revision, or
+ * {@code -}), for {@code scripts/gpu16-run.sh}. With {@code -Dfornax.gpuMemory.plan=true} nothing runs: as a test
+ * listener, this decides every test of the plan JUnit is about to run, after Gradle's filters and tags, and disables
+ * them all, so the list needs no GPU, natives or models.
+ */
+public final class GpuMemoryCondition implements ExecutionCondition, TestExecutionListener {
+    /** The share of the GPU's memory a test may need. */
+    public static final double SHARE = 0.8;
+
+    private static Settings settings;
+    private static boolean read;
+    private static final Set<String> recorded = new HashSet<>();
+
+    /** The switches, as Gradle sets them. */
+    record Settings(double gpuGb, ModelNeeds needs, Path report, boolean plan) {
+        long budget() { return Math.round(gpuGb * SHARE * (1L << 30)); }
+
+        static Settings fromProperties() throws IOException {
+            String gb = System.getProperty("fornax.gpuMemory");
+            if (gb == null) return null;
+            Path catalog = Path.of(System.getProperty("fornax.gpuMemory.catalog", "website/src/data/catalog.json"));
+            String report = System.getProperty("fornax.gpuMemory.report");
+            return new Settings(Double.parseDouble(gb), ModelNeeds.read(catalog, GpuMemoryCondition::cachedSize),
+                    report == null ? null : Path.of(report), Boolean.getBoolean("fornax.gpuMemory.plan"));
+        }
+    }
+
+    /** One test's decision. */
+    record Decision(String verdict, String test, Need need) {
+        boolean runs() { return !verdict.equals("skip"); }
+    }
+
+    private static synchronized Settings settings() {
+        if (!read) {
+            try { settings = Settings.fromProperties(); }
+            catch (IOException e) { throw new UncheckedIOException(e); }
+            read = true;
+        }
+        return settings;
+    }
+
+    @Override
+    public ConditionEvaluationResult evaluateExecutionCondition(ExtensionContext context) {
+        Settings s = settings();
+        Class<?> testClass = context.getTestClass().orElse(null);
+        if (s == null || testClass == null) return ConditionEvaluationResult.enabled("no GPU memory given");
+        if (s.plan()) return ConditionEvaluationResult.disabled("gpu memory plan: nothing runs");
+        Method m = context.getTestMethod().orElse(null);
+        Decision d = decide(s, name(testClass, m), declared(testClass, m));
+        if (m != null || !d.runs()) record(s, d);
+        return d.runs() ? ConditionEvaluationResult.enabled(reason(s, d)) : ConditionEvaluationResult.disabled(reason(s, d));
+    }
+
+    /** In plan mode, every test method of the plan, decided: the plan is what Gradle's filters and tags left. */
+    @Override
+    public void testPlanExecutionStarted(TestPlan plan) {
+        Settings s = settings();
+        if (s == null || !s.plan()) return;
+        for (TestIdentifier root : plan.getRoots()) {
+            for (TestIdentifier t : plan.getDescendants(root)) {
+                if (t.getSource().orElse(null) instanceof MethodSource ms) {
+                    record(s, decide(s, name(ms.getJavaClass(), ms.getJavaMethod()), declared(ms.getJavaClass(), ms.getJavaMethod())));
+                }
+            }
+        }
+    }
+
+    /** What a test declares: its method's models, its class's (a superclass's, when it has none), and its enclosing classes'. */
+    static Set<String> declared(Class<?> testClass, Method m) {
+        Set<String> out = new LinkedHashSet<>();
+        if (m != null && m.getAnnotation(Models.class) != null) out.addAll(List.of(m.getAnnotation(Models.class).value()));
+        for (Class<?> c = testClass; c != null; c = c.getEnclosingClass()) {
+            if (c.getAnnotation(Models.class) != null) out.addAll(List.of(c.getAnnotation(Models.class).value()));
+        }
+        return out;
+    }
+
+    static Decision decide(Settings s, String test, Set<String> declared) {
+        Need need = s.needs().need(declared);
+        String verdict = !need.known() ? "unknown" : need.bytes() > s.budget() ? "skip" : "run";
+        return new Decision(verdict, test, need);
+    }
+
+    static String reason(Settings s, Decision d) {
+        String budget = ModelNeeds.gb(s.budget()) + " (" + Math.round(SHARE * 100) + "% of " + gb(s.gpuGb()) + " GB)";
+        String needs = "needs " + (d.need().atLeast() ? "at least " : "") + ModelNeeds.gb(d.need().bytes());
+        return switch (d.verdict()) {
+            case "skip" -> needs + ", over the " + budget + ": " + d.need().why();
+            case "run" -> needs + ", within the " + budget + ": " + d.need().why();
+            default -> "needs an unknown amount (" + d.need().why() + "), so it runs";
+        };
+    }
+
+    /** Writes a decision to the report, once a test, with its downloads if it runs; and says so if it is skipped. */
+    static synchronized void record(Settings s, Decision d) {
+        if (!recorded.add(d.test())) return;   // a parameterized test's invocations are decided as the test was
+        if (!d.runs()) System.out.println("gpu-memory: skipped " + d.test() + ": " + reason(s, d));
+        if (s.report() == null) return;
+        StringBuilder lines = new StringBuilder();
+        String need = d.need().known() ? String.format(Locale.ROOT, "%s%.1f", d.need().atLeast() ? ">=" : "",
+                d.need().bytes() / (double) (1L << 30)) : "?";
+        lines.append(String.join("\t", d.verdict(), d.test(), need, d.need().why())).append('\n');
+        if (d.runs()) s.needs().downloads(d.need()).forEach((f, revision) ->
+                lines.append(String.join("\t", "fetch", f.repo(), f.path(), revision == null ? "-" : revision)).append('\n'));
+        try {
+            Files.createDirectories(s.report().toAbsolutePath().getParent());
+            Files.writeString(s.report(), lines, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    static String name(Class<?> testClass, Method m) {
+        String c = testClass.getName().substring(testClass.getPackageName().length() + 1);
+        return m == null ? c : c + "#" + m.getName();
+    }
+
+    private static String gb(double gb) { return gb == Math.rint(gb) ? String.valueOf((long) gb) : String.valueOf(gb); }
+
+    /** A file's size in the Hugging Face cache, if it is there. */
+    static OptionalLong cachedSize(String repo, String path) {
+        try {
+            var p = HfCache.find(repo, path);
+            return p.isPresent() ? OptionalLong.of(Files.size(p.get())) : OptionalLong.empty();
+        } catch (IOException | IllegalArgumentException e) {
+            return OptionalLong.empty();
+        }
+    }
+}

@@ -1,5 +1,6 @@
 package org.fornax4j.contract;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.Audio;
 import org.fornax4j.api.Chat;
@@ -73,6 +74,7 @@ abstract class TranscriberContract {
      * timed from the stream's start, after the Partials; from a server, refused before anything is sent.
      */
     @Test
+    @Models("silero-vad")
     void listens() throws Exception {
         Audio a = Sides.speech();
         var options = ListenOptions.of(a.sampleRate()).withLanguage("en").withEndpointingMs(null);

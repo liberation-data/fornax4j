@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -42,6 +43,7 @@ class SmallEmbeddingsIT {
 
     @ParameterizedTest(name = "{1}")
     @MethodSource("models")
+    @Models({"all-minilm-l6-v2", "bge-small-en-v1.5", "nomic-embed-text-v1.5"})
     void matchesSentenceTransformers(Weights w, String name, int dimensions) throws IOException {
         assumeTrue(w.downloaded(), name + " at its pinned commit isn't downloaded: " + w.downloadCommand());
         List<Reference> ref = EmbeddingsIT.reference(name);
@@ -67,6 +69,7 @@ class SmallEmbeddingsIT {
      */
     @ParameterizedTest(name = "{1}")
     @MethodSource("bertModels")
+    @Models({"all-minilm-l6-v2", "bge-small-en-v1.5"})
     void aTextPastABertModelsPositionsIsRefused(Weights w, String name) {
         assumeTrue(w.downloaded(), name + " at its pinned commit isn't downloaded: " + w.downloadCommand());
         try (var model = new LlamaModel(w, Mode.EMBED)) {
@@ -83,6 +86,7 @@ class SmallEmbeddingsIT {
      */
     @ParameterizedTest(name = "{1}")
     @MethodSource("bertModels")
+    @Models({"all-minilm-l6-v2", "bge-small-en-v1.5"})
     void aBertModelTakesAllItsPositionsAndBatchesPastThem(Weights w, String name) {
         assumeTrue(w.downloaded(), name + " at its pinned commit isn't downloaded: " + w.downloadCommand());
         try (var model = new LlamaModel(w, Mode.EMBED)) {
@@ -101,6 +105,7 @@ class SmallEmbeddingsIT {
 
     /** nomic-embed-text's prefix options are the ones its reference was written with. */
     @Test
+    @Models("nomic-embed-text-v1.5")
     void nomicsPrefixOptionsAreItsFormat() throws IOException {
         Weights w = Weights.NOMIC_EMBED_TEXT_V1_5;
         assumeTrue(w.downloaded(), "nomic-embed-text-v1.5 at its pinned commit isn't downloaded: " + w.downloadCommand());

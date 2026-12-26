@@ -30,6 +30,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * <p>{@code hum.wav} is 3.5 s of a synthetic steady hum (16 kHz mono, peak about -24 dBFS), made for #1045, under the
  * project's Apache-2.0 licence.
  */
+@Models("silero-vad")
 class IdleListeningIT {
     static final int RATE = 16_000;
 

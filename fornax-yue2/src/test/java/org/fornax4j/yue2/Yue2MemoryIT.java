@@ -1,5 +1,6 @@
 package org.fornax4j.yue2;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
@@ -13,6 +14,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** The header's figures {@link Yue2MemoryTest} sizes the catalogue's set with are the real file's: read where it's downloaded. */
+@Models({})
 class Yue2MemoryIT {
     @Test
     void theRecordedShapeIsTheDownloadedFile() {

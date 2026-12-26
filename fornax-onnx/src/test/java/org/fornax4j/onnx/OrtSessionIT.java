@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import org.fornax4j.Models;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -46,6 +47,7 @@ class OrtSessionIT {
     }
 
     @Test
+    @Models("sentence-transformers/all-MiniLM-L6-v2/onnx/model.onnx")
     void miniLmMatchesOrtsOwnJavaApi() throws Exception {
         assumeTrue(Files.exists(MINILM), "MiniLM isn't in the HF cache");
         // "hello world" in BERT's uncased WordPiece: [CLS] hello world [SEP]
@@ -107,6 +109,7 @@ class OrtSessionIT {
      */
     @Test
     @SuppressWarnings("unchecked")
+    @Models("sentence-transformers/all-MiniLM-L6-v2/onnx/model.onnx")
     void miniLmVectorsMatchEmbabels() throws Exception {
         assumeTrue(Files.exists(MINILM), "MiniLM isn't in the HF cache");
         var wp = WordPiece.fromTokenizerJson(WordPieceIT.TOKENIZER);

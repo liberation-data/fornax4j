@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -13,6 +14,7 @@ class LlamaRefIT {
     static final String REF = LlamaIsolatedIT.REPO + ":Q8_0";
 
     @Test
+    @Models("qwen3-0.6b")
     void loadsByReference() {
         assumeTrue(LlamaIsolatedIT.gguf().isPresent(), "model not downloaded");
         try (var model = new LlamaModel(REF, -1, 2048)) {
@@ -22,6 +24,7 @@ class LlamaRefIT {
     }
 
     @Test
+    @Models("qwen3-0.6b")
     void anIsolatedModelByReferenceLoadsTheFileInTheWorker() {
         assumeTrue(LlamaIsolatedIT.gguf().isPresent(), "model not downloaded");
         try (var model = LlamaModel.isolated(REF, null, -1, 2048)) {

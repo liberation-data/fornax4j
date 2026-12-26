@@ -34,7 +34,6 @@ include 'fornax-cli'      // the fornax command: pull, list, chat, test, info, s
 include 'fornax-examples' // runnable demos (not published)
 include 'fornax-bench'    // A/B against ComfyUI's HTTP API (not published)
 include 'fornax-studio-server' // the local HTTP backend Fornax Studio (the desktop app) starts (not published)
-include 'fornax-test-memory' // which integration tests fit a GPU's memory, for -Pfornax.gpuMemory (not published)
 
 // The natives jars published at a version of their own (ONNX Runtime's, ffmpeg's and the engines'): what goes into
 // them is hashed and pinned as artifact.inputs, each named key's line of the properties file (key=value), then each

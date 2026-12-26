@@ -1,5 +1,6 @@
 package org.fornax4j.server;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
@@ -19,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * costs before it answered. The times without it are printed beside, for the record, but not compared: a JVM whose
  * engines another test ran first has paid some of those costs already.
  */
+@Models({"kokoro", "whisper-base.en"})
 class WarmUpIT {
     private static final String SPEAK = "{\"model\": \"kokoro\", \"voice\": \"alloy\", \"input\": \"A brick kiln fires pottery.\"}";
 

@@ -1,5 +1,6 @@
 package org.fornax4j.sd;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.fornax4j.HfCache;
@@ -18,6 +19,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * Vulkan can't write F32 back to fp8, and asking for the merge ({@code lora_apply_mode=merge}, "immediately" before
  * sd.cpp's #2559) aborted the process.
  */
+@Models("flux2-klein")
 class LoraMergeIT {
     @TempDir Path dir;
 

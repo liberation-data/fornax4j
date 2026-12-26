@@ -1,5 +1,6 @@
 package org.fornax4j.contract;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -18,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * {@link ImageMakerContract} in-process: through {@code Fornax.open()} and the engine module's provider. Here, and not
  * on a server, cancelling an async image stops the drawing ({@link #cancellingStopsTheDrawingAtItsNextStep}).
  */
+@Models("flux2-klein")
 class InProcessImageMakerIT extends ImageMakerContract {
     static Fornax fornax;
 

@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.Worker;
@@ -10,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** Every RerankIT test again, with the model in a worker process: the same results through the isolated path. */
+@Models("qwen3-reranker-0.6b")
 class RerankIsolatedIT extends RerankIT {
     /** Hides RerankIT's, so the model loads isolated instead (JUnit runs only this one). */
     @BeforeAll
@@ -22,6 +24,7 @@ class RerankIsolatedIT extends RerankIT {
     void runsInAWorker() { assertTrue(model.isIsolated()); }
 
     @Test
+    @Models("qwen3-embedding-0.6b")
     void anEmbedderAndARerankerShareOneWorker() {
         var e = Weights.QWEN3_EMBEDDING_0_6B;
         assumeTrue(e.downloaded(), "model not downloaded: " + e.downloadCommand());

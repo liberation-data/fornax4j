@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.HfCache;
 import org.fornax4j.internal.JsonChat;
@@ -18,6 +19,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * (a softmax over every logit), streamed just before the content they bring and whole in the response, alike (#667).
  * Against Qwen3 0.6B, when it's in the Hugging Face cache and the native library is built; skipped otherwise.
  */
+@Models("qwen3-0.6b")
 class LogprobsIT {
     private static LlamaModel model(int slots) {
         var p = HfCache.find(BatchedLlamaIT.REPO, BatchedLlamaIT.FILE);

@@ -1,7 +1,9 @@
 package org.fornax4j.whisper;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.Audio;
 import org.fornax4j.api.Fornax;
@@ -25,6 +27,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * else large-v3-turbo). Runs when both models are in the Hugging Face cache and the native libraries are built;
  * skipped otherwise. Two engines, one JVM.
  */
+@Models({"whisper-base.en", "kokoro"})
 class WhisperModelIT {
     static final String FIRST = "Fornax runs open generative models inside your Java application.";
     static final String SECOND = "Speech becomes text, with a time for every word.";
@@ -127,6 +130,7 @@ class WhisperModelIT {
     static String norm(String s) { return s.toLowerCase(Locale.ROOT).replaceAll("[^a-z ]", ""); }
 
     @Test
+    @Tag("basic")
     void transcribesWithPlausibleWordTimes() {
         Transcript t = stt.transcribe(audio, WhisperModel.Options.DEFAULT.withLanguage("en"));
         System.out.println(t.text());
@@ -211,6 +215,7 @@ class WhisperModelIT {
 
     /** whisper.cpp kept the first VAD model it was given, so a later call naming another, or none that exists, used that. */
     @Test
+    @Models("silero-vad")
     void eachCallUsesTheVadModelItNames() throws Exception {
         assumeTrue(WhisperModel.VadWeights.SILERO_V6_2_0.downloaded(), "VAD not downloaded");
         String real = WhisperModel.VadWeights.SILERO_V6_2_0.path();

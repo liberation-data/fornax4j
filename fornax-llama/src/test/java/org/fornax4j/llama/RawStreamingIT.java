@@ -1,6 +1,7 @@
 package org.fornax4j.llama;
 
 import org.fornax4j.HfCache;
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.llama.LlamaModel.Image;
 import org.fornax4j.llama.LlamaModel.Options;
@@ -16,6 +17,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * splits it, and each half decodes to U+FFFD (#219). Runs Qwen3 0.6B (as LlamaIsolatedIT), and Qwen3-VL 4B for a prompt
  * with an image, when they're in the Hugging Face cache; skipped otherwise.
  */
+@Models("qwen3-0.6b")
 class RawStreamingIT {
     static final String PROMPT = "Emoji, one after another, nothing else: 🦙🔥🎉🏺🧱🪵🫖🦊🦙🔥🎉🏺🧱🪵🫖🦊🦙🔥🎉🏺🧱";
     static final Options GREEDY = Options.DEFAULT.withTemperature(0).withSeed(1);
@@ -55,6 +57,7 @@ class RawStreamingIT {
     void slots() { try (var m = new LlamaModel(gguf(), -1, 2048, 2)) { assertWhole(m, "slots"); } }
 
     @Test
+    @Models("qwen3-vl-4b")
     void withAnImage() {
         var w = LlamaModel.Weights.QWEN3_VL_4B;
         assumeTrue(w.downloaded(), w.downloadCommand());

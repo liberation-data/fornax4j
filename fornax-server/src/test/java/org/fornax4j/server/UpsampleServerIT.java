@@ -1,5 +1,6 @@
 package org.fornax4j.server;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.hub.FornaxHub;
@@ -37,6 +38,9 @@ import static org.fornax4j.Json.get;
  */
 // 65 minutes a test, not the build's 10 (#1290): its three requests wait up to 20 minutes each, and its own message says more than a JUnit timeout.
 @Timeout(value = 65, unit = TimeUnit.MINUTES)
+@Models({"flux3-klein", "unsloth/flux-3-image-klein-pup-GGUF/flux-3-image-klein-pup-Q8_0.gguf",
+        "unsloth/flux-3-image-klein-pup-GGUF/mmproj-F16.gguf",
+        "black-forest-labs/flux-3-image-klein-pup/system_prompts.json"})
 class UpsampleServerIT {
     static final ModelSet KLEIN = ModelCatalog.require("flux3-klein");
     static final HttpClient HTTP = HttpClient.newHttpClient();

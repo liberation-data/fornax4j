@@ -7,6 +7,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.Test;
  * directory, in its parent; skips without it. The images are aerial photos that stay on the machine they were made
  * on, so this test has no data of its own.
  */
+@Models({})
 class RgbReferenceIT {
 
     @Test

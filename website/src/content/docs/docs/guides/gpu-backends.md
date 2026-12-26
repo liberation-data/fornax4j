@@ -130,18 +130,28 @@ whose models fit:
 ./gradlew test --tests '*IT' -Pfornax.backend=cuda -Pfornax.gpuMemory=16
 ```
 
-A test fits when what its models need is at most 80% of the GPU's memory (12.8 GB of 16), the rest being the
-driver's and the display's. What a model needs is the catalogue's figure, the peak measured where it was
-[measured](/docs/catalogue-benchmarks/), else 1.2 times its files; the models a test uses are read from its code. The
-others are skipped, each with what it needs, and listed at the end; a test whose need can't be told runs.
-`-Pfornax.gpuMemory.plan=true` lists the decisions and runs nothing, with no GPU, natives or models needed. On 16 GB,
-every engine is covered, among them chat and vision models up to Gemma 4 E4B and DeepSeek-R1 14B, embeddings,
-reranking, Whisper, Kokoro, FLUX 3 Image Klein images, ACE-Step turbo, YuE2, Demucs and the Real-ESRGAN upscaler;
-FLUX.2 [klein], ACE-Step with its language model, gpt-oss-20b, Qwen-Image and LTX video are over it.
+Each integration test declares the models it loads with `@Models`, never which GPUs it runs on, so the same switch
+serves any size: `=24`, `=32`, `=96`. A test fits when the largest of its models needs at most 80% of the GPU's memory
+(12.8 GB of 16), the rest being the driver's and the display's. What a model needs is the catalogue's figure, the peak
+measured where it was [measured](/docs/catalogue-benchmarks/), else 1.2 times its files. The others are skipped, each
+with what it needs, and listed at the end. `-Pfornax.gpuMemory.plan=true` lists the decisions and runs nothing, with no
+GPU, natives or models needed. On 16 GB, every engine is covered, among them chat and vision models up to Gemma 4 E4B
+and DeepSeek-R1 14B, embeddings, reranking, Whisper, Kokoro, FLUX 3 Image Klein images with its prompt upsampler, ACE-Step turbo,
+YuE2, Demucs and the Real-ESRGAN upscaler; FLUX.2 [klein], ACE-Step with its language model, gpt-oss-20b and LTX video
+are over it.
+
+`-Pfornax.gpuTests=basic` runs a quick set instead: the tests tagged `basic`, one or two for each engine on a small
+model (chat, embeddings, reranking, speech to text, speech, upscaling, songs, stems and detection), about 7 GB of
+downloads. It goes with the memory switch:
+
+```sh
+./gradlew test --tests '*IT' -Pfornax.backend=cuda -Pfornax.gpuTests=basic -Pfornax.gpuMemory=16
+```
 
 On a fresh Linux machine, `scripts/gpu16-run.sh` does it all: it builds the CUDA natives for the GPU it finds
-(`scripts/gpu16-run.sh vulkan` for Vulkan's), downloads the models the fitting tests use (about 70 GB), runs them, and
-writes `build/gpu16/summary.md`. The top of the script lists what the machine needs.
+(`vulkan` as an argument for Vulkan's), downloads the models the selected tests declare, runs them, and writes
+`build/gpu16/summary.md`. It runs the basic set; `scripts/gpu16-run.sh full` runs every test that fits (about 90 GB of
+downloads on 16 GB). The top of the script lists what the machine needs.
 
 ## Metal
 

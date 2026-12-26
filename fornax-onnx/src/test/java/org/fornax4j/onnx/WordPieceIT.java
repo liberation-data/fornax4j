@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.Json;
 
@@ -20,6 +21,7 @@ import org.fornax4j.Json;
  * long words, over-length input, a word-final capital sigma). Needs MiniLM at its pinned commit in the Hugging Face
  * cache.
  */
+@Models({})
 class WordPieceIT {
 
     static final Path TOKENIZER = OrtSessionIT.MINILM.getParent().getParent().resolve("tokenizer.json");

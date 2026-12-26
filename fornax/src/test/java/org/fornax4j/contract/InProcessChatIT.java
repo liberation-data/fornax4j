@@ -1,11 +1,13 @@
 package org.fornax4j.contract;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.function.ThrowingConsumer;
 import org.fornax4j.api.Fornax;
 
 /** {@link ChatContract} in-process: fornax-llama's provider, through {@code Fornax.open()}. */
+@Models("qwen3-4b")
 class InProcessChatIT extends ChatContract {
     static Fornax fornax;
 

@@ -1,5 +1,6 @@
 package org.fornax4j.yue2;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
@@ -17,6 +18,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * draws, a replay fills it in one forward, and the GPU sums those in another order (yue2.cpp's pipeline.h). Measured
  * on Vulkan (gfx1151, a 6 s song): 34 dB of signal to difference, a correlation of 0.9998.
  */
+@Models("yue2")
 class Yue2ReplayIT {
     @Test
     void aSongMadeAgainFromItsResolvedRequestIsTheSameSong() {

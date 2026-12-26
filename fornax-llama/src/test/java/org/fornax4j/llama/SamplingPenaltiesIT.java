@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.HfCache;
 
@@ -13,6 +14,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * (#666). Greedy, so each reply is the one the logits make. Against Qwen3
  * 0.6B, when it's in the Hugging Face cache and the native library is built; skipped otherwise.
  */
+@Models("qwen3-0.6b")
 class SamplingPenaltiesIT {
     /** Qwen3's tokens for "Paris" and " Paris", and for "banana" (its tokenizer.ggml.tokens; the same in every Qwen3). */
     private static final int PARIS = 59604, SPACE_PARIS = 12095, BANANA = 87747;

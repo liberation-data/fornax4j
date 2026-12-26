@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.HfCache;
 import org.fornax4j.api.Capability;
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * each vision model's mmproj has the encoders for the images, and the audio, it declares. A model not in the Hugging
  * Face cache is skipped, and said; nothing is downloaded.
  */
+@Models({})
 class CatalogueTraitsIT {
     /** What a template gives. */
     private static final Set<Capability> TEMPLATE = EnumSet.of(Capability.TOOLS, Capability.GENERIC_TOOLS, Capability.THINKING);

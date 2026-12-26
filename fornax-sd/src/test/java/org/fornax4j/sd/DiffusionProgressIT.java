@@ -1,5 +1,6 @@
 package org.fornax4j.sd;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.HfCache;
@@ -42,6 +43,7 @@ class DiffusionProgressIT {
     }
 
     @Test
+    @Models("flux2-klein")
     void anImageReportsEachStep() {
         var dit = HfCache.find("black-forest-labs/FLUX.2-klein-base-4b-fp8", "flux-2-klein-base-4b-fp8.safetensors");
         var vae = HfCache.find("Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors");
@@ -57,6 +59,7 @@ class DiffusionProgressIT {
 
     /** A run's own sink hears its steps as the process-wide one does, and is let go of when the run is done. */
     @Test
+    @Models("flux2-klein")
     void anImageRunsOwnSinkHearsEachStep() {
         var dit = HfCache.find("black-forest-labs/FLUX.2-klein-base-4b-fp8", "flux-2-klein-base-4b-fp8.safetensors");
         var vae = HfCache.find("Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors");
@@ -77,6 +80,7 @@ class DiffusionProgressIT {
     }
 
     @Test
+    @Models("ltx-2.5-distilled")
     void aVideoReportsEachStep() {
         String ltx = "Lightricks/LTX-2.5";
         var dit = HfCache.find(ltx, "diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors");

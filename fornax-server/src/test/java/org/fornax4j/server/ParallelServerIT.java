@@ -1,5 +1,6 @@
 package org.fornax4j.server;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -23,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** The server with parallel 2: a language model with two slots, against Qwen3 0.6B when it's downloaded. */
+@Models("qwen3-0.6b")
 class ParallelServerIT {
     static FornaxServer server;
     static final HttpClient HTTP = HttpClient.newHttpClient();
