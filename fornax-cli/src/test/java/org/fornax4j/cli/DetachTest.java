@@ -408,6 +408,7 @@ class DetachTest {
             });
             Run run = fornaxThrough(slow, "server", "--port", "0", "--detach", "--wait", "8");
             long ended = System.currentTimeMillis();
+            letGo.interrupt();   // still waiting only if the command ended without looking again: it fails, not hangs
             letGo.join();
             assertEquals(Detach.STILL_STARTING, run.code(), run::toString);
             long childHad = ended - Files.getLastModifiedTime(begun).toMillis();

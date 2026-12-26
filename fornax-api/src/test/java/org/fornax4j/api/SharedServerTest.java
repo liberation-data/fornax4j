@@ -751,10 +751,12 @@ class SharedServerTest {
     /**
      * A server holding the lock that lets it go without serving, 3 s into a 10 s timeout: the launcher then run is
      * told what is left of the timeout (7 s at most), not a whole one more, so the wait for the lock and the launcher's
-     * are one. Timed from before connect is called, so a slow start of it only leaves the launcher less.
+     * are one. Timed from just before connect is called, its options built first, so the launcher can be told at most
+     * 7 s and a part, said as 8; a whole timeout of its own would be 10.
      */
     @Test void aLockLetGoWithoutServingLeavesTheLauncherOnlyWhatIsLeft() throws Exception {
         Path l = launcher(serves(0));
+        var o = options().serverCommand(l).timeout(Duration.ofSeconds(10)).build();
         var lock = holdLock();
         long t0 = System.nanoTime();
         var letGo = Thread.ofVirtual().start(() -> {
@@ -766,8 +768,7 @@ class SharedServerTest {
             }
         });
         try {
-            assertEquals(port, SharedServer.connect(options().serverCommand(l).timeout(Duration.ofSeconds(10)).build(),
-                    env()).port());
+            assertEquals(port, SharedServer.connect(o, env()).port());
         } finally {
             letGo.join();
             lock.close();
