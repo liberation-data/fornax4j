@@ -36,3 +36,10 @@ export const benchFigure = (g: BenchGroup, r: BenchRow, column: string, unit: st
     if (!m || m[2] !== unit) throw new Error(`"${text}" in benchmark group "${g.id}" isn't a figure in ${unit}`);
     return { value: Number(m[1]), text };
 };
+
+/** How long a songs row's song is, in seconds, from its engine ("ACE-Step 1.5 turbo + 4B LM, 60 s song" is 60). */
+export const benchSongSeconds = (g: BenchGroup, r: BenchRow): number => {
+    const m = /, (\d+(?:\.\d+)?) s song$/.exec(r.engine);
+    if (!m) throw new Error(`"${r.engine}" in benchmark group "${g.id}" doesn't say how long its song is`);
+    return Number(m[1]);
+};

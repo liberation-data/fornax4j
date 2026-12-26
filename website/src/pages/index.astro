@@ -3,8 +3,9 @@
  * The landing page: the splash, which says in one line what Fornax4j is, its two ways in (the library from Java, and
  * Fornax4j Studio for everyone else), then what it is for (each use with its models), what you get, the video, the code,
  * the models and a credits row of their engines, one line each into the docs for what it measured, where it runs and how
- * it compares, Fornax4j Studio and its downloads, and how to start. Every number here comes from the docs (the
- * guides, Benchmarks, src/data/catalog.json's measured peaks) or (the Studio's) from its screenshot.
+ * it compares, Fornax4j Studio and its downloads, and how to start. A figure that is in src/data (benchmarks.json,
+ * catalog.json, catalogue-benchmarks.json) is read from there through src/lib, so the build fails if it goes; one whose
+ * only source is a docs page, the Studio's screenshot or the release process is typed, with a comment naming its source.
  */
 import '@fontsource/ubuntu/latin-400.css';
 import '@fontsource/ubuntu/latin-500.css';
@@ -31,8 +32,10 @@ import ModelShowcase from '../components/ModelShowcase.astro';
 import { ENGINES, engineAnchor } from '../lib/engines';
 import catalogData from '../data/catalog.json';
 import benchmarkData from '../data/benchmarks.json';
-import { formatBytes, type Catalog } from '../lib/catalog';
-import { benchCell, benchFigure, benchGroup, benchRow, type BenchGroup } from '../lib/benchmarks';
+import catalogueBenchData from '../data/catalogue-benchmarks.json';
+import { formatBytes, licenseLabel, modelById, type Catalog } from '../lib/catalog';
+import { benchCell, benchFigure, benchGroup, benchRow, benchSongSeconds, type BenchGroup } from '../lib/benchmarks';
+import { imageSteps, type Benchmarks } from '../lib/fits';
 
 const REPO = `https://github.com/${FORNAX_REPO}`;
 
@@ -45,7 +48,8 @@ const studioHref = studio ? '#get-studio' : '#studio';
 const studioLabel = studio ? 'Download Fornax4j Studio' : 'See Fornax4j Studio';
 // What you get's example: three models loaded together, and their measured peaks added up, from the catalogue (the
 // release's, as the model cards below). Left out unless all three are there and measured.
-const TRIO = ['qwen3-4b', 'whisper-large-v3-turbo', 'kokoro'].map((id) => (catalogData as unknown as Catalog).models.find((m) => m.id === id));
+const catalog = catalogData as unknown as Catalog;
+const TRIO = ['qwen3-4b', 'whisper-large-v3-turbo', 'kokoro'].map((id) => catalog.models.find((m) => m.id === id));
 const trioPeak = TRIO.every((m) => m?.memory.basis === 'measured') ? formatBytes(TRIO.reduce((sum, m) => sum + m!.memory.bytes, 0)) : undefined;
 // A docs page main has and the latest release may not yet (fornax4j.org builds the docs from the release, README.md):
 // linked only when the build has it, so the link is never a 404.
@@ -76,6 +80,16 @@ const songSets: MSet[] = ['Cold', 'Warm'].map((column) => ({
         ({ runner: runner as string, fornax: fornax as boolean, ...benchFigure(songsGroup, benchRow(songsGroup, runner as string, SONG_ENGINE), column, 's') })),
 }));
 const songWeights = (runner: string) => benchCell(songsGroup, benchRow(songsGroup, runner, SONG_ENGINE), 'Weights');
+// The use cards' figures, from the same data, so a card and the chart can't disagree (each throws if it's gone): the
+// Songs card's song length and Fornax4j's warm time, and the Images card's Z-Image Turbo steps (catalogue-benchmarks.json,
+// run at the catalogue's default steps).
+const songRow = benchRow(songsGroup, 'Fornax4j', SONG_ENGINE);
+const songSeconds = benchSongSeconds(songsGroup, songRow);
+const songWarm = benchFigure(songsGroup, songRow, 'Warm', 's').text.replace(' ', '\u00a0');
+const zImageSteps = imageSteps(catalogueBenchData as unknown as Benchmarks, 'z-image-turbo');
+// The quick start's download size, and the engines note's non-commercial license, from the catalogue.
+const helloDownload = formatBytes(modelById(catalog, 'qwen3-4b').downloadBytes);
+const yue2License = licenseLabel(modelById(catalog, 'yue2').license.name);
 // Each group scaled to its own longest bar.
 const mchartGroups = [
     { title: `Chat, ${chatModel}`, unit: 'tokens a second, higher is better', sets: chatSets },
@@ -145,6 +159,7 @@ const poster = posterJpeg
 const CAPABILITIES_POST = 'https://liberation-data.com/blog/embabel-agent-capabilities/';
 const CAPABILITIES = {
     title: 'Embabel Agent Capabilities',
+    // Source: the post's playlist (video/720/index.m3u8), whose segments add up to 250.3 s.
     length: '4:10',
     spoken: '4 minutes 10 seconds',
     hls: `${CAPABILITIES_POST}video/index.m3u8`,
@@ -199,7 +214,8 @@ String res = llm.chatJson("""
 }`
 };
 
-// The quick start (#start): four steps, each a frame with tabs where there's a choice to make.
+// The quick start (#start): four steps, each a frame with tabs where there's a choice to make. Source of the 0.4.9 here and
+// in `installs`: RELEASING.md step 10 (README, samples and the landing page) names each release once it is on Maven Central.
 const qsGradle = `// build.gradle.kts
 plugins { application }
 repositories { mavenCentral() }
@@ -671,6 +687,7 @@ const theme = 'vitesse-dark';
                     ))}
                     <span class="sr" role="status"></span>
                 </div>
+                {/* Source of Apache 2.0: the repository's LICENSE */}
                 <p class="status">Early · Apache 2.0 · a Liberation Data project · <a href={studioHref}>{studioLabel}</a></p>
             </div>
         </header>
@@ -767,12 +784,14 @@ const theme = 'vitesse-dark';
                     <article class="feature">
                         <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.speech} />
                         <h3>Speech</h3>
+                        {/* Source: docs/guides/speech-to-text.md, Speed (also docs/index.mdx, Status) */}
                         <p>Whisper large-v3-turbo transcribes 55&nbsp;s of speech in 1.8&nbsp;s on a Radeon 8060S, with a time for every word.</p>
                         <a href="/docs/guides/speech-to-text/">Speech to text</a>
                     </article>
                     <article class="feature">
                         <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.search} />
                         <h3>Search</h3>
+                        {/* Source: docs/guides/embeddings.md, Speed (also docs/index.mdx, Status) */}
                         <p>Qwen3 Embedding 0.6B embeds about 420 passages a second for search and RAG. BGE-M3 works across languages.</p>
                         <a href="/docs/guides/embeddings/">Embeddings</a>
                     </article>
@@ -782,19 +801,19 @@ const theme = 'vitesse-dark';
                     <article class="feature">
                         <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.chat} />
                         <h3>Chat and tools</h3>
-                        <p>Qwen3 4B generates 70 tokens a second on a Radeon 8060S and calls your tools. <span class="nowrap">gpt-oss-20b</span> reasons first.</p>
+                        <p>Qwen3 4B generates {Math.round(chatFornax.value)} tokens a second on a Radeon 8060S and calls your tools. <span class="nowrap">gpt-oss-20b</span> reasons first.</p>
                         <a href="/docs/guides/language-models/">Language models</a>
                     </article>
                     <article class="feature">
                         <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.images} />
                         <h3>Images</h3>
-                        <p>FLUX.2 [klein] draws from a prompt or a reference. Z-Image Turbo needs only 8 steps.</p>
+                        <p>FLUX.2 [klein] draws from a prompt or a reference. Z-Image Turbo needs only {zImageSteps} steps.</p>
                         <a href="/docs/guides/images/">Images</a>
                     </article>
                     <article class="feature">
                         <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.songs} />
                         <h3>Songs</h3>
-                        <p>ACE-Step 1.5 writes lyrics or sings yours: a 60&nbsp;s song in 14.1&nbsp;s on a Radeon 8060S.</p>
+                        <p>ACE-Step 1.5 writes lyrics or sings yours: a {songSeconds}&nbsp;s song in {songWarm} on a Radeon 8060S.</p>
                         <a href="/docs/guides/songs/">Songs</a>
                     </article>
                     <article class="feature">
@@ -819,6 +838,7 @@ const theme = 'vitesse-dark';
                             <li><span>Text streams token by token to any callback, such as <code>System.out::print</code>.</span></li>
                             <li><span>Tool calling with <code>chatJson</code>: OpenAI-style messages and tools in, <code>tool_calls</code> out.</span></li>
                             <li><span>Audio comes back as PCM; images as a <code>BufferedImage</code>.</span></li>
+                            {/* Source: docs/index.mdx, How it works */}
                             <li><span>Java 22 or newer. Instances aren’t thread-safe.</span></li>
                         </ul>
                     </div>
@@ -851,7 +871,7 @@ const theme = 'vitesse-dark';
                             </li>
                         ))}
                     </ul>
-                    <p class="engine-notes">Check each model’s license before you use what it makes. Some are non-commercial: YuE2’s weights are CC BY-NC 4.0, for example.</p>
+                    <p class="engine-notes">Check each model’s license before you use what it makes. Some are non-commercial: YuE2’s weights are {yue2License}, for example.</p>
                 </div>
             </section>
 
@@ -859,7 +879,7 @@ const theme = 'vitesse-dark';
                 <div class="wrap mchart-layout">
                 <div class="result-lines">
                     <p><strong>Measured.</strong> Qwen3 4B streams {Math.round(chatFornax.value)} tokens a second into a Java callback, within {chatGap}% of llama.cpp’s own <code>llama-bench</code>, on a Radeon 8060S with Vulkan. <a href="/docs/benchmarks/">Benchmarks</a></p>
-                    <p><strong>Runs on.</strong> Vulkan and ROCm on AMD, and Metal on Apple silicon, each tested every night. NVIDIA isn’t tested yet: Vulkan and CUDA both build for it, and testing CUDA is next. <a href="/docs/platforms/">Set up on your platform</a></p>
+                    <p><strong>Runs on.</strong> Vulkan and ROCm on AMD, and Metal on Apple silicon, each tested every night. NVIDIA runs through Vulkan today; tested CUDA support is coming. <a href="/docs/platforms/">Set up on your platform</a></p>
                     {hasCompare && <p><strong>Compared.</strong> Next to ComfyUI, Ollama and LM Studio, with a source for every claim. <a href="/docs/compare/">How Fornax4j compares</a></p>}
                 </div>
                 <div class="mchart-col">
@@ -905,6 +925,7 @@ const theme = 'vitesse-dark';
                             so you choose part by part what to take from it and what to keep from the base set.
                         </p>
                     </header>
+                    {/* Source of the alt text's figures: the screenshot itself, src/assets/studio/anatomy-ltx-2.5.png */}
                     <figure>
                         <Image src={studioAnatomy} widths={[800, 1600, 2400]} sizes="(max-width: 1264px) 100vw, 1200px" loading="lazy" alt="LTX-2.5's anatomy in Fornax4j Studio: a video model in five parts, drawn as boxes with arrows between them. The prompt goes to the text encoder (13.1B parameters), its embeddings to the diffusion model (21.0B), whose video latents go to the upscaler (498M) and its sound latents to the audio VAE (182M); the larger latents go to the video VAE (726M), which makes the frames, and the audio VAE makes the soundtrack. A note on each part says what it does and names its file, precision and size, such as int8 and 20.0 GB for the diffusion model" />
                         <figcaption>LTX-2.5's anatomy in Fornax4j Studio: five parts, the file behind each, and what flows between them.</figcaption>
@@ -926,10 +947,11 @@ const theme = 'vitesse-dark';
                     <div class="row">
                         <article class="feature"><h3>stable-diffusion.cpp</h3><p>Has a key/value C API, so <code>fornax-sd</code> binds it directly.</p></article>
                         <article class="feature"><h3>llama.cpp</h3><p>Its C API passes structs by value and is mid-migration to a new batch API, so <code>fornax-llama</code> binds a small, stable C layer instead.</p></article>
-                        <article class="feature"><h3>acestep.cpp and yue2.cpp</h3><p>C++ only, so each gets a C layer of about a hundred lines: a JSON request in, PCM audio out.</p></article>
+                        <article class="feature"><h3>acestep.cpp and yue2.cpp</h3><p>C++ only, so each gets a C layer: a JSON request in, PCM audio out.</p></article>
                         <article class="feature"><h3>Tool calling</h3><p><code>LlamaModel.chatJson</code> takes messages and tools in OpenAI’s format and returns a message with <code>content</code>, <code>reasoning_content</code> and <code>tool_calls</code>. It uses the model’s own chat template and tool-call format, with the same templates and parsers as llama-server.</p></article>
                         <article class="feature"><h3>ModelPool</h3><p>Keeps models resident between uses, the way ComfyUI does. It unloads idle models least recently used first to stay within a memory budget, can unload after an idle timeout, and gives each model one user at a time.</p></article>
                         <article class="feature"><h3>Pick a backend at build time</h3><p>Your code is the same for every backend. <code>native/build.sh</code> builds the libraries for the one you name.</p></article>
+                        {/* Source of 512: docs/troubleshooting.md, ACE-Step on a power-limited GPU */}
                         <article class="feature"><h3>Long jobs on small power budgets</h3><p>A long GPU dispatch can trip a laptop driver’s compute timeout, so ACE-Step audio is decoded in 512-frame tiles. Tune it with <code>FORNAX_ACESTEP_VAE_CHUNK</code>.</p></article>
                         <article class="feature"><h3>The engines’ own logs</h3><p>Set <code>FORNAX_VERBOSE=1</code> to see what llama.cpp, stable-diffusion.cpp and friends print.</p></article>
                     </div>
@@ -973,6 +995,7 @@ const theme = 'vitesse-dark';
                     <header>
                         <p class="eyebrow">Quick start</p>
                         <h2>From an empty project to a streamed reply.</h2>
+                        {/* Source of Java 22: docs/index.mdx, How it works (also docs/platforms.mdx) */}
                         <p>
                             You need Java 22 or newer, and on Linux your GPU’s Vulkan driver, which desktop installs already have
                             (if not: <a href="/docs/gpu-drivers/">Installing GPU drivers</a>). Macs need nothing more.
@@ -1001,7 +1024,7 @@ const theme = 'vitesse-dark';
                             <div class="qs-frame" id="qs-hello" hidden>
                                 <h3 class="qs-title">2. Write hello</h3>
                                 <div class="shell"><Code code={qsHello} lang="java" theme={theme} /></div>
-                                <p class="qs-note">The first run downloads Qwen3 4B (2.5 GB) into the Hugging Face cache, which <code>hf</code>, Fornax4j Studio and the <a href="/docs/guides/cli/"><code>fornax</code> command</a> share. To fetch it ahead of time: <code>fornax pull qwen3-4b</code>.</p>
+                                <p class="qs-note">The first run downloads Qwen3 4B ({helloDownload}) into the Hugging Face cache, which <code>hf</code>, Fornax4j Studio and the <a href="/docs/guides/cli/"><code>fornax</code> command</a> share. To fetch it ahead of time: <code>fornax pull qwen3-4b</code>.</p>
                             </div>
                             <div class="qs-frame" id="qs-run" hidden>
                                 <h3 class="qs-title">3. Run it</h3>

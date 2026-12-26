@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-    ALL, activePage, declaredTraits, dotStates, facets, featuredIn, filterFromUrl, formatBytes, formatMemory, guideFor, hasWords, licenseLabel, matches,
+    ALL, activePage, declaredTraits, dotStates, facets, featuredIn, filterFromUrl, formatBytes, formatMemory, guideFor, hasWords, licenseLabel, matches, modelById,
     pageCount, rankedIn, searchText, seeAll, showcase, shownSegments, sizeBand, traitLabel, traitSegments, type Catalog,
 } from './catalog.ts';
 import { ENGINES, engineAnchor } from './engines.ts';
@@ -207,4 +207,11 @@ test('"See all" links to the Models page with the segment (none for All) and the
     // what it sends finds what the panel counted
     const { segment, query } = filterFromUrl(new URL(`http://x${seeAll(ALL, '', 0, 'qwe').href}`).search, ['all', 'chat']);
     assert.deepEqual({ segment, query }, { segment: ALL, query: 'qwe' });
+});
+
+test('a model is found by id, and one not in the catalogue throws', () => {
+    assert.equal(modelById(catalog, 'qwen3-4b').id, 'qwen3-4b');
+    assert.ok(modelById(catalog, 'qwen3-4b').downloadBytes > 0, "the quick start says this model's download size");
+    assert.ok(modelById(catalog, 'yue2').license.name, "the engines note says this model's license");
+    assert.throws(() => modelById(catalog, 'no-such-model'), /no model "no-such-model"/);
 });
