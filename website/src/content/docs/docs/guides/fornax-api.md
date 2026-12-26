@@ -835,7 +835,10 @@ The same exceptions in-process and from a server, with the same messages:
   another 409, a server whose download route is off, an error event in a streamed chat). `serverMessage()` is the
   server's own words as it gave them (null for a body that isn't its JSON error, such as a proxy's page, which is never
   repeated), apart from `server()`, `status()` (200 for an error event in a stream, `ServerFailedException.IN_STREAM`)
-  and `code()`; its message is the server and then those words, or the status.
+  and `code()`; its message is the server and then those words, or the status. Its `code()` is
+  `model_reply_unreadable` for a chat reply the model wrote in a form that couldn't be read (see
+  [Tools](#tools)), which in-process is the engine's `IllegalStateException`: the same request may succeed when sent
+  again.
 - `UnexpectedReplyException` (an `IllegalStateException`): a server that answers with something that isn't what was
   asked for (not JSON, not a model, a chat completion, embeddings or a transcription, not the images or the speech
   asked for), or more of it than this client takes (an event of a streamed chat, speech or image past
