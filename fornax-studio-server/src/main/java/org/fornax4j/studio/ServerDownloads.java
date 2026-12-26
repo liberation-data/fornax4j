@@ -85,8 +85,9 @@ final class ServerDownloads implements ModelDownloads {
     /**
      * One download on the server, and the streams watching it. It is in {@link #active} from before its start is sent,
      * so a cancel while the server's answer is on its way finds it, and asks nothing of the server: the download is
-     * stopped once the answer comes ({@link #stopped}). Else the cancel would find the server listing the model as
-     * downloading, and send the download route a second {@code POST} to stop it (#1217).
+     * stopped once the answer comes ({@link #stopped}), or, should none come, if the server lists it downloading then.
+     * Else the cancel would find the server listing the model as downloading, and send the download route a second
+     * {@code POST} to stop it (#1217).
      */
     private static final class Follow {
         final List<Sse> watchers = new CopyOnWriteArrayList<>();
@@ -226,13 +227,27 @@ final class ServerDownloads implements ModelDownloads {
                 active.put(id, f);   // before the start is sent, so that a cancel meanwhile finds it (#1217)
                 Download started;
                 try { started = placement.download(id, p -> progress(id, f, p)); }
-                catch (CancellationException e) {   // this request was stopped while asking: nothing failed
-                    active.remove(id, f);
-                    sse.send("cancelled", Json.obj("id", id));
-                    return;
-                } catch (RuntimeException e) {
-                    active.remove(id, f);
-                    sse.send("error", failure(id, e));
+                catch (RuntimeException e) {   // a CancellationException: this request was stopped while asking
+                    boolean stop;
+                    synchronized (f) {   // so that a cancel after this finds it gone, and asks the server
+                        active.remove(id, f);
+                        stop = f.stopped;
+                    }
+                    // cancelled while a start went unanswered (timed out, or its connection lost): the server may have
+                    // started it all the same, so it is stopped there if the server lists it downloading
+                    if (stop) {
+                        try {
+                            if (stopListed(id)) {
+                                sse.send("cancelled", Json.obj("id", id));
+                                return;
+                            }
+                        } catch (RuntimeException s) {
+                            sse.send("error", failure(id, stopFailure(s)));
+                            return;
+                        }
+                    }
+                    if (e instanceof CancellationException) sse.send("cancelled", Json.obj("id", id));
+                    else sse.send("error", failure(id, e));
                     return;
                 }
                 boolean stop;
@@ -244,7 +259,7 @@ final class ServerDownloads implements ModelDownloads {
                 if (stop) {   // cancelled while the start was on its way: stopped now, on the server that answered
                     try { started.cancel(); }
                     catch (RuntimeException e) {   // its partial files may be left there: said, not taken for cancelled
-                        sse.send("error", failure(id, e instanceof Placement.InvalidServer ? e : placement.failure(e)));
+                        sse.send("error", failure(id, stopFailure(e)));
                         return;
                     }
                 }
@@ -315,31 +330,44 @@ final class ServerDownloads implements ModelDownloads {
      */
     @Override public boolean cancel(String name) {
         String id = id(name);
-        Follow f = active.get(id);
         try {
-            if (f != null) {
+            for (Follow f; (f = active.get(id)) != null; ) {
                 Download d;
                 synchronized (f) {
                     d = f.download;
-                    if (d == null) {   // its start is on its way: stopped once it is answered, nothing sent now
+                    if (d == null && active.get(id) == f) {   // its start is on its way: stopped once answered
                         f.stopped = true;
                         return true;
                     }
                 }
-                d.cancel();
-                return true;
+                if (d != null) {
+                    d.cancel();
+                    return true;
+                }
+                // its start failed meanwhile: whatever follows it now, else what the server lists
             }
-            List<ModelInfo> listed = placement.served();
-            boolean downloading = listed != null && listed.stream().anyMatch(m -> m.state() == ModelInfo.State.DOWNLOADING
-                    && (m.id().equals(id) || set(id) != null && set(id).isNamed(m.id())));
-            if (!downloading) return false;
-            placement.download(id, p -> {}).cancel();   // joins the download under way, to stop it
-            return true;
-        } catch (Placement.ServerFailure | Placement.InvalidServer e) {
-            throw e;
+            return stopListed(id);
         } catch (RuntimeException e) {
-            throw placement.failure(e);
+            throw stopFailure(e);
         }
+    }
+
+    /**
+     * Stops {@code id}'s download the server lists as downloading, whoever started it, joining it to stop it (a
+     * {@code POST} that joins the download under way); false when the server lists none.
+     */
+    private boolean stopListed(String id) {
+        List<ModelInfo> listed = placement.served();
+        boolean downloading = listed != null && listed.stream().anyMatch(m -> m.state() == ModelInfo.State.DOWNLOADING
+                && (m.id().equals(id) || set(id) != null && set(id).isNamed(m.id())));
+        if (!downloading) return false;
+        placement.download(id, p -> {}).cancel();
+        return true;
+    }
+
+    /** A stop that failed, as a failure of the server ({@link Placement#failure}), unless it is one already. */
+    private RuntimeException stopFailure(RuntimeException e) {
+        return e instanceof Placement.ServerFailure || e instanceof Placement.InvalidServer ? e : placement.failure(e);
     }
 
     /**

@@ -461,15 +461,14 @@ class ServerDownloadsTest {
      * download followed here yet, see the server list it as downloading, and start it again to stop it.
      */
     @Test void aCancelDuringTheStartSendsNoSecondStart() throws Exception {
-        String stream = cancelledDuringTheStart();
+        String stream = cancelledDuringTheStart(r -> {});
         assertFalse(events(stream, "cancelled").isEmpty(), stream);
         assertEquals(List.of("POST qwen3-4b", "DELETE qwen3-4b"), remote.downloads);
     }
 
     /** That stop, refused by the server once its start is answered, is the stream's error, not a cancel: files may be left. */
     @Test void aStopTheServerRefusesAfterTheStartIsAnError() throws Exception {
-        remote.cancelStatus = 500;
-        String stream = cancelledDuringTheStart();
+        String stream = cancelledDuringTheStart(r -> r.cancelStatus = 500);
         assertTrue(events(stream, "cancelled").isEmpty(), stream);
         var e = event(stream, "error");
         assertEquals("SERVER", e.get("reason"));
@@ -477,15 +476,91 @@ class ServerDownloadsTest {
         assertEquals(List.of("POST qwen3-4b", "DELETE qwen3-4b"), remote.downloads);
     }
 
+    /** A start the server refuses after a cancel is the stream's error, its own; nothing is sent to stop it. */
+    @Test void aStartRefusedAfterACancelIsItsError() throws Exception {
+        String stream = cancelledDuringTheStart(r -> {
+            r.downloadStatus = 409;
+            r.downloadBody = "{\"error\": {\"message\": \"qwen3-4b needs 2.3 GB more, which has 1.1 GB free.\", "
+                    + "\"type\": \"invalid_request_error\", \"param\": \"model\", \"code\": \"insufficient_disk\"}}";
+        });
+        assertTrue(events(stream, "cancelled").isEmpty(), stream);
+        assertEquals("DISK_SPACE", event(stream, "error").get("reason"), stream);
+        assertEquals(List.of("POST qwen3-4b"), remote.downloads);
+    }
+
     /**
-     * Pulls qwen3-4b from a server that starts it but holds its answer, cancels it meanwhile (nothing more sent), then
-     * lets the answer go: the pull's stream.
+     * A cancel during a start whose answer never comes (it timed out here) still stops the download, which the server
+     * may have started all the same: it lists it downloading, so it is joined and stopped there.
      */
-    private String cancelledDuringTheStart() throws Exception {
-        int cancelStatus = remote.cancelStatus;
+    @Test void aCancelDuringAStartThatGoesUnansweredStopsItOnTheServer() throws Exception {
+        Duration before = Placement.askTimeout;
+        remote.close();
+        remote = new StubFornaxServer(true);
+        serve(new Placement(remote.url(), null, true, true));
+        var held = new CountDownLatch(1);
+        remote.downloadGate.set(held);
+        remote.downloadAsked = new CountDownLatch(1);
+        try {
+            Placement.askTimeout = Duration.ofSeconds(2);
+            var stream = pullAsync("qwen3-4b");
+            assertTrue(remote.downloadAsked.await(10, TimeUnit.SECONDS), "the download route was asked");
+            assertEquals(Json.obj("cancelled", true), Json.object(call("POST", "/api/models/pull/cancel", "{\"id\": \"qwen3-4b\"}").body()));
+            String s = stream.get(20, TimeUnit.SECONDS);   // the start timed out, its answer still held
+            assertFalse(events(s, "cancelled").isEmpty(), s);
+            assertFalse(remote.downloading.containsKey("qwen3-4b"), "stopped on the server");
+            assertEquals("DELETE qwen3-4b", remote.downloads.getLast(), remote.downloads.toString());
+        } finally {
+            Placement.askTimeout = before;
+            held.countDown();
+        }
+    }
+
+    /**
+     * A second pull while the first's start is on its way waits for it, and then watches that download: one start on
+     * the server, not two, and neither pull's download put in place of the other's.
+     */
+    @Test void aSecondPullDuringTheStartWatchesTheFirst() throws Exception {
+        remote.close();
+        remote = new StubFornaxServer(true);
+        serve(new Placement(remote.url(), null, true, true));
+        var held = new CountDownLatch(1);
+        remote.downloadGate.set(held);
+        remote.downloadAsked = new CountDownLatch(1);
+        CompletableFuture<String> first;
+        CompletableFuture<HttpResponse<java.util.stream.Stream<String>>> second;
+        try {
+            first = pullAsync("qwen3-4b");
+            assertTrue(remote.downloadAsked.await(10, TimeUnit.SECONDS), "the download route was asked");
+            second = client.sendAsync(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/models/pull"))
+                    .timeout(Duration.ofSeconds(20)).POST(HttpRequest.BodyPublishers.ofString("{\"id\": \"qwen3-4b\"}")).build(),
+                    HttpResponse.BodyHandlers.ofLines());
+            await(() -> Thread.getAllStackTraces().entrySet().stream().anyMatch(e -> e.getKey().getState() == Thread.State.BLOCKED
+                    && java.util.Arrays.stream(e.getValue()).anyMatch(f -> f.getClassName().equals(ServerDownloads.class.getName())
+                    && f.getMethodName().equals("pull"))), "the second pull waiting for the first's start");
+        } finally {
+            held.countDown();
+        }
+        var lines = second.get(10, TimeUnit.SECONDS).body().iterator();
+        StringBuilder b = new StringBuilder();
+        while (lines.hasNext() && !b.toString().contains("event: start\n")) b.append(lines.next()).append('\n');
+        remote.finish("qwen3-4b", null, null);   // once the second watches
+        lines.forEachRemaining(l -> b.append(l).append('\n'));
+        String a = first.get(10, TimeUnit.SECONDS);
+        assertEquals(false, event(a, "start").get("attached"), a);
+        assertEquals(true, event(b.toString(), "start").get("attached"), b.toString());
+        event(a, "done");
+        event(b.toString(), "done");
+        assertEquals(List.of("POST qwen3-4b"), remote.downloads);
+    }
+
+    /**
+     * Pulls qwen3-4b from a server, {@code set} as the test needs, that acts on the start but holds its answer, cancels
+     * it meanwhile (nothing more sent), then lets the answer go: the pull's stream.
+     */
+    private String cancelledDuringTheStart(java.util.function.Consumer<StubFornaxServer> set) throws Exception {
         remote.close();
         remote = new StubFornaxServer(true);   // the start held, the rest answered
-        remote.cancelStatus = cancelStatus;
+        set.accept(remote);
         serve(new Placement(remote.url(), null, true, true));
         var held = new CountDownLatch(1);
         remote.downloadGate.set(held);

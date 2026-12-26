@@ -85,7 +85,8 @@ final class StubFornaxServer implements AutoCloseable {
     final List<String> downloads = new CopyOnWriteArrayList<>();
     /**
      * Held until counted down before the next download {@code POST} answers, when set, once the download has started
-     * here: a server that has acted on the request but whose answer is slow (#1217). Only that one {@code POST} waits.
+     * here (or once it is refused, with {@link #downloadStatus}): a server that has acted on the request but whose
+     * answer is slow (#1217). Only that one {@code POST} waits.
      */
     final AtomicReference<CountDownLatch> downloadGate = new AtomicReference<>();
     /** The download route's refusal of a {@code DELETE} in place of stopping the download: its status; 0 for none. */
@@ -431,19 +432,24 @@ final class StubFornaxServer implements AutoCloseable {
             downloading.remove(id);
             send(ex, 200, Json.write(listed(id)));
         } else if (downloadStatus != 0) {
+            held();
             send(ex, downloadStatus, downloadBody);
         } else if (served.containsKey(id) && !downloading.containsKey(id)) {
             send(ex, 200, Json.write(listed(id)));   // on disk already
         } else {
             downloadErrors.remove(id);
             downloading.putIfAbsent(id, new long[] {0, 1000});
-            CountDownLatch gate = downloadGate.getAndSet(null);
-            if (gate != null) {
-                try { gate.await(30, TimeUnit.SECONDS); }
-                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-            }
+            held();
             send(ex, 202, Json.write(listed(id)));
         }
+    }
+
+    /** Waits for {@link #downloadGate}, when set, before a download {@code POST}'s answer, and clears it. */
+    private void held() {
+        CountDownLatch gate = downloadGate.getAndSet(null);
+        if (gate == null) return;
+        try { gate.await(30, TimeUnit.SECONDS); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
     }
 
     /** Ends {@code id}'s download: done (served after), or failed with {@code code} and {@code message}. */
