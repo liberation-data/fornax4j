@@ -19,8 +19,6 @@ import shareCard from '../assets/share-card.jpg';
 import lines from '../assets/lines-light.png';
 import logo from '../assets/logo.png';
 import studioAnatomy from '../assets/studio/anatomy-ltx-2.5.png';
-import studioSingleFile from '../assets/studio/anatomy-gpt-oss-20b.png';
-import studioFineTune from '../assets/studio/finetune-plan-ltx-2.5.png';
 import { existsSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { FORNAX_REPO, STUDIO, cliRelease, repoStars, studioRelease } from '../lib/github';
@@ -776,14 +774,6 @@ const theme = 'vitesse-dark';
                     <figure>
                         <Image src={studioAnatomy} widths={[800, 1600, 2400]} sizes="(max-width: 1264px) 100vw, 1200px" loading="lazy" alt="LTX-2.5's anatomy in Fornax4j Studio: a video model in five parts, drawn as boxes with arrows between them. The prompt goes to the text encoder (13.1B parameters), its embeddings to the diffusion model (21.0B), whose video latents go to the upscaler (498M) and its sound latents to the audio VAE (182M); the larger latents go to the video VAE (726M), which makes the frames, and the audio VAE makes the soundtrack. A note on each part says what it does and names its file, precision and size, such as int8 and 20.0 GB for the diffusion model" />
                         <figcaption>LTX-2.5's anatomy in Fornax4j Studio: five parts, the file behind each, and what flows between them.</figcaption>
-                    </figure>
-                    <figure>
-                        <Image src={studioSingleFile} widths={[800, 1600, 2400]} sizes="(max-width: 1264px) 100vw, 1200px" loading="lazy" alt="gpt-oss-20b's anatomy in Fornax4j Studio: a chat model in one file, drawn as a stack of 24 layers between the prompt and the reply, with its architecture (gpt-oss, 20.9B parameters), its context (131,072 tokens), its layers (24 deep, 2,880 wide), its tokenizer (BPE, 201,088 tokens), and its file, ggml-org/gpt-oss-20b-GGUF's gpt-oss-20b-MXFP4.gguf, 11.3 GB" />
-                        <figcaption>A model in one file: gpt-oss-20b, its 24 layers, context and tokenizer.</figcaption>
-                    </figure>
-                    <figure>
-                        <Image src={studioFineTune} widths={[800, 1600, 2400]} sizes="(max-width: 1264px) 100vw, 1200px" loading="lazy" alt="An example fine-tune of LTX-2.5, its repo and file names placeholders, planned in Fornax4j Studio's Anatomy view, before anything downloads. Over each part of the plate, the fine-tune's files that could take its place, with their sizes: for the text encoder, Q4_K_M, Q6_K or Q8_0, with the base set's own file chosen; for the diffusion model, Q4_K_M, Q6_K, Q8_0, fp8 or fp8_scaled, with Q8_0 chosen, 20.8 GB; for the upscaler, its bf16 file, not downloaded yet. Under each list, the files that can't be used there are folded away" />
-                        <figcaption>Planning a fine-tune of LTX-2.5 (an example one): pick each part's file, or keep the base set's own.</figcaption>
                     </figure>
                     <StudioDownload />
                 </div>
