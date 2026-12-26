@@ -1,0 +1,48 @@
+---
+/**
+ * The nav of the site's own pages (the landing page): Liberation Data's mark and the fornax4j brand, the
+ * landing page's sections, Studio, the docs and a GitHub menu with each repo's stars, as on drivine.org. Light on a
+ * dark band: the page puts it on one. Styled by styles/site.css.
+ */
+import { getImage } from 'astro:assets';
+import logo from '../assets/logo.png';
+import { FORNAX_REPO, STUDIO, repoStars, studioRepoPublic, studioUrl } from '../lib/github';
+
+const REPO = `https://github.com/${FORNAX_REPO}`;
+const studioPublic = await studioRepoPublic();
+const [fornaxStars, studioStars] = await Promise.all([repoStars(FORNAX_REPO), studioPublic ? repoStars(STUDIO.repo) : Promise.resolve(undefined)]);
+const stars = (n?: number) => (!n ? '' : `★ ${n.toLocaleString('en')}`);
+const logoSmall = await getImage({ src: logo, width: 144, format: 'png' });
+---
+<nav class="nav wrap" aria-label="Main">
+    <div class="crumbs">
+        <a class="home" href="https://liberation-data.com"><svg viewBox="0 0 28 28" aria-hidden="true"><path d="M7 8 L21 6 L19 21 L6 19 Z M7 8 L19 21" fill="none" stroke="rgba(255, 255, 255, 0.55)" stroke-width="1.4" /><circle cx="7" cy="8" r="3.4" fill="#f39a3d" /><circle cx="21" cy="6" r="3.4" fill="#9fd0ff" /><circle cx="19" cy="21" r="3.4" fill="#4cc4d4" /><circle cx="6" cy="19" r="3.4" fill="#a5c97f" /></svg><span>Liberation Data</span></a>
+        <span class="slash" aria-hidden="true">/</span>
+        <a href="/" class="brand"><img src={logoSmall.src} alt="" width="34" height="34" /><span>fornax<span class="j">4j</span></span></a>
+    </div>
+    <div class="nav-links">
+        <a href="#code" class="wide">Code</a>
+        <a href="#models">Models</a>
+        <a href="#results" class="wide">Results</a>
+        <a href="#studio">Studio</a>
+        <a href="#command">CLI</a>
+        <a href="/docs/">Docs</a>
+        <a href="#start">Get started</a>
+        <details class="repo-menu">
+            <summary>GitHub</summary>
+            <div class="menu">
+                <a href={REPO}><span><strong>Fornax4j</strong> Java library</span><span class="count">{stars(fornaxStars)}</span></a>
+                {studioPublic && <a href={studioUrl} class="studio-repo"><span><strong>Fornax4j Studio</strong> Desktop app</span><span class="count">{stars(studioStars)}</span></a>}
+                <p class="hint">★ Star them on GitHub: it helps others find Fornax4j.</p>
+            </div>
+        </details>
+    </div>
+</nav>
+
+<script>
+    // The GitHub menu closes on a click outside it or Escape, as a menu should.
+    for (const menu of document.querySelectorAll<HTMLDetailsElement>('.repo-menu')) {
+        document.addEventListener('click', (e) => { if (menu.open && !menu.contains(e.target as Node)) menu.open = false; });
+        document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && menu.open) { menu.open = false; menu.querySelector('summary')?.focus(); } });
+    }
+</script>

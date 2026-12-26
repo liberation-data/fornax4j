@@ -290,8 +290,7 @@ Package `org.fornax4j.onnx.vision`, on ONNX Runtime, on the CPU for now. See
 
 ## fornax-api
 
-Package `org.fornax4j.api`, JDK only: ask for a capability rather than an engine. A preview
-([#324](https://github.com/liberation-data/fornax4j/issues/324)).
+Package `org.fornax4j.api`, JDK only: ask for a capability rather than an engine.
 
 Where a model runs is the configuration's: on a Fornax4j Server (`fornax.server`), or in-process, by the engine modules
 on the classpath. `fornax-llama` runs chat (a vision model's too), embeddings and Qwen3-ASR's and LFM3-Audio's transcription, `fornax-whisper` Whisper's,

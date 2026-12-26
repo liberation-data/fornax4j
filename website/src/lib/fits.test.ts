@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { Catalog } from './catalog.ts';
 import {
-    GROUPS, TIERS, chatContext, figureOf, fits, groupOf, needOf, overLabel, settingsOf, tierFor, tierLabel, usable, type Benchmarks,
+    GROUPS, TIERS, chatContext, figureOf, fits, groupOf, imageSteps, needOf, overLabel, settingsOf, tierFor, tierLabel, usable, type Benchmarks,
 } from './fits.ts';
 
 const read = <T>(file: string): T => JSON.parse(readFileSync(new URL(`../data/${file}`, import.meta.url), 'utf8'));
@@ -145,4 +145,14 @@ test('the real data: every model is placed or not measured, never both, and the 
     assert.equal(at('qwen-image-edit').over, true);
     assert.ok(notMeasured.some((n) => n.model.id === 'ltx-2.5-distilled'));
     assert.deepEqual(GROUPS.map((g) => g.id).filter((g) => !placed.some((p) => p.group === g) && !notMeasured.some((n) => n.group === g)), []);
+});
+
+test("an image model's steps are its runs' one step count; none, or runs that disagree, throw", () => {
+    assert.ok(imageSteps(bench, 'z-image-turbo') > 0, "the Images card says Z-Image Turbo's steps");
+    const run = (steps?: number) => ({ peakRssGiB: 1, peakGpuGiB: 1, caveats: [], ...(steps ? { image: { width: 8, height: 8, steps } } : {}) });
+    const b = (...runs: ReturnType<typeof run>[]): Benchmarks => ({ ...bench, models: { m: { kind: 'IMAGE', results: { p: Object.fromEntries(runs.map((r, i) => [`b${i}`, r])) } } } });
+    assert.equal(imageSteps(b(run(4), run(4)), 'm'), 4);
+    assert.throws(() => imageSteps(b(run(4), run(8)), 'm'), /no one image step count/);
+    assert.throws(() => imageSteps(b(run()), 'm'), /no one image step count/);
+    assert.throws(() => imageSteps(bench, 'no-such-model'), /no one image step count/);
 });

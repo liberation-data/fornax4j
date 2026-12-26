@@ -93,6 +93,13 @@ export const seeAll = (segment: string, label: string, matched: number, query: s
     return { href: `/docs/models/${to.size ? `?${to}` : ''}`, text: q ? `See all ${matched} ${what} matching “${q}”` : `See all ${matched} ${what}` };
 };
 
+/** The catalogue model with this id; one that isn't there throws, so a page that names it fails to build. */
+export const modelById = (c: Catalog, id: string): Model => {
+    const m = c.models.find((x) => x.id === id);
+    if (!m) throw new Error(`no model "${id}" in catalog.json`);
+    return m;
+};
+
 /** Bytes as the Hub shows them (decimal): "640 MB", "2.5 GB", "63 GB". */
 export const formatBytes = (b: number): string => {
     if (b >= 1e9) return `${(b / 1e9).toFixed(b >= 1e10 ? 0 : 1)} GB`;

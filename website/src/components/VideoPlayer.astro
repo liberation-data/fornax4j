@@ -1,0 +1,214 @@
+---
+/**
+ * A video played in place: its poster with Watch, and, when pressed, the video with its controls and captions. As on
+ * drivine.org and the Embabel Worlds page. Used more than once on a page, each player is its own: playing one pauses
+ * the others. Its styles are the page's (.player, .play, .watch-share, .player-caption).
+ *
+ * `hls` is the playlist (played natively where the browser can, through hls.js elsewhere); `video` the whole mp4 it
+ * falls back to. Without an mp4, a browser that can play neither is pointed to `elsewhere` (the video on another site).
+ * `end` is the frame put over the video when it ends, with Watch again and Share; `poster` the picture before it plays,
+ * with `posterSrcset` (AVIF, WebP and JPEG srcsets at `posterSizes`) where the page made them. Files on another
+ * origin (`hls`, `captions`) must be served with CORS: the video asks for them so.
+ */
+import Share from './Share.astro';
+
+interface Props {
+    title: string;
+    length: string;
+    spoken: string;
+    poster: string;
+    posterSrcset?: { avif: string; webp: string; jpeg: string };
+    posterSizes?: string;
+    video?: string;
+    hls?: string;
+    hlsInit?: string;
+    captions?: string;
+    end?: string;
+    elsewhere?: string;
+    share: string;
+    shareText: string;
+    shareLabel?: string;
+    /** The line under the player. */
+    caption: string;
+}
+const { title, length, spoken, poster, posterSrcset, posterSizes, video, hls, hlsInit, captions, end, elsewhere, share, shareText, shareLabel = 'Share the video', caption } = Astro.props;
+---
+<div class="player-block">
+    <div class="player" data-video={video} data-hls={hls} data-hls-init={hlsInit} data-captions={captions} data-title={title} data-elsewhere={elsewhere}>
+        <picture>
+            {posterSrcset && <source type="image/avif" srcset={posterSrcset.avif} sizes={posterSizes} />}
+            {posterSrcset && <source type="image/webp" srcset={posterSrcset.webp} sizes={posterSizes} />}
+            <img src={poster} srcset={posterSrcset?.jpeg} sizes={posterSrcset && posterSizes} alt="" width="1920" height="1080" loading="lazy" decoding="async" />
+        </picture>
+        <button type="button" class="play" aria-label={`Watch · ${length}, the video: ${title} (${spoken})`}>
+            <span><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor" /></svg>Watch · {length}</span>
+        </button>
+    </div>
+    {/* The frame the video ends on, put over it when it ends: a video that has ended shows its last frame, which may be
+        a fade to black. */}
+    {end && <template class="player-end"><img src={end} alt="" width="1920" height="1080" decoding="async" /></template>}
+    <p class="player-caption">{caption}</p>
+    <div class="watch-share"><Share label={shareLabel} url={share} text={shareText} /></div>
+    {/* The same, for the ending: moved into the player when the video ends, beside Watch again. */}
+    <div hidden><Share tone="dark" label="Share" url={share} text={shareText} class="ending-share" /></div>
+</div>
+
+<script>
+    // The video loads only when asked for, and plays with its controls and its captions, on from the start (the CC
+    // button turns them off). It plays from its HLS segments where there are some: Safari plays the playlist itself,
+    // other browsers through hls.js (its light build, fetched once the player is near, so a press doesn't wait for it).
+    // Where neither can, or hls.js fails, the whole mp4 plays; where that fails too, or there is none, the poster says
+    // so, with a link to the video elsewhere where there is one. At the end the frame it ends on goes back over it, with
+    // Watch again and Share.
+    let hlsJs: Promise<typeof import('hls.js/light').default | undefined> | undefined;
+    const loadHls = () => (hlsJs ??= import('hls.js/light').then((it) => (it.default.isSupported() ? it.default : undefined), () => undefined));
+    const nativeHls = (video: HTMLVideoElement) => video.canPlayType('application/vnd.apple.mpegurl') !== '';
+    const unplayable = (player: HTMLElement) => {
+        const note = document.createElement('p');
+        note.className = 'unplayable';
+        note.setAttribute('role', 'status');
+        const { elsewhere } = player.dataset;
+        if (elsewhere) {
+            const link = document.createElement('a');
+            link.href = elsewhere;
+            link.textContent = `Watch it on ${new URL(elsewhere).hostname.replace(/^www\./, '').replace(/^youtu\.be$/, 'YouTube')}`;
+            note.append("This browser can't play the video here. ", link, '.');
+        } else note.textContent = "This browser can't play the video.";
+        player.querySelector('video')?.remove();
+        player.querySelector('.play')?.remove();
+        player.append(note);
+    };
+    const source = (video: HTMLVideoElement, player: HTMLElement) => {
+        const { hls, video: mp4 } = player.dataset;
+        // hls.js, while it has the video.
+        let through: { destroy(): void } | undefined;
+        let fellBack = false;
+        // The mp4, once: after it, nothing is left to try.
+        const fallback = () => {
+            through?.destroy();
+            through = undefined;
+            if (fellBack || !mp4) return unplayable(player);
+            fellBack = true;
+            video.src = mp4;
+            void video.play().catch(() => {});
+        };
+        // Added before the poster's own listeners, it keeps each error from them, so the poster waits for a frame that
+        // plays, or says nothing would.
+        video.addEventListener('error', (event) => {
+            event.stopImmediatePropagation();
+            if (video.error) fallback();
+        });
+        if (!hls) return fallback();
+        if (nativeHls(video)) {
+            video.src = hls;
+            return;
+        }
+        void loadHls().then((Hls) => {
+            if (!Hls) return fallback();
+            const it = new Hls();
+            through = it;
+            it.on(Hls.Events.ERROR, (_, data) => data.fatal && through === it && fallback());
+            it.loadSource(hls);
+            it.attachMedia(video);
+            void video.play().catch(() => {});
+        });
+    };
+    const crossOrigin = (url: string | undefined) => !!url && new URL(url, location.href).origin !== location.origin;
+    const playVideo = (player: HTMLElement) => {
+        // Once it has said it can't play, nothing tries again.
+        if (player.querySelector('.unplayable')) return;
+        const block = player.closest('.player-block')!;
+        const video = document.createElement('video');
+        // Before its source: a playlist or captions on another origin are asked for with CORS (no credentials).
+        if (crossOrigin(player.dataset.hls) || crossOrigin(player.dataset.captions)) video.crossOrigin = 'anonymous';
+        source(video, player);
+        video.controls = true;
+        video.autoplay = true;
+        video.playsInline = true;
+        video.preload = 'auto';
+        video.setAttribute('aria-label', player.dataset.title!);
+        if (player.dataset.captions) {
+            const captions = document.createElement('track');
+            captions.kind = 'captions';
+            captions.src = player.dataset.captions;
+            captions.srclang = 'en';
+            captions.label = 'English';
+            captions.default = true;
+            video.append(captions);
+        }
+        const endFrame = block.querySelector<HTMLTemplateElement>('.player-end')?.content.firstElementChild;
+        const end = endFrame ? (document.importNode(endFrame, true) as HTMLElement) : undefined;
+        const ending = block.querySelector<HTMLElement>('.ending-share');
+        const endingHome = ending?.parentElement;
+        const again = document.createElement('button');
+        again.type = 'button';
+        again.className = 'play again';
+        again.setAttribute('aria-label', `Watch again: ${player.dataset.title}`);
+        again.innerHTML = '<span><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor" /></svg>Watch again</span>';
+        again.addEventListener('click', () => {
+            video.currentTime = 0;
+            void video.play();
+            video.focus({ preventScroll: true });
+        });
+        video.addEventListener('ended', () => {
+            // The focus, if it was on the video, goes to the button rather than staying on a finished video.
+            const focused = document.activeElement === video;
+            if (end) player.append(end);
+            player.append(again);
+            if (ending) player.append(ending);
+            if (focused) again.focus({ preventScroll: true });
+        });
+        video.addEventListener('play', () => {
+            end?.remove();
+            again.remove();
+            if (ending && endingHome) endingHome.append(ending);
+            // One video at a time: the page's other players pause.
+            document.querySelectorAll<HTMLVideoElement>('.player video').forEach((other) => other !== video && other.pause());
+        });
+        // Until its first frame is in, the poster stays and its button says Loading: started cold, a browser shows only
+        // a grey box. aria-disabled rather than disabled, so the focus stays on it and a screen reader hears it.
+        const button = player.querySelector<HTMLButtonElement>('.play');
+        const label = button?.querySelector('span');
+        if (button && label) {
+            button.setAttribute('aria-disabled', 'true');
+            button.removeAttribute('aria-label');
+            label.replaceChildren(label.querySelector('svg')!, 'Loading…');
+        }
+        let shown = false;
+        const show = () => {
+            if (shown) return;
+            shown = true;
+            player.replaceChildren(video);
+            video.focus({ preventScroll: true });
+        };
+        for (const event of ['loadeddata', 'playing']) video.addEventListener(event, show, { once: true });
+        player.prepend(video);
+        // Played from the press itself, which Safari asks of a video with sound. Through hls.js the video has no source
+        // yet, so this play is interrupted (AbortError) and played again once it has one; a source that fails
+        // (NotSupportedError) has the mp4 tried. Anything else (autoplay blocked): its own controls show.
+        video.play().catch((error) => !['AbortError', 'NotSupportedError'].includes(error.name) && show());
+    };
+    // The playlist and its header (a few hundred bytes each), and hls.js where it will play, once the player is near, so
+    // a press doesn't wait for them. The segments are left until then.
+    const warm = (player: HTMLElement) => {
+        const { hls, hlsInit } = player.dataset;
+        if (!hls) return;
+        // The playlist at its own address, ?v= and all, and the header beside it, as the player will ask for them.
+        const playlist = new URL(hls, location.href);
+        for (const url of [playlist, ...(hlsInit ? [new URL(hlsInit, playlist)] : [])]) void fetch(url).catch(() => {});
+        if (!nativeHls(document.createElement('video'))) void loadHls();
+    };
+    const near = new IntersectionObserver(
+        (entries) => {
+            for (const entry of entries.filter((it) => it.isIntersecting)) {
+                near.unobserve(entry.target);
+                warm(entry.target as HTMLElement);
+            }
+        },
+        { rootMargin: '600px 0px' }
+    );
+    for (const player of document.querySelectorAll<HTMLElement>('.player')) {
+        player.addEventListener('click', () => playVideo(player), { once: true });
+        addEventListener('load', () => near.observe(player), { once: true });
+    }
+</script>
