@@ -76,6 +76,9 @@ allprojects {
 
 // The BOM and the natives POMs are POMs, not Java libraries.
 def pomOnly = ['fornax-bom', 'fornax-natives', 'fornax-onnxruntime', 'fornax-ffmpeg']
+// Published, but no Java API: the BOM, a natives POM, or a natives jar (named <its POM>-<platform>). The one rule for
+// what is published besides `published`'s modules, and for which of a release's modules apiCompat leaves out.
+def isPlatformOrNatives = { String name -> pomOnly.any { name == it || name.startsWith("$it-") } }
 
 // A POM whose profiles depend on the natives jar for the host (fornax-natives, fornax-onnxruntime): Maven activates a
 // dependency's profiles by the building machine's OS and arch, so a Maven build takes the right jar with no profiles of
@@ -193,7 +196,7 @@ configure(subprojects.findAll { it.name.startsWith('fornax-ffmpeg-') }) { versio
 // published these natives, so a release whose native sources didn't change reuses the last one's from Central.
 ext.nativesJarVersion = version.toString().endsWith('-SNAPSHOT') ? version.toString() : gradle.natives.getProperty('artifact.version')
 configure(subprojects.findAll { it.name.startsWith('fornax-natives-') }) { version = rootProject.nativesJarVersion }
-configure(subprojects.findAll { published.containsKey(it.name) || it.name.startsWith('fornax-natives') || it.name.startsWith('fornax-onnxruntime') || it.name.startsWith('fornax-ffmpeg') || it.name == 'fornax-bom' }) { p ->
+configure(subprojects.findAll { published.containsKey(it.name) || isPlatformOrNatives(it.name) }) { p ->
     if (p.name in pomOnly) apply plugin: 'java-platform'  // before the publishing plugin's configure below
     apply plugin: 'com.vanniktech.maven.publish'
     def ffmpegJar = p.name.startsWith('fornax-ffmpeg-')
@@ -483,8 +486,9 @@ project(':fornax-examples') {
     // website's pages by scripts/Snippets.java. checkSnippets fails the build when a doc's block differs from its
     // region, so an API change that breaks an example breaks the build. ./gradlew syncSnippets rewrites the blocks.
     sourceSets { snippets { compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output } }
-    // SnippetsTest calls the script's methods, so the tests compile it too
-    sourceSets { test { java { srcDir rootProject.file('scripts') } } }
+    // SnippetsTest calls the script's methods, so the tests compile it too, with the other scripts, which keeps them
+    // compiling against the API; but not ApiCompat.java, which needs japicmp (configurations.japicmp, apiCompat)
+    sourceSets { test { java { srcDir rootProject.file('scripts'); exclude 'ApiCompat.java' } } }
     // the language-models guide's JSON examples use Jackson, as an app would
     dependencies { snippetsImplementation 'com.fasterxml.jackson.core:jackson-databind:2.20.0' }
     // the OpenAI-server guide starts a FornaxServer
@@ -981,6 +985,120 @@ gradle.taskGraph.whenReady { graph ->
     if (!publishes.isEmpty() && !graph.hasTask(':fornax-cli:checkPublishedJars'))
         throw new GradleException("${publishes.first().path} publishes without :fornax-cli:checkPublishedJars, the check "
                 + 'that no test-only provider ships (#1261): it may not be left out')
+}
+
+// ./gradlew apiCompat: the binary-compatibility check (#1315). Each published module's jar (the keys of `published`;
+// not the BOM or the natives POMs and jars, which hold no Java API) against the same module's jar of the baseline, the
+// newest release on Maven Central older than this build's version: gradle.properties' 0.4.10-SNAPSHOT checks against
+// 0.4.9, and when step 11 of RELEASING.md moves main to the next -SNAPSHOT, the release it follows is the baseline. It
+// fails on a change that breaks binary compatibility unless api-changes.txt lists it, with the reason
+// (scripts/ApiCompat.java, japicmp; CONTRIBUTING.md). Not part of `check`: it needs Maven Central, where the release
+// builds offline, so CI runs it in a job of its own.
+def apiModules = published.keySet().sort()
+def apiRelease = version.toString() - '-SNAPSHOT'
+// the JDK both tasks run: the root project isn't a Java project, so the toolchains of one that is
+def apiJava = project(':fornax-api').extensions.getByType(JavaToolchainService).launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+configurations {
+    // japicmp, which the check runs on: a fixed version, so its checksums are in gradle/verification-metadata.xml
+    japicmp {
+        canBeConsumed = false
+        canBeResolved = true
+        attributes {
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_RUNTIME))
+            attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category, Category.LIBRARY))
+            attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements, LibraryElements.JAR))
+            attribute(TargetJvmEnvironment.TARGET_JVM_ENVIRONMENT_ATTRIBUTE, objects.named(TargetJvmEnvironment, TargetJvmEnvironment.STANDARD_JVM))
+        }
+    }
+}
+dependencies {
+    japicmp 'com.github.siom79.japicmp:japicmp:1.0.0'
+}
+// ./gradlew apiCompatTest: scripts/api-compat-test.sh, the check's script against jars it compiles, with japicmp
+tasks.register('apiCompatTest', Exec) {
+    group = 'verification'
+    description = 'Tests scripts/ApiCompat.java, the binary-compatibility check, against jars made up for it'
+    inputs.files(configurations.japicmp, 'scripts/ApiCompat.java', 'scripts/api-compat-test.sh')
+    def stamp = layout.buildDirectory.file('api-compat-test.ok')
+    outputs.file(stamp)
+    workingDir = rootProject.projectDir
+    executable = 'bash'
+    args 'scripts/api-compat-test.sh'
+    doFirst {
+        def bin = apiJava.get().metadata.installationPath.dir('bin').asFile
+        environment 'JAPICMP_CLASSPATH', configurations.japicmp.asPath
+        ['JAVA': 'java', 'JAVAC': 'javac', 'JAR': 'jar'].each { k, v -> environment k, new File(bin, v).absolutePath }
+    }
+    doLast { stamp.get().asFile.text = 'ok' }
+}
+tasks.register('apiCompat', Exec) {
+    group = 'verification'
+    description = "Fails on a change that breaks a published module's binary compatibility with the last release, " +
+            'unless api-changes.txt lists it'
+    apiModules.each { dependsOn project(":$it").tasks.named('jar', Jar) }
+    workingDir = rootProject.projectDir
+    executable = apiJava.get().executablePath.asFile
+    doFirst {
+        // A detached configuration, not one of the root project's: that project is org.fornax4j:fornax itself, so it
+        // would take the fornax module for its own. Not resolved by resolveDependencies, so no release fetches it.
+        // Unchecked here alone (resolutionStrategy), not trusted by name in gradle/verification-metadata.xml, where the
+        // trust would hold for every configuration of every build: the baseline's version moves with each release, and
+        // japicmp only reads its class files.
+        def baselineFiles = { List<String> notations, boolean jars ->
+            def c = configurations.detachedConfiguration(notations.collect { dependencies.create(it) } as Dependency[])
+            c.transitive = false
+            c.resolutionStrategy.disableDependencyVerification()
+            // A release is MAJOR.MINOR.PATCH alone: a pre-release (0.4.10-rc1) or any other qualified version on
+            // Central is never the baseline, though the range takes it (a 0.4.10-rc2-SNAPSHOT build's would)
+            c.resolutionStrategy.componentSelection.all { ComponentSelection s ->
+                if (!(s.candidate.version ==~ /\d+\.\d+\.\d+/)) s.reject('not a release: MAJOR.MINOR.PATCH alone')
+            }
+            // and Central's list of releases read afresh, not Gradle's 24-hour cache of it: the day a release moves
+            // main on, the baseline is that release
+            c.resolutionStrategy.cacheDynamicVersionsFor(0, 'seconds')
+            if (jars) c.attributes {
+                attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_API))
+                attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category, Category.LIBRARY))
+                attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements, LibraryElements.JAR))
+            }
+            c.incoming.artifacts.artifacts
+        }
+        // The baseline: the newest release's fornax-bom on Maven Central older than this build's version. Its POM
+        // names every module that release published; the BOM and the natives POMs and jars hold no Java API, and go
+        // by name (a natives jar may be at the release's version or its own). Any other module of org.fornax4j is
+        // compared at the release's version, so one that isn't there fails to resolve rather than pass as new.
+        def bom = new groovy.xml.XmlSlurper().parse(baselineFiles(["org.fornax4j:fornax-bom:(,$apiRelease)@pom".toString()], false).first().file)
+        def baseline = bom.version.text()
+        def baselineModules = bom.dependencyManagement.dependencies.dependency
+                .findAll { it.groupId.text() == 'org.fornax4j' }*.artifactId*.text()
+                .findAll { !isPlatformOrNatives(it) }
+        def missing = apiModules - baselineModules
+        def removed = baselineModules - apiModules
+        // Their jars at exactly that version, without their dependencies: one that fails to resolve fails the check
+        def baselineJars = [:]
+        baselineFiles((apiModules - missing).collect { "org.fornax4j:$it:$baseline".toString() }, true).each { a ->
+            def id = a.id.componentIdentifier
+            if (id instanceof ModuleComponentIdentifier) baselineJars[id.module] = [file: a.file, version: id.version]
+        }
+        // What each version's classes refer to, the module's own jar among them: the baseline's jars, or this build's,
+        // then the third-party jars this build's module takes (the baseline's own may have been older ones)
+        def thirdParty = { p ->
+            p.configurations.runtimeClasspath.incoming.artifactView { componentFilter { it instanceof ModuleComponentIdentifier } }.files.files
+        }
+        def a = ['--class-path', configurations.japicmp.asPath, 'scripts/ApiCompat.java',
+                 '--baseline', baseline, '--allowed', rootProject.file('api-changes.txt').absolutePath]
+        apiModules.each { name ->
+            if (name in missing) { a += ['--new-module', name]; return }
+            def p = rootProject.project(":$name")
+            a += ['--module', name,
+                  '--old', baselineJars[name].file.absolutePath,
+                  '--new', p.tasks.jar.archiveFile.get().asFile.absolutePath,
+                  '--old-classpath', (baselineJars.values()*.file + thirdParty(p)).collect { it.absolutePath }.join(File.pathSeparator),
+                  '--new-classpath', ([p.tasks.jar.archiveFile.get().asFile] + p.configurations.runtimeClasspath.files).collect { it.absolutePath }.join(File.pathSeparator)]
+        }
+        removed.each { a += ['--removed-module', it] }
+        args(a)
+    }
 }
 
 project(':fornax-bench') {
