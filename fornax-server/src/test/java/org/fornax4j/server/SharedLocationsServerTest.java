@@ -362,4 +362,22 @@ class SharedLocationsServerTest {
         server.close();
         return seen;
     }
+
+    /**
+     * A machine's config skipped as another account made it (Windows, #1269) is said in the server's log at start,
+     * whether its cache is the config's or one its builder was given.
+     */
+    @Test void aMachinesConfigSkippedIsLogged() {
+        String skipped = "the Fornax4j shared server's config C:\\ProgramData\\fornax4j\\shared-server.properties is "
+                + "skipped, as another account made it";
+        var l = new SharedLocations(data, "x", cache, "x", List.of(), "x", null, List.of(), SharedLocations.DEFAULT,
+                null, null, URI.create(SharedLocations.DEFAULT_HUB_ENDPOINT), SharedLocations.DEFAULT, false,
+                SharedLocations.DEFAULT, java.util.Map.of(), SharedLocations.DEFAULT, skipped, null);
+        for (Path root : List.of(l.hubCache(), tmp.resolve("own/hub"))) {
+            List<String> log = new ArrayList<>();
+            new FornaxServer.Shared(l, FornaxHub.builder().cacheRoot(root).build()).notes(log::add);
+            assertTrue(log.contains(skipped), root + ": " + log);
+        }
+    }
+
 }

@@ -15,6 +15,8 @@ on:
       - 'settings.gradle'
       # The Java that loads the natives and runs the model below (worker JVMs included), and the scripts that drive it.
       - 'fornax-api/src/main/**'
+      # Windows' own checks, which only a Windows machine can run (#1269)
+      - 'fornax-api/src/test/java/org/fornax4j/api/internal/WindowsOwnershipTest.java'
       - 'fornax-core/src/main/**'
       - 'fornax-llama/src/main/**'
       - '.github/scripts/**'
@@ -151,8 +153,9 @@ jobs:
         with:
           version: 25
 
-      # Loads every engine's DLL through NativeLibrary, as an app would, and runs the binding tests that need no model, and
-      # NativeLibraryTunablesTest (Windows sets the engines' variables with ucrtbase's _putenv_s, not setenv).
+      # Loads every engine's DLL through NativeLibrary, as an app would, and runs the binding tests that need no model,
+      # NativeLibraryTunablesTest (Windows sets the engines' variables with ucrtbase's _putenv_s, not setenv), and
+      # WindowsOwnershipTest (the machine-wide config's owner and ACL check, through advapi32, #1269).
       #
       # The Vulkan build first, with no GPU: lavapipe is a CPU, not a GPU, so Fornax must refuse to run it on the CPU
       # unnoticed (#134). Naming lavapipe with GGML_VK_VISIBLE_DEVICES, as ggml needs anyway, then lets it load.
@@ -176,7 +179,7 @@ jobs:
             Write-Output ($refused -split "`n" | Select-String -Pattern 'Fornax found no GPU' | Select-Object -First 1)
             $env:GGML_VK_VISIBLE_DEVICES = '0'   # lavapipe, named: ggml uses it, and Fornax lets ggml decide
           }
-          ./gradlew --no-daemon :fornax-core:jar :fornax-core:test --tests '*NativeLibraryTunablesTest' :fornax-acestep:test :fornax-yue2:test --tests '*BindingsTest' "-Pfornax.backend=${{ matrix.backend }}"
+          ./gradlew --no-daemon :fornax-core:jar :fornax-core:test --tests '*NativeLibraryTunablesTest' :fornax-api:test --tests '*WindowsOwnershipTest' :fornax-acestep:test :fornax-yue2:test --tests '*BindingsTest' "-Pfornax.backend=${{ matrix.backend }}"
           java --enable-native-access=ALL-UNNAMED $natives -cp (& $core) .github/scripts/LoadEveryEngine.java
 
       # A real model, not just a load: ggml-org's tinyllamas stories15M (19 MB), in process and in an isolated worker JVM

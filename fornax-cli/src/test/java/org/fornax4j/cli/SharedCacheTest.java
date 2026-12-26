@@ -191,6 +191,26 @@ class SharedCacheTest {
         assertNull(choose(this::defaults, Map.<String, String>of()::get, err).note(), "read: nothing to say");
     }
 
+    /**
+     * A machine's config skipped as another account made it (Windows, #1269) is on fornax info's Config line and said
+     * by fornax server at start, as a user's passed over is; the defaults are used, not the environment's.
+     */
+    @Test void aMachinesConfigSkippedIsInInfoAndSaidAtStart() {
+        var d = defaults();
+        String skipped = "the Fornax4j shared server's config C:\\ProgramData\\fornax4j\\shared-server.properties is "
+                + "skipped, as another account made it";
+        var l = new SharedLocations(d.dataDir(), d.dataDirFrom(), d.modelCache(), d.modelCacheFrom(), d.modelDirs(),
+                d.modelDirsFrom(), null, List.of(), SharedLocations.DEFAULT, null, null, d.hubEndpoint(),
+                SharedLocations.DEFAULT, false, SharedLocations.DEFAULT, Map.of(), SharedLocations.DEFAULT, skipped,
+                null);
+        var c = choose(() -> l, Map.<String, String>of()::get, err);
+        assertEquals(skipped, c.note());
+        assertEquals("Config    " + skipped, Info.configLine(c.note()));
+        assertEquals(d.hubCache(), c.root(), "the shared server's default, not the environment's");
+        assertEquals("", said(), "no warning on every command: info and the server say it");
+        assertEquals(List.of(skipped), Server.sharedNotes(l, Map.<String, String>of()::get, sets()));
+    }
+
     /** A config that isn't taken is warned of, and the environment's cache used: these commands start no server. */
     @Test void aMalformedConfigIsWarnedOfAndTheEnvironmentsUsed() {
         var c = choose(() -> { throw new IllegalStateException("the Fornax4j shared server's config /c is bad"); },

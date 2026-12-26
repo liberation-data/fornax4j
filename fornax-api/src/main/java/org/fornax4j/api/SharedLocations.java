@@ -1,21 +1,23 @@
 package org.fornax4j.api;
 
 import org.fornax4j.api.internal.AccountHome;
-import org.fornax4j.api.internal.StrictModes;
+import org.fornax4j.api.internal.MachineConfigCache;
+import org.fornax4j.api.internal.TrustedFile;
+import org.fornax4j.api.internal.WindowsOwnership;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.StringReader;
-import java.nio.charset.CharacterCodingException;
+import java.nio.CharBuffer;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CoderResult;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -31,9 +33,9 @@ import java.util.TreeMap;
  * resolve them here, so any app, whatever its environment, finds and starts the same server. For each of the data
  * directory, the model cache, the model folders and the Hub, the first of:
  * <ol>
- *   <li>the machine's config, {@value #FILE} in {@code /etc/fornax4j} (Linux, macOS and the others), which an
- *       administrator writes. It wins over the user's, unless it says {@code allow-user-config = true}. On Windows
- *       there is none yet: a machine-wide file there needs an ownership check on Windows, so only the user's is read;
+ *   <li>the machine's config, {@value #FILE} in {@code /etc/fornax4j} (Linux, macOS and the others) or
+ *       {@code %ProgramData%\fornax4j} (Windows), which an administrator writes. It wins over the user's, unless it
+ *       says {@code allow-user-config = true};
  *   <li>the user's config, {@value #FILE} in {@code ~/.config/fornax4j} (Linux and the others),
  *       {@code ~/Library/Application Support/fornax4j} (macOS) or {@code ~\AppData\Local\fornax4j} (Windows);
  *   <li>the default: the data directory {@link ServerDiscovery#defaultDataDir} gives with no environment, the
@@ -74,9 +76,18 @@ import java.util.TreeMap;
  * the user's {@value #DRIVER_ENVIRONMENT} keys, any at all, replace all of the machine's, as one list. On
  * POSIX a file is taken only as an install record is: it and every
  * folder on its path root's or this user's and written by no one else, as sshd's StrictModes has it, as whoever else
- * could write it could move the server's data, where it loads plugins from, to a folder of theirs. A file that breaks
+ * could write it could move the server's data, where it loads plugins from, to a folder of theirs. On Windows the
+ * machine's is taken only when it and its folder are owned by Administrators, SYSTEM or TrustedInstaller, and their
+ * ACLs let no one else write them, by SID ({@link WindowsOwnership}). A file that breaks
  * any of this is a failure that names it and says why ({@link IllegalStateException}), never passed over: whoever
- * wrote it meant it. An account whose home the OS can't give is an {@link AccountHome.Unknown}.
+ * wrote it meant it. Except on Windows, where any user can make the machine's folder: a file no administrator was
+ * involved with (its folder another account's, the file not an administrator's) is skipped, as if there were no
+ * machine's file, and said ({@link #machineConfigNote}); whenever an administrator was involved and the file can't be
+ * trusted or read, it is refused. A right file another program keeps from being read for about two seconds is taken
+ * from this account's copy of its last good read, when that copy is of the file as it is now, and said; else refused
+ * ({@link MachineConfigCache}). The machine's file, on every OS, is refused for a byte order mark, UTF-16, a key it
+ * doesn't take or a value it can't, naming the line. An account whose home the OS can't give is an
+ * {@link AccountHome.Unknown}.
  *
  * @param dataDir        the shared server's data directory
  * @param dataDirFrom    where that came from: a config file's path, or {@code "the default"}
@@ -105,6 +116,10 @@ import java.util.TreeMap;
  * @param driverEnvironment the GPU drivers' loading variables the shared server and its workers are given
  *                       ({@value #DRIVER_ENVIRONMENT}), by name, each one of {@link #DRIVER_VARIABLES}; empty for none
  * @param driverEnvironmentFrom where those came from, as {@code dataDirFrom}
+ * @param machineConfigNote what to say, once, of the machine's config on Windows (#1269): skipped, as no
+ *                       administrator was involved with it (the file, who owns what, and the fix; nothing in it is
+ *                       used), or taken from this account's copy of its last good read, as another program kept it
+ *                       from being read; null when there is nothing to say
  * @param configFile     the file these are set in for this account: the user's, or the machine's when that doesn't
  *                       allow the user's; for a message that says where to set one; null when not known
  */
@@ -112,7 +127,7 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
         List<Path> modelDirs, String modelDirsFrom, String userConfigSkipped, List<Path> libraryPath,
         String libraryPathFrom, String backend, Boolean allowCpu, java.net.URI hubEndpoint, String hubEndpointFrom,
         boolean offline, String offlineFrom, Map<String, String> driverEnvironment, String driverEnvironmentFrom,
-        Path configFile) {
+        String machineConfigNote, Path configFile) {
     public SharedLocations {
         Objects.requireNonNull(dataDir, "dataDir");
         Objects.requireNonNull(modelCache, "modelCache");
@@ -130,21 +145,22 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
             List<Path> modelDirs, String modelDirsFrom) {
         this(dataDir, dataDirFrom, modelCache, modelCacheFrom, modelDirs, modelDirsFrom, null, List.of(), DEFAULT,
                 null, null, java.net.URI.create(DEFAULT_HUB_ENDPOINT), DEFAULT, false, DEFAULT, Map.of(), DEFAULT,
-                null);
+                null, null);
     }
 
     /**
      * The canonical constructor of 0.4.9, before {@code hubEndpoint}, {@code offline} (#1274) and
      * {@code driverEnvironment} (#1276) were components, kept so that code compiled against 0.4.9 still links (#1314):
      * these locations with what applies when no config sets those keys, the default Hub
-     * ({@value #DEFAULT_HUB_ENDPOINT}), online and no driver variables, each from {@value #DEFAULT}.
+     * ({@value #DEFAULT_HUB_ENDPOINT}), online and no driver variables, each from {@value #DEFAULT}, and no machine's
+     * config skipped.
      */
     public SharedLocations(Path dataDir, String dataDirFrom, Path modelCache, String modelCacheFrom,
             List<Path> modelDirs, String modelDirsFrom, String userConfigSkipped, List<Path> libraryPath,
             String libraryPathFrom, String backend, Boolean allowCpu, Path configFile) {
         this(dataDir, dataDirFrom, modelCache, modelCacheFrom, modelDirs, modelDirsFrom, userConfigSkipped, libraryPath,
                 libraryPathFrom, backend, allowCpu, java.net.URI.create(DEFAULT_HUB_ENDPOINT), DEFAULT, false, DEFAULT,
-                Map.of(), DEFAULT, configFile);
+                Map.of(), DEFAULT, null, configFile);
     }
 
     /** The config file's name, in the machine's folder and in the user's. */
@@ -257,17 +273,39 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
 
     /**
      * {@link #resolve()} with the config folders given: the machine's {@code machineDir} and the user's
-     * {@code userDir}, each holding {@value #FILE} or not; {@code machineDir} null for none. On Windows the machine's
-     * isn't read, wherever it is: one there needs an ownership check on Windows.
+     * {@code userDir}, each holding {@value #FILE} or not; {@code machineDir} null for none. Each is checked as its
+     * file system has it ({@link TrustedFile#machine}, {@link TrustedFile#account}).
      *
      * @throws IllegalStateException for a config there that isn't taken, naming it and saying why
      */
     public static SharedLocations resolve(Path machineDir, Path userDir, String osName, String home) {
+        return resolve(machineDir, userDir, osName, home, MACHINE, userDir.resolve(MachineConfigCache.FILE));
+    }
+
+    /**
+     * {@link #resolve(Path, Path, String, String)} with the machine's config checked by {@code machineCheck}: a
+     * {@link TrustedFile.Skipped} from it passes the file over, said in {@link #machineConfigNote}, and the user's
+     * config is read, then the defaults, as if there were no machine's. A {@link TrustedFile.Blocked} takes its
+     * settings from {@code cache}, this account's copy of its last good read, when that is of the file as it is now,
+     * and says so; else refuses it. Each good read with a key is kept there.
+     */
+    static SharedLocations resolve(Path machineDir, Path userDir, String osName, String home, TrustedFile machineCheck,
+            Path cache) {
         Objects.requireNonNull(home, "home");
-        Path machineFile = machineDir == null || windows(osName) ? null : machineDir.resolve(FILE),
+        Path machineFile = machineDir == null ? null : machineDir.resolve(FILE),
                 userFile = userDir.resolve(FILE);
         String separator = pathSeparator(osName);
-        Map<String, String> machine = machineFile == null ? null : read(machineFile, home, true, separator);
+        Map<String, String> machine = null;
+        String machineSkipped = null;
+        if (machineFile != null) {
+            try {
+                Machine m = readMachine(machineFile, machineCheck, cache, home, separator);
+                machine = m.values();
+                machineSkipped = m.note();
+            } catch (TrustedFile.Skipped e) {
+                machineSkipped = CONFIG_FILE + " " + machineFile + " " + e.getMessage();
+            }
+        }
         boolean skipped = machine != null && !"true".equals(machine.get(ALLOW_USER_CONFIG));
         Map<String, String> user = skipped ? null : read(userFile, home, false, separator);
         String skippedNote = skipped && Files.exists(userFile, LinkOption.NOFOLLOW_LINKS)
@@ -276,6 +314,7 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
         var l = new SharedLocations(ServerDiscovery.defaultDataDir(osName, n -> null, home), DEFAULT,
                 Path.of(home, ".cache", "huggingface"), DEFAULT, List.of(), DEFAULT, skippedNote, List.of(), DEFAULT,
                 null, null, java.net.URI.create(DEFAULT_HUB_ENDPOINT), DEFAULT, false, DEFAULT, Map.of(), DEFAULT,
+                machineSkipped,
                 skipped ? machineFile : userFile);
         // the machine's, then the user's over it: read only when the machine's allows it, or there is none
         return l.over(machine, machineFile, home, separator).over(user, userFile, home, separator);
@@ -304,7 +343,7 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
                 off != null ? from : offlineFrom,
                 // any of the file's replace all of those before, as one list, as model-dirs' do: never merged
                 drivers.isEmpty() ? driverEnvironment : drivers, drivers.isEmpty() ? driverEnvironmentFrom : from,
-                configFile);
+                machineConfigNote, configFile);
     }
 
     /** What starts each {@value #DRIVER_ENVIRONMENT} key: the key, then a dot, then the variable's name. */
@@ -782,11 +821,13 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
     /**
      * What the shared server says at start of its locations, besides an older data directory ({@link #formerDataDir}):
      * a user's config the machine's passes over ({@link #userConfigSkipped}), which would otherwise be ignored unsaid,
-     * and what {@code env} says that it ignores ({@link #ignoredVariables}, its fine-tune sets {@code sets}). Each once,
-     * as the server starts once.
+     * what is said of the machine's config ({@link #machineConfigNote}), and what {@code env}
+     * says that it ignores ({@link #ignoredVariables}, its fine-tune sets {@code sets}). Each once, as the server
+     * starts once.
      */
     public List<String> startNotes(java.util.function.UnaryOperator<String> env, Path sets) {
         List<String> notes = new ArrayList<>();
+        if (machineConfigNote != null) notes.add(machineConfigNote);
         if (userConfigSkipped != null) notes.add(userConfigSkipped);
         String ignored = ignoredVariables(env, sets);
         if (ignored != null) notes.add(ignored);
@@ -802,10 +843,14 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
     }
 
     /**
-     * The machine's config folder, {@code /etc/fornax4j}; null on Windows, which has none yet: a machine-wide file
-     * there needs an ownership check on Windows.
+     * The machine's config folder: {@code fornax4j} in the machine's {@code ProgramData} on Windows, found from the OS
+     * ({@link WindowsOwnership#programData}), never from {@code %ProgramData%}; {@code /etc/fornax4j} elsewhere.
+     *
+     * @throws IllegalStateException on Windows, when the OS can't give its {@code ProgramData}
      */
-    public static Path machineConfigDir(String osName) { return windows(osName) ? null : Path.of("/etc", "fornax4j"); }
+    public static Path machineConfigDir(String osName) {
+        return windows(osName) ? WindowsOwnership.programData().resolve("fornax4j") : Path.of("/etc", "fornax4j");
+    }
 
     /**
      * The user's config folder under the account's home {@code home}: {@code ~/Library/Application Support/fornax4j}
@@ -838,9 +883,88 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
      * @throws IllegalStateException for one there that isn't taken
      */
     static Map<String, String> read(Path file, String home, boolean machine, String separator) {
-        String text;
+        return read(file, machine ? MACHINE : ACCOUNT, home, machine, separator);
+    }
+
+    /**
+     * {@link #read(Path, String, boolean, String)}, the file checked by {@code check}.
+     *
+     * @throws TrustedFile.Skipped   for one {@code check} passes over: as it says, a phrase after the file's name
+     * @throws IllegalStateException for one there that isn't taken
+     */
+    private static Map<String, String> read(Path file, TrustedFile check, String home, boolean machine,
+            String separator) {
+        TrustedFile.Content c;
         try {
-            text = content(file);
+            c = fetch(file, check);
+        } catch (TrustedFile.Blocked e) {
+            throw refused(file, e.getMessage());
+        }
+        return c == null ? null : taken(file, c.bytes(), home, machine, separator);
+    }
+
+    /**
+     * What the machine's config makes, and what to say of it.
+     *
+     * @param values its settings; null for none
+     * @param note   what to say of it, once ({@link #machineConfigNote}); null for nothing
+     */
+    private record Machine(Map<String, String> values, String note) {}
+
+    /**
+     * The machine's config at {@code file}, checked by {@code check}: its settings, kept in {@code cache} when it is
+     * read with a key; or, when it is taken but another program keeps it from being read in time
+     * ({@link TrustedFile.Blocked}), the settings kept there from a read of the file as it is now, said; else refused.
+     *
+     * @throws TrustedFile.Skipped   for one {@code check} passes over
+     * @throws IllegalStateException for one there that isn't taken
+     */
+    private static Machine readMachine(Path file, TrustedFile check, Path cache, String home, String separator) {
+        TrustedFile.Content c;
+        try {
+            c = fetch(file, check);
+        } catch (TrustedFile.Blocked e) {
+            MachineConfigCache.Copy copy = cache == null ? null : MachineConfigCache.load(cache, file, e.key());
+            Map<String, String> values = copy == null ? null : cached(copy.values(), home, separator);
+            if (values == null)
+                throw refused(file, e.getMessage() + "; this account has no copy of its settings from a good read of "
+                        + "the file as it is now to use instead" + (cache == null ? "" : " (" + cache + ")"));
+            return new Machine(values, CONFIG_FILE + " " + file + " is held open, or locked, by another program, so it "
+                    + "couldn't be read: its settings are taken from this account's copy of them, read from it at "
+                    + copy.readAt() + " and kept in " + cache + ", which is of the file as it is now; the next start "
+                    + "reads the file again");
+        }
+        if (c == null) return new Machine(null, null);
+        Map<String, String> values = taken(file, c.bytes(), home, true, separator);
+        if (c.key() != null && cache != null) MachineConfigCache.store(cache, file, c.key(), values);
+        return new Machine(values, null);
+    }
+
+    /** A cached copy's settings, checked again as the machine's file's are; null when they aren't taken. */
+    private static Map<String, String> cached(Map<String, String> values, String home, String separator) {
+        Properties p = new Properties();
+        p.putAll(values);
+        java.io.StringWriter text = new java.io.StringWriter();
+        try {
+            p.store(text, null);
+            return parse(text.toString(), home, true, separator);
+        } catch (IOException | IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /**
+     * What {@code check} reads of {@code file}; null for none there.
+     *
+     * @throws TrustedFile.Skipped   for one {@code check} passes over
+     * @throws TrustedFile.Blocked   for one it takes but couldn't read in time
+     * @throws IllegalStateException for one there that isn't taken
+     */
+    private static TrustedFile.Content fetch(Path file, TrustedFile check) {
+        try {
+            return check.read(file, MAX_BYTES);
+        } catch (TrustedFile.Skipped | TrustedFile.Blocked e) {
+            throw e;
         } catch (IllegalArgumentException e) {
             throw refused(file, e.getMessage());
         } catch (AccessDeniedException e) {
@@ -848,9 +972,17 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
         } catch (IOException | UnsupportedOperationException | SecurityException e) {
             throw refused(file, "couldn't be read (" + e.getMessage() + ")");
         }
-        if (text == null) return null;
+    }
+
+    /**
+     * The settings {@code bytes}, read from {@code file}, make.
+     *
+     * @throws IllegalStateException for ones that aren't taken
+     */
+    private static Map<String, String> taken(Path file, byte[] bytes, String home, boolean machine,
+            String separator) {
         try {
-            return parse(text, home, machine, separator);
+            return parse(text(bytes, machine), home, machine, separator);
         } catch (IllegalArgumentException e) {
             throw refused(file, e.getMessage());
         }
@@ -860,41 +992,58 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
         return new IllegalStateException("the Fornax4j shared server's config " + file + " " + why);
     }
 
-    /** What a refusal ({@link StrictModes#walk}) calls the file. */
+    /** What a refusal ({@link TrustedFile}) calls the file. */
     static final String CONFIG_FILE = "the Fornax4j shared server's config";
 
+    /** What someone else who could write a config could do, as a refusal says it. */
+    private static final String COULD = "move the shared server's data and models";
+
+    /** How the machine's config is checked, and the user's ({@link TrustedFile}). */
+    private static final TrustedFile MACHINE = TrustedFile.machine(CONFIG_FILE, COULD),
+            ACCOUNT = TrustedFile.account(CONFIG_FILE, COULD);
+
     /**
-     * The text at {@code file}, or null for none there; read as {@code InstallRecord.read} reads a record: on POSIX
-     * through its real path, every folder on the way checked ({@link StrictModes#walk}) and the file itself
-     * ({@link StrictModes#unsafeFile}), at most {@link #MAX_BYTES}, in UTF-8.
+     * {@code bytes} as text: at most {@link #MAX_BYTES}, in UTF-8. The machine's is refused, naming the line, for a
+     * byte order mark, UTF-16 (a UTF-16 byte order mark, or a NUL byte, which UTF-16 text of ASCII has) and anything
+     * that isn't UTF-8; the user's only for what isn't UTF-8.
      *
-     * @throws IllegalArgumentException for a file there that isn't taken: why, as a phrase after its name
+     * @throws IllegalArgumentException for bytes that aren't taken: why, as a phrase after the file's name
      */
-    private static String content(Path file) throws IOException {
-        Path at = file.toAbsolutePath();
-        boolean posix = at.getFileSystem().supportedFileAttributeViews().contains("unix");
-        int me = StrictModes.processUid();
-        try {
-            if (posix) at = StrictModes.walk(at, me, CONFIG_FILE);
-            else if (Files.notExists(at, LinkOption.NOFOLLOW_LINKS)) return null;
-        } catch (NoSuchFileException e) {
-            return null;
-        }
-        var attributes = Files.readAttributes(at, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        if (!attributes.isRegularFile()) throw new IllegalArgumentException("isn't a regular file");
-        if (posix) {
-            String why = StrictModes.unsafeFile(at, me, "move the shared server's data and models");
-            if (why != null) throw new IllegalArgumentException(why);
-        }
-        byte[] bytes;
-        try (InputStream in = Files.newInputStream(at, LinkOption.NOFOLLOW_LINKS)) { bytes = in.readNBytes(MAX_BYTES + 1); }
+    static String text(byte[] bytes, boolean machine) {
         if (bytes.length > MAX_BYTES) throw new IllegalArgumentException("is longer than " + MAX_BYTES + " bytes");
-        try {
-            return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(bytes)).toString();
-        } catch (CharacterCodingException e) {
-            throw new IllegalArgumentException("isn't UTF-8 text");
+        String asUtf8 = ": save it as UTF-8, without a byte order mark";
+        if (machine) {
+            if (bytes.length >= 3 && (bytes[0] & 0xFF) == 0xEF && (bytes[1] & 0xFF) == 0xBB && (bytes[2] & 0xFF) == 0xBF)
+                throw new IllegalArgumentException("at line 1 starts with a byte order mark" + asUtf8);
+            if (bytes.length >= 2 && ((bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xFE
+                    || (bytes[0] & 0xFF) == 0xFE && (bytes[1] & 0xFF) == 0xFF))
+                throw new IllegalArgumentException("at line 1 starts with a UTF-16 byte order mark: it is UTF-16 text"
+                        + asUtf8);
+            for (int i = 0; i < bytes.length; i++)
+                if (bytes[i] == 0)
+                    throw new IllegalArgumentException("at line " + lineAt(bytes, i) + " has a NUL byte, as UTF-16 "
+                            + "text has" + asUtf8);
         }
+        CharsetDecoder d = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT);
+        java.nio.ByteBuffer in = java.nio.ByteBuffer.wrap(bytes);
+        CharBuffer out = CharBuffer.allocate(bytes.length + 1);
+        CoderResult r = d.decode(in, out, true);
+        if (!r.isError()) r = d.flush(out);
+        if (r.isError())
+            throw new IllegalArgumentException(machine ? "at line " + lineAt(bytes, in.position()) + " isn't UTF-8 text"
+                    : "isn't UTF-8 text");
+        return out.flip().toString();
+    }
+
+    /** The line, from 1, that byte {@code at} of {@code bytes} is on: lines end at \n, \r\n or \r, as properties'. */
+    private static int lineAt(byte[] bytes, int at) {
+        int line = 1;
+        for (int i = 0; i < at && i < bytes.length; i++) {
+            if (bytes[i] == '\n') line++;
+            else if (bytes[i] == '\r' && (i + 1 >= bytes.length || bytes[i + 1] != '\n')) line++;
+        }
+        return line;
     }
 
     /** The keys a config may have: the machine's, and the user's, which may not allow itself. */
@@ -916,81 +1065,135 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
      * {@value #ALLOW_CPU} and {@value #OFFLINE} {@code true} or {@code false}; a {@value #DRIVER_ENVIRONMENT} key's
      * name one of {@link #DRIVER_VARIABLES}, its value any but one with a control character, which no variable could
      * hold, or on Windows a path on a drive not from its root ({@code C:x.json}, as {@code C:\x.json} unescaped reads).
+     * The machine's ({@code machine}) refusals name the line, "at line 3 has the key allow-user-confg, which it doesn't
+     * take (...)"; the user's are as they were. A key the machine's doesn't take is refused, a key of a later Fornax4j's
+     * too, as an administrator's word is never dropped quietly.
      *
      * @throws IllegalArgumentException for anything else: why, as a phrase after the file's name
      */
     static Map<String, String> parse(String text, String home, boolean machine, String separator) {
-        List<String> twice = new ArrayList<>();
-        Properties p = new Properties() {   // a line given twice: the first would be dropped unsaid
-            @Override public synchronized Object put(Object key, Object value) {
-                if (containsKey(key)) twice.add((String) key);
-                return super.put(key, value);
-            }
-        };
-        try { p.load(new StringReader(text)); }
-        catch (IOException | IllegalArgumentException e) {   // IAE: a malformed \\uXXXX
-            throw new IllegalArgumentException("isn't a properties file (" + e.getMessage() + ")");
+        List<Setting> settings = settings(text, machine);
+        Map<String, Integer> seen = new java.util.HashMap<>();
+        for (Setting st : settings) {
+            Integer before = seen.putIfAbsent(st.key(), st.line());
+            if (before != null)   // the first would be dropped unsaid
+                throw new IllegalArgumentException("gives " + st.key() + " twice"
+                        + (machine ? ", at lines " + before + " and " + st.line() : ""));
         }
-        if (!twice.isEmpty()) throw new IllegalArgumentException("gives " + twice.getFirst() + " twice");
         Set<String> keys = machine ? MACHINE_KEYS : USER_KEYS;
         Map<String, String> m = new TreeMap<>();
-        for (String key : p.stringPropertyNames()) {
-            if (key.startsWith(DRIVER_PREFIX)) {
-                String name = key.substring(DRIVER_PREFIX.length());
-                if (!DRIVER_VARIABLES.contains(name))
-                    throw new IllegalArgumentException("has the key " + key + ", but " + (name.isEmpty() ? "names no "
-                            + "variable" : name + " isn't") + " one of the driver-loading variables " + DRIVER_ENVIRONMENT
-                            + " sets (" + String.join(", ", DRIVER_VARIABLES) + ")");
-                String v = p.getProperty(key).strip();
-                if (v.isEmpty()) throw new IllegalArgumentException("gives " + key + " no value");
-                if (v.chars().anyMatch(c -> c < 0x20 || c == 0x7f))
-                    throw new IllegalArgumentException("gives " + key + " a value with a control character");
-                // on Windows (; separates a list there), C:\\x.json written C:\x.json reads as C:x.json: not the path written
-                if (separator.equals(";")) for (String e : entries(v, separator))
-                    if (DRIVE_RELATIVE.matcher(e).matches())
-                        throw new IllegalArgumentException("gives " + key + " " + e + ", which isn't a full path: a "
-                                + "properties file reads \\ as an escape, so write \\ as \\\\ or /");
-                m.put(key, v);
-                continue;
+        for (Setting st : settings) {
+            try {
+                check(st.key(), st.value(), keys, separator);
+            } catch (IllegalArgumentException e) {
+                throw machine ? new IllegalArgumentException("at line " + st.line() + " " + e.getMessage()) : e;
             }
-            if (key.equals(DRIVER_ENVIRONMENT)) {
-                throw new IllegalArgumentException("has the key " + DRIVER_ENVIRONMENT + ", but each variable is a key of "
-                        + "its own: " + DRIVER_PREFIX + "NAME = value, such as " + DRIVER_PREFIX
-                        + "VK_ICD_FILENAMES = /usr/share/vulkan/icd.d/radeon_icd.x86_64.json");
-            }
-            if (!keys.contains(key)) {
-                throw new IllegalArgumentException(key.equals(ALLOW_USER_CONFIG)
-                        ? "has " + ALLOW_USER_CONFIG + ", which only the machine's config may have"
-                        : "has " + (key.isEmpty() ? "a line with no key" : "the key " + key) + ", which it doesn't take "
-                        + "(it takes " + String.join(", ", java.util.stream.Stream.concat(keys.stream(),
-                        java.util.stream.Stream.of(DRIVER_PREFIX + "NAME")).sorted().toList()) + ")");
-            }
-            String v = p.getProperty(key).strip();
-            if (v.isEmpty()) throw new IllegalArgumentException("gives " + key + " no value");
-            if (key.equals(BACKEND)) {
-                if (!BACKEND_NAME.matcher(v).matches())
-                    throw new IllegalArgumentException("gives " + key + " " + v + ", which isn't a backend's name "
-                            + "(such as vulkan, hip, cuda, metal or cpu)");
-            } else if (key.equals(HUB_ENDPOINT)) {
-                String why = hubEndpointRefusal(v);
-                if (why != null) throw new IllegalArgumentException("gives " + key + " " + why);
-            } else if (key.equals(ALLOW_USER_CONFIG) || key.equals(ALLOW_CPU) || key.equals(OFFLINE)) {
-                if (!v.equals("true") && !v.equals("false"))
-                    throw new IllegalArgumentException("gives " + key + " " + v + ", not true or false");
-            } else if (key.equals(MODEL_DIRS) || key.equals(LIBRARY_PATH)) {
-                for (String e : entries(v, separator)) {
-                    if (e.isEmpty()) throw new IllegalArgumentException("gives " + key + " an empty entry (they are "
-                            + "separated by " + separator + ")");
-                    if (!fullPath(e)) throw new IllegalArgumentException("gives " + key + " " + e + ", which isn't a "
-                            + "full path or one that starts with ~/");
-                }
-            } else if (!fullPath(v)) {
-                throw new IllegalArgumentException("gives " + key + " " + v + ", which isn't a full path or one that "
-                        + "starts with ~/");
-            }
-            m.put(key, v);
+            m.put(st.key(), st.value().strip());
         }
         return m;
+    }
+
+    /**
+     * One key a config sets.
+     *
+     * @param line  the line, from 1, it starts on
+     * @param key   the key
+     * @param value its value, as properties read it
+     */
+    private record Setting(int line, String key, String value) {}
+
+    /**
+     * The keys {@code text} sets, in order, each with the line it starts on: its lines as properties read them, each
+     * logical one (continued by an odd number of {@code \\} at its end) read on its own.
+     *
+     * @throws IllegalArgumentException for a line that isn't one properties read (a malformed {@code \\uXXXX})
+     */
+    private static List<Setting> settings(String text, boolean machine) {
+        String[] lines = text.split("\r\n|\r|\n", -1);
+        List<Setting> settings = new ArrayList<>();
+        for (int i = 0; i < lines.length; i++) {
+            String first = lines[i].replaceFirst("^[ \t\f]+", "");
+            if (first.isEmpty() || first.charAt(0) == '#' || first.charAt(0) == '!') continue;
+            int start = i;
+            StringBuilder logical = new StringBuilder(lines[i]);
+            while (continued(lines[i]) && i + 1 < lines.length) logical.append('\n').append(lines[++i]);
+            Properties p = new Properties();
+            try {
+                p.load(new StringReader(logical.toString()));
+            } catch (IOException | IllegalArgumentException e) {   // IAE: a malformed \\uXXXX
+                throw new IllegalArgumentException((machine ? "at line " + (start + 1) + " " : "")
+                        + "isn't a properties file (" + e.getMessage() + ")");
+            }
+            for (String k : p.stringPropertyNames()) settings.add(new Setting(start + 1, k, p.getProperty(k)));
+        }
+        return settings;
+    }
+
+    /** Whether {@code line} goes on to the next: it ends with an odd number of {@code \\}. */
+    private static boolean continued(String line) {
+        int n = 0;
+        for (int i = line.length() - 1; i >= 0 && line.charAt(i) == '\\'; i--) n++;
+        return n % 2 == 1;
+    }
+
+    /**
+     * Why {@code key}, with {@code value}, isn't a setting a config with {@code keys} takes, thrown.
+     *
+     * @throws IllegalArgumentException why, as a phrase after the file's name
+     */
+    private static void check(String key, String value, Set<String> keys, String separator) {
+        if (key.startsWith(DRIVER_PREFIX)) {
+            String name = key.substring(DRIVER_PREFIX.length());
+            if (!DRIVER_VARIABLES.contains(name))
+                throw new IllegalArgumentException("has the key " + key + ", but " + (name.isEmpty() ? "names no "
+                        + "variable" : name + " isn't") + " one of the driver-loading variables " + DRIVER_ENVIRONMENT
+                        + " sets (" + String.join(", ", DRIVER_VARIABLES) + ")");
+            String v = value.strip();
+            if (v.isEmpty()) throw new IllegalArgumentException("gives " + key + " no value");
+            if (v.chars().anyMatch(c -> c < 0x20 || c == 0x7f))
+                throw new IllegalArgumentException("gives " + key + " a value with a control character");
+            // on Windows (; separates a list there), C:\\x.json written C:\x.json reads as C:x.json: not the path written
+            if (separator.equals(";")) for (String e : entries(v, separator))
+                if (DRIVE_RELATIVE.matcher(e).matches())
+                    throw new IllegalArgumentException("gives " + key + " " + e + ", which isn't a full path: a "
+                            + "properties file reads \\ as an escape, so write \\ as \\\\ or /");
+            return;
+        }
+        if (key.equals(DRIVER_ENVIRONMENT)) {
+            throw new IllegalArgumentException("has the key " + DRIVER_ENVIRONMENT + ", but each variable is a key of "
+                    + "its own: " + DRIVER_PREFIX + "NAME = value, such as " + DRIVER_PREFIX
+                    + "VK_ICD_FILENAMES = /usr/share/vulkan/icd.d/radeon_icd.x86_64.json");
+        }
+        if (!keys.contains(key)) {
+            throw new IllegalArgumentException(key.equals(ALLOW_USER_CONFIG)
+                    ? "has " + ALLOW_USER_CONFIG + ", which only the machine's config may have"
+                    : "has " + (key.isEmpty() ? "a line with no key" : "the key " + key) + ", which it doesn't take "
+                    + "(it takes " + String.join(", ", java.util.stream.Stream.concat(keys.stream(),
+                    java.util.stream.Stream.of(DRIVER_PREFIX + "NAME")).sorted().toList()) + ")");
+        }
+        String v = value.strip();
+        if (v.isEmpty()) throw new IllegalArgumentException("gives " + key + " no value");
+        if (key.equals(BACKEND)) {
+            if (!BACKEND_NAME.matcher(v).matches())
+                throw new IllegalArgumentException("gives " + key + " " + v + ", which isn't a backend's name "
+                        + "(such as vulkan, hip, cuda, metal or cpu)");
+        } else if (key.equals(HUB_ENDPOINT)) {
+            String why = hubEndpointRefusal(v);
+            if (why != null) throw new IllegalArgumentException("gives " + key + " " + why);
+        } else if (key.equals(ALLOW_USER_CONFIG) || key.equals(ALLOW_CPU) || key.equals(OFFLINE)) {
+            if (!v.equals("true") && !v.equals("false"))
+                throw new IllegalArgumentException("gives " + key + " " + v + ", not true or false");
+        } else if (key.equals(MODEL_DIRS) || key.equals(LIBRARY_PATH)) {
+            for (String e : entries(v, separator)) {
+                if (e.isEmpty()) throw new IllegalArgumentException("gives " + key + " an empty entry (they are "
+                        + "separated by " + separator + ")");
+                if (!fullPath(e)) throw new IllegalArgumentException("gives " + key + " " + e + ", which isn't a "
+                        + "full path or one that starts with ~/");
+            }
+        } else if (!fullPath(v)) {
+            throw new IllegalArgumentException("gives " + key + " " + v + ", which isn't a full path or one that "
+                    + "starts with ~/");
+        }
     }
 
     /**

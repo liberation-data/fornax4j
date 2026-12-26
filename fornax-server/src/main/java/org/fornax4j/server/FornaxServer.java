@@ -2828,12 +2828,12 @@ public final class FornaxServer implements AutoCloseable {
         /**
          * Says to {@code log} what the shared server says of its locations at start, before its data directory is
          * made: an older one left behind ({@link org.fornax4j.api.SharedLocations#formerDataDir}), and
-         * {@link org.fornax4j.api.SharedLocations#startNotes}; with a cache its builder was given, only a user's config
-         * passed over, as the rest is said of the config's cache. Then, either way, the GPU drivers' loading variables of
-         * this process's that aren't its {@code driver-environment}'s, and those of that it lacks
-         * ({@link org.fornax4j.api.SharedLocations#ignoredDriverVariables}, #1276): its model workers aren't given them,
-         * but what it loads in this process is, as no JVM can change its own environment, and so is what the helper
-         * worker that lists the GPUs loads, which every runtime in the JVM shares.
+         * {@link org.fornax4j.api.SharedLocations#startNotes}; with a cache its builder was given, only what is said
+         * of the machine's config and a user's config passed over, as the rest is said of the config's cache. Then, either way,
+         * the GPU drivers' loading variables of this process's that aren't its {@code driver-environment}'s, and those
+         * of that it lacks ({@link org.fornax4j.api.SharedLocations#ignoredDriverVariables}, #1276): its model workers
+         * aren't given them, but what it loads in this process is, as no JVM can change its own environment, and so is
+         * what the helper worker that lists the GPUs loads, which every runtime in the JVM shares.
          */
         void notes(Consumer<String> log) { notes(log, System::getenv); }
 
@@ -2843,7 +2843,10 @@ public final class FornaxServer implements AutoCloseable {
             String former = locations.formerDataDir(env, os, org.fornax4j.api.internal.AccountHome.home());
             if (former != null) log.accept(former);
             if (cacheIsTheConfigs()) locations.startNotes(env, org.fornax4j.hub.FornaxHome.accountSets()).forEach(log);
-            else if (locations.userConfigSkipped() != null) log.accept(locations.userConfigSkipped());
+            else {
+                if (locations.machineConfigNote() != null) log.accept(locations.machineConfigNote());
+                if (locations.userConfigSkipped() != null) log.accept(locations.userConfigSkipped());
+            }
             String drivers = locations.ignoredDriverVariables(env, true);
             if (drivers != null) log.accept("warning: " + drivers);
         }

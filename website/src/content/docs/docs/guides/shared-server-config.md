@@ -13,10 +13,12 @@ for the whole machine or for one account.
 
 | | Linux and others | macOS | Windows |
 |---|---|---|---|
-| The machine's (an administrator's) | `/etc/fornax4j/shared-server.properties` | `/etc/fornax4j/shared-server.properties` | none yet |
+| The machine's (an administrator's) | `/etc/fornax4j/shared-server.properties` | `/etc/fornax4j/shared-server.properties` | `%ProgramData%\fornax4j\shared-server.properties` |
 | The account's | `~/.config/fornax4j/shared-server.properties` | `~/Library/Application Support/fornax4j/shared-server.properties` | `~\AppData\Local\fornax4j\shared-server.properties` |
 
-The machine-wide file is supported on Linux and macOS; on Windows from a later release.
+On Windows, `%ProgramData%` is the machine's `ProgramData` folder as Windows gives it (`SHGetKnownFolderPath`), usually
+`C:\ProgramData`; the variable itself, which any app can set, doesn't move it. Its folder and file must be an
+administrator's ([below](#on-windows)).
 
 On macOS the user's file is in Apple's place for an app's own files, beside the data directory's `fornax` folder. On
 Windows it is local, not roaming, as it names this machine's disks. Neither is moved by `XDG_CONFIG_HOME` or
@@ -117,8 +119,6 @@ For each key, the first of:
 2. **The account's file.**
 3. **The default**, above.
 
-On Windows there is no machine's file yet, so the account's file applies without `allow-user-config`.
-
 No variable of the caller's moves these places, nor the fine-tune sets
 ([below](#the-accounts-home-on-each-os); `XDG_DATA_HOME` still finds an install made before 0.4.9): not `HOME`, `HF_HOME`, `HF_HUB_CACHE`, `XDG_DATA_HOME`,
 `XDG_CACHE_HOME`, `LOCALAPPDATA`, `FORNAX_HOME` or `FORNAX_MODEL_DIRS`. A shared server, or an app that starts it,
@@ -177,14 +177,199 @@ fails the start there too. Start the shared server in its own JVM (`fornax serve
 Nothing else is taken. A key the file doesn't take, one given twice, a value missing, a path that isn't a full one,
 a `hub-endpoint` that isn't an `http` or `https` URL with a host (the message doesn't repeat it, as it might hold a
 password), an `offline` or `allow-cpu` that isn't `true` or `false`, `allow-user-config` in an account's file, or a file someone else could change is a failure that names the file and
-says why. It is never passed over for the next place, as whoever wrote it meant it. Someone else could change the file
-when it, or a folder on its path, isn't root's or the account's, or its group or others may write it, as sshd's
+says why. It is never passed over for the next place, as whoever wrote it meant it. The one exception is a machine's
+file on Windows that no administrator was involved with ([below](#on-windows)): it is skipped with a warning. On Linux and macOS someone else
+could change the file when it, or a folder on its path, isn't root's or the account's, or its group or others may write it, as sshd's
 StrictModes has it: they could move the server's data, where it loads plugins from, to a folder of theirs.
 
 The failure stops only what could be the shared server: `Fornax.shared()`, `fornax server` with no data directory
 named. A server of its own (`--data-dir` naming another folder, `FORNAX_DATA_DIR`, `dataDir(path)`) warns once and
 starts; `--no-discovery` starts too when its data directory is named, but without one its data directory is the
 shared server's, which the file decides, so it fails as well. So do `fornax pull`, `list` and `info`, with the environment's cache.
+
+The machine's file, on every OS, is also refused when it starts with a byte order mark or is UTF-16 text (save it as
+UTF-8, without a byte order mark), and its refusals for a key it doesn't take or a value it can't name the line:
+
+```text
+the Fornax4j shared server's config /etc/fornax4j/shared-server.properties at line 3 has the key allow-user-confg,
+which it doesn't take (it takes allow-cpu, allow-user-config, backend, …)
+```
+
+A key a later Fornax4j takes is refused by an earlier one the same way, so upgrade Fornax4j before writing a new key
+into the machine's file. The account's file says what it did before, without line numbers.
+
+### On Windows
+
+The rule: refuse whenever there's evidence an administrator was involved (an administrator-owned folder or file) and
+the result can't be trusted or read; skip only when no administrator was involved. Two cases are skipped on purpose:
+
+- A folder whose owner can't be read is skipped, as one another account owns is. Any account can deny everyone the
+  right to read the owner of a folder it made, so refusing it would let any account stop every account's shared server.
+- In a folder another account made, an administrator's file with more than one link is skipped. Another account can
+  make such a link to any administrator's file, so it says nothing of what an administrator meant.
+
+Where no administrator owns the folder, or its owner can't be read, any failure in examining what is in it is a skip
+too; where an administrator owns it, one is a refusal.
+
+**Known limit:** a program that holds an administrator's file open stops a shared server from starting for every account
+with no copy of a recent good read: new accounts, and every account after the administrator next edits the file. It
+says so plainly, and an administrator fixes it by closing that program ([below](#a-file-held-open)). Reading the policy
+from the registry ([#1324](https://github.com/liberation-data/fornax4j/issues/1324)) will remove this case.
+
+Policy is never a boundary against an account's own process, since it can start its own JVM with any settings. The
+boundaries are across accounts, and against one account hiding an administrator's policy from the others.
+
+An administrator here is an owner of `Administrators` (`S-1-5-32-544`), `SYSTEM` (`S-1-5-18`) or `TrustedInstaller`
+(`S-1-5-80-956008885-3425870120-2394578227-3539581890-3437007066`). Windows names these accounts in the machine's
+language, so Fornax4j compares their SIDs, never their names. An ACL is right when no rule of it that applies to the
+file or folder itself gives anyone else a right that writes: write or append data (on a folder, add a file or folder),
+write extended attributes or attributes, delete, delete what is in it, change permissions, change the owner, generic
+write or full control. Read and execute are fine. `OWNER RIGHTS` counts as an administrator when the owner is one;
+`CREATOR OWNER`, in a rule for the object itself, as anyone else. A rule only inherited by what is made in the folder
+isn't counted. A conditional allow rule, an allow rule whose SID can't be read, or a kind Fornax4j doesn't know, makes
+the ACL wrong, as does having no ACL at all (a NULL DACL). Deny rules aren't weighed: a right granted is refused even
+where a deny would stop it.
+
+| `%ProgramData%\fornax4j` | `shared-server.properties` in it | Outcome |
+|---|---|---|
+| none | | No machine's config. |
+| not an administrator's, its owner unknown, or one of those that is a link or not a folder | none, not an administrator's, unknown, any failure, a folder, a link, or more than one hard link | **Skipped, with a warning** naming the owner. The fix: an administrator deletes the folder. |
+| the same | an administrator's, one link | **Refused**, naming the folder's owner. The fix: an administrator deletes the folder and everything in it, makes it again elevated, and writes the file again. |
+| an administrator's, but a link or not a folder | anything | **Refused**: it isn't followed. |
+| an administrator's, its ACL wrong | anything, none included | **Refused** for the folder's ACL; the message gives the exact `icacls` fix. |
+| an administrator's, its ACL right | none | No machine's config. |
+| the same | not an administrator's | **Refused.** The fix: delete it and write it again from an elevated prompt. |
+| the same | an ACL that is wrong, a NULL DACL, a conditional or unknown rule, its owner and ACL unreadable, access denied, a folder or a link | **Refused.** |
+| the same | an administrator's, its ACL right, but too long, UTF-16 or with a byte order mark, an unknown key, or a value it can't take | **Refused**, naming the line (all but too long). |
+| the same | an administrator's, its ACL right (hard links aren't counted here) | **Read**, and this account's copy updated. |
+| the same | the same, but another program keeps it from being read for about two seconds | **This account's copy** of its last good read, with a warning, when it is of the file as it is now; else **refused** ([below](#a-file-held-open)). |
+
+Any user can make a folder in `ProgramData`, so a folder another account owns, with nothing of an administrator's in
+it, could be anyone's: refusing it would let one user stop every account's shared server, so it is skipped. One limit
+can't be helped: in a folder another account owns, they can delete or replace an administrator's file before Fornax4j
+looks, and then it is skipped, with the warning, rather than refused. Making the folder as below, before anyone else
+does, is the fix.
+
+Fornax4j opens the folder, then the file relative to the folder's handle, each for its metadata alone: its owner and
+ACL, attributes, link count, file ID, change time and size. No share mode, byte lock or oplock can block that. Only when
+the table says to read it does Fornax4j open the same file again through that handle, by no name, to read its data,
+shared with readers only. So what is judged is what is read: nothing renamed, deleted or swapped between the steps
+changes it.
+
+#### A file held open
+
+Any user who can read the file can also open it in a way that keeps others from reading it, or lock part of it. When
+the file is right but its data can't be opened or read for that reason, Fornax4j tries again for about two seconds,
+with a deadline that also cancels a call that hangs. Then it uses this account's copy of the file's settings, kept from
+its last good read, if the copy is of the file as it is now (its file ID, change time, size, and the folder's and file's
+owners and ACLs), and says so in the shared server's log, by `fornax server --detach`, and on the `Config` line of
+`fornax info`:
+
+```text
+the Fornax4j shared server's config C:\ProgramData\fornax4j\shared-server.properties is held open, or locked, by
+another program, so it couldn't be read: its settings are taken from this account's copy of them, read from it at
+2026-12-26T09:00:00Z and kept in C:\Users\jb\AppData\Local\fornax4j\machine-config-cache.properties, which is of
+the file as it is now; the next start reads the file again
+```
+
+With no such copy, it refuses, since skipping it would let any user drop the machine's settings:
+
+```text
+the Fornax4j shared server's config C:\ProgramData\fornax4j\shared-server.properties is held open, or locked, by
+another program, so it couldn't be read: only a shared server starting while it is held is affected; to find which
+program holds it, search Resource Monitor's CPU tab, Associated Handles, for shared-server.properties, or run
+Sysinternals' handle shared-server.properties, then close that program and start again; this account has no copy of
+its settings from a good read of the file as it is now to use instead (…)
+```
+
+The copy is `machine-config-cache.properties` in the account's own folder, `~\AppData\Local\fornax4j`, never in
+`ProgramData`. It holds the settings the file made, not its bytes, and is written whole, then moved into place, on
+every good read. The account could edit it, which is fine: the machine's file sets policy across accounts, never
+against an account's own processes. A copy that is corrupt, or that the machine's file couldn't have made, is as if
+there were none. Only a shared server starting while the file is held is affected; one already running isn't. To
+find which program holds it, search for `shared-server.properties` under "Associated Handles" on Resource Monitor's CPU
+tab, or run Sysinternals' `handle shared-server.properties`; closing that program is the fix. Writing the file again
+doesn't help while the program holds it.
+
+#### Making the folder
+
+`ProgramData` lets every user make a folder in it, and a folder made there inherits a rule that lets every user add
+files to it, so a folder made with `mkdir` alone is refused for its ACL, even empty. Make the folder from an elevated
+prompt (Run as administrator) once, even if you leave it empty: until an administrator makes it, any user can.
+
+```bat
+mkdir "%ProgramData%\fornax4j"
+icacls "%ProgramData%\fornax4j" /reset
+icacls "%ProgramData%\fornax4j" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX
+```
+
+From an elevated prompt, what you make is owned by `Administrators` already. That leaves `SYSTEM` and `Administrators`
+in full control, and `Users` (`S-1-5-32-545`) reading, and no one else: `/reset` turns every rule set on the folder
+itself (such as one for the account that made it) into the ones it inherits, `/inheritance:r` removes those, and
+`/grant:r` adds the three. Without `/reset`, a rule of the folder's own would stay, as `/inheritance:r` removes only
+inherited rules and `/grant:r` replaces only those for the accounts it names. Then write `shared-server.properties` in
+it from the same elevated prompt, as UTF-8 without a byte order mark. (Windows PowerShell 5's `>` and `Out-File` write
+UTF-16, and its `-Encoding utf8` adds a byte order mark; Notepad's UTF-8 and PowerShell 7's default are right.)
+
+If `mkdir` says the folder is there already and you didn't make it, another account may have: delete it and
+everything in it first (`rmdir /s "%ProgramData%\fornax4j"`), then make it as above.
+
+#### Fixing a refusal
+
+The refusal names which fix applies:
+
+- **The folder's ACL** lets others write, as a folder made with `mkdir` alone does. The message gives the `icacls`
+  commands above for that folder; then delete `shared-server.properties`, if it is there, and write it again.
+
+  ```text
+  the Fornax4j shared server's config C:\ProgramData\fornax4j\shared-server.properties is in a folder,
+  C:\ProgramData\fornax4j, that Users (S-1-5-32-545) can write: they could put a file of their own in its place; to
+  fix it, an administrator should run, from an elevated prompt: icacls "C:\ProgramData\fornax4j" /reset, then icacls
+  "C:\ProgramData\fornax4j" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F
+  *S-1-5-32-545:(OI)(CI)RX; then delete shared-server.properties in it, if it is there, and write it again (…)
+  ```
+
+- **The file's owner or ACL** is wrong, in a folder that is right: an administrator deletes the file and writes it
+  again in the folder from an elevated prompt. It takes the folder's ACL. Don't change its owner instead: a file
+  another account wrote, given to an administrator, would then be read as the administrator's.
+
+  ```text
+  the Fornax4j shared server's config C:\ProgramData\fornax4j\shared-server.properties can be written by Users
+  (S-1-5-32-545), who could move the shared server's data and models; to fix it, an administrator should delete
+  C:\ProgramData\fornax4j\shared-server.properties and write it again in C:\ProgramData\fornax4j from an elevated
+  prompt
+  ```
+
+- **An administrator's file in a folder another account owns**: a user made the folder before an administrator did,
+  and an administrator later wrote the file into it. Whoever owns the folder can replace the file, so it isn't read; as
+  an administrator was involved, it is refused rather than skipped. An administrator deletes `%ProgramData%\fornax4j`
+  and everything in it, makes it again as [above](#making-the-folder), and writes the file again.
+
+  ```text
+  the Fornax4j shared server's config C:\ProgramData\fornax4j\shared-server.properties belongs to Administrators
+  (S-1-5-32-544), but its folder, C:\ProgramData\fornax4j, belongs to S-1-5-21-…-1001, not Administrators, SYSTEM or
+  TrustedInstaller: an administrator meant to set the machine's config in a folder whose owner can replace it; to fix
+  it, an administrator should delete C:\ProgramData\fornax4j and everything in it, re-create it from an elevated
+  prompt as the docs say (…), and write the file again
+  ```
+
+#### The skip warning
+
+A skipped file is said in the shared server's log at start, by `fornax server --detach`, and on the `Config` line of
+`fornax info`. It names the file, the owners it found (by SID), and the fix. When another account made the folder and
+the file:
+
+```text
+the Fornax4j shared server's config C:\ProgramData\fornax4j\shared-server.properties is skipped, as another account
+made it: it belongs to S-1-5-21-…-1001, and its folder, C:\ProgramData\fornax4j, to S-1-5-21-…-1001, not
+Administrators, SYSTEM or TrustedInstaller, so nothing in it is used: the shared server runs as if there were no
+machine's config; to fix it, an administrator should delete C:\ProgramData\fornax4j and re-create it as the docs say
+(…)
+```
+
+An empty folder another account made is said too, as it keeps an administrator from making it. To fix it, an
+administrator deletes `%ProgramData%\fornax4j` and everything in it, makes it again as
+[above](#making-the-folder), then writes the file again.
 
 ## The CLI's own commands
 

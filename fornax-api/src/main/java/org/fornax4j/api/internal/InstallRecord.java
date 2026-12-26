@@ -6,7 +6,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.List;
@@ -58,6 +57,9 @@ public record InstallRecord(Path launcher, String version, String installedBy) {
 
     /** What a refusal ({@link StrictModes#walk}) calls the record. */
     public static final String RECORD_FILE = "the Fornax4j install record";
+
+    /** How a record is checked before it is read: as a file of this account's ({@link TrustedFile#account}). */
+    private static final TrustedFile CHECK = TrustedFile.account(RECORD_FILE, "name a launcher of theirs in it");
 
     /**
      * The install home on {@code osName}, where install.sh puts the versions (the record is in {@link #recordHome}), as
@@ -159,28 +161,17 @@ public record InstallRecord(Path launcher, String version, String installedBy) {
      * the file itself root's or this user's and written by neither its group nor others. Whoever else could change the
      * record could name a launcher of theirs, which an app would run as this user. Read through its real path, without
      * following a link, at most {@link #MAX_BYTES}, and its attributes looked at again after, so one swapped in
-     * meanwhile is refused. Nothing in it is secret, so others may read it. Off POSIX nothing is checked.
+     * meanwhile is refused. Nothing in it is secret, so others may read it. Off POSIX nothing is checked
+     * ({@link TrustedFile#account}).
      *
      * @throws IllegalArgumentException for a record there that isn't taken: refused, malformed, or of a format this
      *                                  code doesn't read; why, as a phrase after its name ("as it ...")
      * @throws IOException              when it couldn't be read
      */
     public static Optional<InstallRecord> read(Path file) throws IOException {
-        Path at = file.toAbsolutePath();
-        boolean posix = at.getFileSystem().supportedFileAttributeViews().contains("unix");
-        int me = StrictModes.processUid();
-        try {
-            if (posix) at = StrictModes.walk(at, me, RECORD_FILE);
-            else if (Files.notExists(at, LinkOption.NOFOLLOW_LINKS)) return Optional.empty();
-        } catch (NoSuchFileException e) {
-            return Optional.empty();
-        }
+        Path at = CHECK.check(file);
+        if (at == null) return Optional.empty();
         var before = Files.readAttributes(at, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        if (!before.isRegularFile()) throw new IllegalArgumentException("isn't a regular file");
-        if (posix) {
-            String why = StrictModes.unsafeFile(at, me, "name a launcher of theirs in it");
-            if (why != null) throw new IllegalArgumentException(why);
-        }
         byte[] content;
         try (InputStream in = Files.newInputStream(at, LinkOption.NOFOLLOW_LINKS)) {
             content = in.readNBytes(MAX_BYTES + 1);
