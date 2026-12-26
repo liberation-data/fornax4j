@@ -36,13 +36,14 @@ import java.util.stream.Collectors;
  *     --baseline &lt;version&gt; --allowed &lt;api-changes.txt&gt;
  *     [--module &lt;name&gt; --old &lt;jar&gt; --new &lt;jar&gt;
  *      --old-classpath &lt;path&gt; --new-classpath &lt;path&gt;]...
- *     [--new-module &lt;name&gt;]...
+ *     [--new-module &lt;name&gt;]... [--removed-module &lt;name&gt;]...
  * </pre>
  *
  * A module's classpaths (the platform's path separator between entries) are what its classes refer to, at each version.
- * {@code --new-module} names a module the baseline release didn't have, which has nothing to compare. Only public and
- * protected members of public and protected classes are API, and not {@code *.internal} packages, which say they are
- * not API (internal plumbing between Fornax4j's own modules).
+ * {@code --new-module} names a module the baseline release didn't have, which has nothing to compare; {@code
+ * --removed-module} one it had that this build doesn't publish, a change named by the module ({@code fornax-x}). Only
+ * public and protected members of public and protected classes are API, and not {@code *.internal} packages, which
+ * say they are not API (internal plumbing between Fornax4j's own modules).
  *
  * <p>Each change is named by the element it changes: a class ({@code org.fornax4j.x.Foo}, nested {@code Foo$Bar}), a
  * method ({@code org.fornax4j.x.Foo#bar(java.lang.String,int)}), a constructor ({@code org.fornax4j.x.Foo#<init>(int)})
@@ -69,11 +70,13 @@ public class ApiCompat {
         Path allowedFile = null;
         List<Module> modules = new ArrayList<>();
         List<String> newModules = new ArrayList<>();
+        List<String> removedModules = new ArrayList<>();
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--baseline" -> baseline = value(args, ++i);
                 case "--allowed" -> allowedFile = Path.of(value(args, ++i));
                 case "--new-module" -> newModules.add(value(args, ++i));
+                case "--removed-module" -> removedModules.add(value(args, ++i));
                 case "--module" -> {
                     String name = value(args, ++i);
                     Map<String, String> m = new LinkedHashMap<>();
@@ -98,17 +101,20 @@ public class ApiCompat {
 
         List<Change> changes = new ArrayList<>();
         for (Module m : modules) changes.addAll(compare(m));
+        for (String n : removedModules) changes.add(new Change(n, n, "MODULE_REMOVED"));
         Set<String> used = new LinkedHashSet<>();
         List<Change> unlisted = new ArrayList<>();
         Map<String, List<Change>> byModule = changes.stream()
                 .collect(Collectors.groupingBy(Change::module, TreeMap::new, Collectors.toList()));
-        for (Module m : modules) {
-            List<Change> found = byModule.getOrDefault(m.name(), List.of());
+        List<String> names = new ArrayList<>(modules.stream().map(Module::name).toList());
+        names.addAll(removedModules);
+        for (String name : names) {
+            List<Change> found = byModule.getOrDefault(name, List.of());
             if (found.isEmpty()) {
-                System.out.println(m.name() + ": no changes that break binary compatibility");
+                System.out.println(name + ": no changes that break binary compatibility");
                 continue;
             }
-            System.out.println(m.name() + ": " + found.size() + " change" + (found.size() == 1 ? "" : "s")
+            System.out.println(name + ": " + found.size() + " change" + (found.size() == 1 ? "" : "s")
                     + " that break" + (found.size() == 1 ? "s" : "") + " binary compatibility");
             for (Change c : found) {
                 String reason = allowed.entries().get(c.element());
@@ -242,7 +248,7 @@ public class ApiCompat {
         System.err.println("ApiCompat: " + problem);
         System.err.println("usage: java -cp <japicmp> scripts/ApiCompat.java --baseline <version> --allowed <file> "
                 + "[--module <name> --old <jar> --new <jar> --old-classpath <path> --new-classpath <path>]... "
-                + "[--new-module <name>]...");
+                + "[--new-module <name>]... [--removed-module <name>]...");
         System.exit(2);
     }
 }

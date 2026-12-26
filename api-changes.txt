@@ -13,6 +13,7 @@
 #   org.fornax4j.x.Foo#bar(java.lang.String,int) a method
 #   org.fornax4j.x.Foo#<init>(int)              a constructor
 #   org.fornax4j.x.Foo#BAR                      a field
+#   fornax-x                                    a module the baseline published, and this build doesn't
 #
 # Once the baseline passes the line's release (the release that published these changes is out, and main is on the
 # next -SNAPSHOT), the check ignores the entries and says so: take them out then, and the baseline line with them.

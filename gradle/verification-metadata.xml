@@ -3,9 +3,7 @@
      build fails. Regenerate it with scripts/update-verification-metadata.sh after adding or bumping a dependency or
      plugin (CONTRIBUTING.md); the script keeps this configuration block and rewrites the components. Trusted without a
      checksum: sources and javadoc jars, which only an IDE fetches, to show code and docs; no build runs or ships one it
-     resolves. The last release's own modules, which apiCompat compares this build with (#1315): their version moves with
-     each release, and nothing runs or ships them. (Gradle keeps the reason attributes below when it rewrites the file,
-     and drops comments inside it.) -->
+     resolves. (Gradle keeps the reason attributes below when it rewrites the file, and drops comments inside it.) -->
 <verification-metadata xmlns="https://schema.gradle.org/dependency-verification" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="https://schema.gradle.org/dependency-verification https://schema.gradle.org/dependency-verification/dependency-verification-1.3.xsd">
    <configuration>
       <verify-metadata>true</verify-metadata>
@@ -13,7 +11,6 @@
       <trusted-artifacts>
          <trust file=".*-javadoc[.]jar" regex="true" reason="only an IDE fetches them; no build runs or ships one"/>
          <trust file=".*-sources[.]jar" regex="true" reason="only an IDE fetches them; no build runs or ships one"/>
-         <trust group="org.fornax4j" name="fornax(-(?!natives|onnxruntime|ffmpeg)[a-z0-9-]+)?" regex="true" reason="the last release's own modules, which only apiCompat reads (#1315), and whose version moves with each release; no build runs or ships one. Not the natives jars or POMs, which builds take"/>
       </trusted-artifacts>
    </configuration>
    <components>

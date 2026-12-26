@@ -989,8 +989,7 @@ gradle.taskGraph.whenReady { graph ->
 // 0.4.9, and when step 11 of RELEASING.md moves main to the next -SNAPSHOT, the release it follows is the baseline. It
 // fails on a change that breaks binary compatibility unless api-changes.txt lists it, with the reason
 // (scripts/ApiCompat.java, japicmp; CONTRIBUTING.md). Not part of `check`: it needs Maven Central, where the release
-// builds offline, so CI runs it in a job of its own. The baseline jars are trusted in gradle/verification-metadata.xml,
-// since they change with every release.
+// builds offline, so CI runs it in a job of its own.
 def apiModules = published.keySet().sort()
 def apiRelease = version.toString() - '-SNAPSHOT'
 // the JDK both tasks run: the root project isn't a Java project, so the toolchains of one that is
@@ -1036,37 +1035,36 @@ tasks.register('apiCompat', Exec) {
     workingDir = rootProject.projectDir
     executable = apiJava.get().executablePath.asFile
     doFirst {
-        // The baseline's jars, without their dependencies: each module's newest version older than this build's. A
-        // detached configuration, not one of the root project's: that project is org.fornax4j:fornax itself, so it
-        // would take the fornax module for its own. Not resolved by resolveDependencies, so no release fetches them,
-        // and a module new since the baseline fails nothing there. Lenient, so that such a module resolves to nothing
-        // here; anything else that fails to resolve (Maven Central down, a checksum) still fails the check.
-        def baselineConfig = configurations.detachedConfiguration(apiModules.collect {
-            dependencies.create("org.fornax4j:$it:(,$apiRelease)")
-        } as Dependency[])
-        baselineConfig.transitive = false
-        baselineConfig.attributes {
-            attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_API))
-            attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category, Category.LIBRARY))
-            attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements, LibraryElements.JAR))
+        // A detached configuration, not one of the root project's: that project is org.fornax4j:fornax itself, so it
+        // would take the fornax module for its own. Not resolved by resolveDependencies, so no release fetches it.
+        // Unchecked here alone (resolutionStrategy), not trusted by name in gradle/verification-metadata.xml, where the
+        // trust would hold for every configuration of every build: the baseline's version moves with each release, and
+        // japicmp only reads its class files.
+        def baselineFiles = { List<String> notations, boolean jars ->
+            def c = configurations.detachedConfiguration(notations.collect { dependencies.create(it) } as Dependency[])
+            c.transitive = false
+            c.resolutionStrategy.disableDependencyVerification()
+            if (jars) c.attributes {
+                attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_API))
+                attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category, Category.LIBRARY))
+                attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements, LibraryElements.JAR))
+            }
+            c.incoming.artifacts.artifacts
         }
-        def view = baselineConfig.incoming.artifactView { lenient = true }
+        // The baseline: the newest fornax-bom on Maven Central older than this build's version. Its POM names every
+        // module that release published, at the release's version; the natives POMs and jars hold no Java API.
+        def bom = new groovy.xml.XmlSlurper().parse(baselineFiles(["org.fornax4j:fornax-bom:(,$apiRelease)@pom".toString()], false).first().file)
+        def baseline = bom.version.text()
+        def baselineModules = bom.dependencyManagement.dependencies.dependency
+                .findAll { it.groupId.text() == 'org.fornax4j' && it.version.text() == baseline }*.artifactId*.text() - pomOnly
+        def missing = apiModules - baselineModules
+        def removed = baselineModules - apiModules
+        // Their jars at exactly that version, without their dependencies: one that fails to resolve fails the check
         def baselineJars = [:]
-        view.artifacts.artifacts.each { a ->
+        baselineFiles((apiModules - missing).collect { "org.fornax4j:$it:$baseline".toString() }, true).each { a ->
             def id = a.id.componentIdentifier
             if (id instanceof ModuleComponentIdentifier) baselineJars[id.module] = [file: a.file, version: id.version]
         }
-        // Gradle's ModuleVersionNotFoundException (internal, so by name): every repository answered, none has it
-        def missing = []
-        view.artifacts.failures.each { f ->
-            def m = apiModules.find { f.message?.contains("org.fornax4j:$it:") }
-            if (m && f.class.simpleName == 'ModuleVersionNotFoundException') missing << m
-            else throw new GradleException("apiCompat: the baseline didn't resolve: ${f.message}", f)
-        }
-        def baseline = baselineJars['fornax-api']?.version
-        if (!baseline) throw new GradleException("apiCompat: no release of org.fornax4j:fornax-api older than $apiRelease on Maven Central")
-        def other = baselineJars.findAll { it.value.version != baseline }
-        if (other) throw new GradleException("apiCompat: the baseline is $baseline, but ${other.collect { "${it.key} resolved to ${it.value.version}" }.join(', ')}")
         // What each version's classes refer to, the module's own jar among them: the baseline's jars, or this build's,
         // then the third-party jars this build's module takes (the baseline's own may have been older ones)
         def thirdParty = { p ->
@@ -1083,6 +1081,7 @@ tasks.register('apiCompat', Exec) {
                   '--old-classpath', (baselineJars.values()*.file + thirdParty(p)).collect { it.absolutePath }.join(File.pathSeparator),
                   '--new-classpath', ([p.tasks.jar.archiveFile.get().asFile] + p.configurations.runtimeClasspath.files).collect { it.absolutePath }.join(File.pathSeparator)]
         }
+        removed.each { a += ['--removed-module', it] }
         args(a)
     }
 }

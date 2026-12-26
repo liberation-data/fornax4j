@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # ApiCompat.java against jars compiled here (#1315): no change, and changes that break nobody (a package-private
 # member removed, an *.internal package changed, a method added), pass; a public method, a public class, a class made
-# package-private and a protected field removed each fail, naming the element; api-changes.txt allows a listed change,
+# package-private, a protected field, a nested class's generic method and a whole module removed each fail, naming the
+# element; api-changes.txt allows a listed change,
 # ignores entries for another baseline, fails on one that matches nothing, and refuses an entry with no reason or no
 # baseline line. JAPICMP_CLASSPATH is japicmp's jars (./gradlew apiCompatTest passes it).
 set -euo pipefail
@@ -23,12 +24,13 @@ mkjar() {
 edit() { sed "$2" "$1" > "$1.new" && mv "$1.new" "$1"; }
 # src NAME FILE: FILE (a path under the source root), from stdin
 src() { mkdir -p "$(dirname "$d/src/$1/$2")"; cat > "$d/src/$1/$2"; }
-# expect STATUS TEXT NEW [ALLOWED]: the old jar against $d/NEW.jar exits STATUS and says TEXT
+# expect STATUS TEXT NEW [ALLOWED [ARG...]]: the old jar against $d/NEW.jar (and the ARGs) exits STATUS and says TEXT
 expect() {
   local want=$1 text=$2 new=$3 allowed=${4:-$d/none.txt} got=0 out
+  shift $(($# < 4 ? $# : 4))
   out=$("$java" --class-path "$JAPICMP_CLASSPATH" "$here/ApiCompat.java" --baseline 1.0 --allowed "$allowed" \
     --module m --old "$d/old.jar" --new "$d/$new.jar" --old-classpath "$d/old.jar" --new-classpath "$d/$new.jar" \
-    --new-module fresh 2>&1) || got=$?
+    --new-module fresh "$@" 2>&1) || got=$?
   [ "$got" = "$want" ] && [[ $out == *"$text"* ]] || fail "$new with $(basename "$allowed"): expected $want and '$text', got $got: $out"
 }
 : > "$d/none.txt"
@@ -41,6 +43,10 @@ public class Foo {
     void hidden() {}
     protected int count;
 }
+EOF
+src old a/Outer.java <<'EOF'
+package a;
+public class Outer { public static class Inner { public void put(java.util.List<String> l, Outer.Inner[] i) {} } }
 EOF
 src old a/Gone.java <<'EOF'
 package a;
@@ -82,12 +88,19 @@ expect 1 "BREAKS   a.Gone  CLASS_REMOVED" class
 copy hidden; edit "$d/src/hidden/a/Gone.java" 's/^public class Gone/class Gone/'; mkjar hidden
 expect 1 "BREAKS   a.Gone" hidden
 
+copy nested; edit "$d/src/nested/a/Outer.java" 's/public void put(java.util.List<String> l, Outer.Inner\[\] i) {}//'; mkjar nested
+expect 1 'BREAKS   a.Outer$Inner#put(java.util.List,a.Outer$Inner[])  METHOD_REMOVED' nested
+
+expect 1 "BREAKS   gone  MODULE_REMOVED" same "$d/none.txt" --removed-module gone
+
 # api-changes.txt
 printf '# a comment\nbaseline 1.0\na.Foo#bar(java.lang.String) replaced by baz (#1)\n' > "$d/allowed.txt"
 expect 0 "allowed  a.Foo#bar(java.lang.String)  METHOD_REMOVED  (api-changes.txt: replaced by baz (#1))" method "$d/allowed.txt"
 expect 0 "every change is listed in api-changes.txt" method "$d/allowed.txt"
 expect 1 "lists a.Foo#bar(java.lang.String), which no change matches" same "$d/allowed.txt"
 expect 1 "BREAKS   a.Gone  CLASS_REMOVED" class "$d/allowed.txt"
+printf 'baseline 1.0\n  gone   its classes moved to m (#2)  \n' > "$d/module.txt"
+expect 0 "allowed  gone  MODULE_REMOVED  (api-changes.txt: its classes moved to m (#2))" same "$d/module.txt" --removed-module gone
 printf 'baseline 0.9\na.Foo#bar(java.lang.String) replaced by baz\n' > "$d/stale.txt"
 expect 1 "lists 1 change against 0.9, not the baseline 1.0: ignored" method "$d/stale.txt"
 printf 'baseline 1.0\na.Foo#bar(java.lang.String)\n' > "$d/reasonless.txt"

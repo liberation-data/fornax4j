@@ -45,11 +45,12 @@ are; `-Pfornax.natives.pack=true` packs them into one `natives.tar.xz`, as a rel
 - **Binary compatibility with the last release.** Code compiled against the last release must still link against
   yours. CI's "Check binary compatibility" step runs `./gradlew apiCompat`, which compares each module published to
   Maven Central (the keys of `published` in `build.gradle`) with the same module of the baseline: the newest release
-  on Maven Central older than `gradle.properties`' version. So `0.4.10-SNAPSHOT` checks against 0.4.9, and the
+  on Maven Central older than `gradle.properties`' version, whose `fornax-bom` names the modules it published. So `0.4.10-SNAPSHOT` checks against 0.4.9, and the
   baseline moves on by itself when a release moves main to the next `-SNAPSHOT` (`RELEASING.md` step 11). The API
   is every public and protected class and member, except in `*.internal` packages, which aren't API. It fails on a
   change that breaks binary compatibility (a public method, constructor, field or class removed or made less
-  accessible, a changed return or parameter type, a method made static, and the like), naming each in the job log.
+  accessible, a changed return or parameter type, a method made static, a module the baseline published that this
+  build doesn't, and the like), naming each in the job log.
   Keep the old element instead where you can: deprecate it and have it call the new one, as `SharedLocations` keeps
   its 0.4.9 constructor. When a break is the right call, list it in `api-changes.txt`, one line per element: the
   element as the check names it, then the reason, which a user upgrading should be able to act on. Above the first
