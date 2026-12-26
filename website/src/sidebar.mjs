@@ -50,5 +50,5 @@ export const sidebar = [
     },
     { label: 'Benchmarks', items: [{ slug: 'docs/benchmarks' }, 'docs/catalogue-benchmarks'] },
     { label: 'Troubleshooting', items: [{ slug: 'docs/troubleshooting' }] },
-    { label: 'Reference', items: [{ slug: 'docs/reference' }] }
+    { label: 'Reference', items: [{ slug: 'docs/reference' }, { slug: 'docs/sharing', badge: 'Next' }] }
 ];
