@@ -149,10 +149,12 @@ detection), about 16 GB of downloads. It goes with the memory switch:
 ./gradlew test --tests '*IT' -Pfornax.backend=cuda -Pfornax.gpuTests=basic -Pfornax.gpuMemory=16
 ```
 
-On a fresh Linux machine, `scripts/gpu16-run.sh` does it all: it builds the CUDA natives for the GPU it finds
+On a fresh Linux machine, `scripts/gpu-tests.sh` does it all: it builds the CUDA natives for the GPU it finds
 (`vulkan` as an argument for Vulkan's), downloads the models the selected tests declare, runs them, and writes
-`build/gpu16/summary.md`. It runs the basic set; `scripts/gpu16-run.sh full` runs every test that fits (about 90 GB of
-downloads on 16 GB). The top of the script lists what the machine needs.
+`build/gpu-tests/summary.md`. A model the catalogue hasn't got is sized by asking the Hub before anything is
+downloaded, so a test it makes too big is skipped rather than fetched for (`-Pfornax.gpuMemory.sizes` takes those
+sizes). It runs the basic set; `scripts/gpu-tests.sh full` runs every test that fits (about 90 GB of downloads on
+16 GB). The top of the script lists what the machine needs.
 
 ## Metal
 

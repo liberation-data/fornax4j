@@ -90,6 +90,41 @@ class GpuMemoryConditionTest {
         assertEquals("needs 20.0 GB, over the 12.8 GB (80% of 16 GB): qwen3-coder-30b (peak measured)", GpuMemoryCondition.reason(settings(16), big));
     }
 
+    /**
+     * A plan made before the downloads decides as the run after them: a file outside the catalogue, of unknown size on
+     * a fresh machine, is listed as unsized, and once the Hub's size for it is given, it is skipped as it would be once
+     * downloaded, rather than downloaded for nothing. A copy in the cache wins over the Hub's figure.
+     */
+    @Test
+    void theHubsSizesDecideAPlanMadeBeforeTheDownloads() throws Exception {
+        var fresh = settings(16);
+        var unknown = decide(16, Fixture.class, "unknownFile");
+        assertEquals("run", unknown.verdict(), "at least small's, which fits");
+        GpuMemoryCondition.record(fresh, unknown);
+        assertEquals(java.util.List.of(
+                "fetch\torg/small\tsmall.gguf\tr1",
+                "fetch\torg/nowhere\tx.gguf\t-",
+                "unsized\torg/nowhere\tx.gguf\t-"),
+                Files.readAllLines(fresh.report()).subList(1, 4));
+
+        Path tsv = dir.resolve("sizes.tsv");
+        Files.writeString(tsv, "org/nowhere\tx.gguf\t" + 15 * ModelNeedsTest.GB + "\norg/broken\tnot-a-number\n"
+                + "org/cached\ta.gguf\t" + 50 * ModelNeedsTest.GB + "\n");
+        var hub = GpuMemoryCondition.hubSizes(tsv);
+        assertEquals(java.util.Map.of(new ModelNeeds.File("org/nowhere", "x.gguf"), 15 * ModelNeedsTest.GB,
+                new ModelNeeds.File("org/cached", "a.gguf"), 50 * ModelNeedsTest.GB), hub);
+        var needs = ModelNeeds.parse(ModelNeedsTest.JSON, GpuMemoryCondition.sizes((repo, path) -> repo.equals("org/cached")
+                ? java.util.OptionalLong.of(5 * ModelNeedsTest.GB) : java.util.OptionalLong.empty(), hub));
+        var sized = new Settings(16, needs, dir.resolve("sized.tsv"), true);
+        Method m = Fixture.class.getDeclaredMethod("unknownFile");
+        var d = GpuMemoryCondition.decide(sized, "x", GpuMemoryCondition.declared(Fixture.class, m), Set.of());
+        assertEquals("skip", d.verdict(), "1.2 × 15 GB, over 12.8 GB");
+        assertEquals(java.util.List.of(), d.need().unsized());
+        Method cached = Fixture.Inner.class.getDeclaredMethod("cached");
+        assertEquals("run", GpuMemoryCondition.decide(sized, "y", GpuMemoryCondition.declared(Fixture.Inner.class, cached), Set.of())
+                .verdict(), "the cache's 5 GB, not the Hub's 50");
+    }
+
     @Test
     void eachDecisionIsALineAndARunningTestsFilesAreFetchLines() throws Exception {
         var s = settings(16);

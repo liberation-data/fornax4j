@@ -16,12 +16,15 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 
 /**
@@ -31,12 +34,15 @@ import java.util.function.Function;
  * {@code META-INF/services}, and sets the properties below. A test that declares no model runs.
  *
  * <p>A test runs when what it needs is at most {@link #SHARE} of the GPU's memory: the rest is the driver's, the
- * display's, and what a peak measured on another machine leaves out. Where what it needs can't be told (only files of
- * unknown size: outside the catalogue and not yet downloaded), it runs, and skips itself as before when they aren't there.
+ * display's, and what a peak measured on another machine leaves out. A file outside the catalogue is sized by its copy
+ * in the Hugging Face cache, else by {@code -Dfornax.gpuMemory.sizes}, a file of the sizes the Hub gave (tab-separated:
+ * repo, file and bytes), so that a plan made before the downloads decides as the run after them will. Where what it
+ * needs can't be told (only files of unknown size), it runs, and skips itself as before when they aren't there.
  *
  * <p>Each decision is a line of {@code -Dfornax.gpuMemory.report} (tab-separated: run, skip or unknown, the test, what
  * it needs in GB, and why), and each file a test that runs would load or read ({@link Models#reads}) a {@code fetch}
- * line (repo, file and revision, or {@code -}), for {@code scripts/gpu16-run.sh}. With
+ * line (repo, file and revision, or {@code -}), and each file it loads of unknown size an {@code unsized} line too, for
+ * {@code scripts/gpu-tests.sh}, which asks the Hub their sizes and plans again with them. With
  * {@code -Dfornax.gpuMemory.plan=true} nothing runs: as a test listener, this decides every test of the plan JUnit is
  * about to run, after Gradle's filters and tags, and disables them all, so the list needs no GPU, natives or models.
  */
@@ -57,7 +63,9 @@ public final class GpuMemoryCondition implements ExecutionCondition, TestExecuti
             if (gb == null) return null;
             Path catalog = Path.of(System.getProperty("fornax.gpuMemory.catalog", "website/src/data/catalog.json"));
             String report = System.getProperty("fornax.gpuMemory.report");
-            return new Settings(Double.parseDouble(gb), ModelNeeds.read(catalog, GpuMemoryCondition::cachedSize),
+            String sizes = System.getProperty("fornax.gpuMemory.sizes", "");
+            var hub = sizes.isBlank() ? Map.<ModelNeeds.File, Long>of() : hubSizes(Path.of(sizes));
+            return new Settings(Double.parseDouble(gb), ModelNeeds.read(catalog, sizes(GpuMemoryCondition::cachedSize, hub)),
                     report == null ? null : Path.of(report), Boolean.getBoolean("fornax.gpuMemory.plan"));
         }
     }
@@ -151,8 +159,14 @@ public final class GpuMemoryCondition implements ExecutionCondition, TestExecuti
         String need = d.need().known() ? String.format(Locale.ROOT, "%s%.1f", d.need().atLeast() ? ">=" : "",
                 d.need().bytes() / (double) (1L << 30)) : "?";
         lines.append(String.join("\t", d.verdict(), d.test(), need, d.need().why())).append('\n');
-        if (d.runs()) d.need().downloads().forEach((f, revision) ->
-                lines.append(String.join("\t", "fetch", f.repo(), f.path(), revision == null ? "-" : revision)).append('\n'));
+        if (d.runs()) {
+            d.need().downloads().forEach((f, revision) ->
+                    lines.append(String.join("\t", "fetch", f.repo(), f.path(), revision == null ? "-" : revision)).append('\n'));
+            for (var f : d.need().unsized()) {
+                String revision = d.need().downloads().get(f);
+                lines.append(String.join("\t", "unsized", f.repo(), f.path(), revision == null ? "-" : revision)).append('\n');
+            }
+        }
         try {
             Files.createDirectories(s.report().toAbsolutePath().getParent());
             Files.writeString(s.report(), lines, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
@@ -167,6 +181,28 @@ public final class GpuMemoryCondition implements ExecutionCondition, TestExecuti
     }
 
     private static String gb(double gb) { return gb == Math.rint(gb) ? String.valueOf((long) gb) : String.valueOf(gb); }
+
+    /** A file's size: its copy's in the cache by {@code cached}, else the Hub's from {@code hub}. */
+    static BiFunction<String, String, OptionalLong> sizes(BiFunction<String, String, OptionalLong> cached, Map<ModelNeeds.File, Long> hub) {
+        return (repo, path) -> {
+            var c = cached.apply(repo, path);
+            if (c.isPresent()) return c;
+            Long bytes = hub.get(new ModelNeeds.File(repo, path));
+            return bytes == null ? OptionalLong.empty() : OptionalLong.of(bytes);
+        };
+    }
+
+    /** The sizes in a file of {@code repo, file, bytes} lines, tab-separated, as the Hub gave them. */
+    static Map<ModelNeeds.File, Long> hubSizes(Path tsv) throws IOException {
+        Map<ModelNeeds.File, Long> out = new HashMap<>();
+        for (String line : Files.readAllLines(tsv, StandardCharsets.UTF_8)) {
+            String[] f = line.split("\t");
+            if (f.length != 3) continue;
+            try { out.put(new ModelNeeds.File(f[0], f[1]), Long.parseLong(f[2].strip())); }
+            catch (NumberFormatException e) { /* a size the Hub didn't give: the file stays of unknown size */ }
+        }
+        return out;
+    }
 
     /** A file's size in the Hugging Face cache, if it is there. */
     static OptionalLong cachedSize(String repo, String path) {

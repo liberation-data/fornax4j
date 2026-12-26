@@ -2,9 +2,9 @@
 # Runs integration tests whose models fit this machine's GPU, and writes a short summary (#1335). Made for a fresh Linux
 # machine with an NVIDIA GPU of about 16 GB, a rented T4 or L4 or a desktop card: it builds the CUDA natives (or
 # Vulkan's), lists the tests that fit (-Pfornax.gpuMemory, by what the catalogue says the models each test declares
-# with @Models need), downloads those models, runs the tests, and writes build/gpu16/summary.md.
+# with @Models need), downloads those models, runs the tests, and writes build/gpu-tests/summary.md.
 #
-#   scripts/gpu16-run.sh [basic|full] [cuda|vulkan]          e.g. FORNAX_GPU16_TESTS='*WhisperModelIT' scripts/gpu16-run.sh full
+#   scripts/gpu-tests.sh [basic|full] [cuda|vulkan]          e.g. FORNAX_GPU_TESTS='*WhisperModelIT' scripts/gpu-tests.sh full
 #
 # basic (the default): the tests tagged basic, one or two of each engine's on small models (chat, embeddings, reranking,
 # Whisper, Kokoro, a FLUX 3 Image Klein image, an upscaler, ACE-Step turbo, Demucs, Grounding DINO), about 16 GB of
@@ -13,19 +13,21 @@
 #
 # Needs JDK 25 (java on the PATH), git, CMake, Ninja and a C++17 compiler; for CUDA the toolkit with cuBLAS at
 # CUDA_PATH (default /usr/local/cuda, nvcc on the PATH), for Vulkan its headers, glslc and SPIRV-Headers (the GPU
-# backends guide has the packages); python3, and the hf command to download models (pip install -U huggingface_hub);
-# ffmpeg for the speech tests. Downloads go into the Hugging Face cache (HF_HOME).
+# backends guide has the packages); python3, and the hf command and curl to download models (pip install -U
+# huggingface_hub); for the full set, ffmpeg, which its speech tests decode MP3s with. Downloads go into the Hugging
+# Face cache (HF_HOME). A file a test loads that the catalogue hasn't got is sized by asking the Hub (a HEAD request,
+# with HF_TOKEN when it is set), before anything is downloaded, so that a test it makes too big isn't fetched for.
 #
 # Env: FORNAX_GPU_MEMORY, the GPU's memory in GB (default: the first GPU's, as nvidia-smi says, else 16).
-# Env: FORNAX_GPU16_TESTS, the Gradle test filter (default '*IT', every integration test).
-# Env: FORNAX_GPU16_FETCH=0 downloads nothing: a test whose model isn't in the cache skips itself, as always.
+# Env: FORNAX_GPU_TESTS, the Gradle test filter (default '*IT', every integration test).
+# Env: FORNAX_GPU_FETCH=0 downloads nothing: a test whose model isn't in the cache skips itself, as always.
 # Env: CUDA_ARCH, the CUDA architecture to build for (default: the GPU's, from nvidia-smi: 75 on a T4, 89 on an L4);
 # CMAKE_EXTRA, when set, is passed to native/build.sh instead.
-# Out: build/gpu16/ holds summary.md, plan.tsv (each test's decision, and the files to fetch), natives.log, fetch.log,
-# plan.log and test.log; the test reports are in each module's build/reports/tests/test/.
+# Out: build/gpu-tests/ holds summary.md, plan.tsv (each test's decision, and the files to fetch), sizes.tsv (the Hub's
+# sizes of files the catalogue hasn't got), natives.log, fetch.log, plan.log and test.log; the test reports are in each module's build/reports/tests/test/.
 set -euo pipefail
 
-usage='usage: scripts/gpu16-run.sh [basic|full] [cuda|vulkan]'
+usage='usage: scripts/gpu-tests.sh [basic|full] [cuda|vulkan]'
 SET=basic
 BACKEND=cuda
 for arg in "$@"; do
@@ -36,15 +38,16 @@ for arg in "$@"; do
     esac
 done
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-OUT=$ROOT/build/gpu16
-TESTS=${FORNAX_GPU16_TESTS:-*IT}
+OUT=$ROOT/build/gpu-tests
+TESTS=${FORNAX_GPU_TESTS:-*IT}
 cd "$ROOT"
 mkdir -p "$OUT"
 
 need=(java git cmake ninja c++ python3)
 [ "$BACKEND" = cuda ] && need+=(nvcc)
 [ "$BACKEND" = vulkan ] && need+=(glslc)
-[ "${FORNAX_GPU16_FETCH:-1}" = 0 ] || need+=(hf)
+[ "$SET" = full ] && need+=(ffmpeg)
+[ "${FORNAX_GPU_FETCH:-1}" = 0 ] || need+=(hf curl)
 for tool in "${need[@]}"; do command -v "$tool" > /dev/null || { echo "missing: $tool (see the top of $0)" >&2; exit 2; }; done
 major=$(java -version 2>&1 | sed -n 's/.*version "\([0-9]*\).*/\1/p' | head -1)
 [ "${major:-0}" -ge 25 ] || { echo "java on the PATH is ${major:-unknown}: JDK 25 is needed" >&2; exit 2; }
@@ -65,25 +68,57 @@ echo "==> $gpu, $gb GB; $BACKEND; the $SET set of $TESTS"
 
 # A machine shared through heavy-lock (the project's own) queues this as one GPU job; a rented one has none
 lock=()
-[ -x "$HOME/.local/bin/heavy-lock" ] && lock=("$HOME/.local/bin/heavy-lock" --gpu --mem $(( ${gb%.*} + 12 )) gpu16-run --)
+[ -x "$HOME/.local/bin/heavy-lock" ] && lock=("$HOME/.local/bin/heavy-lock" --gpu --mem $(( ${gb%.*} + 12 )) gpu-tests --)
 
 gradle=(./gradlew --no-daemon --continue -Pfornax.backend="$BACKEND" -Pfornax.gpuMemory="$gb" cleanTest test --tests "$TESTS")
 [ "$SET" = basic ] && gradle+=(-Pfornax.gpuTests=basic)
 collect() { cat ./*/build/gpu-memory/test.tsv 2> /dev/null || true; }
+plan() {
+    "${gradle[@]}" -Pfornax.gpuMemory.plan=true > "$OUT/plan.log" 2>&1 || { tail -40 "$OUT/plan.log"; echo "the plan failed: $OUT/plan.log" >&2; exit 4; }
+    collect > "$OUT/plan.tsv"
+}
+# A Hub file's size, without downloading it (repo, revision, path): x-linked-size for a file in LFS, else content-length
+hub_size() {
+    local url="https://huggingface.co/$1/resolve/$2/$3" headers
+    if [ -n "${HF_TOKEN:-}" ]; then   # the token goes in as a file of headers, never on a command line
+        headers=$(curl -sfIL --max-time 30 -H @<(printf 'Authorization: Bearer %s\n' "$HF_TOKEN") "$url") || return 1
+    else
+        headers=$(curl -sfIL --max-time 30 "$url") || return 1
+    fi
+    tr -d '\r' <<< "$headers" | awk -F': *' '
+        tolower($1) == "x-linked-size" && !l { l = $2 }
+        tolower($1) == "content-length" { c = $2 }
+        END { s = l != "" ? l : c; if (s !~ /^[0-9]+$/) exit 1; print s }'
+}
 
-echo "==> which tests of the $SET set fit (build/gpu16/plan.tsv): the natives and models aren't needed for this"
-"${gradle[@]}" -Pfornax.gpuMemory.plan=true > "$OUT/plan.log" 2>&1 || { tail -40 "$OUT/plan.log"; echo "the plan failed: $OUT/plan.log" >&2; exit 4; }
-collect > "$OUT/plan.tsv"
+echo "==> which tests of the $SET set fit (build/gpu-tests/plan.tsv): the natives and models aren't needed for this"
+plan
+if [ "${FORNAX_GPU_FETCH:-1}" != 0 ] && grep -q $'^unsized\t' "$OUT/plan.tsv"; then
+    # Files the catalogue hasn't got, not yet downloaded: the Hub's sizes for them, so that the plan (and the run, which
+    # finds them in the cache) skips a test they make too big rather than download them for it
+    echo "==> asking the Hub the sizes of the files the catalogue hasn't got (build/gpu-tests/sizes.tsv)"
+    : > "$OUT/sizes.tsv"
+    while IFS=$'\t' read -r _ repo file revision; do
+        [ "$revision" = - ] && revision=main
+        if bytes=$(hub_size "$repo" "$revision" "$file"); then
+            printf '%s\t%s\t%s\n' "$repo" "$file" "$bytes" >> "$OUT/sizes.tsv"
+        else
+            echo "  size unknown: $repo $file (its tests run, and skip themselves if it isn't downloaded)"
+        fi
+    done < <(grep $'^unsized\t' "$OUT/plan.tsv" | sort -u)
+    gradle+=(-Pfornax.gpuMemory.sizes="$OUT/sizes.tsv")
+    plan
+fi
 grep '^gpu-memory, ' "$OUT/plan.log" || true
 
-echo "==> native/build.sh $BACKEND (build/gpu16/natives.log)"
+echo "==> native/build.sh $BACKEND (build/gpu-tests/natives.log)"
 extra=${CMAKE_EXTRA:-}
 [ "$BACKEND" = cuda ] && [ -z "$extra" ] && [ -n "$arch" ] && extra="-DCMAKE_CUDA_ARCHITECTURES=$arch"
 CMAKE_EXTRA="$extra" "${lock[@]}" native/build.sh "$BACKEND" > "$OUT/natives.log" 2>&1 ||
     { tail -40 "$OUT/natives.log"; echo "native build failed: $OUT/natives.log" >&2; exit 3; }
 
-if [ "${FORNAX_GPU16_FETCH:-1}" != 0 ]; then
-    echo "==> downloading the models the tests that fit declare (build/gpu16/fetch.log)"
+if [ "${FORNAX_GPU_FETCH:-1}" != 0 ]; then
+    echo "==> downloading the models the tests that fit declare (build/gpu-tests/fetch.log)"
     : > "$OUT/fetch.log"
     failed=0
     while IFS=$'\t' read -r _ repo file revision; do
@@ -94,9 +129,9 @@ if [ "${FORNAX_GPU16_FETCH:-1}" != 0 ]; then
     (( failed == 0 )) || echo "  $failed files not downloaded (gated, or gone): their tests skip themselves"
 fi
 
-echo "==> ./gradlew ${gradle[*]:3} (build/gpu16/test.log)"
+echo "==> ./gradlew ${gradle[*]:3} (build/gpu-tests/test.log)"
 status=0
-"${lock[@]}" "${gradle[@]}" 2>&1 | tee "$OUT/test.log" > /dev/null || status=$?
+"${lock[@]}" "${gradle[@]}" 2>&1 | tee "$OUT/test.log" || status=$?
 collect > "$OUT/run.tsv"
 
 # The summary: the machine, then each module's counts from the JUnit reports, the failures, and what didn't fit

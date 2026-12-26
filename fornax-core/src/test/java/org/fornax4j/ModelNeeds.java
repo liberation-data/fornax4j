@@ -20,8 +20,8 @@ import java.util.function.BiFunction;
  * What the models a test declares ({@link Models}) need, by the catalogue's figures in
  * {@code website/src/data/catalog.json} (which CatalogPage writes from {@code ModelCatalog} and the measured peaks in
  * {@code catalogue-benchmarks.json}): a set's measured peak, else its estimate. A Hub file outside the catalogue needs
- * {@link #ESTIMATE_FACTOR} times the files of its repo the test declares, sized by the catalogue or the Hugging Face
- * cache; a file in neither is of unknown size. A test needs the most any one of them needs, not their sum. What it
+ * {@link #ESTIMATE_FACTOR} times the files of its repo the test declares, sized by the catalogue, the Hugging Face
+ * cache, or the sizes the Hub gave {@code scripts/gpu-tests.sh}; a file in none of them is of unknown size. A test needs the most any one of them needs, not their sum. What it
  * only reads ({@link Models#reads}) needs no GPU memory, and is downloaded all the same.
  */
 public final class ModelNeeds {
@@ -45,12 +45,14 @@ public final class ModelNeeds {
      * What a test needs: {@code bytes}, unless nothing it loads is of known size ({@link #known} false); why, in words;
      * and whether a file it loads is of unknown size, so that it needs at least that. {@code sets} are the catalogue
      * sets it loads; {@code downloads} the files to download for it, what it loads and what it reads, each with its
-     * revision where the entry or the catalogue pins one ({@code null} otherwise).
+     * revision where the entry or the catalogue pins one ({@code null} otherwise); {@code unsized} the files it loads
+     * whose size is unknown, which the Hub can tell before they are downloaded.
      */
-    public record Need(long bytes, boolean known, boolean atLeast, String why, List<Model> sets, Map<File, String> downloads) {}
+    public record Need(long bytes, boolean known, boolean atLeast, String why, List<Model> sets, Map<File, String> downloads,
+                       List<File> unsized) {}
 
     private final List<Model> sets;
-    /** The size of a file in the Hugging Face cache, if it is there. */
+    /** The size of a file outside the catalogue (in the Hugging Face cache, or as the Hub says), if it is known. */
     private final BiFunction<String, String, OptionalLong> cached;
 
     ModelNeeds(List<Model> sets, BiFunction<String, String, OptionalLong> cached) {
@@ -58,7 +60,7 @@ public final class ModelNeeds {
         this.cached = cached;
     }
 
-    /** The catalogue in {@code catalogJson}, with sizes of other files from the cache by {@code cached}. */
+    /** The catalogue in {@code catalogJson}, with sizes of other files by {@code cached} (the cache's, or the Hub's). */
     public static ModelNeeds read(Path catalogJson, BiFunction<String, String, OptionalLong> cached) throws IOException {
         return parse(Files.readString(catalogJson), cached);
     }
@@ -109,7 +111,7 @@ public final class ModelNeeds {
     /** The set with this id or alias. */
     Optional<Model> named(String name) { return sets.stream().filter(m -> m.isNamed(name)).findFirst(); }
 
-    /** A file's size: the catalogue's, else its copy's in the cache. */
+    /** A file's size: the catalogue's, else what {@code cached} knows (its copy's in the cache, or the Hub's). */
     OptionalLong size(File f) {
         var c = sets.stream().filter(m -> m.sizes().containsKey(f)).mapToLong(m -> m.sizes().get(f)).findFirst();
         return c.isPresent() ? c : cached.apply(f.repo(), f.path());
@@ -141,7 +143,7 @@ public final class ModelNeeds {
             var f = file(e);
             if (f.isPresent()) download(downloads, f.get(), e); else downloads.putAll(set(e).revisions());
         }
-        if (loads.isEmpty()) return new Need(0, true, false, "loads no model", List.of(), Collections.unmodifiableMap(downloads));
+        if (loads.isEmpty()) return new Need(0, true, false, "loads no model", List.of(), Collections.unmodifiableMap(downloads), List.of());
         // the other files, by repo: one repo's files are loaded together (a model and its mmproj)
         Map<String, Long> byRepo = new LinkedHashMap<>();
         List<File> unknown = new ArrayList<>();
@@ -152,7 +154,8 @@ public final class ModelNeeds {
         var repo = byRepo.entrySet().stream().max(Map.Entry.comparingByValue()).orElse(null);
         Model largest = used.stream().max(Comparator.comparingLong(Model::bytes)).orElse(null);
         if (largest == null && repo == null) {
-            return new Need(0, false, true, "files of unknown size: " + unknown, List.of(), Collections.unmodifiableMap(downloads));
+            return new Need(0, false, true, "files of unknown size: " + unknown, List.of(), Collections.unmodifiableMap(downloads),
+                    List.copyOf(unknown));
         }
         long estimate = repo == null ? 0 : Math.round(repo.getValue() * ESTIMATE_FACTOR);
         long bytes;
@@ -165,7 +168,8 @@ public final class ModelNeeds {
             why = ESTIMATE_FACTOR + " × its files of " + repo.getKey() + " (" + gb(repo.getValue()) + "), not a catalogue model";
         }
         if (!unknown.isEmpty()) why += "; files of unknown size: " + unknown;
-        return new Need(bytes, true, !unknown.isEmpty(), why, List.copyOf(used), Collections.unmodifiableMap(downloads));
+        return new Need(bytes, true, !unknown.isEmpty(), why, List.copyOf(used), Collections.unmodifiableMap(downloads),
+                List.copyOf(unknown));
     }
 
     /** The set an entry names, or the reason it names none. */

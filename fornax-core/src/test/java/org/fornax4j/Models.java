@@ -10,7 +10,7 @@ import java.lang.annotation.Target;
 /**
  * The models an integration test loads: what it needs, never which GPUs it runs on, so that one declaration serves a
  * 16 GB card, a 24 GB one and the 128 GB reference machine alike (#1335). {@link GpuMemoryCondition} reads it under
- * {@code -Pfornax.gpuMemory=<GB>}, and the files it names are what {@code scripts/gpu16-run.sh} downloads.
+ * {@code -Pfornax.gpuMemory=<GB>}, and the files it names are what {@code scripts/gpu-tests.sh} downloads.
  *
  * <p>Each entry is a catalogue id or alias ({@code "qwen3-0.6b"}, {@code "song:acestep-turbo"}), whose need is the
  * catalogue's (website/src/data/catalog.json), or a Hub file outside the catalogue as {@code "org/repo/path/in/repo"},

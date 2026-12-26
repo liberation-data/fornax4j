@@ -162,6 +162,8 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
         // (@Models) need, and none of the rest, each skipped with why (#1335). fornax-core's test GpuMemoryCondition
         // decides; the decisions go to build/gpu-memory/<task>.tsv, and the skipped are listed at the end.
         // -Pfornax.gpuMemory.plan=true decides and runs nothing: a list, without a GPU or models.
+        // -Pfornax.gpuMemory.sizes=<file>: sizes the Hub gave for files outside the catalogue not yet downloaded (repo,
+        // file and bytes, tab-separated), so that a plan before the downloads decides as the run after them (gpu-tests.sh).
         def gpuMemory = providers.gradleProperty('fornax.gpuMemory').orNull
         if (gpuMemory) {
             def report = layout.buildDirectory.file("gpu-memory/${name}.tsv").get().asFile
@@ -172,12 +174,14 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
             systemProperty 'fornax.gpuMemory.catalog', rootProject.file('website/src/data/catalog.json').absolutePath
             systemProperty 'fornax.gpuMemory.report', report.absolutePath
             systemProperty 'fornax.gpuMemory.plan', plan
+            def sizes = providers.gradleProperty('fornax.gpuMemory.sizes').orNull
+            if (sizes) systemProperty 'fornax.gpuMemory.sizes', file(sizes).absolutePath
             filter.failOnNoMatchingTests = false   // --tests '*IT' across every module, some of which have none
             outputs.upToDateWhen { false }         // the decisions are made, written and shown on every run
             doFirst { report.delete() }
             afterSuite { desc, result ->
                 if (desc.parent != null || !report.exists()) return
-                def lines = report.readLines().findAll { !it.startsWith('fetch\t') }.collect { it.split('\t', 4) }
+                def lines = report.readLines().collect { it.split('\t', 4) }.findAll { it[0] in ['run', 'skip', 'unknown'] }
                 def shown = plan == 'true' ? lines : lines.findAll { it[0] == 'skip' }
                 println "gpu-memory, ${taskPath}: ${lines.count { it[0] == 'run' }} run, ${lines.count { it[0] == 'skip' }} skipped, " +
                         "${lines.count { it[0] == 'unknown' }} of unknown need (they run) for a ${gpuMemory} GB GPU; ${report}"
@@ -621,23 +625,30 @@ project(':fornax-core') {
         systemProperty 'fornax.repo', rootProject.projectDir.absolutePath   // ModelNeedsTest reads the catalogue's catalog.json
         inputs.file(rootProject.file('website/src/data/catalog.json')).withPathSensitivity(PathSensitivity.RELATIVE)
     }
-    // Every test of every integration test declares the models it loads (@Models), by names the catalogue has
-    // (ModelsCheck, #1335): it loads every module's compiled tests, as JUnit finds them
-    def testedModules = { rootProject.subprojects.findAll { it.file('src/test/java').isDirectory() && it.plugins.hasPlugin('java') } }
-    def checkModels = tasks.register('checkModels', JavaExec) {
-        group = 'verification'
-        description = 'Fails when a test of an integration test (*IT) is covered by no @Models, or one names a model the catalogue hasn\'t got'
-        classpath = files({ testedModules().collect { it.sourceSets.test.runtimeClasspath } })
-        mainClass = 'org.fornax4j.ModelsCheck'
-        def catalog = rootProject.file('website/src/data/catalog.json')
-        inputs.file(catalog).withPathSensitivity(PathSensitivity.RELATIVE)
-        argumentProviders.add({ [catalog.absolutePath] + testedModules().collectMany { it.sourceSets.test.output.classesDirs.files*.absolutePath } } as CommandLineArgumentProvider)
-        def stamp = layout.buildDirectory.file('check-models.ok')
-        outputs.file(stamp)
-        doLast { stamp.get().asFile.text = 'ok' }
-    }
-    tasks.named('check') { dependsOn checkModels }
 }
+
+// Every test of every integration test declares the models it loads (@Models), by names the catalogue has
+// (ModelsCheck, #1335): it loads every module's compiled tests, as JUnit finds them. On the root project, so that one
+// module's check doesn't compile every module's tests: the root's check runs it.
+apply plugin: 'jvm-toolchains'   // javaToolchains, for the JDK the tests are built for
+def testedModules = { rootProject.subprojects.findAll { it.file('src/test/java').isDirectory() && it.plugins.hasPlugin('java') } }
+def checkModels = tasks.register('checkModels', JavaExec) {
+    group = 'verification'
+    description = 'Fails when a test of an integration test (*IT) is covered by no @Models, or one names a model the catalogue hasn\'t got'
+    classpath = files({ testedModules().collect { it.sourceSets.test.runtimeClasspath } })
+    mainClass = 'org.fornax4j.ModelsCheck'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+    def catalog = rootProject.file('website/src/data/catalog.json')
+    inputs.file(catalog).withPathSensitivity(PathSensitivity.RELATIVE)
+    // the modules' test classes, as a file collection made now: the arguments, read at execution, reach no project
+    def testClasses = files({ testedModules().collect { it.sourceSets.test.output.classesDirs } })
+    def catalogPath = catalog.absolutePath
+    argumentProviders.add({ [catalogPath] + testClasses.files*.absolutePath } as CommandLineArgumentProvider)
+    def stamp = layout.buildDirectory.file('check-models.ok')
+    outputs.file(stamp)
+    doLast { stamp.get().asFile.text = 'ok' }
+}
+tasks.named('check') { dependsOn checkModels }
 
 project(':fornax-jitllm') {
     dependencies {
@@ -1286,7 +1297,8 @@ project(':fornax-studio-server') {
         inputs.file engineSources
         inputs.dir enginePatches
         inputs.property 'commit', fornaxCommit
-        inputs.property 'version', project.version.toString()
+        def version = project.version.toString()   // read now: doLast can't reach the project under the configuration cache
+        inputs.property 'version', version
         outputs.dir aboutDir
         doLast {
             def lines = engineSources.readLines()
@@ -1297,7 +1309,7 @@ project(':fornax-studio-server') {
             def facts = new Properties()
             facts['fornax.commit'] = fornaxCommit.get()
             // the shared server's version check: the jar's manifest has no version
-            facts['fornax.version'] = project.version.toString()
+            facts['fornax.version'] = version
             facts['engines'] = engines.collect { it[0] }.join(',')
             engines.each { name, commit ->
                 facts["${name}.upstream".toString()] = tags[name] ?: commit.take(7)
