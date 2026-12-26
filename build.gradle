@@ -76,6 +76,9 @@ allprojects {
 
 // The BOM and the natives POMs are POMs, not Java libraries.
 def pomOnly = ['fornax-bom', 'fornax-natives', 'fornax-onnxruntime', 'fornax-ffmpeg']
+// Published, but no Java API: the BOM, a natives POM, or a natives jar (named <its POM>-<platform>). The one rule for
+// what is published besides `published`'s modules, and for which of a release's modules apiCompat leaves out.
+def isPlatformOrNatives = { String name -> pomOnly.any { name == it || name.startsWith("$it-") } }
 
 // A POM whose profiles depend on the natives jar for the host (fornax-natives, fornax-onnxruntime): Maven activates a
 // dependency's profiles by the building machine's OS and arch, so a Maven build takes the right jar with no profiles of
@@ -193,7 +196,7 @@ configure(subprojects.findAll { it.name.startsWith('fornax-ffmpeg-') }) { versio
 // published these natives, so a release whose native sources didn't change reuses the last one's from Central.
 ext.nativesJarVersion = version.toString().endsWith('-SNAPSHOT') ? version.toString() : gradle.natives.getProperty('artifact.version')
 configure(subprojects.findAll { it.name.startsWith('fornax-natives-') }) { version = rootProject.nativesJarVersion }
-configure(subprojects.findAll { published.containsKey(it.name) || it.name.startsWith('fornax-natives') || it.name.startsWith('fornax-onnxruntime') || it.name.startsWith('fornax-ffmpeg') || it.name == 'fornax-bom' }) { p ->
+configure(subprojects.findAll { published.containsKey(it.name) || isPlatformOrNatives(it.name) }) { p ->
     if (p.name in pomOnly) apply plugin: 'java-platform'  // before the publishing plugin's configure below
     apply plugin: 'com.vanniktech.maven.publish'
     def ffmpegJar = p.name.startsWith('fornax-ffmpeg-')
@@ -1052,13 +1055,14 @@ tasks.register('apiCompat', Exec) {
             c.incoming.artifacts.artifacts
         }
         // The baseline: the newest fornax-bom on Maven Central older than this build's version. Its POM names every
-        // module that release published, at the release's version; the natives POMs and jars hold no Java API (a release
-        // that published new natives lists their jars at its own version too, so they go by name).
+        // module that release published; the BOM and the natives POMs and jars hold no Java API, and go by name (a
+        // natives jar may be at the release's version or its own). Any other module of org.fornax4j is compared at
+        // the release's version, so one that isn't there fails to resolve rather than pass as new.
         def bom = new groovy.xml.XmlSlurper().parse(baselineFiles(["org.fornax4j:fornax-bom:(,$apiRelease)@pom".toString()], false).first().file)
         def baseline = bom.version.text()
         def baselineModules = bom.dependencyManagement.dependencies.dependency
-                .findAll { it.groupId.text() == 'org.fornax4j' && it.version.text() == baseline }*.artifactId*.text()
-                .findAll { n -> !pomOnly.any { n == it || n.startsWith("$it-") } }
+                .findAll { it.groupId.text() == 'org.fornax4j' }*.artifactId*.text()
+                .findAll { !isPlatformOrNatives(it) }
         def missing = apiModules - baselineModules
         def removed = baselineModules - apiModules
         // Their jars at exactly that version, without their dependencies: one that fails to resolve fails the check
