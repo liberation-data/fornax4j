@@ -42,8 +42,12 @@ public final class EngineFailure {
         return c.isPresent() && BY_REQUEST.contains(c.getAsInt());
     }
 
-    /** Whether the model's reply couldn't be read in its chat format (its code is {@link #REPLY_UNREADABLE}). */
+    /**
+     * Whether the model's reply couldn't be read in its chat format (its code is {@link #REPLY_UNREADABLE}); never for a
+     * gate's refusal ({@link org.fornax4j.api.RefusedException}), whatever its reason says, as {@link #typed} reads it.
+     */
     public static boolean replyUnreadable(Throwable e) {
+        if (e instanceof org.fornax4j.api.RefusedException) return false;
         OptionalInt c = code(e);
         return c.isPresent() && c.getAsInt() == REPLY_UNREADABLE;
     }

@@ -170,7 +170,10 @@ format of its own, when it has `GENERIC_TOOLS` too. There the reply is held to a
 tools or an answer, so it does less than a template's own format: one tool call a turn, the answer delivered in one
 piece at the end rather than streamed, and no `withResponseSchema` with tools (an `IllegalArgumentException`). A
 reply cut off by `withMaxTokens` before its call or answer is complete fails with an `IllegalArgumentException` that
-says so (finish reason `length`), rather than giving the JSON written so far as an answer. Tools
+says so (finish reason `length`), rather than giving the JSON written so far as an answer. A reply that ends
+otherwise before it is complete, or one in any format that the model wrote in a form its parser can't read, is the
+model's failure, not the request's: an `IllegalStateException` in-process, from a server a `ServerFailedException`
+whose `code()` is `model_reply_unreadable`, and the same request may succeed when sent again. Tools
 for a model whose template can't be read are refused with an `IllegalArgumentException` that names it, rather than
 dropped. Reading the template of a downloaded GGUF that isn't the catalogue's, or sizing a chat model's KV cache from its
 header for `sizeBytes()`, loads the llama engine library,

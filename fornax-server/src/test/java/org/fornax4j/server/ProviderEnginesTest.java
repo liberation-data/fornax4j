@@ -425,7 +425,9 @@ class ProviderEnginesTest {
         for (var other : List.of(new IllegalStateException("llama chat failed (rc=3): llama_process failed: 1"),
                 new IllegalStateException("llama chat failed (rc=0): ok"), new IllegalStateException("llama chat failed (rc=99): ?"),
                 new IllegalStateException("this Fornax is closed"), new IllegalStateException(),
-                new ModelFailedException("llama chat failed (rc=-3): the GPU device was lost")))
+                new ModelFailedException("llama chat failed (rc=-3): the GPU device was lost"),
+                // a gate's refusal, whatever its reason says: its 403, never a reply that couldn't be read (#1059)
+                new org.fornax4j.GateRefusedException(null, org.fornax4j.Gate.Kind.RUN, "llama chat failed (rc=18): no")))
             assertSame(other, ProviderEngines.engineError(other), String.valueOf(other.getMessage()));
     }
 
