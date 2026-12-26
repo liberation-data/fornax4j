@@ -117,6 +117,17 @@ const CAPABILITIES = {
     youtube: 'https://youtu.be/TK2qctQRM9w',
     shareText: 'Embabel Agent Capabilities: give your agents senses, with local models on Fornax4j.',
 };
+// What it's for: a line drawing in each card's bottom-right corner, drawn on a 120 px square (.use-art strokes them).
+const ART = {
+    parts: `<rect x="16" y="40" width="20" height="40" rx="3"/><path d="M16 53 H36 M16 67 H36"/><path d="M36 52 H104 l4 4 V64 l-4 4 H36"/><path d="M46 52 l-4 16 M54 52 l-4 16 M62 52 l-4 16 M96 52 l-4 16"/><path d="M80 54 l3 5 -4 3 4 5"/><rect x="8" y="32" width="36" height="56" rx="2"/><path d="M8 32 V26 a2 2 0 0 1 2 -2 H28 a2 2 0 0 1 2 2 V32"/><rect x="70" y="44" width="22" height="32" rx="2"/>`,
+    medical: `<rect x="16" y="22" width="74" height="84" rx="10"/><g transform="translate(0 6)"><path d="M53 24 V42 M53 42 L46 49 M53 42 L60 49"/><path d="M46 38 C36 40 30 56 30 70 C30 78 36 80 43 77 C47 75 48 70 48 63 V46"/><path d="M60 38 C70 40 76 56 76 70 C76 78 70 80 63 77 C59 75 58 70 58 63 V46"/><path d="M30 88 H76 M30 94 H60"/></g>`,
+    speech: `<path d="M14 63 V69 M22 59 V73 M30 53 V79 M38 46 V86 M46 54 V78 M54 40 V92 M62 49 V83 M70 57 V75 M78 44 V88 M86 52 V80 M94 59 V73 M102 63 V69"/>`,
+    search: `<circle cx="18" cy="30" r="1.6"/><circle cx="34" cy="20" r="1.6"/><circle cx="26" cy="58" r="1.6"/><circle cx="48" cy="40" r="1.6"/><circle cx="14" cy="84" r="1.6"/><circle cx="58" cy="18" r="1.6"/><circle cx="96" cy="24" r="1.6"/><circle cx="40" cy="96" r="1.6"/><circle cx="64" cy="62" r="1.6"/><circle cx="86" cy="50" r="1.6"/><circle cx="104" cy="66" r="1.6"/><circle cx="76" cy="84" r="1.6"/><circle cx="82" cy="80" r="1.6"/><circle cx="80" cy="89" r="1.6"/><circle cx="87" cy="86" r="1.6"/><circle cx="72" cy="90" r="1.6"/><circle cx="85" cy="93" r="1.6"/><circle cx="80" cy="87" r="15"/>`,
+    chat: `<path d="M24 22 H60 a12 12 0 0 1 12 12 v12 a12 12 0 0 1 -12 12 H34 l-10 8 v-8 a12 12 0 0 1 -12 -12 v-12 a12 12 0 0 1 12 -12 Z"/><path d="M24 34 H58 M24 44 H46"/><path d="M58 66 H94 a12 12 0 0 1 12 12 v12 a12 12 0 0 1 -12 12 v8 l-10 -8 H58 a12 12 0 0 1 -12 -12 v-12 a12 12 0 0 1 12 -12 Z"/><circle cx="76" cy="84" r="7"/><circle cx="76" cy="84" r="2.5"/><path d="M83 84 H86 M80.9 88.9 L83.1 91.1 M76 91 V94 M71.1 88.9 L68.9 91.1 M69 84 H66 M71.1 79.1 L68.9 76.9 M76 77 V74 M80.9 79.1 L83.1 76.9"/>`,
+    images: `<rect x="14" y="22" width="90" height="76" rx="6"/><circle cx="80" cy="44" r="8"/><path d="M14 84 L40 58 L58 76 L70 66 L104 94"/>`,
+    songs: `<path d="M8 40 H112 M8 48 H112 M8 56 H112 M8 64 H112 M8 72 H112"/><ellipse cx="34" cy="76" rx="5.5" ry="4" transform="rotate(-20 34 76)"/><ellipse cx="60" cy="68" rx="5.5" ry="4" transform="rotate(-20 60 68)"/><path d="M39 74 V34 M65 66 V26 M39 34 L65 26"/><ellipse cx="88" cy="60" rx="5.5" ry="4" transform="rotate(-20 88 60)"/><path d="M93 58 V20 c2 8 10 10 9 20"/>`,
+    video: `<g transform="rotate(-8 60 60)"><rect x="4" y="32" width="124" height="56" rx="4"/><path d="M12 39 h5 M26 39 h5 M40 39 h5 M54 39 h5 M68 39 h5 M82 39 h5 M96 39 h5 M110 39 h5 M12 81 h5 M26 81 h5 M40 81 h5 M54 81 h5 M68 81 h5 M82 81 h5 M96 81 h5 M110 81 h5"/><rect x="10" y="46" width="30" height="28" rx="2"/><rect x="46" y="46" width="30" height="28" rx="2"/><rect x="82" y="46" width="30" height="28" rx="2"/></g>`,
+};
 const photoVars = `--photo: ${photoLarge.css}; --photo-small: ${photoSmall.css}; --lines: url('${lines.src}');`;
 const logoSmall = await getImage({ src: logo, width: 144, format: 'png' });
 
@@ -323,10 +334,14 @@ const theme = 'vitesse-dark';
             .intro .wrap.uses { margin-top: 48px; max-width: 1200px; display: grid; align-items: stretch; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 24px; text-align: left; }
             /* The row's label: the eyebrow, smaller and on the left, across the row. */
             .intro .uses .uses-label { grid-column: 1 / -1; margin-bottom: -8px; font-size: 13px; letter-spacing: 0.14em; line-height: 1.6; }
-            /* Each use a card, under a faint diagonal hatch (the hero's fine lines, in ink on white); Create's also
-               warm in its top corner. */
-            .uses .feature { min-width: 0; padding: 24px; border: 1px solid var(--line); border-radius: 16px; background: repeating-linear-gradient(45deg, rgba(42, 26, 18, 0.04) 0 1px, transparent 1px 7px), var(--card); }
-            .uses-create .feature { background: radial-gradient(circle at 100% 0, rgba(243, 154, 61, 0.09), rgba(243, 154, 61, 0) 60%), repeating-linear-gradient(45deg, rgba(42, 26, 18, 0.04) 0 1px, transparent 1px 7px), var(--card); }
+            /* Each use a card, tinted at the top and white from two thirds down, where the link and the drawing sit:
+               Understand a cool dusk (a warm grey-violet), Create a light ember. */
+            .uses .feature { position: relative; overflow: hidden; min-width: 0; padding: 24px; border: 1px solid var(--line); border-radius: 16px; background: linear-gradient(#f1eaee, var(--card) 66%); }
+            .uses-create .feature { background: linear-gradient(#fbe9da, var(--card) 66%); }
+            /* Its line drawing, in the bottom-right corner, cropped a little by the card's edge, behind the words. At 12%
+               the ember keeps the link (should it ever reach the drawing) at 4.7:1 and the words at 5:1 on the tint. */
+            .uses .feature > .use-art { position: absolute; right: -8px; bottom: -8px; width: 112px; height: 112px; opacity: 0.12; pointer-events: none; fill: none; stroke: var(--ember); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+            .uses .feature > :not(.use-art) { position: relative; }
             .uses .feature a { display: inline-flex; align-items: center; min-height: 44px; margin-top: auto; font-size: 16px; font-weight: 500; }
             .uses .feature a::after { content: ' →'; white-space: pre; }
             .intro .uses p { font-size: 16px; line-height: 1.6; }
@@ -377,10 +392,13 @@ const theme = 'vitesse-dark';
             /* The three ways in, under the splash: the library from Java, the same models as a server, and Fornax4j Studio. One action each, Studio's the accent. */
             .doors { padding: 48px 32px 0; }
             .doors .row { grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 24px; }
-            .door-cmd code { display: block; overflow-x: auto; white-space: pre; padding: 8px 12px; border-radius: 8px; font-size: 14px; }
+            .door-step code { display: block; overflow-x: auto; white-space: pre; padding: 8px 12px; border-radius: 8px; font-size: 13px; }
             .door { padding: 32px; gap: 12px; }
             .door h2 { font-size: 30px; }
             .door p:last-of-type { margin-bottom: 12px; }
+            /* Studio's first step: its platforms and release, as chips the height of the other doors' code line. */
+            .door-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+            .door-chips span { display: inline-flex; align-items: center; min-height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); font-size: 14px; font-weight: 500; color: var(--muted); white-space: nowrap; }
             .door .dl-button { align-self: flex-start; margin-top: auto; min-height: 44px; align-items: center; }
             .door .dl-button:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
             @media (max-width: 480px) { .doors { padding: 48px 16px 0; } .door { padding: 24px; } .door h2 { font-size: 24px; } }
@@ -389,7 +407,7 @@ const theme = 'vitesse-dark';
             /* Faint fire behind the dark section: a still of the fornax's flames (rendered with LTX-2.5, run with Fornax4j from the
                hero photo) under a deep wash, drifting slower than the page (a gentle parallax). Phones and reduced motion
                get it unmoved. */
-            .dark { position: relative; isolation: isolate; overflow: hidden; }
+            .dark { position: relative; isolation: isolate; overflow: hidden; overflow: clip; }
             .dark .flames { position: absolute; inset: 0; z-index: -2; pointer-events: none; }
             .dark .flames img { position: absolute; left: 0; top: -12%; width: 100%; height: 124%; object-fit: cover; object-position: center 60%; will-change: transform; }
             .dark::before { content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: linear-gradient(rgba(23, 13, 8, 0.9) 0%, rgba(23, 13, 8, 0.8) 40%, rgba(23, 13, 8, 0.58) 100%); }
@@ -404,7 +422,13 @@ const theme = 'vitesse-dark';
             .dashes li::before { content: '—'; color: var(--accent); font-weight: 700; }
             .dark .dashes { color: #ecdccf; }
             .dark :not(pre) > code { background: rgba(255, 255, 255, 0.09); color: #fff; }
-            .panel { flex: 1.4 1 540px; min-width: 0; background: #120a06; border: 1px solid #3a2519; border-radius: 16px; overflow: hidden; }
+            /* The code panel: an ember edge, a drop shadow and a faint glow, as if lit by the fire behind. Beside the
+               list (wide screens), it stays in view while the list scrolls past; .dark clips rather than hides its
+               overflow, so the panel can stick. */
+            .panel { flex: 1.4 1 540px; min-width: 0; background: #120a06; border: 1px solid rgba(243, 154, 61, 0.25); border-radius: 16px; overflow: hidden; box-shadow: 0 24px 48px rgba(0, 0, 0, 0.5), 0 0 48px rgba(243, 154, 61, 0.12); }
+            @media (min-width: 1024px) { .panel { position: sticky; top: 96px; } }
+            /* Comments: vitesse-dark's #758575dd is 4.0:1 on the panel; this is 5.4:1, still well under the code's 11.9:1. */
+            .panel pre.astro-code span[style*='#758575'] { color: #7a8a79 !important; }
             .tabs { display: flex; gap: 4px; padding: 10px 12px; border-bottom: 1px solid #3a2519; background: #1d110a; }
             .tabs button { padding: 8px 14px; border: 0; border-radius: 8px; background: transparent; color: #cdb6a5; font: 500 15px Ubuntu, sans-serif; cursor: pointer; }
             .tabs button[aria-pressed='true'] { background: #3a2519; color: #fff; }
@@ -412,8 +436,9 @@ const theme = 'vitesse-dark';
             .panel .note { margin: 0; padding: 12px 24px 16px; font-size: 14px; color: #b39c8c; border-top: 1px solid #2a1a10; }
 
             /* The engines: a compact credits row. A model card's engine badge links to its module's chip. */
-            .engines { padding: 48px 32px; }
-            .engines h2 { font-size: 16px; font-weight: 500; color: var(--muted); margin: 0 0 16px; }
+            /* Close under the models (the showcase ends 24 px above): the engines read as their continuation. */
+            .engines { padding: 24px 32px 48px; }
+            .engines h2 { font-size: 24px; font-weight: 700; line-height: 1.25; color: var(--ink); margin: 0 0 16px; }
             .engine-list { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 8px; }
             .engine-list li { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; box-sizing: border-box; padding: 0 16px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); font-size: 14px; color: var(--muted); scroll-margin-top: 96px; }
             .engine-list a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 500; }
@@ -535,7 +560,8 @@ const theme = 'vitesse-dark';
                 .intro, .backing, .explainer, .dark, .engines, .results, .studio, .how, .start-section, .roadmap { padding-left: 16px; padding-right: 16px; }
                 .intro { padding-top: 64px; }
                 .dark, .studio, .how, .start-section { padding-top: 64px; padding-bottom: 64px; }
-                .engines, .results { padding-top: 48px; padding-bottom: 48px; }
+                .results { padding-top: 48px; padding-bottom: 48px; }
+                .engines { padding-top: 16px; padding-bottom: 48px; }
                 .pitch { padding-bottom: 64px; }
                 .card { padding: 26px 22px; }
                 .panel { flex-basis: 100%; }
@@ -598,19 +624,27 @@ const theme = 'vitesse-dark';
                         <p class="eyebrow">In your JVM</p>
                         <h2>Use it in your code</h2>
                         <p>Add one dependency to your Java or Kotlin project, and a model is an object. It runs in your process, on Metal, Vulkan or ROCm.</p>
+                        <p class="door-step"><code>var llm = new LlamaModel("qwen3-4b");</code></p>
                         <a class="dl-button" href="/docs/getting-started/">Get started</a>
                     </article>
                     <article class="card door">
                         <p class="eyebrow">On any GPU box</p>
                         <h2>Run it as a server</h2>
-                        <p>One OpenAI-compatible API for any app. Your Java or Kotlin code moves onto it when you change one setting, not your code. Install the <code>fornax</code> command, then:</p>
-                        <p class="door-cmd"><code>fornax server -m qwen3-4b</code></p>
+                        <p>One OpenAI-compatible API for any app. Java or Kotlin code moves onto it by changing one setting. Install the <code>fornax</code> command, then:</p>
+                        <p class="door-step"><code>fornax server -m qwen3-4b</code></p>
                         <a class="dl-button" href="/docs/guides/openai-server/">Run a server</a>
                     </article>
                     <article class="card door">
                         <p class="eyebrow">On your desktop</p>
                         <h2>Run Fornax4j Studio</h2>
                         <p>A desktop app for macOS and Linux that installs in one step. Get models by name, load them, and use them from its windows.</p>
+                        {studio && (
+                            <p class="door-step door-chips">
+                                {studio.mac.appleSilicon && <span>macOS · Apple Silicon</span>}
+                                {studio.linux.length > 0 && <span>Linux · x64</span>}
+                                <span>alpha {studio.version}</span>
+                            </p>
+                        )}
                         <a class="dl-button primary" href={studioHref}>{studio ? 'Download Fornax4j Studio' : 'See Fornax4j Studio'}</a>
                     </article>
                 </div>
@@ -661,21 +695,25 @@ const theme = 'vitesse-dark';
                 <div class="wrap uses">
                     <p class="eyebrow uses-label">Understand</p>
                     <article class="feature">
+                        <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.parts} />
                         <h3>Parts and defects</h3>
                         <p>Grounding DINO finds what you name in a photo; SAM 2.1 outlines each find as a mask. On the CPU for now.</p>
                         <a href="/docs/guides/detection/">Detection</a>
                     </article>
                     <article class="feature">
+                        <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.medical} />
                         <h3>Medical text and images</h3>
                         <p>MedGemma 1.5 4B summarises clinical notes and images for a person to review. Clinical use may need a regulator’s approval, per its terms.</p>
                         <a href="/docs/guides/vision/">Vision</a>
                     </article>
                     <article class="feature">
+                        <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.speech} />
                         <h3>Speech</h3>
                         <p>Whisper large-v3-turbo transcribes 55&nbsp;s of speech in 1.8&nbsp;s on a Radeon 8060S, with a time for every word.</p>
                         <a href="/docs/guides/speech-to-text/">Speech to text</a>
                     </article>
                     <article class="feature">
+                        <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.search} />
                         <h3>Search</h3>
                         <p>Qwen3 Embedding 0.6B embeds about 420 passages a second for search and RAG. BGE-M3 works across languages.</p>
                         <a href="/docs/guides/embeddings/">Embeddings</a>
@@ -684,21 +722,25 @@ const theme = 'vitesse-dark';
                 <div class="wrap uses more uses-create">
                     <p class="eyebrow uses-label">Create</p>
                     <article class="feature">
+                        <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.chat} />
                         <h3>Chat and tools</h3>
                         <p>Qwen3 4B generates 70 tokens a second on a Radeon 8060S and calls your tools. <span class="nowrap">gpt-oss-20b</span> reasons first.</p>
                         <a href="/docs/guides/language-models/">Language models</a>
                     </article>
                     <article class="feature">
+                        <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.images} />
                         <h3>Images</h3>
                         <p>FLUX.2 [klein] draws from a prompt or a reference. Z-Image Turbo needs only 8 steps.</p>
                         <a href="/docs/guides/images/">Images</a>
                     </article>
                     <article class="feature">
+                        <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.songs} />
                         <h3>Songs</h3>
                         <p>ACE-Step 1.5 writes lyrics or sings yours: a 60&nbsp;s song in 14.1&nbsp;s on a Radeon 8060S.</p>
                         <a href="/docs/guides/songs/">Songs</a>
                     </article>
                     <article class="feature">
+                        <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.video} />
                         <h3>Video</h3>
                         <p>LTX-2.5 makes clips with sound from a prompt or a first frame. Draft small, then render big.</p>
                         <a href="/docs/guides/video/">Video</a>
@@ -818,13 +860,13 @@ const theme = 'vitesse-dark';
                     <h2>A great companion for Embabel Agent.</h2>
                     <p>
                         <a href="https://github.com/embabel/embabel-agent">Embabel Agent</a> is an agent framework for the JVM, whose agents
-                        plan with goals and actions. <a href="https://github.com/embabel/embabel-agent-capabilities">embabel-agent-capabilities</a>{' '}
+                        plan with goals and actions. <a class="nowrap" href="https://github.com/embabel/embabel-agent-capabilities">embabel-agent-capabilities</a>{' '}
                         gives them Fornax4j’s models for pictures, speech, transcription, object detection, reranking and embeddings; chat is{' '}
                         <a href={`${REPO}/issues/9`}>coming</a>. The models run inside your JVM, or on a Fornax4j Server when you change one
                         setting: its URL.
                     </p>
                     <p class="embabel-links">
-                        <a href="https://github.com/embabel/embabel-agent-capabilities">embabel-agent-capabilities on GitHub</a> ·{' '}
+                        <a href="https://github.com/embabel/embabel-agent-capabilities"><span class="nowrap">embabel-agent-capabilities</span> on GitHub</a> ·{' '}
                         <a href={CAPABILITIES_POST}>The announcement</a> · <a href="https://github.com/embabel/embabel-agent">Embabel Agent on GitHub</a> ·{' '}
                         <a href="https://embabel.com">embabel.com</a>
                     </p>
