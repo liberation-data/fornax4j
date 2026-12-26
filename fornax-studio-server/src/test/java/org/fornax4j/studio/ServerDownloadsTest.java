@@ -601,11 +601,14 @@ class ServerDownloadsTest {
      * Waits for a pull that waits, untimed, in {@link ServerDownloads#pull} for a start on its way, or for a lock: a
      * second pull of the model (the first waits, timed, for the server's answer).
      */
-    private static void awaitAPullWaiting(String what) throws InterruptedException {
+    private static void awaitAPullWaiting(String what) throws InterruptedException { awaitPullsWaiting(1, what); }
+
+    /** {@link #awaitAPullWaiting}, for {@code n} such pulls at once. */
+    private static void awaitPullsWaiting(int n, String what) throws InterruptedException {
         var waiting = EnumSet.of(Thread.State.WAITING, Thread.State.BLOCKED);
-        await(() -> Thread.getAllStackTraces().entrySet().stream().anyMatch(e -> waiting.contains(e.getKey().getState())
+        await(() -> Thread.getAllStackTraces().entrySet().stream().filter(e -> waiting.contains(e.getKey().getState())
                 && java.util.Arrays.stream(e.getValue()).anyMatch(f -> f.getClassName().equals(ServerDownloads.class.getName())
-                && f.getMethodName().equals("pull"))), what);
+                && f.getMethodName().equals("pull"))).count() >= n, what);
     }
 
     /**
@@ -666,6 +669,71 @@ class ServerDownloadsTest {
             assertTrue(events(s, "cancelled").isEmpty(), s);
             assertEquals(1, events(s, "error").size(), s);
             assertTrue(((String) event(s, "error").get("message")).contains("the disk is busy"), s);
+        }
+        assertEquals(List.of("POST qwen3-4b", "DELETE qwen3-4b"), remote.downloads);
+    }
+
+    /**
+     * A second pull waiting for a start that the server refuses isn't left waiting for an answer that won't come: both
+     * streams end with the refusal, neither with a {@code start}, and the server was asked once.
+     */
+    @Test void aSecondPullDuringARefusedStartEndsWithItsError() throws Exception {
+        remote.close();
+        remote = new StubFornaxServer(true);
+        remote.downloadStatus = 409;
+        remote.downloadBody = "{\"error\": {\"message\": \"qwen3-4b needs 2.3 GB more, which has 1.1 GB free.\", "
+                + "\"type\": \"invalid_request_error\", \"param\": \"model\", \"code\": \"insufficient_disk\"}}";
+        serve(new Placement(remote.url(), null, true, true));
+        var held = new CountDownLatch(1);
+        remote.downloadGate.set(held);
+        remote.downloadAsked = new CountDownLatch(1);
+        CompletableFuture<String> first, second;
+        try {
+            first = pullAsync("qwen3-4b");
+            assertTrue(remote.downloadAsked.await(10, TimeUnit.SECONDS), "the download route was asked");
+            second = pullAsync("qwen3-4b");
+            awaitAPullWaiting("the second pull waiting for the first's start");
+        } finally {
+            held.countDown();
+        }
+        for (String s : List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS))) {
+            assertTrue(events(s, "start").isEmpty(), s);
+            assertEquals(1, events(s, "error").size(), s);
+            assertEquals("DISK_SPACE", event(s, "error").get("reason"), s);
+        }
+        assertEquals(List.of("POST qwen3-4b"), remote.downloads);
+    }
+
+    /**
+     * A pull while a stop is under way watches that stop rather than start the model again: one start on the server for
+     * one Get, the new stream told how the stop went.
+     */
+    @Test void aPullDuringAStopWatchesIt() throws Exception {
+        remote.close();
+        remote = new StubFornaxServer(true);
+        serve(new Placement(remote.url(), null, true, true));
+        var first = pullStarted("qwen3-4b");
+        var stopHeld = new CountDownLatch(1);
+        remote.cancelGate.set(stopHeld);
+        CompletableFuture<HttpResponse<String>> cancel;
+        CompletableFuture<String> second;
+        try {
+            cancel = CompletableFuture.supplyAsync(() -> {
+                try { return call("POST", "/api/models/pull/cancel", "{\"id\": \"qwen3-4b\"}"); }
+                catch (Exception e) { throw new IllegalStateException(e); }
+            });
+            await(() -> remote.downloads.contains("DELETE qwen3-4b"), "the stop");
+            second = pullAsync("qwen3-4b");
+            awaitPullsWaiting(2, "the second pull watching the stop, beside the first");
+        } finally {
+            stopHeld.countDown();
+        }
+        assertEquals(Json.obj("cancelled", true), Json.object(cancel.get(10, TimeUnit.SECONDS).body()));
+        String a = first.get(10, TimeUnit.SECONDS), b = second.get(10, TimeUnit.SECONDS);
+        assertEquals(true, event(b, "start").get("attached"), b);
+        for (String s : List.of(a, b)) {
+            assertEquals(1, events(s, "cancelled").size(), s);
+            assertTrue(events(s, "error").isEmpty() && events(s, "done").isEmpty(), s);
         }
         assertEquals(List.of("POST qwen3-4b", "DELETE qwen3-4b"), remote.downloads);
     }

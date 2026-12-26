@@ -98,7 +98,7 @@ final class ServerDownloads implements ModelDownloads {
      *       {@code STOP_ON_ANSWER}: else the cancel would find the server listing the model downloading, and join it
      *       with a second {@code POST} to stop it, which may start it again.</li>
      *   <li>{@code RUNNING}: the server answered; its result decides the end. A cancel makes it {@code STOPPING}.</li>
-     *   <li>{@code STOPPING}: one stop is under way ({@link #stop}), and decides the end, whatever the result says
+     *   <li>{@code STOPPING}: one stop is under way ({@link #stop}, or {@code stopListed} for a start that went unanswered), and decides the end, whatever the result says
      *       meanwhile: a stop the server refuses is an error, as partial files may be left there, though fornax-api's
      *       result already says cancelled. A further cancel asks nothing more.</li>
      *   <li>{@code ENDED}: out of {@link #active}; every watcher sends {@link #ended}.</li>
@@ -160,13 +160,16 @@ final class ServerDownloads implements ModelDownloads {
          * have started it all the same (an answer timed out, or its connection lost), has it stopped if it lists it
          * downloading.
          */
-        void unanswered(RuntimeException e) {
-            End unstarted = e instanceof CancellationException ? cancelled(id) : new End("error", failure(id, e));
+        void unanswered(Throwable e) {
+            End unstarted;
+            try { unstarted = e instanceof CancellationException ? cancelled(id) : new End("error", failure(id, e)); }
+            catch (RuntimeException | Error x) { unstarted = unreadable(x); }
             if (end(State.STARTING, unstarted)) return;
             synchronized (this) { state = State.STOPPING; }   // from STOP_ON_ANSWER, the only other state now
             End end;
             try { end = stopListed(id) ? cancelled(id) : unstarted; }
             catch (RuntimeException x) { end = new End("error", failure(id, stopFailure(x))); }
+            catch (Error x) { end = unreadable(x); }
             end(State.STOPPING, end);
         }
 
@@ -206,8 +209,19 @@ final class ServerDownloads implements ModelDownloads {
             end(State.STOPPING, outcome(d));
         }
 
+        /** The end of a follow whose own end couldn't be worked out: an error, so that it ends whatever went wrong. */
+        private End unreadable(Throwable t) {
+            return new End("error", Json.obj("id", id, "message", "Studio couldn't tell how the download ended: " + t,
+                    "reason", "SERVER", "server", placement.server()));
+        }
+
         /** How {@code d} ended, as its result says: done, cancelled (as is one that hasn't), or the error it failed with. */
         private End outcome(Download d) {
+            try { return read(d); }
+            catch (RuntimeException | Error e) { return unreadable(e); }   // it ends all the same, never left running
+        }
+
+        private End read(Download d) {
             if (!d.result().isDone()) return cancelled(id);
             try {
                 d.result().join();
@@ -375,6 +389,10 @@ final class ServerDownloads implements ModelDownloads {
             Download started = null;
             try { started = placement.download(id, f::progress); }
             catch (RuntimeException e) { f.unanswered(e); }   // a CancellationException: this request was stopped while asking
+            catch (Error e) {   // ended all the same, so no later pull of the model waits on a start nobody makes
+                f.unanswered(e);
+                throw e;
+            }
             if (started != null) f.answered(started);
         }
         CompletableFuture.anyOf(follow.answered, follow.ended).join();
