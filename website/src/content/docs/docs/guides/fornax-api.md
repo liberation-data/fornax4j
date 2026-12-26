@@ -3,11 +3,6 @@ title: Chat through fornax-api
 description: One Chat interface for a model in-process or on a Fornax4j Server, streaming its answer and reasoning, calling your tools, following a JSON schema and reading images.
 ---
 
-:::caution[Preview]
-fornax-api is a preview ([#324](https://github.com/liberation-data/fornax4j/issues/324)): its interfaces may still
-change before 1.0.
-:::
-
 `fornax-api` asks for a capability rather than an engine. `Fornax.open()` gives a `Chat` for a model that runs
 in-process (with `fornax-llama` on the classpath) or on a [Fornax4j Server](/docs/guides/openai-server/), as the
 configuration says (`fornax.server`, see the [reference](/docs/reference/#fornax-api)). The code is the same either
