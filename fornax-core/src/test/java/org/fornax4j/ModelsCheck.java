@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.OptionalLong;
 import java.util.Set;
@@ -24,8 +25,9 @@ import java.util.stream.Stream;
  * a test that needs a downloaded model (CONTRIBUTING.md: they skip themselves without one), so each test method of each
  * {@code *IT} class, its {@code @Nested} classes' and the ones it inherits included, is covered by a {@link Models} on
  * the method, its class (or a superclass) or a class it is nested in; {@code @Models({})} when it loads none. And every
- * entry of every {@code @Models} met on the way is a catalogue id or alias or an {@code org/repo/path} Hub file. It
- * reads the compiled tests of every module, as JUnit finds their tests, without initialising them.
+ * entry of every {@code @Models} met on the way, what it loads and what it reads, is a catalogue id or alias or an
+ * {@code org/repo/path[@revision]} Hub file. It reads the compiled tests of every module, as JUnit finds their tests,
+ * without initialising them.
  */
 public final class ModelsCheck {
     private ModelsCheck() {}
@@ -77,7 +79,9 @@ public final class ModelsCheck {
                 for (Class<?> k = c; k != null && !covered; k = k.getEnclosingClass()) covered = k.isAnnotationPresent(Models.class);
                 if (!covered) out.add(GpuMemoryCondition.name(c, m) + ": no @Models on it, its class or a class it is in: "
                         + "name the models it loads, or @Models({}) if none");
-                for (String e : GpuMemoryCondition.declared(c, m)) {   // each bad name once, at the first test that declares it
+                Set<String> entries = new LinkedHashSet<>(GpuMemoryCondition.declared(c, m));
+                entries.addAll(GpuMemoryCondition.reads(c, m));
+                for (String e : entries) {   // each bad name once, at the first test that declares it
                     needs.problem(e).filter(bad::add).ifPresent(p -> out.add(GpuMemoryCondition.name(c, m) + ": " + p));
                 }
             }

@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** The header's figures {@link Yue2MemoryTest} sizes the catalogue's set with are the real file's: read where it's downloaded. */
-@Models({})
+@Models(reads = "yue2")   // its header, read: nothing loads
 class Yue2MemoryIT {
     @Test
     void theRecordedShapeIsTheDownloadedFile() {

@@ -66,9 +66,10 @@ are; `-Pfornax.natives.pack=true` packs them into one `natives.tar.xz`, as a rel
   versions on both sides, so a change that only a dependency's own upgrade makes isn't seen.
 - **Tests.** A new branch or failure path needs a test that drives it. A bug fix needs a test that failed before it.
   Each test of an integration test (`*IT`) declares the models it loads with `@Models`, on the method or its class
-  (catalogue ids, or `org/repo/file` for a model the catalogue hasn't got; `@Models({})` for none), so that
-  `-Pfornax.gpuMemory` can tell whether it fits a smaller GPU; `./gradlew checkModels`, part of `check`, fails while
-  one doesn't.
+  (catalogue ids, or `org/repo/file` for a model the catalogue hasn't got, `org/repo/file@commit` where the test finds
+  it at a commit; `@Models({})` for none), so that `-Pfornax.gpuMemory` can tell whether it fits a smaller GPU, and
+  what it reads without loading onto a GPU (a tokenizer, a header) as `@Models(reads = ...)`, so that it is downloaded
+  for it too; `./gradlew checkModels`, part of `check`, fails while one doesn't.
 - **Docs in the same pull request.** If behaviour a user can see changes, update the Javadoc, the README and the
   guide under `website/src/content/docs/` that describes it.
 - **A changelog fragment, not an edit to `CHANGELOG.md`.** A change to shipped code adds its entry as

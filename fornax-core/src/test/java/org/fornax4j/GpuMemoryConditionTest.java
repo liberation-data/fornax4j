@@ -21,7 +21,8 @@ class GpuMemoryConditionTest {
     /** What a fixture's test declares, decided for a GPU of {@code gb}. */
     Decision decide(double gb, Class<?> c, String method) throws Exception {
         Method m = method == null ? null : c.getDeclaredMethod(method);
-        return GpuMemoryCondition.decide(settings(gb), GpuMemoryCondition.name(c, m), GpuMemoryCondition.declared(c, m));
+        return GpuMemoryCondition.decide(settings(gb), GpuMemoryCondition.name(c, m), GpuMemoryCondition.declared(c, m),
+                GpuMemoryCondition.reads(c, m));
     }
 
     @Models("qwen3-0.6b")
@@ -30,7 +31,11 @@ class GpuMemoryConditionTest {
         @Models("qwen3-coder-30b") void big() {}
         @Models("org/nowhere/x.gguf") void unknownFile() {}
         @Nested class Inner { @Models("org/cached/a.gguf") void cached() {} void plain() {} }
+        @Models(reads = "qwen3-coder-30b") void readsBig() {}
     }
+
+    @Models(reads = "org/cached/tokenizer.json")
+    static class Reads { void header() {} }
 
     static class Plain { void none() {} }
 
@@ -44,6 +49,29 @@ class GpuMemoryConditionTest {
                 GpuMemoryCondition.declared(Fixture.Inner.class, Fixture.Inner.class.getDeclaredMethod("cached")));
         assertEquals(Set.of("qwen3-0.6b"), GpuMemoryCondition.declared(Sub.class, Sub.class.getDeclaredMethod("inherited")));
         assertEquals(Set.of(), GpuMemoryCondition.declared(Plain.class, Plain.class.getDeclaredMethod("none")));
+        assertEquals(Set.of("qwen3-0.6b"), GpuMemoryCondition.declared(Fixture.class, Fixture.class.getDeclaredMethod("readsBig")));
+        assertEquals(Set.of("qwen3-coder-30b"), GpuMemoryCondition.reads(Fixture.class, Fixture.class.getDeclaredMethod("readsBig")));
+        assertEquals(Set.of("org/cached/tokenizer.json"), GpuMemoryCondition.reads(Reads.class, Reads.class.getDeclaredMethod("header")));
+    }
+
+    /** What a test only reads takes no GPU memory, and is fetched for it: else it would skip itself on a fresh machine. */
+    @Test
+    void whatATestReadsIsFetchedAndCostsNoMemory() throws Exception {
+        var s = settings(16);
+        var big = decide(16, Fixture.class, "readsBig");
+        assertEquals("run", big.verdict(), "it loads small, and only reads big");
+        assertEquals(2 * ModelNeedsTest.GB, big.need().bytes());
+        var header = decide(16, Reads.class, "header");
+        assertEquals("run", header.verdict());
+        GpuMemoryCondition.record(s, big);
+        GpuMemoryCondition.record(s, header);
+        assertEquals(java.util.List.of(
+                "run\tGpuMemoryConditionTest$Fixture#readsBig\t2.0\tqwen3-0.6b (peak measured)",
+                "fetch\torg/small\tsmall.gguf\tr1",
+                "fetch\torg/big\tbig.gguf\tr2",
+                "fetch\torg/shared\tvae.safetensors\tr3",
+                "run\tGpuMemoryConditionTest$Reads#header\t0.0\tloads no model",
+                "fetch\torg/cached\ttokenizer.json\t-"), Files.readAllLines(s.report()));
     }
 
     @Test

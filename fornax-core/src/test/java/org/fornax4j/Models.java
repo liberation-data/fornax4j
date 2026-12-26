@@ -15,19 +15,28 @@ import java.lang.annotation.Target;
  * <p>Each entry is a catalogue id or alias ({@code "qwen3-0.6b"}, {@code "song:acestep-turbo"}), whose need is the
  * catalogue's (website/src/data/catalog.json), or a Hub file outside the catalogue as {@code "org/repo/path/in/repo"},
  * whose need is 1.2 times its size there or in the Hugging Face cache. A test needs the largest of what it declares,
- * not the sum: its models load one after another, or are small beside the largest.
+ * not the sum: its models load one after another, or are small beside the largest. A Hub file a test finds at a
+ * commit (a snapshot path, a pinned {@code Source}) names it, {@code "org/repo/path@commit"}, so that it is downloaded
+ * there; a catalogue set's files are downloaded at the catalogue's revisions.
  *
  * <p>On a class, for every test in it, nested classes and subclasses included; on a method, for that test, on top of
  * its class's. Name what the test loads, and nothing it only names: a test that shows {@code "flux2-klein"} is refused
- * by the wrong engine loads nothing of it. {@code @Models({})} says a test loads no model (it writes its own, or reads
- * only a file's header). {@code ./gradlew checkModels} fails while a test of an {@code *IT} class is covered by none, or
- * one names a model the catalogue hasn't got.
+ * by the wrong engine loads nothing of it. {@code @Models({})} says a test loads no model (it writes its own). A file
+ * the test needs downloaded but loads onto no GPU (a tokenizer, a header it reads) goes in {@link #reads}: it is
+ * downloaded for the test, and needs no GPU memory. {@code ./gradlew checkModels} fails while a test of an {@code *IT}
+ * class is covered by none, or one names a model the catalogue hasn't got.
  */
 @Documented
 @Inherited
 @Retention(RetentionPolicy.RUNTIME)
 @Target({ElementType.TYPE, ElementType.METHOD})
 public @interface Models {
-    /** Catalogue ids or aliases, and {@code org/repo/path} Hub files. */
-    String[] value();
+    /** What the test loads: catalogue ids or aliases, and {@code org/repo/path[@revision]} Hub files. */
+    String[] value() default {};
+
+    /**
+     * What the test reads from the Hugging Face cache without loading it onto a GPU, as {@link #value} names them: a
+     * set's every file, or one file. Downloaded for it; no part of what it needs.
+     */
+    String[] reads() default {};
 }

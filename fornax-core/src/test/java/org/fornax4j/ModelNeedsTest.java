@@ -97,8 +97,48 @@ class ModelNeedsTest {
         var n = need("qwen3-0.6b", "org/cached/a.gguf", "org/shared/vae.safetensors");
         assertEquals(Map.of(new File("org/small", "small.gguf"), "r1", new File("org/cached", "a.gguf"), "-",
                         new File("org/shared", "vae.safetensors"), "r3"),
-                NEEDS.downloads(n).entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey,
-                        e -> e.getValue() == null ? "-" : e.getValue())));
+                downloads(n));
+    }
+
+    static Map<File, String> downloads(ModelNeeds.Need n) {
+        return n.downloads().entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue() == null ? "-" : e.getValue()));
+    }
+
+    /** What a test only reads is downloaded, and needs no GPU memory: a set's every file, or one file. */
+    @Test
+    void whatATestReadsIsDownloadedAndNeedsNothing() {
+        var reads = NEEDS.need(Set.of(), Set.of("qwen3-coder-30b", "org/cached/tokenizer.json"));
+        assertEquals(0, reads.bytes());
+        assertTrue(reads.known() && !reads.atLeast());
+        assertEquals(Map.of(new File("org/big", "big.gguf"), "r2", new File("org/shared", "vae.safetensors"), "r3",
+                new File("org/cached", "tokenizer.json"), "-"), downloads(reads));
+        // beside what it loads: the need is the load's alone
+        var both = NEEDS.need(Set.of("qwen3-0.6b"), Set.of("org/big/big.gguf"));
+        assertEquals(2 * GB, both.bytes());
+        assertEquals(Map.of(new File("org/small", "small.gguf"), "r1", new File("org/big", "big.gguf"), "r2"), downloads(both),
+                "a set's file read alone is that file, at the catalogue's revision");
+        var e = assertThrows(IllegalArgumentException.class, () -> NEEDS.need(Set.of(), Set.of("smal")));
+        assertTrue(e.getMessage().contains("smal"), e.getMessage());
+    }
+
+    /** A file a test finds at a commit names it, and is downloaded there; the catalogue's revision is the default. */
+    @Test
+    void aPinnedRevisionIsTheDownloadsRevision() {
+        String pinned = "org/cached/a.gguf@" + "c".repeat(40);
+        assertEquals(Optional.of(new File("org/cached", "a.gguf")), ModelNeeds.file(pinned));
+        assertEquals(Optional.of("c".repeat(40)), ModelNeeds.revision(pinned));
+        assertEquals(Optional.empty(), ModelNeeds.revision("org/cached/a.gguf"));
+        assertEquals(Optional.empty(), NEEDS.problem(pinned));
+        assertTrue(NEEDS.problem("org/cached/a.gguf@").isPresent(), "an empty revision");
+        assertTrue(NEEDS.problem("org/repo@main").isPresent(), "a repo isn't a file, pinned or not");
+        // sized as the file is, unpinned: 1.2 × 5 GB in the cache
+        assertEquals(need("org/cached/a.gguf").bytes(), need(pinned).bytes());
+        assertEquals(Map.of(new File("org/cached", "a.gguf"), "c".repeat(40)), downloads(need(pinned)));
+        assertEquals(Map.of(new File("org/cached", "b.json"), "d".repeat(40)),
+                downloads(NEEDS.need(Set.of(), Set.of("org/cached/b.json@" + "d".repeat(40)))), "read at a commit too");
+        // a pin over the catalogue's own revision of a file outside its set's largest
+        assertEquals(Map.of(new File("org/shared", "vae.safetensors"), "e".repeat(40)),
+                downloads(need("org/shared/vae.safetensors@" + "e".repeat(40))));
     }
 
     /** The factor is CatalogPage's: every estimate in catalog.json is the download times it. */

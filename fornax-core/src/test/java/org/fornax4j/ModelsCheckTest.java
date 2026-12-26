@@ -36,6 +36,9 @@ class ModelsCheckTest {
     @Models({"qwen3-0.6b", "smal", "org/repo"})
     static class Typos { @Probe void a() {} @Probe void b() {} }
 
+    @Models(reads = {"qwen3-0.6b", "tokenizer.json", "org/repo/a.gguf@"})
+    static class ReadTypos { @Probe void a() {} }
+
     static List<String> problems(Class<?>... classes) { return ModelsCheck.problems(List.of(classes), ModelNeedsTest.NEEDS); }
 
     @Test
@@ -57,6 +60,14 @@ class ModelsCheckTest {
         assertEquals(2, problems.size(), problems.toString());
         assertTrue(problems.get(0).startsWith("ModelsCheckTest$Typos#a: \"smal\" is no catalogue id"), problems.get(0));
         assertTrue(problems.get(1).startsWith("ModelsCheckTest$Typos#a: \"org/repo\" is no catalogue id"), problems.get(1));
+    }
+
+    @Test
+    void whatATestReadsIsCheckedToo() {
+        var problems = problems(ReadTypos.class);
+        assertEquals(2, problems.size(), problems.toString());
+        assertTrue(problems.get(0).startsWith("ModelsCheckTest$ReadTypos#a: \"tokenizer.json\" is no catalogue id"), problems.get(0));
+        assertTrue(problems.get(1).startsWith("ModelsCheckTest$ReadTypos#a: \"org/repo/a.gguf@\" is no catalogue id"), problems.get(1));
     }
 
     @Test

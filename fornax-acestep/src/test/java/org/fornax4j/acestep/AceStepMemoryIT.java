@@ -24,9 +24,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * The headers' figures {@link AceStepMemoryTest} sizes the catalogue's sets with are the real files': read from each
  * set downloaded (headers only: nothing loads), with the tile fornax_acestep.cpp decodes at.
  */
-@Models({})
 class AceStepMemoryIT {
     @Test
+    @Models(reads = "ace-step-turbo")   // one set at least, the smallest; any other one there is checked too
     void theRecordedShapesAreTheDownloadedFiles() {
         int checked = 0;
         for (var e : AceStepMemoryTest.SHAPES.entrySet()) {
@@ -49,6 +49,7 @@ class AceStepMemoryIT {
      * {@code tokenizer.ggml.tokens}).
      */
     @Test
+    @Models(reads = "ace-step")
     void theLmTokenizesAsTheTextEncoderDoes() throws Exception {
         ModelSet set = ModelCatalog.require("ace-step");
         assumeTrue(FornaxHub.standard().status(set).available(), "ace-step isn't downloaded: fornax pull ace-step");

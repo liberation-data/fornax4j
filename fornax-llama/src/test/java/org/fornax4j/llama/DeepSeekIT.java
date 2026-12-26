@@ -146,7 +146,7 @@ class DeepSeekIT {
      * DeepSeek-V2-Lite-Chat, a test model rather than a catalogue one: second-state's Q4_K_M GGUF, pinned at a commit
      * with its hash, as {@code scripts/test-models.sh} downloads it.
      */
-    @Models("second-state/DeepSeek-V2-Lite-Chat-GGUF/DeepSeek-V2-Lite-Chat-Q4_K_M.gguf")
+    @Models("second-state/DeepSeek-V2-Lite-Chat-GGUF/DeepSeek-V2-Lite-Chat-Q4_K_M.gguf@fbba16c9ee1ba016b0ab083938acb7be061f970f")
     @Nested class V2LiteChat extends OneModel {
         static final Source PINNED = new Source("second-state/DeepSeek-V2-Lite-Chat-GGUF", "DeepSeek-V2-Lite-Chat-Q4_K_M.gguf",
                 "fbba16c9ee1ba016b0ab083938acb7be061f970f", "30b4fb4ab1fbe1c6a827303ea898296c9faf8f54d6cdf8b9fbdda7a7ebfb292a");

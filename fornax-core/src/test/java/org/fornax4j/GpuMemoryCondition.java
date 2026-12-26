@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Runs only the tests whose declared models ({@link Models}) fit a GPU of {@code -Dfornax.gpuMemory} GB, by what the
@@ -34,10 +35,10 @@ import java.util.Set;
  * unknown size: outside the catalogue and not yet downloaded), it runs, and skips itself as before when they aren't there.
  *
  * <p>Each decision is a line of {@code -Dfornax.gpuMemory.report} (tab-separated: run, skip or unknown, the test, what
- * it needs in GB, and why), and each file a test that runs would load a {@code fetch} line (repo, file and revision, or
- * {@code -}), for {@code scripts/gpu16-run.sh}. With {@code -Dfornax.gpuMemory.plan=true} nothing runs: as a test
- * listener, this decides every test of the plan JUnit is about to run, after Gradle's filters and tags, and disables
- * them all, so the list needs no GPU, natives or models.
+ * it needs in GB, and why), and each file a test that runs would load or read ({@link Models#reads}) a {@code fetch}
+ * line (repo, file and revision, or {@code -}), for {@code scripts/gpu16-run.sh}. With
+ * {@code -Dfornax.gpuMemory.plan=true} nothing runs: as a test listener, this decides every test of the plan JUnit is
+ * about to run, after Gradle's filters and tags, and disables them all, so the list needs no GPU, natives or models.
  */
 public final class GpuMemoryCondition implements ExecutionCondition, TestExecutionListener {
     /** The share of the GPU's memory a test may need. */
@@ -89,7 +90,7 @@ public final class GpuMemoryCondition implements ExecutionCondition, TestExecuti
         if (s == null || testClass == null) return ConditionEvaluationResult.enabled("no GPU memory given");
         if (s.plan()) return ConditionEvaluationResult.disabled("gpu memory plan: nothing runs");
         Method m = context.getTestMethod().orElse(null);
-        Decision d = decide(s, name(testClass, m), declared(testClass, m));
+        Decision d = decide(s, name(testClass, m), declared(testClass, m), reads(testClass, m));
         if (m != null || !d.runs()) record(s, d);
         return d.runs() ? ConditionEvaluationResult.enabled(reason(s, d)) : ConditionEvaluationResult.disabled(reason(s, d));
     }
@@ -102,24 +103,31 @@ public final class GpuMemoryCondition implements ExecutionCondition, TestExecuti
         for (TestIdentifier root : plan.getRoots()) {
             for (TestIdentifier t : plan.getDescendants(root)) {
                 if (t.getSource().orElse(null) instanceof MethodSource ms) {
-                    record(s, decide(s, name(ms.getJavaClass(), ms.getJavaMethod()), declared(ms.getJavaClass(), ms.getJavaMethod())));
+                    Class<?> c = ms.getJavaClass();
+                    Method m = ms.getJavaMethod();
+                    record(s, decide(s, name(c, m), declared(c, m), reads(c, m)));
                 }
             }
         }
     }
 
-    /** What a test declares: its method's models, its class's (a superclass's, when it has none), and its enclosing classes'. */
-    static Set<String> declared(Class<?> testClass, Method m) {
+    /** What a test loads: its method's models, its class's (a superclass's, when it has none), and its enclosing classes'. */
+    static Set<String> declared(Class<?> testClass, Method m) { return entries(testClass, m, Models::value); }
+
+    /** What a test only reads ({@link Models#reads}), from the same places. */
+    static Set<String> reads(Class<?> testClass, Method m) { return entries(testClass, m, Models::reads); }
+
+    private static Set<String> entries(Class<?> testClass, Method m, Function<Models, String[]> which) {
         Set<String> out = new LinkedHashSet<>();
-        if (m != null && m.getAnnotation(Models.class) != null) out.addAll(List.of(m.getAnnotation(Models.class).value()));
+        if (m != null && m.getAnnotation(Models.class) != null) out.addAll(List.of(which.apply(m.getAnnotation(Models.class))));
         for (Class<?> c = testClass; c != null; c = c.getEnclosingClass()) {
-            if (c.getAnnotation(Models.class) != null) out.addAll(List.of(c.getAnnotation(Models.class).value()));
+            if (c.getAnnotation(Models.class) != null) out.addAll(List.of(which.apply(c.getAnnotation(Models.class))));
         }
         return out;
     }
 
-    static Decision decide(Settings s, String test, Set<String> declared) {
-        Need need = s.needs().need(declared);
+    static Decision decide(Settings s, String test, Set<String> declared, Set<String> reads) {
+        Need need = s.needs().need(declared, reads);
         String verdict = !need.known() ? "unknown" : need.bytes() > s.budget() ? "skip" : "run";
         return new Decision(verdict, test, need);
     }
@@ -143,7 +151,7 @@ public final class GpuMemoryCondition implements ExecutionCondition, TestExecuti
         String need = d.need().known() ? String.format(Locale.ROOT, "%s%.1f", d.need().atLeast() ? ">=" : "",
                 d.need().bytes() / (double) (1L << 30)) : "?";
         lines.append(String.join("\t", d.verdict(), d.test(), need, d.need().why())).append('\n');
-        if (d.runs()) s.needs().downloads(d.need()).forEach((f, revision) ->
+        if (d.runs()) d.need().downloads().forEach((f, revision) ->
                 lines.append(String.join("\t", "fetch", f.repo(), f.path(), revision == null ? "-" : revision)).append('\n'));
         try {
             Files.createDirectories(s.report().toAbsolutePath().getParent());

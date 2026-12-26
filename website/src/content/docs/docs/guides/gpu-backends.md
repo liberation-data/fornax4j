@@ -134,11 +134,12 @@ Each integration test declares the models it loads with `@Models`, never which G
 serves any size: `=24`, `=32`, `=96`. A test fits when the largest of its models needs at most 80% of the GPU's memory
 (12.8 GB of 16), the rest being the driver's and the display's. What a model needs is the catalogue's figure, the peak
 measured where it was [measured](/docs/catalogue-benchmarks/), else 1.2 times its files. The others are skipped, each
-with what it needs, and listed at the end. `-Pfornax.gpuMemory.plan=true` lists the decisions and runs nothing, with no
-GPU, natives or models needed. On 16 GB, every engine is covered, among them chat and vision models up to Gemma 4 E4B
-and DeepSeek-R1 14B, embeddings, reranking, Whisper, Kokoro, FLUX 3 Image Klein images with its prompt upsampler, ACE-Step turbo,
-YuE2, Demucs and the Real-ESRGAN upscaler; FLUX.2 [klein], ACE-Step with its language model, gpt-oss-20b and LTX video
-are over it.
+with what it needs, and listed at the end. A file a test reads without loading it onto the GPU, such as a tokenizer
+or a header, is declared apart (`@Models(reads = ...)`): it is downloaded for the test, and counts for nothing here.
+`-Pfornax.gpuMemory.plan=true` lists the decisions and runs nothing, with no GPU, natives or models needed. On 16 GB,
+every engine is covered, among them chat and vision models up to Gemma 4 E4B and DeepSeek-R1 14B, embeddings,
+reranking, Whisper, Kokoro, FLUX 3 Image Klein images with its prompt upsampler, ACE-Step turbo, YuE2, Demucs and the
+Real-ESRGAN upscaler; FLUX.2 [klein], ACE-Step with its language model, gpt-oss-20b and LTX video are over it.
 
 `-Pfornax.gpuTests=basic` runs a quick set instead: the tests tagged `basic`, one or two for each engine on a small
 model (chat, embeddings, reranking, speech to text, speech, a FLUX 3 Image Klein image, upscaling, songs, stems and
