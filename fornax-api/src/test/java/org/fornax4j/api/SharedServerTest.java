@@ -749,6 +749,35 @@ class SharedServerTest {
     }
 
     /**
+     * A server holding the lock that lets it go without serving, 3 s into a 10 s timeout: the launcher then run is
+     * told what is left of the timeout (7 s at most), not a whole one more, so the wait for the lock and the launcher's
+     * are one. Timed from before connect is called, so a slow start of it only leaves the launcher less.
+     */
+    @Test void aLockLetGoWithoutServingLeavesTheLauncherOnlyWhatIsLeft() throws Exception {
+        Path l = launcher(serves(0));
+        var lock = holdLock();
+        long t0 = System.nanoTime();
+        var letGo = Thread.ofVirtual().start(() -> {
+            try {
+                Thread.sleep(Duration.ofNanos(Math.max(0, t0 + Duration.ofSeconds(3).toNanos() - System.nanoTime())));
+                lock.close();
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        });
+        try {
+            assertEquals(port, SharedServer.connect(options().serverCommand(l).timeout(Duration.ofSeconds(10)).build(),
+                    env()).port());
+        } finally {
+            letGo.join();
+            lock.close();
+        }
+        var wait = java.util.regex.Pattern.compile("server --detach --wait (\\d+) .*").matcher(args(l));
+        assertTrue(wait.matches(), args(l));
+        assertTrue(Integer.parseInt(wait.group(1)) <= 8, "the launcher's wait is what is left: " + args(l));
+    }
+
+    /**
      * A server still starting when the timeout passes, holding the lock with no server.json, or one a crash left that
      * names a process gone: a StartTimedOut naming the lock, start(false)'s too, and no launcher run.
      */

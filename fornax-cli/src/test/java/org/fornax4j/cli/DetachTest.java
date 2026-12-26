@@ -385,27 +385,33 @@ class DetachTest {
 
     /**
      * A server holding the lock that lets it go without serving, late in the wait: the child then started has what is
-     * left of {@code --wait}, not a whole one more, so the command still ends within its wait (#1215).
+     * left of {@code --wait}, not a whole one more, so the command still ends within its wait (#1215). Timed from
+     * events rather than from the command's start, so a slow JVM start on a loaded machine doesn't change it: the lock
+     * is let go 4 s after the command first looks again at the busy server inside its wait (its second request, the
+     * first being its look before the wait began), and the child's start is the stand-in's own mark. Of an 8 s wait,
+     * the child then has 4 s at most; a whole wait of its own would be 8 s at least.
      */
     @Test
     void aLockLetGoLateInTheWaitLeavesTheChildOnlyWhatIsLeftOfIt() throws Exception {
-        Path hostDir = Detach.log(ServerDiscovery.hostDir(data().toAbsolutePath())).getParent();
-        var ch = java.nio.channels.FileChannel.open(hostDir.toRealPath().resolve("server.lock"),
-                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE);
-        ch.lock();
-        var letGo = Thread.ofVirtual().start(() -> {
-            try { Thread.sleep(4000); ch.close(); }
-            catch (Exception e) { throw new RuntimeException(e); }
-        });
-        try {
-            Path slow = Files.writeString(tmp.resolve("slow-fornax"), "#!/bin/sh\nexec sleep 60\n");
-            Run run = fornaxThrough(slow, "server", "--port", "0", "--detach", "--wait", "5");
-            assertEquals(Detach.STILL_STARTING, run.code(), run::toString);
-            // 4 s held and then a whole 5 s more for the child would be 9 s at least
-            assertTrue(run.took().toMillis() < 8000, () -> run.took() + "\n" + run);
-        } finally {
+        Path begun = tmp.resolve("child-begun");
+        Path slow = Files.writeString(tmp.resolve("slow-fornax"), "#!/bin/sh\n: > '" + begun + "'\nexec sleep 60\n");
+        try (var busy = new BusyServer(Integer.MAX_VALUE)) {
+            var letGo = Thread.ofVirtual().start(() -> {
+                try {
+                    while (busy.requests.get() < 2) Thread.sleep(10);
+                    Thread.sleep(4000);
+                    busy.lock.close();   // let go without serving: as a server that failed to start
+                    Files.deleteIfExists(busy.file);
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+            Run run = fornaxThrough(slow, "server", "--port", "0", "--detach", "--wait", "8");
+            long ended = System.currentTimeMillis();
             letGo.join();
-            ch.close();
+            assertEquals(Detach.STILL_STARTING, run.code(), run::toString);
+            long childHad = ended - Files.getLastModifiedTime(begun).toMillis();
+            assertTrue(childHad < 7000, () -> "the child had " + childHad + " ms\n" + run);
         }
     }
 
@@ -413,12 +419,13 @@ class DetachTest {
      * A stand-in for a server running for the data directory, as another process sees it: this JVM holds the data
      * directory's lock and is the pid its server.json names, and an HTTP server on loopback answers discovery's
      * challenge for the file's token, the first {@code slow} times past discovery's 2 seconds (3 s), as a server busy
-     * loading a model does, then at once. Records whether any request carried a token.
+     * loading a model does, then at once. Records how many requests came, and whether any carried a token.
      */
     final class BusyServer implements AutoCloseable {
         static final String TOKEN = "kM3vQ7zT1pXbN4wR8sYcD2fH6jL0aE5gU9iO3kP7mVw";
         final com.sun.net.httpserver.HttpServer http;
         final java.util.concurrent.atomic.AtomicBoolean tokenSent = new java.util.concurrent.atomic.AtomicBoolean();
+        final java.util.concurrent.atomic.AtomicInteger requests = new java.util.concurrent.atomic.AtomicInteger();
         final java.nio.channels.FileChannel lock;
         final Path file = ServerDiscovery.file(data().toAbsolutePath());
         final String json;
@@ -430,6 +437,7 @@ class DetachTest {
             http.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
             http.createContext("/", ex -> {
                 try (ex) {
+                    requests.incrementAndGet();
                     if (ex.getRequestHeaders().containsKey("Authorization")) tokenSent.set(true);
                     if (slowLeft.getAndUpdate(n -> Math.max(0, n - 1)) > 0) Thread.sleep(3000);
                     String challenge = ex.getRequestHeaders().getFirst("X-Desk-Challenge");
