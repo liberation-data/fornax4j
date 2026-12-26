@@ -332,82 +332,187 @@ class DetachTest {
         assertEquals(List.of("server"), Detach.serverArgs(a));   // the wait is this command's, not the server's
     }
 
-    @Test
-    void aChildStillStartingWhenTheWaitEndsExits4AndGoesOn() throws Exception {
-        // a lock held without a server.json keeps the child waiting (10 s) for it: longer than a 1 s wait
-        Path hostDir = Detach.log(ServerDiscovery.hostDir(data().toAbsolutePath())).getParent();
-        try (var ch = java.nio.channels.FileChannel.open(hostDir.toRealPath().resolve("server.lock"),
-                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE)) {
-            ch.lock();
-            Run run = fornax("server", "--port", "0", "--detach", "--wait", "1");
-            assertEquals(Detach.STILL_STARTING, run.code(), run::toString);
-            assertTrue(run.err().contains("is still starting after 1 s, and goes on"), run::toString);
-            assertEquals("", run.out());
-        }
+    /** {@code fornax args} with the child started through {@code launcher}, a stand-in ({@link Detach#LAUNCHER_PROPERTY}). */
+    Run fornaxThrough(Path launcher, String... args) throws Exception {
+        Files.setPosixFilePermissions(launcher, PosixFilePermissions.fromString("rwx------"));
+        var pb = ChildJvm.builder(tmp, SESSION, "-D" + Detach.LAUNCHER_PROPERTY + "=" + launcher.toAbsolutePath(),
+                Main.class.getName());
+        pb.command().addAll(List.of(args));
+        return finish(pb);
     }
 
     @Test
-    void aChildThatFindsTheDataDirectoryLockedSaysSoWithItsCode() throws Exception {
-        // a server holding the lock, still starting so no server.json yet: the child waits for it, then exits 3
+    void aChildStillStartingWhenTheWaitEndsExits4AndGoesOn() throws Exception {
+        // a child that doesn't serve within a 1 s wait
+        Path slow = Files.writeString(tmp.resolve("slow-fornax"), "#!/bin/sh\nexec sleep 60\n");
+        Run run = fornaxThrough(slow, "server", "--port", "0", "--detach", "--wait", "1");
+        assertEquals(Detach.STILL_STARTING, run.code(), run::toString);
+        assertTrue(run.err().contains("is still starting after 1 s, and goes on"), run::toString);
+        assertEquals("", run.out());
+    }
+
+    @Test
+    void aChildThatExits3SaysSoWithItsCode() throws Exception {
+        // a child that lost the race for the lock to another start's server, and exits 3 as the server does
+        Path lost = Files.writeString(tmp.resolve("lost-fornax"),
+                "#!/bin/sh\necho 'fornax server: a Fornax4j server is starting'\nexit 3\n");
+        Run run = fornaxThrough(lost, "server", "--port", "0", "--detach");
+        assertEquals(Server.ALREADY_RUNNING, run.code(), run::toString);
+        assertTrue(run.err().contains("exited with code 3 before serving; the end of its log"), run::toString);
+    }
+
+    @Test
+    void aServerStartingWithTheLockHeldIsWaitedForAndNoChildStarted() throws Exception {
+        // a server holding the lock, still starting so no server.json yet: a child would only wait for it, then exit 3
         Path hostDir = Detach.log(ServerDiscovery.hostDir(data().toAbsolutePath())).getParent();
-        try (var ch = java.nio.channels.FileChannel.open(hostDir.toRealPath().resolve("server.lock"),
-                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE)) {
+        Path lock = hostDir.toRealPath().resolve("server.lock");
+        try (var ch = java.nio.channels.FileChannel.open(lock, java.nio.file.StandardOpenOption.CREATE,
+                java.nio.file.StandardOpenOption.WRITE)) {
             ch.lock();   // released as the channel closes
-            Run run = fornax("server", "--port", "0", "--detach");
+            // looking at the lock in this JVM never lets it go: a channel closed to look would free it for the
+            // command below, which would then start a server that serves (#1215)
+            assertTrue(org.fornax4j.api.internal.ServerLock.held(lock));
+            Run run = fornax("server", "--port", "0", "--detach", "--wait", "1");
             assertEquals(Server.ALREADY_RUNNING, run.code(), run::toString);
-            assertTrue(run.err().contains("exited with code 3 before serving; the end of its log"), run::toString);
+            assertTrue(run.err().contains("a Fornax4j server is starting: one holds "), run::toString);
+            assertTrue(run.err().contains("server.lock but hasn't served within 1 s; nothing is started"),
+                    run::toString);
+            assertEquals("", run.out());
+            assertFalse(Files.readString(hostDir.resolve(Detach.LOG_NAME)).contains("fornax server --detach"),
+                    "no child started");
         }
     }
 
     /**
-     * A server running for the data directory, holding its lock, its server.json in place, that is too busy to prove
-     * its token within discovery's 2 seconds (#1214): this command and its child take it for none, the child finds the
-     * lock held, waits for a server.json that answers, and exits 3, and so does this command, naming none. No second
-     * server serves, and the running one's server.json is left as it is. SharedServer then waits on exit 3 as on a race
-     * lost, joining the running server only once it answers in time (fornax-api's SharedServerTest).
+     * A server holding the lock that lets it go without serving, late in the wait: the child then started has what is
+     * left of {@code --wait}, not a whole one more, so the command still ends within its wait (#1215). Timed from
+     * events rather than from the command's start, so a slow JVM start on a loaded machine doesn't change it: the lock
+     * is let go 4 s after the command first looks again at the busy server inside its wait (its second request, the
+     * first being its look before the wait began), and the child's start is the stand-in's own mark. Of an 8 s wait,
+     * the child then has 4 s at most; a whole wait of its own would be 8 s at least.
      */
     @Test
-    void aServerTooBusyToProveItselfIsTakenForNoneAndTheChildExits3() throws Exception {
-        String token = "kM3vQ7zT1pXbN4wR8sYcD2fH6jL0aE5gU9iO3kP7mVw";
-        var busy = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
-        busy.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
-        var tokenSent = new java.util.concurrent.atomic.AtomicBoolean();
-        busy.createContext("/", ex -> {
-            try (ex) {
-                if (ex.getRequestHeaders().containsKey("Authorization")) tokenSent.set(true);
-                Thread.sleep(3000);   // past discovery's 2 s
-                String challenge = ex.getRequestHeaders().getFirst("X-Desk-Challenge");
-                if (challenge != null && challenge.length() > 23)
-                    ex.getResponseHeaders().set("X-Desk-Attestation", mac(token, "fornax-attest.v1.",
-                            challenge.substring(0, 22)));
-                ex.sendResponseHeaders(200, -1);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        });
-        busy.start();
-        Path hostDir = Detach.log(ServerDiscovery.hostDir(data().toAbsolutePath())).getParent();
-        Path file = ServerDiscovery.file(data().toAbsolutePath());
-        int port = busy.getAddress().getPort();
-        String json = "{\"format\": 1, \"url\": \"http://127.0.0.1:" + port + "\", \"port\": " + port + ", \"pid\": "
-                + ProcessHandle.current().pid() + ", \"version\": \"0.4.5\", \"token\": \"" + token
-                + "\", \"started\": \"2026-12-18T05:12:09Z\"}";
-        try (var ch = java.nio.channels.FileChannel.open(hostDir.toRealPath().resolve("server.lock"),
-                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE)) {
-            ch.lock();
+    void aLockLetGoLateInTheWaitLeavesTheChildOnlyWhatIsLeftOfIt() throws Exception {
+        Path begun = tmp.resolve("child-begun");
+        Path slow = Files.writeString(tmp.resolve("slow-fornax"), "#!/bin/sh\n: > '" + begun + "'\nexec sleep 60\n");
+        try (var busy = new BusyServer(Integer.MAX_VALUE)) {
+            var letGo = Thread.ofVirtual().start(() -> {
+                try {
+                    while (busy.requests.get() < 2) Thread.sleep(10);
+                    Thread.sleep(4000);
+                    busy.lock.close();   // let go without serving: as a server that failed to start
+                    Files.deleteIfExists(busy.file);
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+            Run run = fornaxThrough(slow, "server", "--port", "0", "--detach", "--wait", "8");
+            long ended = System.currentTimeMillis();
+            letGo.interrupt();   // still waiting only if the command ended without looking again: it fails, not hangs
+            letGo.join();
+            assertEquals(Detach.STILL_STARTING, run.code(), run::toString);
+            long childHad = ended - Files.getLastModifiedTime(begun).toMillis();
+            assertTrue(childHad < 7000, () -> "the child had " + childHad + " ms\n" + run);
+        }
+    }
+
+    /**
+     * A stand-in for a server running for the data directory, as another process sees it: this JVM holds the data
+     * directory's lock and is the pid its server.json names, and an HTTP server on loopback answers discovery's
+     * challenge for the file's token, the first {@code slow} times past discovery's 2 seconds (3 s), as a server busy
+     * loading a model does, then at once. Records how many requests came, and whether any carried a token.
+     */
+    final class BusyServer implements AutoCloseable {
+        static final String TOKEN = "kM3vQ7zT1pXbN4wR8sYcD2fH6jL0aE5gU9iO3kP7mVw";
+        final com.sun.net.httpserver.HttpServer http;
+        final java.util.concurrent.atomic.AtomicBoolean tokenSent = new java.util.concurrent.atomic.AtomicBoolean();
+        final java.util.concurrent.atomic.AtomicInteger requests = new java.util.concurrent.atomic.AtomicInteger();
+        final java.nio.channels.FileChannel lock;
+        final Path file = ServerDiscovery.file(data().toAbsolutePath());
+        final String json;
+
+        BusyServer(int slow) throws Exception {
+            var slowLeft = new java.util.concurrent.atomic.AtomicInteger(slow);
+            http = com.sun.net.httpserver.HttpServer.create(
+                    new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+            http.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
+            http.createContext("/", ex -> {
+                try (ex) {
+                    requests.incrementAndGet();
+                    if (ex.getRequestHeaders().containsKey("Authorization")) tokenSent.set(true);
+                    if (slowLeft.getAndUpdate(n -> Math.max(0, n - 1)) > 0) Thread.sleep(3000);
+                    String challenge = ex.getRequestHeaders().getFirst("X-Desk-Challenge");
+                    if (challenge != null && challenge.length() > 23)
+                        ex.getResponseHeaders().set("X-Desk-Attestation", mac(TOKEN, "fornax-attest.v1.",
+                                challenge.substring(0, 22)));
+                    ex.sendResponseHeaders(200, -1);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            http.start();
+            Path hostDir = Detach.log(ServerDiscovery.hostDir(data().toAbsolutePath())).getParent();
+            int port = http.getAddress().getPort();
+            json = "{\"format\": 1, \"url\": \"http://127.0.0.1:" + port + "\", \"port\": " + port + ", \"pid\": "
+                    + ProcessHandle.current().pid() + ", \"version\": \"0.4.5\", \"token\": \"" + TOKEN
+                    + "\", \"started\": \"2026-12-18T05:12:09Z\"}";
+            lock = java.nio.channels.FileChannel.open(hostDir.toRealPath().resolve("server.lock"),
+                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE);
+            lock.lock();
             Files.writeString(file, json);
             Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
+        }
+
+        String url() { return "http://127.0.0.1:" + http.getAddress().getPort(); }
+
+        /** Whether a {@code fornax server --detach} began a start: its line in the server's log. */
+        boolean startBegun() throws java.io.IOException {
+            Path log = ServerDiscovery.hostDir(data().toAbsolutePath()).resolve(Detach.LOG_NAME);
+            return Files.readString(log).contains("fornax server --detach");
+        }
+
+        @Override public void close() throws java.io.IOException {
+            try {
+                lock.close();
+                Files.deleteIfExists(file);   // it names this JVM, which stopServers mustn't stop
+            } finally {
+                started.removeIf(pid -> pid == ProcessHandle.current().pid());
+                http.stop(0);
+            }
+        }
+    }
+
+    /**
+     * A server running for the data directory, holding its lock, its server.json in place, that stays too busy to
+     * prove its token within discovery's 2 seconds (#1215): this command doesn't take it for none, so starts no child
+     * (which would only wait on the lock, then exit 3), and when its wait passes exits 3 saying it is running but busy.
+     * Its server.json is left as it is, and it is never sent the token.
+     */
+    @Test
+    void aServerTooBusyToProveItselfIsWaitedForAndNoChildStarted() throws Exception {
+        try (var busy = new BusyServer(Integer.MAX_VALUE)) {
+            Run run = fornax("server", "--port", "0", "--detach", "--wait", "1");
+            assertEquals(Server.ALREADY_RUNNING, run.code(), run::toString);
+            assertTrue(run.err().contains("a Fornax4j server is already running at " + busy.url() + " (pid "
+                    + ProcessHandle.current().pid() + "), but is busy: it didn't answer within 1 s"), run::toString);
+            assertEquals("", run.out(), "no server named as serving");
+            assertFalse(busy.startBegun(), "no child started");
+            assertEquals(busy.json, Files.readString(busy.file), "the running server's server.json is left as it was");
+            assertFalse(busy.tokenSent.get(), "the token never goes to a server that hasn't proved it holds it");
+        }
+    }
+
+    /** The same server, answering in time once more: named as the one running, exit 3, and still no child started. */
+    @Test
+    void aBusyServerThatAnswersAgainIsNamedAsRunning() throws Exception {
+        try (var busy = new BusyServer(1)) {
             Run run = fornax("server", "--port", "0", "--detach", "--wait", "60");
             assertEquals(Server.ALREADY_RUNNING, run.code(), run::toString);
-            assertTrue(run.err().contains("exited with code 3 before serving"), run::toString);
-            assertEquals("", run.out(), "no server named as serving");
-            assertEquals(json, Files.readString(file), "the running server's server.json is left as it was");
-            assertFalse(tokenSent.get(), "the token never goes to a server that hasn't proved it holds it");
-        } finally {
-            Files.deleteIfExists(file);   // it names this JVM, which stopServers mustn't stop
-            started.removeIf(pid -> pid == ProcessHandle.current().pid());
-            busy.stop(0);
+            assertTrue(run.err().contains("a Fornax4j server is already running at " + busy.url() + " (pid "
+                    + ProcessHandle.current().pid() + ")"), run::toString);
+            assertFalse(run.err().contains("busy"), run::toString);
+            assertFalse(busy.startBegun(), "no child started");
+            assertFalse(busy.tokenSent.get());
         }
     }
 

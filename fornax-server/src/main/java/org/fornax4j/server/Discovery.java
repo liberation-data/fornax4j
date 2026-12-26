@@ -2,6 +2,7 @@ package org.fornax4j.server;
 
 import org.fornax4j.api.Secret;
 import org.fornax4j.api.ServerDiscovery;
+import org.fornax4j.api.internal.ServerLock;
 import org.fornax4j.api.internal.StrictModes;
 
 import java.io.IOException;
@@ -45,7 +46,7 @@ final class Discovery {
      * The lock file's name, beside the discovery file in this machine's folder of the data directory:
      * {@code <data dir>/hosts/<host>/server.lock}.
      */
-    static final String LOCK_NAME = "server.lock";
+    static final String LOCK_NAME = ServerLock.NAME;
 
     /** How long a second server waits for the first one's discovery file before it gives up on it as still starting. */
     static final Duration WAIT = Duration.ofSeconds(10);

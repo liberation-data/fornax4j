@@ -3,6 +3,7 @@ package org.fornax4j.cli;
 import org.fornax4j.api.ServerDiscovery;
 import org.fornax4j.api.SharedLocations;
 import org.fornax4j.api.internal.InstallRecord;
+import org.fornax4j.api.internal.ServerLock;
 import org.fornax4j.api.internal.StrictModes;
 import org.fornax4j.cli.Args.UsageException;
 
@@ -13,12 +14,9 @@ import java.io.RandomAccessFile;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.ValueLayout;
-import java.nio.channels.FileChannel;
-import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -84,9 +82,6 @@ final class Detach {
     /** The server's log, in this machine's folder of the data directory, beside {@value ServerDiscovery#FILE_NAME}. */
     static final String LOG_NAME = "server.log";
 
-    /** The server's lock of the data directory, in the same folder (fornax-server's {@code Discovery}). */
-    private static final String LOCK_NAME = "server.lock";
-
     /** The option that sets how long the command waits for the child to serve, in seconds ({@link #WAIT}). */
     static final String WAIT_OPTION = "wait";
 
@@ -143,6 +138,9 @@ final class Detach {
 
     /** {@link DetachRoute#LINE_PROPERTY}'s value, read at {@link #init}; null when unset. */
     private static volatile String line;
+
+    /** How often a busy server is looked for again ({@link #awaitBusy}). */
+    private static final Duration POLL = Duration.ofMillis(100);
 
     /** How many of the log's last lines a failure shows. */
     static final int TAIL_LINES = 20;
@@ -240,9 +238,12 @@ final class Detach {
      * @param err  where the rest is said, for people
      * @return 0 once the child serves
      * @throws Main.Failure with {@link Server#ALREADY_RUNNING} when a server is running for {@code dataDir} already,
-     *                      naming it, or the child exits with it; with 1 and the log's last lines when it exits
-     *                      otherwise before serving, its code in the message; or with {@link #STILL_STARTING} when it
-     *                      is still starting after {@code wait}
+     *                      naming it (one holding the data directory's lock, too busy to answer at once or still
+     *                      starting, is waited for, up to {@code wait}, and said as busy or starting if it doesn't
+     *                      answer: {@link #awaitBusy}), or the child exits with it; with 1 and the
+     *                      log's last lines when it exits otherwise before serving, its code in the message; or with
+     *                      {@link #STILL_STARTING} when it is still starting after {@code wait}: one wait, a lock
+     *                      holder's included, so a child started once the holder lets go has only what is left of it
      */
     static int start(Args a, Path dataDir, SharedLocations shared, String note, Duration wait, PrintStream out,
             PrintStream err) throws IOException {
@@ -255,6 +256,9 @@ final class Detach {
         Path data = dataDir.toAbsolutePath();
         var running = ServerDiscovery.find(data);
         if (running.isPresent()) throw alreadyRunning(running.get());
+        // one wait for both: a busy server's, then the child's
+        long deadline = System.nanoTime() + wait.toNanos();
+        awaitBusy(data, wait, deadline);
         Path log = log(ServerDiscovery.hostDir(data));
 
         Path through = launcher(launcher);
@@ -281,7 +285,7 @@ final class Detach {
         } else {
             started = DetachRoute.start(r, serverCommand(a, through), env, data, log, from, h);
         }
-        return await(started, data, wait, out, err);
+        return await(started, data, wait, deadline, out, err);
     }
 
     /**
@@ -289,7 +293,12 @@ final class Detach {
      * {@code wait} passes, failing as {@link #start} says: the one wait every route ends in.
      */
     static int await(DetachRoute.Started s, Path data, Duration wait, PrintStream out, PrintStream err) {
-        long deadline = System.nanoTime() + wait.toNanos();
+        return await(s, data, wait, System.nanoTime() + wait.toNanos(), out, err);
+    }
+
+    /** {@link #await} until {@code deadline}, a {@link System#nanoTime} that {@code wait} began from. */
+    static int await(DetachRoute.Started s, Path data, Duration wait, long deadline, PrintStream out,
+            PrintStream err) {
         try {
             while (true) {
                 var found = ServerDiscovery.find(data);
@@ -330,6 +339,38 @@ final class Detach {
             }
         } finally {
             s.release();
+        }
+    }
+
+    /**
+     * Waits, until {@code deadline} ({@link System#nanoTime}; {@code wait} is how long it is from the start), while
+     * the data directory's lock is held ({@link ServerLock#locked}) by a server that hasn't proved itself:
+     * one running too busy to answer in time ({@link ServerLock#busy}: its {@code server.json} names a live process),
+     * or one still starting, named by no {@code server.json} yet. A child started then would only wait on the lock and
+     * exit 3, having started nothing (#1215). Returns, for a server to be started, once the lock is let go.
+     *
+     * @throws Main.Failure with {@link Server#ALREADY_RUNNING}, naming it, once it answers; or, saying it is busy or
+     *                      starting, when {@code deadline} passes first
+     */
+    static void awaitBusy(Path data, Duration wait, long deadline) {
+        while (true) {
+            if (!ServerLock.locked(data)) return;
+            var found = ServerDiscovery.find(data);
+            if (found.isPresent()) throw alreadyRunning(found.get());
+            if (System.nanoTime() - deadline >= 0) {
+                var busy = ServerLock.busy(data);
+                throw new Main.Failure(busy.isPresent()
+                        ? "a Fornax4j server is already running at " + busy.get().url() + " (pid " + busy.get().pid()
+                                + "), but is busy: it didn't answer within " + wait.toSeconds() + " s; nothing is "
+                                + "started"
+                        : "a Fornax4j server is starting: one holds " + ServerLock.file(data) + " but hasn't served "
+                                + "within " + wait.toSeconds() + " s; nothing is started", Server.ALREADY_RUNNING);
+            }
+            try { Thread.sleep(POLL); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new Main.Failure("interrupted waiting for the Fornax4j server holding " + ServerLock.file(data));
+            }
         }
     }
 
@@ -482,8 +523,8 @@ final class Detach {
      * requests. One there already is kept, appended to, and made 0600 if it wasn't; but one over {@link #LOG_CAP} is
      * renamed to {@value #LOG_NAME}.1 first, in place of the one there (a rename, which moves the name, never what a
      * link points to), made 0600 too, and a new one begun; unless a server holds the data directory's lock
-     * ({@link #locked}): one still starting, with no discovery file yet, writes to it, and would write on into the
-     * renamed file, which the next rename deletes. A link, or anything but a file, is refused, as a link could
+     * ({@link ServerLock#held}): one still starting, with no discovery file yet, writes to it, and would write on into
+     * the renamed file, which the next rename deletes. A link, or anything but a file, is refused, as a link could
      * point the log anywhere. A folder anyone else could change is refused first, as the server refuses it for its
      * discovery file ({@link StrictModes#ownFolder}): the child opens the log by its name, so whoever else could write
      * the folder could swap a link in after this check, to have the server's output appended to any file of this
@@ -502,7 +543,7 @@ final class Detach {
         if (Files.isRegularFile(log, LinkOption.NOFOLLOW_LINKS)
                 && Files.readAttributes(log, BasicFileAttributes.class,
                         LinkOption.NOFOLLOW_LINKS).size() > LOG_CAP
-                && !locked(hostDir.resolve(LOCK_NAME))) {
+                && !ServerLock.held(hostDir.resolve(ServerLock.NAME))) {
             Path old = hostDir.resolve(LOG_NAME + ".1");
             try {
                 Files.move(log, old, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
@@ -520,20 +561,6 @@ final class Detach {
             ownerOnly(log);
         }
         return log;
-    }
-
-    /**
-     * Whether a process holds {@code lock}, the server's lock of the data directory: tried and let go at once. A server
-     * that starts meanwhile and finds it taken tries again a moment later, as it waits for any holder.
-     */
-    static boolean locked(Path lock) throws IOException {
-        try (var ch = FileChannel.open(lock, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
-            return ch.tryLock() == null;
-        } catch (NoSuchFileException e) {
-            return false;
-        } catch (OverlappingFileLockException e) {   // held in this JVM
-            return true;
-        }
     }
 
     /** Makes the file {@code f} 0600 if it isn't, without following a link. */
