@@ -394,12 +394,12 @@ const theme = 'vitesse-dark';
 
             /* Measured, runs on, compared: one line each, into the docs. */
             .results { padding: 48px 32px; background: #fff; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-            .facts { display: flex; flex-direction: column; gap: 16px; }
-            .facts p { margin: 0; max-width: 68ch; font-size: 18px; line-height: 1.6; color: var(--muted); }
-            .facts strong { color: var(--ink); }
+            .result-lines { display: flex; flex-direction: column; gap: 16px; }
+            .result-lines p { margin: 0; max-width: 68ch; font-size: 18px; line-height: 1.6; color: var(--muted); }
+            .result-lines strong { color: var(--ink); }
             /* Each line's link: a 44 px target without moving the line. */
-            .facts a { display: inline-block; padding: 8px 0; margin: -8px 0; white-space: nowrap; font-weight: 500; }
-            .facts a::after { content: ' →'; }
+            .result-lines a { display: inline-block; padding: 8px 0; margin: -8px 0; white-space: nowrap; font-weight: 500; }
+            .result-lines a::after { content: ' →'; }
 
             .steps { margin: 0; padding: 0; list-style: none; counter-reset: step; display: flex; flex-direction: column; gap: 16px; }
             .steps li { counter-increment: step; display: grid; grid-template-columns: 40px 1fr; gap: 14px; align-items: start; font-size: 17px; line-height: 1.5; color: #ecdccf; }
@@ -746,7 +746,7 @@ const theme = 'vitesse-dark';
             </section>
 
             <section class="results" id="results" aria-label="Measured, platforms and comparison">
-                <div class="wrap facts">
+                <div class="wrap result-lines">
                     <p><strong>Measured.</strong> Qwen3 4B streams 70 tokens a second into a Java callback, within 3% of llama.cpp’s own <code>llama-bench</code>, on a Radeon 8060S with Vulkan. <a href="/docs/benchmarks/">Benchmarks</a></p>
                     <p><strong>Runs on.</strong> Vulkan and ROCm on AMD, and Metal on Apple silicon, each tested every night. <a href="/docs/platforms/">Set up on your platform</a></p>
                     {hasCompare && <p><strong>Compared.</strong> Next to ComfyUI, Ollama and LM Studio, with a source for every claim. <a href="/docs/compare/">How Fornax4j compares</a></p>}
