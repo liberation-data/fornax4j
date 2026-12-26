@@ -45,7 +45,7 @@ are; `-Pfornax.natives.pack=true` packs them into one `natives.tar.xz`, as a rel
 - **Binary compatibility with the last release.** Code compiled against the last release must still link against
   yours. CI's "Check binary compatibility" step runs `./gradlew apiCompat`, which compares each module published to
   Maven Central (the keys of `published` in `build.gradle`) with the same module of the baseline: the newest release
-  on Maven Central older than `gradle.properties`' version, whose `fornax-bom` names the modules it published. So `0.4.10-SNAPSHOT` checks against 0.4.9, and the
+  on Maven Central older than `gradle.properties`' version (`MAJOR.MINOR.PATCH`: never a pre-release such as `0.4.10-rc1`), whose `fornax-bom` names the modules it published. So `0.4.10-SNAPSHOT` checks against 0.4.9, and the
   baseline moves on by itself when a release moves main to the next `-SNAPSHOT` (`RELEASING.md` step 11). The API
   is every public and protected class and member, except in `*.internal` packages, which aren't API. It fails on a
   change that breaks binary compatibility (a public method, constructor, field or class removed or made less

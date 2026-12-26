@@ -1047,6 +1047,14 @@ tasks.register('apiCompat', Exec) {
             def c = configurations.detachedConfiguration(notations.collect { dependencies.create(it) } as Dependency[])
             c.transitive = false
             c.resolutionStrategy.disableDependencyVerification()
+            // A release is MAJOR.MINOR.PATCH alone: a pre-release (0.4.10-rc1) or any other qualified version on
+            // Central is never the baseline, though the range takes it (a 0.4.10-rc2-SNAPSHOT build's would)
+            c.resolutionStrategy.componentSelection.all { ComponentSelection s ->
+                if (!(s.candidate.version ==~ /\d+\.\d+\.\d+/)) s.reject('not a release: MAJOR.MINOR.PATCH alone')
+            }
+            // and Central's list of releases read afresh, not Gradle's 24-hour cache of it: the day a release moves
+            // main on, the baseline is that release
+            c.resolutionStrategy.cacheDynamicVersionsFor(0, 'seconds')
             if (jars) c.attributes {
                 attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_API))
                 attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category, Category.LIBRARY))
@@ -1054,10 +1062,10 @@ tasks.register('apiCompat', Exec) {
             }
             c.incoming.artifacts.artifacts
         }
-        // The baseline: the newest fornax-bom on Maven Central older than this build's version. Its POM names every
-        // module that release published; the BOM and the natives POMs and jars hold no Java API, and go by name (a
-        // natives jar may be at the release's version or its own). Any other module of org.fornax4j is compared at
-        // the release's version, so one that isn't there fails to resolve rather than pass as new.
+        // The baseline: the newest release's fornax-bom on Maven Central older than this build's version. Its POM
+        // names every module that release published; the BOM and the natives POMs and jars hold no Java API, and go
+        // by name (a natives jar may be at the release's version or its own). Any other module of org.fornax4j is
+        // compared at the release's version, so one that isn't there fails to resolve rather than pass as new.
         def bom = new groovy.xml.XmlSlurper().parse(baselineFiles(["org.fornax4j:fornax-bom:(,$apiRelease)@pom".toString()], false).first().file)
         def baseline = bom.version.text()
         def baselineModules = bom.dependencyManagement.dependencies.dependency
@@ -1080,7 +1088,7 @@ tasks.register('apiCompat', Exec) {
                  '--baseline', baseline, '--allowed', rootProject.file('api-changes.txt').absolutePath]
         apiModules.each { name ->
             if (name in missing) { a += ['--new-module', name]; return }
-            def p = project(":$name")
+            def p = rootProject.project(":$name")
             a += ['--module', name,
                   '--old', baselineJars[name].file.absolutePath,
                   '--new', p.tasks.jar.archiveFile.get().asFile.absolutePath,
