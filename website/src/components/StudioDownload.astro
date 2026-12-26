@@ -1,8 +1,10 @@
 ---
 /**
  * Fornax4j Studio's downloads, in the landing page's Studio section: the latest release's installers
- * (src/lib/github.ts, read at build time), a .dmg for Apple silicon and a .deb or .rpm for Linux, with a picker for
- * which Linux and a command that installs it in one step. Starting a download shows a thank-you note with a star link.
+ * (src/lib/github.ts, read at build time): a .dmg for Apple silicon, and for Linux a picker for which Linux, then the
+ * command that adds the package repository and installs from it (src/lib/packages.ts), so the system's upgrades bring
+ * each new version, and the release's own .deb or .rpm, just this once. Starting a download, or copying the command,
+ * shows a thank-you note with a star link.
  * Without a release (the repository still private, no installers yet, or GitHub out of reach), it says the builds are
  * on their way. The docs have their own, plainer list (docs/StudioDownloads.astro).
  *
@@ -10,6 +12,7 @@
  * controls (.dl-button, .copy, .version) are styles/site.css's.
  */
 import { FORNAX_REPO, repoStars, studioInstalls, studioRelease, studioRepoPublic, studioUrl } from '../lib/github';
+import { PACKAGES_FINGERPRINT, PACKAGES_README } from '../lib/packages';
 
 const REPO = `https://github.com/${FORNAX_REPO}`;
 const [studio, studioPublic, fornaxStars] = await Promise.all([studioRelease(), studioRepoPublic(), repoStars(FORNAX_REPO)]);
@@ -36,28 +39,36 @@ const linuxInstalls = studioInstalls(studio);
             {linuxInstalls.length > 0 && (
                 <div class="platform linux">
                     <div class="platform-head"><h3>Linux <span class="arch">(x64, Vulkan)</span></h3></div>
-                    <div class="dl-buttons pick-row">
-                        {linuxInstalls.length > 1 && (
+                    {linuxInstalls.length > 1 && (
+                        <div class="pick-row">
                             <fieldset class="seg">
                                 <legend class="seg-legend">Which Linux?</legend>
                                 {linuxInstalls.map((it, n) => (
                                     <span><input type="radio" name="fornax-linux" id={`pick-${it.kind}`} checked={n === 0} /><label for={`pick-${it.kind}`}>{it.distro}</label></span>
                                 ))}
                             </fieldset>
-                        )}
-                        {linuxInstalls.map((it) => (
-                            <a class={`dl-button primary pick-way-${it.kind}`} href={it.url} data-thanks>
-                                Download .{it.kind} <span class="dl-meta">· {it.size}</span>
-                            </a>
-                        ))}
-                    </div>
+                        </div>
+                    )}
                     {linuxInstalls.map((it) => (
                         <div class={`pick-way pick-way-${it.kind}`}>
-                            <button type="button" class="copy light" data-copy={it.command} data-thanks aria-label={`Copy the ${it.distro} install command`}>
-                                <code>{it.command}</code>
+                            <p class="pick-lead">Install from the Liberation Data package repository, so <code>{it.upgradeCommand}</code> brings each new version:</p>
+                            <button type="button" class="copy light" data-copy={it.repoCommand} data-thanks aria-label={`Copy the ${it.distro} commands that add the package repository and install Fornax4j Studio`}>
+                                <code>{it.repoCommand}</code>
                                 <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 1H6a2 2 0 0 0-2 2v12h2V3h10zm3 4H10a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H10V7h9z" fill="currentColor" /></svg>
                             </button>
-                            <p class="pick-file">Paste it into a terminal to download and install in one step. If you used the button, install the file with <code>{it.fileCommand}</code> in the folder it downloaded to: a software centre can't open a local package by double-click.</p>
+                            <p class="pick-file">
+                                {it.kind === 'rpm'
+                                    ? <Fragment>dnf asks you to trust the repository's key: its fingerprint is <code>{PACKAGES_FINGERPRINT}</code>. </Fragment>
+                                    : <Fragment>apt trusts the key for this repository only. </Fragment>}
+                                The <a href={PACKAGES_README}>package repository's README</a> has the key, older versions, and how to remove it.
+                            </p>
+                            <div class="once">
+                                <p class="pick-lead">Or, just this once, the release's own file. It doesn't update itself.</p>
+                                <a class="dl-button" href={it.url} data-thanks>
+                                    Download .{it.kind} <span class="dl-meta">· {it.size}</span>
+                                </a>
+                                <p class="pick-file">Install it with <code>{it.fileCommand}</code> in the folder it downloaded to: a software centre can't open a local package by double-click.</p>
+                            </div>
                         </div>
                     ))}
                     <p class="install-hint">It needs your GPU's Vulkan driver.</p>
@@ -100,16 +111,14 @@ const linuxInstalls = studioInstalls(studio);
     .install-hint code { overflow-wrap: anywhere; }
     /* Each column's heading row is one height, so the download buttons below line up row for row. */
     .platform-head { min-height: 44px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
-    /* Linux: the system is chosen on the button row, just before the button it governs (choose, then act), with
-       a segmented control, not a filled button, so a choice doesn't look like a download; the button names only
-       the file (.deb or .rpm). Radios, so it's keyboard-ready with no script. The row stretches, so the track
-       takes the button's height and the buttons' tops don't depend on the track's. The track's padding is on the
-       spacing scale (4 px) and a segment's own height (32 px) fits under a 43 px button; each segment's hit area
-       reaches 6 px above and below it, so it is at least 44 px tall. The row sits under a heading row like the macOS column's, so both buttons line up; on a
-       phone's width the picker sits above the button, the column's gap from it. */
-    .pick-row { align-items: stretch; gap: 8px; }
+    /* Linux: the system is chosen first (choose, then act), with a segmented control, not a filled button, so a
+       choice doesn't look like a download. Radios, so it's keyboard-ready with no script. The track's padding is on
+       the spacing scale (4 px) and a segment's own height is 32 px; each segment's hit area reaches 6 px above and
+       below it, so it is at least 44 px tall. The picker's row is the macOS column's button row. Under it, the
+       package repository's command leads, as the way that keeps updating; the release's file follows, below a rule,
+       as the plain button. */
+    .pick-row { display: flex; }
     .seg span { display: flex; }
-    @media (max-width: 600px) { .pick-row { flex-direction: column; align-items: flex-start; gap: inherit; } }
     .seg { margin: 0; padding: 4px; border: 1px solid #9a8276; border-radius: 10px; background: var(--tint); display: inline-flex; gap: 4px; min-width: 0; }
     .seg-legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     .seg input { position: absolute; opacity: 0; width: 1px; height: 1px; }
@@ -125,8 +134,10 @@ const linuxInstalls = studioInstalls(studio);
     @supports selector(:has(a)) {
         .linux:has(#pick-rpm:checked) .pick-way-deb, .linux:has(#pick-deb:checked) .pick-way-rpm { display: none; }
     }
+    .pick-lead { margin: 0; max-width: 560px; font-size: 15px; line-height: 1.5; color: var(--ink); }
     .pick-file { margin: 0; max-width: 560px; font-size: 14px; line-height: 1.5; color: var(--muted); }
-    .pick-file code { overflow-wrap: anywhere; }
+    .pick-lead code, .pick-file code { overflow-wrap: anywhere; }
+    .once { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; margin-top: 4px; padding-top: 16px; border-top: 1px solid var(--line); align-self: stretch; }
 </style>
 
 <script>

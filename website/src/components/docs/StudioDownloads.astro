@@ -1,11 +1,13 @@
 ---
 /**
  * Fornax4j Studio's installers, for the docs: the same latest release the landing page's Studio section offers
- * (src/lib/github.ts, read at build time). Without one, it says they are on their way, and links to the source once
- * the repository is public.
+ * (src/lib/github.ts, read at build time). On Linux, the package repository's install leads (src/lib/packages.ts), so
+ * the system's upgrades bring each new version; the release's own file is the once-only download. Without a release,
+ * it says they are on their way, and links to the source once the repository is public.
  */
 import { Code } from '@astrojs/starlight/components';
 import { studioInstalls, studioRelease, studioRepoPublic, studioUrl } from '../../lib/github';
+import { PACKAGES_README } from '../../lib/packages';
 
 const [studio, studioPublic] = await Promise.all([studioRelease(), studioRepoPublic()]);
 const mac = studio?.mac.appleSilicon;
@@ -18,11 +20,13 @@ const linux = studioInstalls(studio);
             {mac && <li>macOS, Apple silicon: <a href={mac.url}>download the .dmg</a> <span class="size">{mac.size}</span></li>}
             {linux.map((it) => (
                 <li>
-                    Linux x64, {it.distro}: paste this into a terminal, or <a href={it.url}>download the .{it.kind}</a> <span class="size">{it.size}</span>
-                    <Code code={it.command} lang="sh" frame="none" wrap />
+                    Linux x64, {it.distro}: paste this into a terminal to add the package repository and install from it, so <code>{it.upgradeCommand}</code> brings each new version
+                    <Code code={it.repoCommand} lang="sh" frame="none" wrap />
+                    Or, just this once, <a href={it.url}>download the .{it.kind}</a> <span class="size">{it.size}</span>, which doesn't update itself, and install it with <code>{it.fileCommand}</code>.
                 </li>
             ))}
         </ul>
+        {linux.length > 0 && <p>The <a href={PACKAGES_README}>package repository's README</a> has its key's fingerprint, older versions, and how to remove it.</p>}
     </div>
 ) : (
     <p>

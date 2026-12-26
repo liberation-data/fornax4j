@@ -3,6 +3,8 @@
  * visitor's browser never calls GitHub, and the scheduled build keeps it fresh. What can't be fetched is left out, and
  * the page says the downloads are on their way instead.
  */
+import { STUDIO_PACKAGE, repoInstall, repoUpgrade } from './packages.ts';
+
 export const STUDIO = { name: 'Fornax4j Studio', repo: 'liberation-data/fornax-studio' } as const;
 export const studioUrl = `https://github.com/${STUDIO.repo}`;
 
@@ -130,26 +132,40 @@ export function cliRelease(): Promise<CliRelease | undefined> {
     return cli;
 }
 
-/** An installer for Linux and the terminal command that installs it. */
+/**
+ * A Linux system's way to install Fornax4j Studio: from the package repository (lib/packages.ts), which updates with
+ * the system, or the release's own .rpm or .deb, just this once.
+ */
 export interface LinuxInstall {
     kind: 'rpm' | 'deb';
     distro: string;
-    command: string;
-    /** Installs the file once downloaded, from the folder it is in. */
+    /** Adds the package repository and installs Studio from it, in one paste. */
+    repoCommand: string;
+    /** Brings each new version, once the repository is added. */
+    upgradeCommand: string;
+    /** Installs the release's file once downloaded, from the folder it is in. It doesn't update itself. */
     fileCommand: string;
     url: string;
     file: string;
     size: string;
 }
 
-/** Copy-and-paste installs for Linux: dnf installs straight from a URL; apt needs the file first. */
+/** Copy-and-paste installs for Linux: the repository's lines first, and the release's file for this once. */
 export function studioInstalls(release: StudioRelease | undefined): LinuxInstall[] {
     return (release?.linux ?? []).flatMap((d): LinuxInstall[] => {
         const file = d.url.split('/').pop() ?? '';
-        const it = { url: d.url, file, size: d.size };
-        if (file.endsWith('.rpm')) return [{ ...it, kind: 'rpm', distro: 'Fedora / RHEL', command: `sudo dnf install ${d.url}`, fileCommand: `sudo dnf install ./${file}` }];
-        if (file.endsWith('.deb')) return [{ ...it, kind: 'deb', distro: 'Debian / Ubuntu', command: `curl -LO ${d.url} && sudo apt install ./${file}`, fileCommand: `sudo apt install ./${file}` }];
-        return [];
+        const kind = file.endsWith('.rpm') ? 'rpm' : file.endsWith('.deb') ? 'deb' : undefined;
+        if (!kind) return [];
+        return [{
+            kind,
+            distro: kind === 'rpm' ? 'Fedora / RHEL' : 'Debian / Ubuntu',
+            repoCommand: repoInstall(kind, STUDIO_PACKAGE),
+            upgradeCommand: repoUpgrade(kind),
+            fileCommand: `sudo ${kind === 'rpm' ? 'dnf' : 'apt'} install ./${file}`,
+            url: d.url,
+            file,
+            size: d.size,
+        }];
     });
 }
 
