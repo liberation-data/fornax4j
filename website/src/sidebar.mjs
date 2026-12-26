@@ -10,6 +10,7 @@ export const sidebar = [
             { label: 'Introduction', link: '/docs/' },
             { slug: 'docs/getting-started' },
             { slug: 'docs/models' },
+            { slug: 'docs/compare', badge: 'Next' },
             'docs/platforms',
             'docs/gpu-drivers',
             'docs/maven-and-gradle'

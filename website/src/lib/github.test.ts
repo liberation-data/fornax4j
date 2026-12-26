@@ -129,6 +129,15 @@ test('star counts are what GitHub says, and none when it answers with an error',
     assert.equal(await repoStars('liberation-data/missing'), undefined);
 });
 
+test('a repo\'s star count is asked for once, however many pages and parts of a page show it', async () => {
+    const asked = github({ 'repos/liberation-data/fornax4j': PUBLIC, 'repos/liberation-data/fornax-studio': PUBLIC });
+    const { repoStars } = await load();
+    await Promise.all([repoStars('liberation-data/fornax4j'), repoStars('liberation-data/fornax4j')]);
+    assert.equal(await repoStars('liberation-data/fornax4j'), 42);
+    assert.equal(await repoStars('liberation-data/fornax-studio'), 42);
+    assert.deepEqual(asked.map((it) => it.path), ['repos/liberation-data/fornax4j', 'repos/liberation-data/fornax-studio']);
+});
+
 test('GITHUB_TOKEN, where it is set, goes with every request', async () => {
     process.env.GITHUB_TOKEN = 'secret';
     const asked = github({ 'repos/liberation-data/fornax-studio': [200, { private: true }] });

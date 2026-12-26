@@ -1,8 +1,11 @@
 ---
 /**
- * The landing page: the splash, then what Fornax is, the code, the models and their engines, what it measured, the
- * all-in-one demo, Fornax4j Studio and its downloads, and how to build it. Every number here comes from the repository's
- * README, from out/bench/results.md, or (the Studio's) from its screenshot.
+ * The landing page: the splash, which says in one line what Fornax4j is, its two ways in (the library from Java, and
+ * Fornax4j Studio for everyone else), then what it is for (each use with its models), what you get, the video, the code,
+ * the models and a credits row of their engines, one line each into the docs for what it measured, where it runs and how
+ * it compares, Fornax4j Studio and its downloads, and how to start. A figure that is in src/data (benchmarks.json,
+ * catalog.json, catalogue-benchmarks.json) is read from there through src/lib, so the build fails if it goes; one whose
+ * only source is a docs page, the Studio's screenshot or the release process is typed, with a comment naming its source.
  */
 import '@fontsource/ubuntu/latin-400.css';
 import '@fontsource/ubuntu/latin-500.css';
@@ -17,28 +20,84 @@ import shareCard from '../assets/share-card.jpg';
 import lines from '../assets/lines-light.png';
 import logo from '../assets/logo.png';
 import studioAnatomy from '../assets/studio/anatomy-ltx-2.5.png';
-import studioSingleFile from '../assets/studio/anatomy-gpt-oss-20b.png';
-import studioFineTune from '../assets/studio/finetune-plan-ltx-2.5.png';
 import { existsSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { STUDIO, cliRelease, repoStars, studioInstalls, studioRelease, studioRepoPublic, studioUrl } from '../lib/github';
-import Share from '../components/Share.astro';
-import ElementsFooter from '../components/elements-footer/ElementsFooter.astro';
+import { FORNAX_REPO, STUDIO, cliRelease, repoStars, studioRelease } from '../lib/github';
+import '../styles/site.css';
+import VideoPlayer from '../components/VideoPlayer.astro';
+import SiteNav from '../components/SiteNav.astro';
+import SiteFooter from '../components/SiteFooter.astro';
+import StudioDownload from '../components/StudioDownload.astro';
 import ModelShowcase from '../components/ModelShowcase.astro';
 import { ENGINES, engineAnchor } from '../lib/engines';
+import catalogData from '../data/catalog.json';
+import benchmarkData from '../data/benchmarks.json';
+import catalogueBenchData from '../data/catalogue-benchmarks.json';
+import { formatBytes, licenseLabel, modelById, type Catalog } from '../lib/catalog';
+import { benchCell, benchFigure, benchGroup, benchRow, benchSongSeconds, type BenchGroup } from '../lib/benchmarks';
+import { imageSteps, type Benchmarks } from '../lib/fits';
 
-const REPO = 'https://github.com/liberation-data/fornax4j';
+const REPO = `https://github.com/${FORNAX_REPO}`;
 
 // Fornax4j Studio's latest release and the installers it attached, for the download buttons in the Studio section. None
 // (the repository still private, no release yet, or GitHub out of reach): the section says they are on their way.
-const [studio, studioPublic, cli] = await Promise.all([studioRelease(), studioRepoPublic(), cliRelease()]);
-/* The nav's GitHub menu, as on drivine.org: each repo with its stars (left out when GitHub can't say). */
-const [fornaxStars, studioStars] = await Promise.all([repoStars('liberation-data/fornax4j'), studioPublic ? repoStars(STUDIO.repo) : Promise.resolve(undefined)]);
-const stars = (n?: number) => (!n ? '' : `★ ${n.toLocaleString('en')}`);
-// Download Fornax4j Studio (the hero, the closing call) goes to the buttons, or to the section that says they are coming.
+const [studio, cli, fornaxStars] = await Promise.all([studioRelease(), cliRelease(), repoStars(FORNAX_REPO)]);
+// The links to Studio (the hero, its door, the closing call) say Download and go to the buttons, or, with none, say See and
+// go to the section that says they are coming.
 const studioHref = studio ? '#get-studio' : '#studio';
-const linuxInstalls = studioInstalls(studio);
-const DESCRIPTION = 'Open models as plain Java calls: chat, vision, documents, images, songs, video and speech, running on your GPU, inside your JVM.';
+const studioLabel = studio ? 'Download Fornax4j Studio' : 'See Fornax4j Studio';
+// What you get's example: three models loaded together, and their measured peaks added up, from the catalogue (the
+// release's, as the model cards below). Left out unless all three are there and measured.
+const catalog = catalogData as unknown as Catalog;
+const TRIO = ['qwen3-4b', 'whisper-large-v3-turbo', 'kokoro'].map((id) => catalog.models.find((m) => m.id === id));
+const trioPeak = TRIO.every((m) => m?.memory.basis === 'measured') ? formatBytes(TRIO.reduce((sum, m) => sum + m!.memory.bytes, 0)) : undefined;
+// A docs page main has and the latest release may not yet (fornax4j.org builds the docs from the release, README.md):
+// linked only when the build has it, so the link is never a 404.
+const hasDocsPage = (slug: string) => ['md', 'mdx'].some((ext) => existsSync(`src/content/docs/docs/${slug}.${ext}`));
+const hasCompare = hasDocsPage('compare');
+
+// Measured's bars: chat generation against llama-bench, and ACE-Step songs against ComfyUI, read from the Benchmarks
+// page's own data (src/lib/benchmarks.ts: a group, row, column or figure that isn't there fails the build).
+const benchmarks = benchmarkData as unknown as { groups: BenchGroup[] };
+const chatGroup = benchGroup(benchmarks, 'chat');
+const songsGroup = benchGroup(benchmarks, 'songs');
+const SONG_ENGINE = 'ACE-Step 1.5 turbo';
+const chatModel = chatGroup.title.replace(/^Chat:\s*/, '');
+const songEngine = benchRow(songsGroup, 'Fornax4j', SONG_ENGINE).engine as string;
+type MBar = { runner: string; fornax: boolean; value: number; text: string };
+type MSet = { label: string; bars: MBar[] };
+const chatSets: MSet[] = [{
+    label: 'Generation',
+    bars: [['Fornax4j', true], ['llama-bench', false]].map(([runner, fornax]) =>
+        ({ runner: runner as string, fornax: fornax as boolean, ...benchFigure(chatGroup, benchRow(chatGroup, runner as string), 'Generation', 'tok/s') })),
+}];
+// The Measured line beside the bars says the same figures: Fornax4j's rate, and how close it is to llama-bench's.
+const [chatFornax, chatBench] = chatSets[0].bars;
+const chatGap = Math.ceil(Math.abs(1 - chatFornax.value / chatBench.value) * 100);
+const songSets: MSet[] = ['Cold', 'Warm'].map((column) => ({
+    label: column,
+    bars: [['Fornax4j', true], ['ComfyUI', false]].map(([runner, fornax]) =>
+        ({ runner: runner as string, fornax: fornax as boolean, ...benchFigure(songsGroup, benchRow(songsGroup, runner as string, SONG_ENGINE), column, 's') })),
+}));
+const songWeights = (runner: string) => benchCell(songsGroup, benchRow(songsGroup, runner, SONG_ENGINE), 'Weights');
+// The use cards' figures, from the same data, so a card and the chart can't disagree (each throws if it's gone): the
+// Songs card's song length and Fornax4j's warm time, and the Images card's Z-Image Turbo steps (catalogue-benchmarks.json,
+// run at the catalogue's default steps).
+const songRow = benchRow(songsGroup, 'Fornax4j', SONG_ENGINE);
+const songSeconds = benchSongSeconds(songsGroup, songRow);
+const songWarm = benchFigure(songsGroup, songRow, 'Warm', 's').text.replace(' ', '\u00a0');
+const zImageSteps = imageSteps(catalogueBenchData as unknown as Benchmarks, 'z-image-turbo');
+// The quick start's download size, and the engines note's non-commercial license, from the catalogue.
+const helloDownload = formatBytes(modelById(catalog, 'qwen3-4b').downloadBytes);
+const yue2License = licenseLabel(modelById(catalog, 'yue2').license.name);
+// Each group scaled to its own longest bar.
+const mchartGroups = [
+    { title: `Chat, ${chatModel}`, unit: 'tokens a second, higher is better', sets: chatSets },
+    { title: `Songs, ${songEngine}`, unit: 'seconds, lower is better', sets: songSets },
+].map((g) => ({ ...g, max: Math.max(...g.sets.flatMap((s) => s.bars.map((b) => b.value))) }));
+const mchartLabel = mchartGroups.map((g) => `${g.title}, ${g.unit}: `
+    + g.sets.map((s) => `${s.label}: ${s.bars.map((b) => `${b.runner} ${b.text}`).join(', ')}`).join('; ') + '.').join(' ');
+const DESCRIPTION = 'Open models as plain calls from Java and Kotlin: chat, vision, documents, images, songs, video and speech, running on your GPU, inside your JVM.';
 
 // The link preview: the video's title card (logo, fornax4j, tagline), 1200×630, at an absolute URL on the site's domain.
 const preview = await getImage({ src: shareCard, format: 'jpeg', width: 1200, quality: 85 });
@@ -93,6 +152,33 @@ const poster = posterJpeg
           )
       )
     : undefined;
+// Embabel Agent Capabilities, the video of embabel-agent-capabilities, in the Embabel section: streamed from
+// liberation-data.com's blog post on it (our own site, which serves it, its still and its captions with CORS), with its
+// still as the poster and as the frame it ends on (the video fades to black). No mp4: a browser that plays neither the
+// playlist nor through hls.js is pointed to it on YouTube, which the page only links to.
+const CAPABILITIES_POST = 'https://liberation-data.com/blog/embabel-agent-capabilities/';
+const CAPABILITIES = {
+    title: 'Embabel Agent Capabilities',
+    // Source: the post's playlist (video/720/index.m3u8), whose segments add up to 250.3 s.
+    length: '4:10',
+    spoken: '4 minutes 10 seconds',
+    hls: `${CAPABILITIES_POST}video/index.m3u8`,
+    poster: `${CAPABILITIES_POST}still.jpg`,
+    captions: `${CAPABILITIES_POST}captions.vtt`,
+    youtube: 'https://youtu.be/TK2qctQRM9w',
+    shareText: 'Embabel Agent Capabilities: give your agents senses, with local models on Fornax4j.',
+};
+// What it's for: a line drawing in each card's bottom-right corner, drawn on a 120 px square (.use-art strokes them).
+const ART = {
+    parts: `<rect x="16" y="40" width="20" height="40" rx="3"/><path d="M16 53 H36 M16 67 H36"/><path d="M36 52 H104 l4 4 V64 l-4 4 H36"/><path d="M46 52 l-4 16 M54 52 l-4 16 M62 52 l-4 16 M96 52 l-4 16"/><path d="M80 54 l3 5 -4 3 4 5"/><rect x="8" y="32" width="36" height="56" rx="2"/><path d="M8 32 V26 a2 2 0 0 1 2 -2 H28 a2 2 0 0 1 2 2 V32"/><rect x="70" y="44" width="22" height="32" rx="2"/>`,
+    medical: `<rect x="16" y="22" width="74" height="84" rx="10"/><g transform="translate(0 6)"><path d="M53 24 V42 M53 42 L46 49 M53 42 L60 49"/><path d="M46 38 C36 40 30 56 30 70 C30 78 36 80 43 77 C47 75 48 70 48 63 V46"/><path d="M60 38 C70 40 76 56 76 70 C76 78 70 80 63 77 C59 75 58 70 58 63 V46"/><path d="M30 88 H76 M30 94 H60"/></g>`,
+    speech: `<path d="M14 63 V69 M22 59 V73 M30 53 V79 M38 46 V86 M46 54 V78 M54 40 V92 M62 49 V83 M70 57 V75 M78 44 V88 M86 52 V80 M94 59 V73 M102 63 V69"/>`,
+    search: `<circle cx="18" cy="30" r="1.6"/><circle cx="34" cy="20" r="1.6"/><circle cx="26" cy="58" r="1.6"/><circle cx="48" cy="40" r="1.6"/><circle cx="14" cy="84" r="1.6"/><circle cx="58" cy="18" r="1.6"/><circle cx="96" cy="24" r="1.6"/><circle cx="40" cy="96" r="1.6"/><circle cx="64" cy="62" r="1.6"/><circle cx="86" cy="50" r="1.6"/><circle cx="104" cy="66" r="1.6"/><circle cx="76" cy="84" r="1.6"/><circle cx="82" cy="80" r="1.6"/><circle cx="80" cy="89" r="1.6"/><circle cx="87" cy="86" r="1.6"/><circle cx="72" cy="90" r="1.6"/><circle cx="85" cy="93" r="1.6"/><circle cx="80" cy="87" r="15"/>`,
+    chat: `<path d="M24 22 H60 a12 12 0 0 1 12 12 v12 a12 12 0 0 1 -12 12 H34 l-10 8 v-8 a12 12 0 0 1 -12 -12 v-12 a12 12 0 0 1 12 -12 Z"/><path d="M24 34 H58 M24 44 H46"/><path d="M58 66 H94 a12 12 0 0 1 12 12 v12 a12 12 0 0 1 -12 12 v8 l-10 -8 H58 a12 12 0 0 1 -12 -12 v-12 a12 12 0 0 1 12 -12 Z"/><circle cx="76" cy="84" r="7"/><circle cx="76" cy="84" r="2.5"/><path d="M83 84 H86 M80.9 88.9 L83.1 91.1 M76 91 V94 M71.1 88.9 L68.9 91.1 M69 84 H66 M71.1 79.1 L68.9 76.9 M76 77 V74 M80.9 79.1 L83.1 76.9"/>`,
+    images: `<rect x="14" y="22" width="90" height="76" rx="6"/><circle cx="80" cy="44" r="8"/><path d="M14 84 L40 58 L58 76 L70 66 L104 94"/>`,
+    songs: `<path d="M8 40 H112 M8 48 H112 M8 56 H112 M8 64 H112 M8 72 H112"/><ellipse cx="34" cy="76" rx="5.5" ry="4" transform="rotate(-20 34 76)"/><ellipse cx="60" cy="68" rx="5.5" ry="4" transform="rotate(-20 60 68)"/><path d="M39 74 V34 M65 66 V26 M39 34 L65 26"/><ellipse cx="88" cy="60" rx="5.5" ry="4" transform="rotate(-20 88 60)"/><path d="M93 58 V20 c2 8 10 10 9 20"/>`,
+    video: `<g transform="rotate(-8 60 60)"><rect x="4" y="32" width="124" height="56" rx="4"/><path d="M12 39 h5 M26 39 h5 M40 39 h5 M54 39 h5 M68 39 h5 M82 39 h5 M96 39 h5 M110 39 h5 M12 81 h5 M26 81 h5 M40 81 h5 M54 81 h5 M68 81 h5 M82 81 h5 M96 81 h5 M110 81 h5"/><rect x="10" y="46" width="30" height="28" rx="2"/><rect x="46" y="46" width="30" height="28" rx="2"/><rect x="82" y="46" width="30" height="28" rx="2"/></g>`,
+};
 const photoVars = `--photo: ${photoLarge.css}; --photo-small: ${photoSmall.css}; --lines: url('${lines.src}');`;
 const logoSmall = await getImage({ src: logo, width: 144, format: 'png' });
 
@@ -128,7 +214,8 @@ String res = llm.chatJson("""
 }`
 };
 
-// The quick start (#start): four steps, each a frame with tabs where there's a choice to make.
+// The quick start (#start): four steps, each a frame with tabs where there's a choice to make. Source of the 0.4.9 here and
+// in `installs`: RELEASING.md step 10 (README, samples and the landing page) names each release once it is on Maven Central.
 const qsGradle = `// build.gradle.kts
 plugins { application }
 repositories { mavenCentral() }
@@ -202,7 +289,7 @@ const qsTranscribe = `try (var whisper = new WhisperModel("whisper-base.en")) {
     Transcript t = whisper.transcribe(Audio.readWav(new File("hello.wav")));
     System.out.println(t.text());   // and t.segments(), with word timings
 }`;
-// A real run of qsHello (Qwen3 4B Q4_K_M, Radeon 8060S, Vulkan): loaded in 0.7 s, 58 tokens/s.
+// A real run of qsHello (Qwen3 4B Q4_K_M, Radeon 8060S, Vulkan).
 const qsOutput = `<span class="prompt">$</span> ./gradlew run
 Fornax breathes warm flame—
 crackling, ancient, deep in stone,
@@ -214,11 +301,8 @@ const QS_STEPS: [string, string, string][] = [
     ['more', 'Add another engine', 'Speech, images, songs, transcripts: the same shape.'],
 ];
 
-// The fornax command's two ways in, under the quick start: the CLI guide's own commands (docs/guides/cli.md).
-const CLI = [
-    { name: 'install.sh', command: 'curl -fsSL https://fornax4j.org/install.sh | sh', note: 'Linux x86_64 (Vulkan) and Apple silicon Macs (Metal). It needs no root, checks the download against the release’s SHA256SUMS, and installs into your home folder. It uses the Java 22 or newer you have, and if there’s none, tells you how to get one. Run it again to update. <a href="/docs/guides/cli/#installing-it">Or read it first</a>.' },
-    { name: 'JBang', command: 'jbang fornax@fornax4j chat qwen3-4b "Write a haiku about a kiln"', note: '<a href="https://www.jbang.dev">JBang</a> runs Java programs without installing them, as npx does for JavaScript. This one command fetches <code>fornax</code>, and Java too if you have none.' }
-];
+// The fornax command's one-line install, under the quick start: the CLI guide's own (docs/guides/cli.md).
+const CLI_INSTALL = 'curl -fsSL https://fornax4j.org/install.sh | sh';
 const installs = ['implementation("org.fornax4j:fornax-llama:0.4.9")', 'fornax pull qwen3-4b'];
 const theme = 'vitesse-dark';
 ---
@@ -228,13 +312,13 @@ const theme = 'vitesse-dark';
     <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <title>fornax4j: open models, in your JVM</title>
+        <title>fornax4j: open models in your JVM, for Java and Kotlin</title>
         <meta name="description" content={DESCRIPTION} />
         <meta name="theme-color" content="#1a0e08" />
         <link rel="icon" href="/favicon.ico" sizes="32x32" />
         <link rel="icon" type="image/png" href="/favicon-64.png" sizes="64x64" />
         <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-        <meta property="og:title" content="fornax4j: open models, in your JVM" />
+        <meta property="og:title" content="fornax4j: open models in your JVM, for Java and Kotlin" />
         <meta property="og:description" content={DESCRIPTION} />
         <meta property="og:url" content={pageUrl} />
         <meta property="og:type" content="website" />
@@ -246,30 +330,6 @@ const theme = 'vitesse-dark';
         <link rel="preload" as="image" href={photoLarge.avif} type="image/avif" media="(min-width: 801px)" />
         <link rel="preload" as="image" href={photoSmall.avif} type="image/avif" media="(max-width: 800px)" />
         <style is:global>
-            :root {
-                --abyss: #170d08;
-                --char: #22140d;
-                --ink: #2a1a12;
-                --muted: #6a5146;
-                --paper: #fbf7f2;
-                --card: #ffffff;
-                --line: #ecdfd3;
-                --tint: #f6ebe0;
-                --ember: #b4410f;
-                --accent: #f39a3d;
-                --glow: #ffcf7a;
-            }
-            * { box-sizing: border-box; }
-            html { scroll-behavior: smooth; }
-            body { margin: 0; font-family: Ubuntu, 'Segoe UI', sans-serif; color: var(--ink); background: var(--paper); -webkit-text-size-adjust: 100%; }
-            a { color: var(--ember); }
-            a:hover { color: #8a300a; }
-            code, pre { font-family: 'JetBrains Mono', ui-monospace, monospace; font-variant-ligatures: none; }
-            :not(pre) > code { font-size: 0.9em; padding: 1px 5px; border-radius: 5px; background: var(--tint); }
-            .wrap { max-width: 1200px; margin: 0 auto; }
-            .eyebrow { margin: 0; font-weight: 700; font-size: 14px; letter-spacing: 0.22em; color: var(--ember); text-transform: uppercase; }
-            h2 { margin: 0; font-weight: 700; font-size: clamp(30px, 3.4vw, 44px); line-height: 1.15; }
-            section { scroll-margin-top: 16px; }
 
             /* Firelight: the splash photo, darkened, under a faint line texture. */
             .fire { position: relative; overflow: hidden; color: #fff; background: var(--abyss); }
@@ -294,103 +354,116 @@ const theme = 'vitesse-dark';
             .hero > .wash { background: linear-gradient(rgba(23, 10, 4, 0.42), rgba(23, 10, 4, 0.62)); }
 
             .hero { min-height: 760px; display: flex; flex-direction: column; }
-            .nav { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; width: 100%; padding: 24px 32px; }
-            .nav a { color: #f6e9dc; text-decoration: none; }
-            .nav a:hover { color: #fff; text-decoration: underline; }
-            .brand { display: flex; align-items: center; gap: 12px; font-weight: 700; letter-spacing: 0.03em; font-size: 20px; }
-            .brand .j, .splash h1 .j { color: var(--accent); }
-            /* The way home: Liberation Data's mark before this site's brand, its name too where there's room. The same on
-               fornax4j.org, drivine.org and Desk, apart from the width its name needs; keep them in step. */
-            .crumbs { display: flex; align-items: center; gap: 12px; }
-            .nav .home { display: flex; align-items: center; gap: 9px; min-height: 36px; font-size: 15px; font-weight: 500; color: rgba(255, 255, 255, 0.88); text-decoration: none; white-space: nowrap; }
-            .nav .home:hover, .nav .home:focus-visible { color: #fff; text-decoration: underline; text-underline-offset: 4px; }
-            .home svg { width: 28px; height: 28px; flex: none; }
-            .crumbs .slash { color: rgba(255, 255, 255, 0.45); }
-            @media (max-width: 1180px) { .home span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } }
-            .nav-links { display: flex; flex-wrap: wrap; align-items: center; gap: 28px; font-size: 16px; }
-            /* Tighter, so the links stay on the crumbs' row on a small tablet. */
-            @media (max-width: 880px) { .nav-links { gap: 18px; } }
-            @media (max-width: 810px) { .nav-links { gap: 14px; font-size: 15px; } }
-            .repo-menu { position: relative; }
-            .repo-menu summary { cursor: pointer; list-style: none; color: inherit; }
-            .repo-menu summary::-webkit-details-marker { display: none; }
-            .repo-menu summary::after { content: ' ▾'; font-size: 0.8em; }
-            .repo-menu summary:hover { text-decoration: underline; }
-            .repo-menu .menu { position: absolute; right: 0; top: calc(100% + 10px); z-index: 5; display: flex; flex-direction: column; min-width: 300px; padding: 6px; background: var(--char); border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45); }
-            .repo-menu .menu a { display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 44px; padding: 8px 12px; border-radius: 8px; color: #e6d4c6; text-decoration: none; }
-            .repo-menu .menu a:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
-            .repo-menu .menu .studio-repo { border-top: 1px solid rgba(255, 255, 255, 0.12); border-radius: 0 0 8px 8px; margin-top: 4px; }
-            .repo-menu .menu strong { color: #fff; margin-right: 6px; }
-            .repo-menu .count { color: var(--glow); font-size: 14px; font-weight: 700; white-space: nowrap; }
-            .repo-menu .hint { margin: 4px 12px 6px; font-size: 13px; color: #b39c8c; }
-            @media (max-width: 760px) { .nav { padding: 20px 16px; } .nav-links { gap: 18px; font-size: 15px; } .nav-links .wide { display: none; } }
-            @media (max-width: 625px) { .nav-links { gap: 13px; font-size: 14px; } }
-            /* On a narrow phone the links wrap and GitHub can start a line, where a menu hung from its right edge would run
-               off the left of the screen: there it hangs from the nav instead, across it between the gutters. */
-            @media (max-width: 480px) { .repo-menu { position: static; } .repo-menu .menu { top: calc(100% - 10px); left: 16px; right: 16px; min-width: 0; } }
+            .splash .wordmark .j { color: var(--accent); }
 
             .splash { flex: 1 1 auto; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px 16px 96px; }
             .emblem { width: 132px; height: 132px; border: 3px solid #fff; border-radius: 50%; display: grid; place-items: center; background: rgba(20, 8, 3, 0.35); }
             .emblem > div { width: 112px; height: 112px; border: 2px dotted rgba(255, 255, 255, 0.85); border-radius: 50%; display: grid; place-items: center; }
             .emblem img { width: 66px; height: 66px; filter: drop-shadow(0 0 14px rgba(255, 150, 40, 0.55)); }
             .rule { height: 2px; background: rgba(255, 255, 255, 0.9); }
-            .splash h1 { margin: 14px 0 10px; font-weight: 700; font-size: clamp(64px, 10vw, 128px); line-height: 1; letter-spacing: 0.02em; text-shadow: 0 2px 22px rgba(60, 20, 0, 0.6); }
-            .subtitle { margin: 22px 0 10px; font-weight: 500; font-size: clamp(19px, 2.5vw, 32px); letter-spacing: 0.06em; text-transform: uppercase; text-shadow: 0 2px 12px rgba(40, 10, 0, 0.6); }
+            /* The name, as the splash draws it; the page's heading is the line under it, which says what Fornax4j is. */
+            .splash .wordmark { margin: 14px 0 10px; font-weight: 700; font-size: clamp(64px, 10vw, 128px); line-height: 1; letter-spacing: 0.02em; text-shadow: 0 2px 22px rgba(60, 20, 0, 0.6); }
+            .splash h1 { margin: 22px 0 12px; max-width: 900px; font-weight: 700; font-size: clamp(26px, 3.4vw, 44px); line-height: 1.15; text-wrap: balance; text-shadow: 0 2px 12px rgba(40, 10, 0, 0.6); }
             .tagline { margin: 0; max-width: 880px; font-family: 'Noto Serif', Georgia, serif; font-style: italic; font-size: clamp(18px, 2vw, 25px); line-height: 1.4; color: #fbeee2; text-shadow: 0 1px 10px rgba(40, 10, 0, 0.6); }
             .tagline em { font-style: italic; color: var(--glow); }
+            .tagline { text-wrap: balance; }
             .pill { display: inline-flex; align-items: center; gap: 10px; margin-top: 28px; padding: 6px 16px 6px 6px; border-radius: 999px; background: rgba(20, 8, 3, 0.55); border: 1px solid rgba(255, 255, 255, 0.22); color: #fff; font-size: 16px; font-weight: 500; text-decoration: none; }
             .pill:hover { color: #fff; background: rgba(20, 8, 3, 0.75); }
             .pill .new { padding: 4px 10px; border-radius: 999px; background: var(--accent); color: var(--abyss); font-size: 13px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
             .installs { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 28px; font-size: 14px; }
-            .copy { position: relative; display: inline-flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.28); background: rgba(20, 8, 3, 0.6); color: #fff; font: inherit; cursor: pointer; }
-            .copy:hover { border-color: var(--accent); }
-            .copy code { font-size: 14px; padding: 0; background: none; color: #fff; }
-            .copy.done::after { content: 'Copied'; position: absolute; inset: 0; display: grid; place-items: center; border-radius: 7px; background: var(--accent); color: var(--abyss); font-weight: 700; }
             .status { margin: 18px 0 0; font-size: 14px; color: #f0dccb; text-shadow: 0 1px 8px rgba(40, 10, 0, 0.6); }
             .status a { color: var(--glow); text-decoration: underline; text-underline-offset: 3px; }
-            .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
             .intro { padding: 96px 32px 40px; text-align: center; }
             .embabel { background: var(--tint); padding-bottom: 96px; }
             .embabel .embabel-links { font-size: 16px; }
+            /* Its row of links: each a 44 px target (inline, so a link still wraps with its dots), lines 44 px apart where
+               the row wraps, the row where it was. */
+            .intro.embabel p.embabel-links { margin: -7px 0; line-height: 44px; }
+            .embabel-links a { padding: 12px 0; }
             .intro .wrap { max-width: 860px; display: flex; flex-direction: column; align-items: center; gap: 18px; }
             .intro p.accent { margin: -6px 0 0; font-family: 'Noto Serif', Georgia, serif; font-style: italic; font-size: 22px; line-height: 1.4; color: var(--ember); }
-            .intro p:not(.eyebrow, .accent) { margin: 0; font-size: 18px; line-height: 1.65; color: var(--muted); }
+            .intro p:not(.eyebrow, .accent, .unplayable) { margin: 0; font-size: 18px; line-height: 1.65; color: var(--muted); }
+            /* What it's for: each use with its models, in two labelled rows of cards, Understand then Create. */
+            .pitch { padding-bottom: 96px; }
+            .pitch .wrap > p { max-width: 68ch; }
+            .intro .wrap.uses { margin-top: 48px; max-width: 1200px; display: grid; align-items: stretch; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 24px; text-align: left; }
+            /* The row's label: the eyebrow, smaller and on the left, across the row. */
+            .intro .uses .uses-label { grid-column: 1 / -1; margin-bottom: -8px; font-size: 13px; letter-spacing: 0.14em; line-height: 1.6; }
+            /* Each use a card, tinted at the top and white from two thirds down, where the link and the drawing sit:
+               Understand a cool dusk (a warm grey-violet), Create a light ember. */
+            .uses .feature { position: relative; overflow: hidden; min-width: 0; padding: 24px; border: 1px solid var(--line); border-radius: 16px; background: linear-gradient(#f1eaee, var(--card) 66%); }
+            .uses-create .feature { background: linear-gradient(#fbe9da, var(--card) 66%); }
+            /* Its line drawing, in the bottom-right corner, cropped a little by the card's edge, behind the words. At 12%
+               the ember keeps the link (should it ever reach the drawing) at 4.7:1 and the words at 5:1 on the tint. */
+            .uses .feature > .use-art { position: absolute; right: -8px; bottom: -8px; width: 112px; height: 112px; opacity: 0.12; pointer-events: none; fill: none; stroke: var(--ember); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+            .uses .feature > :not(.use-art) { position: relative; }
+            .uses .feature a { display: inline-flex; align-items: center; min-height: 44px; margin-top: auto; font-size: 16px; font-weight: 500; }
+            .uses .feature a::after { content: ' →'; white-space: pre; }
+            .intro .uses p { font-size: 16px; line-height: 1.6; }
+            .intro .wrap.uses.more { margin-top: 32px; }
+            @media (max-width: 480px) { .uses .feature { padding: 16px; } }
+            .nowrap { white-space: nowrap; }
             .backing { padding: 24px 32px 88px; }
-            .explainer { padding: 0 32px 88px; scroll-margin-top: 24px; }
+            /* See it run: the explainer, under the three ways in. */
+            .explainer { padding: 96px 32px; background: #fff; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin-top: 96px; scroll-margin-top: 24px; }
             .explainer .wrap { max-width: 960px; display: flex; flex-direction: column; gap: 18px; }
-            .explainer .player { position: relative; aspect-ratio: 16 / 9; border-radius: 16px; overflow: hidden; background: var(--abyss); box-shadow: 0 18px 40px rgba(42, 20, 8, 0.18); }
-            .explainer .player img, .explainer .player video { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; object-fit: cover; }
+            .explainer .explainer-head { display: flex; flex-direction: column; align-items: center; gap: 18px; margin-bottom: 14px; text-align: center; }
+            .explainer .explainer-head h2 { text-wrap: balance; }
+            .player { position: relative; aspect-ratio: 16 / 9; border-radius: 16px; overflow: hidden; background: var(--abyss); box-shadow: 0 18px 40px rgba(42, 20, 8, 0.18); }
+            .player img, .player video { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; object-fit: cover; }
             /* Letterboxed, not cropped, in fullscreen on a screen that isn't 16:9: the player itself is 16:9. */
-            .explainer .player video { object-fit: contain; }
-            .explainer .play { position: absolute; inset: 0; display: flex; align-items: flex-end; justify-content: flex-start; padding: 24px; border: 0; cursor: pointer; background: transparent; }
-            .explainer .play > span { display: inline-flex; align-items: center; gap: 10px; min-height: 52px; padding: 0 22px 0 16px; border-radius: 999px; background: var(--accent); color: var(--abyss); font: 700 17px Ubuntu, sans-serif; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35); transition: transform 0.15s ease; }
-            .explainer .play:hover > span, .explainer .play:focus-visible > span { transform: scale(1.05); }
-            .explainer .play:focus-visible { outline: 3px solid #fff; outline-offset: -6px; }
+            .player video { object-fit: contain; }
+            .player .play { position: absolute; inset: 0; display: flex; align-items: flex-end; justify-content: flex-start; padding: 24px; border: 0; cursor: pointer; background: transparent; }
+            .player .play > span { display: inline-flex; align-items: center; gap: 10px; min-height: 52px; padding: 0 22px 0 16px; border-radius: 999px; background: var(--accent); color: var(--abyss); font: 700 17px Ubuntu, sans-serif; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35); transition: transform 0.12s ease; }
+            .player .play:hover > span, .player .play:focus-visible > span { transform: scale(1.05); }
+            .player .play:focus-visible { outline: 3px solid #fff; outline-offset: -6px; }
             /* Loading, while the video comes in under the poster. */
-            .explainer .play[aria-disabled='true'] { cursor: progress; }
-            .explainer .play[aria-disabled='true'] > span { transform: none; }
+            .player .play[aria-disabled='true'] { cursor: progress; }
+            .player .play[aria-disabled='true'] > span { transform: none; }
             /* At the end, over the logo the video holds: Watch again low on the left, clear of the controls once they
                show; Share in the top corner, clear of the logo. */
-            .explainer .play.again { inset: auto auto 0 0; }
-            .explainer .player .ending-share { position: absolute; top: 16px; right: 16px; }
-            .explainer .player .unplayable { position: absolute; left: 24px; bottom: 24px; margin: 0; padding: 12px 18px; border-radius: 14px; max-width: calc(100% - 48px); background: rgba(23, 13, 8, 0.85); color: #fff; font: 500 17px/1.5 Ubuntu, sans-serif; }
-            .explainer .watch-share { display: flex; justify-content: center; }
-            .explainer p { margin: 0; text-align: center; font-size: 16px; color: var(--muted); }
+            .player .play.again { inset: auto auto 0 0; }
+            .player .ending-share { position: absolute; top: 16px; right: 16px; }
+            .player .unplayable { position: absolute; left: 24px; bottom: 24px; margin: 0; padding: 12px 18px; border-radius: 14px; max-width: calc(100% - 48px); background: rgba(23, 13, 8, 0.85); color: #fff; font: 500 17px/1.5 Ubuntu, sans-serif; }
+            .watch-share { display: flex; justify-content: center; }
+            .player .unplayable a { color: var(--glow); }
+            /* VideoPlayer's parts are its section's own rows. */
+            .player-block { display: contents; }
+            /* The Embabel section's video, under its copy, as wide as the copy. */
+            .embabel .player { align-self: stretch; margin-top: 14px; }
+            .intro p.player-caption { font-size: 16px; }
+            /* Its ending is its still, whose top right corner is the speaker: Share goes in the clear sky above the title. */
+            .embabel .player .ending-share { right: auto; left: 50%; transform: translateX(-50%); }
+            .explainer p:not(.eyebrow, .unplayable) { margin: 0; text-align: center; font-size: 16px; color: var(--muted); }
+            .explainer p.explainer-note { max-width: 68ch; margin: 6px auto 0; font-size: 18px; line-height: 1.65; }
             .pill svg { flex: none; }
             .backing p { text-align: center; color: var(--ink); background: var(--tint); border-radius: 14px; max-width: 880px; margin: 0 auto; padding: 26px 32px; font-size: 19px; line-height: 1.6; }
-            .why { padding: 0 32px 96px; }
             .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 28px; }
             .card { min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 36px; display: flex; flex-direction: column; gap: 14px; }
             .card .eyebrow { letter-spacing: 0.14em; font-size: 13px; }
             .card h3 { margin: 0; font-size: 26px; font-weight: 700; }
             .card p { margin: 0; font-size: 17px; line-height: 1.6; color: var(--muted); }
 
+            /* The three ways in, under the splash: the library from Java, the same models as a server, and Fornax4j Studio. One action each, Studio's the accent. */
+            .doors { padding: 48px 32px 0; }
+            .doors .row { grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 24px; }
+            .door-step code { display: block; overflow-x: auto; white-space: pre; padding: 8px 12px; border-radius: 8px; font-size: 13px; }
+            .door { padding: 32px; gap: 12px; }
+            .door h2 { font-size: 30px; }
+            .door p:last-of-type { margin-bottom: 12px; }
+            /* Studio's first step: its platforms and release, as chips the height of the other doors' code line. */
+            .door-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+            .door-chips span { display: inline-flex; align-items: center; min-height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); font-size: 14px; font-weight: 500; color: var(--muted); white-space: nowrap; }
+            .door .dl-button { align-self: flex-start; margin-top: auto; min-height: 44px; align-items: center; }
+            .door .dl-button:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
+            @media (max-width: 480px) { .doors { padding: 48px 16px 0; } .door { padding: 24px; } .door h2 { font-size: 24px; } }
+
             .dark { background: var(--abyss); color: #f2e4d8; padding: 96px 32px; }
             /* Faint fire behind the dark section: a still of the fornax's flames (rendered with LTX-2.5, run with Fornax4j from the
                hero photo) under a deep wash, drifting slower than the page (a gentle parallax). Phones and reduced motion
                get it unmoved. */
-            .dark { position: relative; isolation: isolate; overflow: hidden; }
+            .dark { position: relative; isolation: isolate; overflow: hidden; overflow: clip; }
             .dark .flames { position: absolute; inset: 0; z-index: -2; pointer-events: none; }
             .dark .flames img { position: absolute; left: 0; top: -12%; width: 100%; height: 124%; object-fit: cover; object-position: center 60%; will-change: transform; }
             .dark::before { content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: linear-gradient(rgba(23, 13, 8, 0.9) 0%, rgba(23, 13, 8, 0.8) 40%, rgba(23, 13, 8, 0.58) 100%); }
@@ -405,56 +478,67 @@ const theme = 'vitesse-dark';
             .dashes li::before { content: '—'; color: var(--accent); font-weight: 700; }
             .dark .dashes { color: #ecdccf; }
             .dark :not(pre) > code { background: rgba(255, 255, 255, 0.09); color: #fff; }
-            .panel { flex: 1.4 1 540px; min-width: 0; background: #120a06; border: 1px solid #3a2519; border-radius: 16px; overflow: hidden; }
+            /* The code panel stands out by its edge, not a glow or a shadow: the accent, 3:1 or more against both the
+               panel and the fire round it. Beside the list (wide screens), it stays in view while the list scrolls past;
+               .dark clips rather than hides its overflow, so the panel can stick. */
+            .panel { flex: 1.4 1 540px; min-width: 0; background: #120a06; border: 1px solid var(--accent); border-radius: 16px; overflow: hidden; }
+            @media (min-width: 1024px) { .panel { position: sticky; top: 96px; } }
+            /* Comments: vitesse-dark's #758575dd is 4.0:1 on the panel; this is 5.4:1, still well under the code's 11.9:1. */
+            .panel pre.astro-code span[style*='#758575'] { color: #7a8a79 !important; }
             .tabs { display: flex; gap: 4px; padding: 10px 12px; border-bottom: 1px solid #3a2519; background: #1d110a; }
-            .tabs button { padding: 8px 14px; border: 0; border-radius: 8px; background: transparent; color: #cdb6a5; font: 500 15px Ubuntu, sans-serif; cursor: pointer; }
+            .tabs button { position: relative; padding: 8px 14px; border: 0; border-radius: 8px; background: transparent; color: #cdb6a5; font: 500 15px Ubuntu, sans-serif; cursor: pointer; }
+            /* A 44 px target round each 33 px tab, inside the bar's padding. */
+            .tabs button::before { content: ''; position: absolute; inset: -6px 0; }
             .tabs button[aria-pressed='true'] { background: #3a2519; color: #fff; }
             .panel pre.astro-code { margin: 0; padding: 22px 24px; font-size: 14px; line-height: 1.65; overflow-x: auto; background: transparent !important; }
             .panel .note { margin: 0; padding: 12px 24px 16px; font-size: 14px; color: #b39c8c; border-top: 1px solid #2a1a10; }
 
-            .engines { padding: 56px 32px 72px; }
-            .engines h2 { font-size: clamp(22px, 2.2vw, 28px); margin-bottom: 20px; }
-            .engine-list { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(250px, 100%), 1fr)); gap: 10px; }
-            .engine-list li { display: flex; flex-direction: column; gap: 2px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); font-size: 15px; color: var(--muted); scroll-margin-top: 96px; }
-            .engine-list .kind { font-size: 12px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: #5a3420; }
-            .engine-list code { font-family: 'JetBrains Mono', monospace; font-size: 15px; font-weight: 500; color: var(--ink); background: none; padding: 0; }
+            /* The engines: a compact credits row. A model card's engine badge links to its module's chip. */
+            /* Close under the models (the showcase ends 24 px above): the engines read as their continuation. */
+            .engines { padding: 24px 32px 48px; }
+            .engines h2 { font-size: 24px; font-weight: 700; line-height: 1.25; color: var(--ink); margin: 0 0 16px; }
+            .engine-list { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 8px; }
+            .engine-list li { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; box-sizing: border-box; padding: 0 16px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); font-size: 14px; color: var(--muted); scroll-margin-top: 96px; }
+            .engine-list a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 500; }
+            .engine-list code { font-family: 'JetBrains Mono', monospace; font-size: 13px; color: var(--muted); background: none; padding: 0; }
             /* A model card's engine badge lands here: the tile it names is marked. */
             .engine-list li:target { border-color: var(--ember); outline: 2px solid var(--ember); outline-offset: 0; }
             .engine-list li:focus-visible { outline: 2px solid var(--ember); }
-            @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
-            .engine-notes { margin: 16px 0 0; max-width: 820px; font-size: 15px; line-height: 1.6; color: var(--muted); }
+            @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .player .play > span { transition: none; transform: none !important; } }
+            .engine-intro { margin: 0 0 16px; max-width: 68ch; font-size: 16px; line-height: 1.6; color: var(--muted); }
+            .engine-notes { margin: 16px 0 0; max-width: 68ch; font-size: 14px; line-height: 1.6; color: var(--muted); }
 
-            .results { padding: 96px 32px; background: #fff; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-            .results .text > p:not(.eyebrow) { margin: 0; font-size: 18px; line-height: 1.65; color: var(--muted); }
-            .results .split .text { gap: 18px; }
-            table { width: 100%; border-collapse: collapse; font-size: 16px; }
-            th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
-            th { font-size: 13px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
-            td.num { font-weight: 700; white-space: nowrap; }
-            .table-card { flex: 1.3 1 520px; min-width: 0; overflow-x: auto; border: 1px solid var(--line); border-radius: 16px; padding: 8px 12px 12px; background: var(--paper); }
-            .table-card caption { caption-side: bottom; text-align: left; padding: 12px 14px 4px; font-size: 14px; line-height: 1.5; color: var(--muted); }
-            .vs { margin-top: 56px; display: flex; flex-wrap: wrap; gap: 40px; align-items: flex-start; }
-            .vs .text { flex: 1 1 320px; display: flex; flex-direction: column; gap: 14px; }
-            .vs h3 { margin: 0; font-size: 26px; }
-            .vs p.eyebrow { color: var(--ember); font-size: 14px; font-weight: 700; }
-            .vs p { margin: 0; font-size: 17px; line-height: 1.6; color: var(--muted); }
-            .bars { flex: 1.3 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 18px; }
-            .bar-group h4 { margin: 0 0 8px; font-size: 14px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
-            .bar { display: grid; grid-template-columns: 92px 1fr; align-items: center; gap: 12px; margin-bottom: 6px; font-size: 15px; }
-            .bar .track { position: relative; height: 30px; }
-            .bar .fill { height: 100%; border-radius: 6px; display: flex; align-items: center; justify-content: flex-end; padding-right: 10px; font-weight: 700; font-size: 14px; min-width: 64px; }
-            .bar .fill.fornax { background: linear-gradient(90deg, #f6b25a, var(--accent)); color: var(--abyss); }
-            .bar .fill.other { background: #e2d5c9; color: var(--ink); }
-            .platforms { margin-top: 72px; padding-top: 56px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 28px 56px; align-items: center; }
-            .platforms .text { flex: 1 1 420px; display: flex; flex-direction: column; gap: 14px; }
-            .platforms .text > p:not(.eyebrow) { margin: 0; font-size: 18px; line-height: 1.65; color: var(--muted); }
-            .platforms h3 { margin: 0; font-size: 26px; }
-            .platforms .backends { flex: 1 1 360px; }
-            .backends { display: flex; flex-wrap: wrap; gap: 10px; }
-            .backends span { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--paper); font-size: 15px; font-weight: 500; }
-            .backends .ok { border-color: #e8a26a; background: #fff1e3; }
-            .backends small { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
-            .backends .ok small { color: var(--ember); }
+            /* Measured, runs on, compared: one line each, into the docs. */
+            .results { padding: 48px 32px; background: #fff; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+            .result-lines { display: flex; flex-direction: column; gap: 16px; }
+            .result-lines p { margin: 0; max-width: 68ch; font-size: 18px; line-height: 1.6; color: var(--muted); }
+            .result-lines strong { color: var(--ink); }
+            /* Each line's link: a 44 px target without moving the line. */
+            .result-lines a { display: inline-block; padding: 8px 0; margin: -8px 0; white-space: nowrap; font-weight: 500; }
+            .result-lines a::after { content: ' →'; }
+            /* Measured's bars beside the lines on a wide screen, under them on a narrow one; figures from benchmarks.json. */
+            .mchart-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 48px; align-items: start; }
+            @media (max-width: 860px) { .mchart-layout { grid-template-columns: minmax(0, 1fr); gap: 32px; } }
+            .mchart-col { display: flex; flex-direction: column; gap: 16px; }
+            .mchart { display: flex; flex-direction: column; gap: 16px; padding: 24px; border: 1px solid var(--line); border-radius: 16px; background: linear-gradient(#f1eaee, var(--card) 66%); }
+            .mchart-group { display: flex; flex-direction: column; gap: 8px; }
+            .mchart-group + .mchart-group { padding-top: 16px; border-top: 1px solid var(--line); }
+            .mchart-title { margin: 0; font-size: 16px; font-weight: 700; line-height: 1.4; color: var(--ink); }
+            .mchart-unit { margin: -8px 0 0; font-size: 14px; line-height: 1.5; color: var(--muted); }
+            .mchart-set { display: flex; flex-direction: column; gap: 4px; }
+            .mchart-set-label { margin: 4px 0 0; font-size: 13px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+            .mchart-bar { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px; align-items: center; font-size: 14px; color: var(--ink); }
+            .mchart-track { display: block; }
+            .mchart-fill { display: flex; align-items: center; justify-content: flex-end; box-sizing: border-box; min-width: 72px; height: 32px; padding: 0 12px; border-radius: 8px; font-size: 14px; font-weight: 700; white-space: nowrap; }
+            /* Each bar's edge is 3:1 or more on the card behind it, its gradient's top (#f1eaee) included. */
+            .mchart-fornax { background: linear-gradient(90deg, #f6b25a, var(--accent)); color: var(--abyss); border: 1px solid var(--ember); }
+            .mchart-other { background: #e2d5c9; color: var(--ink); border: 1px solid var(--muted); }
+            .mchart-note { margin: 0; font-size: 14px; line-height: 1.6; color: var(--muted); }
+            .mchart-note a { display: inline-block; padding: 12px 0; margin: -12px 0; white-space: nowrap; font-weight: 500; }
+            .mchart-note a::after { content: ' →'; }
+            /* On a phone each runner sits over its bar, so the bars have the whole width: beside it, a short bar would stop at
+               the fill's min-width, and 14.1 s would draw as long as 17.9 s. */
+            @media (max-width: 480px) { .mchart { padding: 16px; } .mchart-bar { grid-template-columns: minmax(0, 1fr); gap: 4px; } }
 
             .steps { margin: 0; padding: 0; list-style: none; counter-reset: step; display: flex; flex-direction: column; gap: 16px; }
             .steps li { counter-increment: step; display: grid; grid-template-columns: 40px 1fr; gap: 14px; align-items: start; font-size: 17px; line-height: 1.5; color: #ecdccf; }
@@ -479,78 +563,12 @@ const theme = 'vitesse-dark';
             .studio figure { margin: 0; display: flex; flex-direction: column; gap: 12px; }
             .studio img { width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--line); box-shadow: 0 18px 40px rgba(42, 20, 8, 0.14); }
             .studio figcaption { font-size: 15px; line-height: 1.5; color: var(--muted); }
-            .studio .note { margin: 0; font-size: 16px; line-height: 1.6; color: var(--muted); }
-            .get-studio { display: flex; flex-direction: column; gap: 22px; }
-            .get-studio-head { margin: 0; display: flex; flex-direction: column; gap: 4px; }
-            .get-studio-head strong { font-size: 20px; color: var(--ink); }
-            .get-studio-sub { font-size: 15px; line-height: 1.55; color: var(--muted); }
-            .downloads { display: flex; flex-wrap: wrap; gap: 28px 56px; }
-            .platform { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-            .platform h3 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ember); }
-            .platform .arch { font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--muted); }
-            .dl-buttons { display: flex; flex-wrap: wrap; gap: 10px; }
-            .dl-button {
-                display: inline-flex; align-items: baseline; gap: 8px; padding: 11px 18px; border-radius: 10px;
-                border: 1.5px solid var(--line); background: #fff; color: var(--ink);
-                font-weight: 700; font-size: 16px; text-decoration: none; white-space: nowrap;
-            }
-            .dl-button:hover { border-color: var(--ember); color: var(--ink); }
-            .dl-button.primary { background: var(--accent); border-color: var(--accent); color: var(--abyss); }
-            .dl-button.primary:hover { border-color: var(--accent); color: var(--abyss); filter: brightness(1.07); }
-            .dl-meta { font-weight: 500; font-size: 13px; color: var(--muted); }
-            .dl-button.primary .dl-meta { color: #5a2a0e; }
-            /* Shown once a download starts (or a Linux install command is copied): the moment someone is most likely to star. */
-            .thanks { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; max-width: 820px; padding: 16px 20px; border-radius: 12px; border: 1.5px solid var(--accent); background: #fff8f1; }
-            .thanks[hidden] { display: none; }
-            .thanks p { margin: 0; flex: 1 1 320px; font-size: 16px; line-height: 1.55; color: var(--ink); }
-            .star-button { display: inline-flex; align-items: baseline; gap: 8px; padding: 10px 16px; border-radius: 10px; background: var(--accent); color: var(--abyss); font-weight: 700; font-size: 15px; text-decoration: none; white-space: nowrap; }
-            .star-button:hover { color: var(--abyss); filter: brightness(1.07); }
-            .star-button .dl-meta { color: #5a2a0e; }
-            .version { display: inline-block; padding: 2px 9px; border: 1px solid var(--line); border-radius: 999px; font-size: 14px; font-weight: 500; line-height: 1.4; vertical-align: middle; white-space: nowrap; color: var(--muted); text-decoration: none; }
-            .version:hover, .version:focus-visible { color: inherit; border-color: currentColor; }
-            .install-hint { margin: 0; max-width: 560px; font-size: 14px; line-height: 1.5; color: var(--muted); }
-            .install-hint code { overflow-wrap: anywhere; }
-            /* Each column's heading row is one height, so the download buttons below line up row for row. */
-            .platform-head { min-height: 44px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
-            /* Linux: the system is chosen on the button row, just before the button it governs (choose, then act), with
-               a segmented control, not a filled button, so a choice doesn't look like a download; the button names only
-               the file (.deb or .rpm). Radios, so it's keyboard-ready with no script. The row stretches, so the track
-               takes the button's height and the buttons' tops don't depend on the track's. The track's padding is on the
-               spacing scale (4 px) and a segment's own height (32 px) fits under a 43 px button; each segment's hit area
-               reaches 6 px above and below it, so it is at least 44 px tall. The row sits under a heading row like the macOS column's, so both buttons line up; on a
-               phone's width the picker sits above the button, the column's gap from it. */
-            .pick-row { align-items: stretch; gap: 8px; }
-            .seg span { display: flex; }
-            @media (max-width: 600px) { .pick-row { flex-direction: column; align-items: flex-start; gap: inherit; } }
-            .seg { margin: 0; padding: 4px; border: 1px solid #9a8276; border-radius: 10px; background: var(--tint); display: inline-flex; gap: 4px; min-width: 0; }
-            .seg-legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-            .seg input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-            .seg label { position: relative; min-height: 32px; padding: 0 12px; display: inline-flex; align-items: center; border-radius: 6px; color: var(--muted); font-weight: 500; font-size: 14px; cursor: pointer; white-space: nowrap; }
-            .seg label::after { content: ''; position: absolute; inset: -6px 0; }
-            .seg label:hover { color: var(--ink); }
-            .seg input:checked + label { background: var(--card); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(42, 20, 8, 0.16); }
-            /* Forced colours drop the fill: the chosen one takes the system's selection colours. */
-            @media (forced-colors: active) { .seg input:checked + label { forced-color-adjust: none; background: Highlight; color: HighlightText; } }
-            .seg input:focus-visible + label { outline: 3px solid var(--ember); outline-offset: 2px; }
-            .pick-way { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; min-width: 0; max-width: 720px; }
-            /* A browser without :has shows both systems' buttons and commands. */
-            @supports selector(:has(a)) {
-                .linux:has(#pick-rpm:checked) .pick-way-deb, .linux:has(#pick-deb:checked) .pick-way-rpm { display: none; }
-            }
-            .pick-file { margin: 0; max-width: 560px; font-size: 14px; line-height: 1.5; color: var(--muted); }
-            .pick-file code { overflow-wrap: anywhere; }
-            .copy.light { border-color: var(--line); background: #fff; color: var(--ink); text-align: left; width: 100%; justify-content: space-between; }
-            .copy.light code { color: var(--ink); overflow-wrap: anywhere; font-size: 13px; }
-            .copy.light svg { flex: none; }
-            .copy.light:hover { border-color: var(--ember); }
 
             .start-section { padding: 96px 32px; background: #fff; border-top: 1px solid var(--line); }
             .cli { margin-top: 48px; padding-top: 40px; border-top: 1px solid var(--line); }
             .cli h3 { margin: 0 0 10px; font-size: 24px; line-height: 1.2; }
-            .cli > p { margin: 0 0 24px; max-width: 820px; font-size: 17px; line-height: 1.6; color: var(--muted); }
-            .cli-ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 28px 40px; }
-            .cli-way { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; min-width: 0; }
-            .cli-way h4 { margin: 0; font-size: 16px; }
+            .cli .copy { max-width: 560px; margin-bottom: 12px; }
+            .cli > p { margin: 0; max-width: 820px; font-size: 17px; line-height: 1.6; color: var(--muted); }
             .start-section header { max-width: 820px; display: flex; flex-direction: column; gap: 16px; margin-bottom: 40px; }
             .start-section header p:not(.eyebrow) { margin: 0; font-size: 18px; line-height: 1.65; color: var(--muted); }
             /* The quick start: a step list beside one frame at a time, with Back and Next. Without script every frame shows,
@@ -618,41 +636,28 @@ const theme = 'vitesse-dark';
             .button.ghost { border: 2px solid #fff; color: #fff; }
             .button.ghost:hover { color: #fff; background: rgba(255, 255, 255, 0.12); }
 
-            footer { background: var(--abyss); color: #cdb6a5; padding: 56px 32px; }
-            footer .wrap { display: flex; flex-wrap: wrap; gap: 32px 56px; justify-content: space-between; align-items: flex-start; }
-            footer .about { flex: 1 1 360px; display: flex; gap: 16px; align-items: flex-start; font-size: 15px; line-height: 1.6; }
-            footer .about p { margin: 0; }
-            footer nav { display: flex; flex-wrap: wrap; gap: 20px 48px; font-size: 15px; }
-            footer nav div { display: flex; flex-direction: column; gap: 8px; }
-            footer nav span { font-size: 12px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: #8e7464; }
-            footer a { color: #f2e4d8; text-decoration: none; }
-            footer a:hover { color: #fff; text-decoration: underline; }
-            /* The elements strip (components/elements-footer/, a copy of the Liberation Data site's): its colours here, Fire lit. */
-            footer { --elements-rule: rgba(242, 228, 216, 0.12); --elements-quiet: #977c6c; --elements-text: #cdb6a5; --elements-lit-text: #f2e4d8; --elements-fire: var(--accent); }
 
             @media (max-width: 600px) {
-                .intro, .backing, .explainer, .why, .dark, .engines, .results, .studio, .how, .start-section, .roadmap, footer { padding-left: 16px; padding-right: 16px; }
+                .intro, .backing, .explainer, .dark, .engines, .results, .studio, .how, .start-section, .roadmap { padding-left: 16px; padding-right: 16px; }
                 .intro { padding-top: 64px; }
-                .dark, .engines, .results, .studio, .how, .start-section { padding-top: 64px; padding-bottom: 64px; }
+                .dark, .studio, .how, .start-section { padding-top: 64px; padding-bottom: 64px; }
+                .results { padding-top: 48px; padding-bottom: 48px; }
+                .engines { padding-top: 16px; padding-bottom: 48px; }
+                .pitch { padding-bottom: 64px; }
                 .card { padding: 26px 22px; }
-                .panel, .table-card, .bars { flex-basis: 100%; }
+                .panel { flex-basis: 100%; }
                 .split { gap: 36px; }
                 .hero { min-height: 680px; }
-                .copy code { font-size: 13px; }
-                .table-card thead { display: none; }
-                .table-card tr { display: flex; flex-direction: column; gap: 4px; padding: 12px 6px; border-bottom: 1px solid var(--line); }
-                .table-card td { padding: 0; border: 0; }
-                .table-card td.num { white-space: normal; color: var(--ember); }
-                .explainer { padding-bottom: 64px; }
-                .explainer .play { padding: 10px; }
-                .explainer .play > span { min-height: 36px; padding: 0 14px 0 10px; gap: 6px; font-size: 13px; }
-                .explainer .play svg { width: 16px; height: 16px; }
+                .explainer { padding-top: 64px; padding-bottom: 64px; margin-top: 64px; }
+                .player .play { padding: 10px; }
+                .player .play > span { min-height: 36px; padding: 0 14px 0 10px; gap: 6px; font-size: 13px; }
+                .player .play svg { width: 16px; height: 16px; }
                 /* On a phone the logo fills the frame, and the row under the video is in sight anyway; Watch again, small,
                    goes up to the free corner, off the logo's name. */
-                .explainer .player .ending-share { display: none; }
-                .explainer .play.again { inset: 0 auto auto 0; align-items: flex-start; }
-                .explainer .play.again > span { min-height: 30px; font-size: 12px; }
-                .explainer .player .unplayable { left: 8px; bottom: 8px; max-width: calc(100% - 16px); padding: 5px 10px; border-radius: 10px; font-size: 13px; }
+                .player .ending-share { display: none; }
+                .player .play.again { inset: 0 auto auto 0; align-items: flex-start; }
+                .player .play.again > span { min-height: 30px; font-size: 12px; }
+                .player .unplayable { left: 8px; bottom: 8px; max-width: calc(100% - 16px); padding: 5px 10px; border-radius: 10px; font-size: 13px; }
             }
         </style>
         <!-- Visit counts: GoatCounter, no cookies, no personal data. -->
@@ -663,37 +668,14 @@ const theme = 'vitesse-dark';
             <video class="hero-fire" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1" disablepictureinpicture></video>
             <div class="wash" aria-hidden="true"></div>
             <div class="shade" aria-hidden="true"></div>
-            <nav class="nav wrap" aria-label="Main">
-                <div class="crumbs">
-                    <a class="home" href="https://liberation-data.com"><svg viewBox="0 0 28 28" aria-hidden="true"><path d="M7 8 L21 6 L19 21 L6 19 Z M7 8 L19 21" fill="none" stroke="rgba(255, 255, 255, 0.55)" stroke-width="1.4" /><circle cx="7" cy="8" r="3.4" fill="#f39a3d" /><circle cx="21" cy="6" r="3.4" fill="#9fd0ff" /><circle cx="19" cy="21" r="3.4" fill="#4cc4d4" /><circle cx="6" cy="19" r="3.4" fill="#a5c97f" /></svg><span>Liberation Data</span></a>
-                    <span class="slash" aria-hidden="true">/</span>
-                    <a href="/" class="brand"><img src={logoSmall.src} alt="" width="34" height="34" /><span>fornax<span class="j">4j</span></span></a>
-                </div>
-                <div class="nav-links">
-                    <a href="#code" class="wide">Code</a>
-                    <a href="#models">Models</a>
-                    <a href="#results" class="wide">Results</a>
-                    <a href="#studio">Studio</a>
-                    <a href="#command">CLI</a>
-                    <a href="/docs/">Docs</a>
-                    <a href="#start">Get started</a>
-                    <details class="repo-menu">
-                        <summary>GitHub</summary>
-                        <div class="menu">
-                            <a href={REPO}><span><strong>Fornax4j</strong> Java library</span><span class="count">{stars(fornaxStars)}</span></a>
-                            {studioPublic && <a href={studioUrl} class="studio-repo"><span><strong>Fornax4j Studio</strong> Desktop app</span><span class="count">{stars(studioStars)}</span></a>}
-                            <p class="hint">★ Star them on GitHub: it helps others find Fornax4j.</p>
-                        </div>
-                    </details>
-                </div>
-            </nav>
+            <SiteNav />
             <div class="splash">
                 <div class="emblem"><div><img src={logoSmall.src} alt="The Fornax4j logo: a flame in a fornax's arched door" width="66" height="66" /></div></div>
                 <div class="rule" style="width: min(620px, 80%); margin-top: 32px" aria-hidden="true"></div>
-                <h1>fornax<span class="j">4j</span></h1>
+                <p class="wordmark">fornax<span class="j">4j</span></p>
                 <div class="rule" style="width: min(820px, 94%)" aria-hidden="true"></div>
-                <p class="subtitle">Open generative models for the JVM</p>
-                <p class="tagline">Call models as plain Java methods, <em>on your GPU, inside your JVM</em>.</p>
+                <h1>Vision, speech and language models, native to the JVM.</h1>
+                <p class="tagline">Find defects in parts, transcribe calls, read documents, <em>inside your JVM</em>.</p>
                 {hasExplainer ? (
                     <a href="#video" class="pill video-tip" aria-label={`Watch · ${VIDEO.length}: ${VIDEO.title} (${VIDEO.spoken})`}>
                         <span class="new">New</span>
@@ -712,65 +694,140 @@ const theme = 'vitesse-dark';
                     ))}
                     <span class="sr" role="status"></span>
                 </div>
-                <p class="status">Early · Apache 2.0 · a Liberation Data project · <a href={studioHref}>Download Fornax4j Studio</a></p>
+                {/* Source of Apache 2.0: the repository's LICENSE */}
+                <p class="status">Early · Apache 2.0 · a Liberation Data project · <a href={studioHref}>{studioLabel}</a></p>
             </div>
         </header>
 
         <main>
-            <section class="intro">
-                <div class="wrap">
-                    <p class="eyebrow">Zero overhead</p>
-                    <h2>Native inference. No middleman.</h2>
-                    <p class="accent">Straight from the JVM to the GPU.</p>
-                    <p>
-                        Fornax4j runs open-weight models in-process, through Java’s Foreign Function &amp; Memory API: language and
-                        vision models, speech, images, songs and video, for business, industrial, medical and creative work, or
-                        anywhere a specialized model earns its keep. A model is an object, a generation is a method call, and the weights stay on your GPU between
-                        calls. There is no Python, no model server, no HTTP, no JSON round trip and no second process.
-                    </p>
+            <section class="doors" id="ways-in" aria-label="Three ways in">
+                <div class="wrap row">
+                    <article class="card door">
+                        <p class="eyebrow">In your JVM</p>
+                        <h2>Use it in your code</h2>
+                        <p>Add one dependency to your Java or Kotlin project, and a model is an object. It runs in your process, on Metal, Vulkan or ROCm.</p>
+                        <p class="door-step"><code>var llm = new LlamaModel("qwen3-4b");</code></p>
+                        <a class="dl-button" href="/docs/getting-started/">Get started</a>
+                    </article>
+                    <article class="card door">
+                        <p class="eyebrow">On any GPU box</p>
+                        <h2>Run it as a server</h2>
+                        <p>One OpenAI-compatible API for any app. Java or Kotlin code moves onto it by changing one setting. Install the <code>fornax</code> command, then:</p>
+                        <p class="door-step"><code>fornax server -m qwen3-4b</code></p>
+                        <a class="dl-button" href="/docs/guides/openai-server/">Run a server</a>
+                    </article>
+                    <article class="card door">
+                        <p class="eyebrow">On your desktop</p>
+                        <h2>Run Fornax4j Studio</h2>
+                        <p>A desktop app for macOS and Linux that installs in one step. Get models by name, load them, and use them from its windows.</p>
+                        {studio && (
+                            <p class="door-step door-chips">
+                                {studio.mac.appleSilicon && <span>macOS · Apple Silicon</span>}
+                                {studio.linux.length > 0 && <span>Linux · x64</span>}
+                                <span>alpha {studio.version}</span>
+                            </p>
+                        )}
+                        <a class="dl-button primary" href={studioHref}>{studioLabel}</a>
+                    </article>
                 </div>
             </section>
 
             {hasExplainer && (
-                <section class="explainer" id="video">
+                <section class="explainer" id="video" aria-labelledby="video-title">
                     <div class="wrap">
-                        <div class="player" data-video={v('/video/explainer.mp4')} data-hls={VIDEO.hls} data-hls-init={VIDEO.hlsInit} data-captions={VIDEO.captions} data-title={VIDEO.title}>
-                            <picture>
-                                {poster && <source type="image/avif" srcset={poster.avif} sizes={POSTER_SIZES} />}
-                                {poster && <source type="image/webp" srcset={poster.webp} sizes={POSTER_SIZES} />}
-                                <img src={v('/video/explainer-poster.jpg')} srcset={poster?.jpeg} sizes={POSTER_SIZES} alt="" width="1920" height="1080" loading="lazy" decoding="async" />
-                            </picture>
-                            <button type="button" class="play" aria-label={`Watch · ${VIDEO.length}, the video: ${VIDEO.title} (${VIDEO.spoken})`}>
-                                <span><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor" /></svg>Watch · {VIDEO.length}</span>
-                            </button>
-                        </div>
-                        {/* The logo the video ends on, put over it when it ends: a video that has ended shows its last
-                            frame, which here is the fade to black. */}
-                        {VIDEO.end && <template id="video-end"><img src={VIDEO.end} alt="" width="1920" height="1080" decoding="async" /></template>}
-                        <p>{VIDEO.title}: open generative models inside your JVM.{VIDEO.captions && ' With captions.'}</p>
-                        <div class="watch-share"><Share label="Share the video" url={VIDEO.share} text={VIDEO.shareText} /></div>
-                        {/* The same, for the ending: moved into the player when the video ends, beside Watch again. */}
-                        <div hidden><Share tone="dark" label="Share" url={VIDEO.share} text={VIDEO.shareText} class="ending-share" /></div>
+                        <header class="explainer-head">
+                            <p class="eyebrow">See it run</p>
+                            <h2 id="video-title">Several models on one GPU, without juggling memory.</h2>
+                        </header>
+                        <VideoPlayer
+                            title={VIDEO.title}
+                            length={VIDEO.length}
+                            spoken={VIDEO.spoken}
+                            poster={v('/video/explainer-poster.jpg')}
+                            posterSrcset={poster as { avif: string; webp: string; jpeg: string } | undefined}
+                            posterSizes={POSTER_SIZES}
+                            video={v('/video/explainer.mp4')}
+                            hls={VIDEO.hls}
+                            hlsInit={VIDEO.hlsInit}
+                            captions={VIDEO.captions}
+                            end={VIDEO.end}
+                            share={VIDEO.share}
+                            shareText={VIDEO.shareText}
+                            caption={`${VIDEO.title}: open generative models inside your JVM.${VIDEO.captions ? ' With captions.' : ''}`}
+                        />
+                        <p class="explainer-note">
+                            Qwen3 4B, Whisper large-v3-turbo and Kokoro in one JVM{trioPeak ? <Fragment>: {trioPeak} of measured peaks</Fragment> : ''}.
+                            Each model loads when first used, stays loaded while there’s room, and makes way when it sits idle.
+                        </p>
                     </div>
                 </section>
             )}
 
-            <section class="why">
-                <div class="wrap row">
-                    <article class="card">
-                        <p class="eyebrow">Same engines</p>
-                        <h3>The native runners themselves</h3>
-                        <p>Fornax4j calls llama.cpp, stable-diffusion.cpp, acestep.cpp, yue2.cpp, whisper.cpp, stems.cpp and ONNX Runtime directly: the same C/C++ engines the CLIs and servers use, so you get their speed and their model support.</p>
+
+            <section class="intro pitch" aria-labelledby="pitch-title">
+                <div class="wrap">
+                    <p class="eyebrow">What it’s for</p>
+                    <h2 id="pitch-title">Named models for real work, called from Java or Kotlin.</h2>
+                    <p>
+                        Load a model as a Java object and generate with a method call, inside your JVM. Change one setting,
+                        <code>fornax.server</code>, and the same code calls a <a href="/docs/guides/fornax-api/">Fornax4j Server</a>: prototype
+                        on your laptop, then point production at a shared GPU server.
+                    </p>
+                </div>
+                <div class="wrap uses">
+                    <p class="eyebrow uses-label">Understand</p>
+                    <article class="feature">
+                        <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.parts} />
+                        <h3>Parts and defects</h3>
+                        <p>Grounding DINO finds what you name in a photo; SAM 2.1 outlines each find as a mask. On the CPU for now.</p>
+                        <a href="/docs/guides/detection/">Detection</a>
                     </article>
-                    <article class="card">
-                        <p class="eyebrow">Tested every night</p>
-                        <h3>Runs on the GPU you have</h3>
-                        <p>Fornax4j runs on AMD (Vulkan, ROCm) and Apple Silicon (Metal), each tested every night. NVIDIA runs through Vulkan today; tested CUDA support is coming. Your Java code doesn’t change when you switch.</p>
+                    <article class="feature">
+                        <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.medical} />
+                        <h3>Medical text and images</h3>
+                        <p>MedGemma 1.5 4B summarises clinical notes and images for a person to review. Clinical use may need a regulator’s approval, per its terms.</p>
+                        <a href="/docs/guides/vision/">Vision</a>
                     </article>
-                    <article class="card">
-                        <p class="eyebrow">One process</p>
-                        <h3>Nothing in between</h3>
-                        <p>A Fornax4j call is a native function call. Weights stay resident between calls, and tokens stream back to a Java callback as they are produced.</p>
+                    <article class="feature">
+                        <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.speech} />
+                        <h3>Speech</h3>
+                        {/* Source: docs/guides/speech-to-text.md, Speed (also docs/index.mdx, Status) */}
+                        <p>Whisper large-v3-turbo transcribes 55&nbsp;s of speech in 1.8&nbsp;s on a Radeon 8060S, with a time for every word.</p>
+                        <a href="/docs/guides/speech-to-text/">Speech to text</a>
+                    </article>
+                    <article class="feature">
+                        <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.search} />
+                        <h3>Search</h3>
+                        {/* Source: docs/guides/embeddings.md, Speed (also docs/index.mdx, Status) */}
+                        <p>Qwen3 Embedding 0.6B embeds about 420 short passages a second in batches on a Radeon 8060S, for search and RAG. BGE-M3 works across languages.</p>
+                        <a href="/docs/guides/embeddings/">Embeddings</a>
+                    </article>
+                </div>
+                <div class="wrap uses more uses-create">
+                    <p class="eyebrow uses-label">Create</p>
+                    <article class="feature">
+                        <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.chat} />
+                        <h3>Chat and tools</h3>
+                        <p>Qwen3 4B generates {Math.round(chatFornax.value)} tokens a second on a Radeon 8060S and calls your tools. <span class="nowrap">gpt-oss-20b</span> reasons first.</p>
+                        <a href="/docs/guides/language-models/">Language models</a>
+                    </article>
+                    <article class="feature">
+                        <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.images} />
+                        <h3>Images</h3>
+                        <p>FLUX.2 [klein] draws from a prompt or a reference. Z-Image Turbo needs only {zImageSteps} steps.</p>
+                        <a href="/docs/guides/images/">Images</a>
+                    </article>
+                    <article class="feature">
+                        <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.songs} />
+                        <h3>Songs</h3>
+                        <p>ACE-Step 1.5 writes lyrics or sings yours: a {songSeconds}&nbsp;s song in {songWarm} on a Radeon 8060S, once loaded.</p>
+                        <a href="/docs/guides/songs/">Songs</a>
+                    </article>
+                    <article class="feature">
+                        <svg class="use-art" viewBox="0 0 120 120" aria-hidden="true" set:html={ART.video} />
+                        <h3>Video</h3>
+                        <p>LTX-2.5 makes clips with sound from a prompt or a first frame. Draft small, then render big.</p>
+                        <a href="/docs/guides/video/">Video</a>
                     </article>
                 </div>
             </section>
@@ -783,10 +840,12 @@ const theme = 'vitesse-dark';
                         <h2>Models are objects. Generating is a method call.</h2>
                         <p>Open a model in a try-with-resources block, call it as often as you like, and close it to give the memory back.</p>
                         <ul class="dashes">
+                            <li><span>A call is a native function call: no server in between, and the weights stay loaded between calls.</span></li>
                             <li><span>Every model class is <code>AutoCloseable</code>: weights are freed on <code>close()</code>.</span></li>
                             <li><span>Text streams token by token to any callback, such as <code>System.out::print</code>.</span></li>
                             <li><span>Tool calling with <code>chatJson</code>: OpenAI-style messages and tools in, <code>tool_calls</code> out.</span></li>
                             <li><span>Audio comes back as PCM; images as a <code>BufferedImage</code>.</span></li>
+                            {/* Source: docs/index.mdx, How it works */}
                             <li><span>Java 22 or newer. Instances aren’t thread-safe.</span></li>
                         </ul>
                     </div>
@@ -810,100 +869,48 @@ const theme = 'vitesse-dark';
 
             <section class="engines" id="engines" aria-labelledby="engines-title">
                 <div class="wrap">
-                    <h2 id="engines-title">Engines: one module each, several in one JVM.</h2>
+                    <h2 id="engines-title">The engines underneath</h2>
+                    <p class="engine-intro">An engine is the native C/C++ program that runs one family of models: it loads the weights and does the maths on your GPU. Each Fornax4j module wraps one engine as a Java API, so you get its speed and its model support. Fornax4j calls them directly, not through a server or a port.</p>
                     <ul class="engine-list">
                         {ENGINES.map((e) => (
-                            <li id={engineAnchor(e.module)} tabindex="-1">
-                                <span class="kind">{e.kind}</span>
-                                <span><code>{e.module}</code> on <a href={e.url}>{e.engine}</a></span>
+                            <li id={engineAnchor(e.module)} tabindex="-1" title={e.kind}>
+                                <a href={e.url}>{e.engine}</a> <code>{e.module}</code>
                             </li>
                         ))}
                     </ul>
-                    <p class="engine-notes">Check each model’s license before you use what it makes. Some are non-commercial: YuE2’s weights are CC BY-NC 4.0, for example. fornax-onnx runs on the CPU for now; it finds and measures <a href="/docs/guides/detection/">roofs, pools, solar panels</a> and more in a photo.</p>
+                    <p class="engine-notes">Check each model’s license before you use what it makes. Some are non-commercial: YuE2’s weights are {yue2License}, for example.</p>
                 </div>
             </section>
 
-            <section class="results" id="results">
-                <div class="wrap">
-                    <div class="split">
-                        <div class="text">
-                            <p class="eyebrow">Measured</p>
-                            <h2>Fast enough to build on.</h2>
-                            <p>
-                                A 4B model streams about 70 tokens a second into a Java callback. A one-minute song takes 15 seconds,
-                                55 seconds of speech is transcribed word by word in under two, and a whole track splits into four stems in
-                                26. All from plain Java calls: no Python, no server.
-                            </p>
-                            <p style="font-size: 16px">
-                                Measured on our reference machine, a Ryzen AI Max+ 395 laptop on Vulkan. <a href="/docs/benchmarks/">Benchmarks</a> has
-                                the commands behind the chat, image and song figures, and sets them against the engine’s own tool and
-                                ComfyUI; the guides give the rest.
-                            </p>
-                        </div>
-                        <div class="table-card">
-                            <table>
-                                <thead><tr><th scope="col">Model</th><th scope="col">Result</th></tr></thead>
-                                <tbody>
-                                    <tr><td>Qwen3 4B Instruct (Q4_K_M)</td><td class="num">~70 tokens/s</td></tr>
-                                    <tr><td>ACE-Step 1.5 XL turbo</td><td class="num">3 min 20 s song in 57 s</td></tr>
-                                    <tr><td>ACE-Step 1.5 turbo</td><td class="num">60 s song in ~15 s</td></tr>
-                                    <tr><td>YuE2 3B (Q8_0)</td><td class="num">60 s song in ~60 s</td></tr>
-                                    <tr><td>FLUX.2 [klein] base 4B (fp8)</td><td class="num">768×768, 12 steps in ~130 s</td></tr>
-                                    <tr><td>Qwen-Image 2512 (fp8)</td><td class="num">1024×1024, 20 steps in ~13 min</td></tr>
-                                    <tr><td>Whisper large-v3-turbo (q5_0)</td><td class="num">55 s of speech in 1.8 s, timed word by word</td></tr>
-                                    <tr><td>HTDemucs v4</td><td class="num">3 min 9 s song into four stems in 26 s</td></tr>
-                                </tbody>
-                                <caption>Reference machine: AMD Ryzen AI Max+ 395 (Radeon 8060S, 128 GB unified memory), Linux, Vulkan.</caption>
-                            </table>
-                        </div>
-                    </div>
-
-                    <div class="vs">
-                        <div class="text">
-                            <p class="eyebrow">Against ComfyUI</p>
-                            <h3>The same song job, side by side.</h3>
-                            <p>
-                                ACE-Step 1.5 turbo with its 4B LM, writing a 60 s song, on the same machine. Cold is the first run with
-                                nothing loaded, weights included. Warm is the second run with the weights resident (seed + 1, so ComfyUI
-                                doesn’t return its cached result).
-                            </p>
-                            <p style="font-size: 15px">
-                                Not quite like for like: ComfyUI ran the bf16 safetensors DiT, Fornax4j the GGUF Q8_0 weights. One run each,
-                                from <code>fornax-bench</code>.
-                            </p>
-                        </div>
-                        <div class="bars" role="img" aria-label="Cold: ComfyUI 38.2 s, Fornax4j 17.3 s. Warm: ComfyUI 23.0 s, Fornax4j 14.7 s.">
-                            <div class="bar-group">
-                                <h4>Cold</h4>
-                                <div class="bar"><span>Fornax4j</span><div class="track"><div class="fill fornax" style={`width: ${(17.3 / 38.2) * 100}%`}>17.3 s</div></div></div>
-                                <div class="bar"><span>ComfyUI</span><div class="track"><div class="fill other" style="width: 100%">38.2 s</div></div></div>
+            <section class="results" id="results" aria-label="Measured, platforms and comparison">
+                <div class="wrap mchart-layout">
+                <div class="result-lines">
+                    <p><strong>Measured.</strong> Qwen3 4B streams {Math.round(chatFornax.value)} tokens a second into a Java callback, within {chatGap}% of llama.cpp’s own <code>llama-bench</code>, on a Radeon 8060S with Vulkan. <a href="/docs/benchmarks/">Benchmarks</a></p>
+                    <p><strong>Runs on.</strong> Vulkan and ROCm on AMD, and Metal on Apple silicon, each tested every night. NVIDIA runs through Vulkan today; tested CUDA support is coming. <a href="/docs/platforms/">Set up on your platform</a></p>
+                    {hasCompare && <p><strong>Compared.</strong> Next to ComfyUI, Ollama and LM Studio, with a source for every claim. <a href="/docs/compare/">How Fornax4j compares</a></p>}
+                </div>
+                <div class="mchart-col">
+                    <div class="mchart" role="img" aria-label={mchartLabel}>
+                        {mchartGroups.map((g) => (
+                            <div class="mchart-group">
+                                <p class="mchart-title">{g.title}</p>
+                                <p class="mchart-unit">{g.unit}</p>
+                                {g.sets.map((s) => (
+                                    <div class="mchart-set">
+                                        {g.sets.length > 1 && <p class="mchart-set-label">{s.label}</p>}
+                                        {s.bars.map((b) => (
+                                            <div class="mchart-bar">
+                                                <span class="mchart-runner">{b.runner}</span>
+                                                <span class="mchart-track"><span class:list={['mchart-fill', b.fornax ? 'mchart-fornax' : 'mchart-other']} style={`width: ${(b.value / g.max) * 100}%`}>{b.text}</span></span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                ))}
                             </div>
-                            <div class="bar-group">
-                                <h4>Warm</h4>
-                                <div class="bar"><span>Fornax4j</span><div class="track"><div class="fill fornax" style={`width: ${(14.7 / 38.2) * 100}%`}>14.7 s</div></div></div>
-                                <div class="bar"><span>ComfyUI</span><div class="track"><div class="fill other" style={`width: ${(23.0 / 38.2) * 100}%`}>23.0 s</div></div></div>
-                            </div>
-                        </div>
+                        ))}
                     </div>
-
-                    <div class="platforms">
-                        <div class="text">
-                            <p class="eyebrow">Runs on</p>
-                            <h3>Your GPU, your OS.</h3>
-                            <p>
-                                One Java API, and the native libraries for your platform. Vulkan and ROCm on AMD, and Metal on Apple silicon,
-                                run the full test suite every night. The natives jar you add picks the backend; for ROCm, you build the engines once.{' '}
-                                <a href="/docs/platforms/">Set up on your platform</a> has the steps for each.
-                            </p>
-                        </div>
-                        <div class="backends">
-                            <span class="ok">Linux · Vulkan <small>tested nightly</small></span>
-                            <span class="ok">Linux · ROCm <small>tested nightly</small></span>
-                            <span class="ok">macOS · Metal <small>tested nightly</small></span>
-                            <span>CUDA <small>next</small></span>
-                            <span>Windows <small>planned</small></span>
-                        </div>
-                    </div>
+                    <p class="mchart-note">Songs aren’t like for like: ComfyUI ran {songWeights('ComfyUI')}, Fornax4j {songWeights('Fornax4j')}. Every figure, YuE2’s included, with the commands behind it: <a href="/docs/benchmarks/">Benchmarks</a></p>
+                </div>
                 </div>
             </section>
 
@@ -916,6 +923,8 @@ const theme = 'vitesse-dark';
                             Fornax4j Studio is a desktop app around Fornax4j: chat with a GGUF model and watch the tokens per second,
                             watch it call tools, make an image or a song, and see what is loaded and how much memory it holds.
                             It runs Fornax4j in a JVM of its own, with its own Java, and finds the models in your Hugging Face cache.
+                            Turn on its server, and your own apps use the models it has loaded through the same OpenAI-compatible API
+                            (<a href="/docs/guides/local-model-server/">Studio as a local model server</a>).
                         </p>
                         <p>
                             Its Anatomy view draws each model in your cache as a plate: the parts it is made of, the file behind each part,
@@ -923,81 +932,12 @@ const theme = 'vitesse-dark';
                             so you choose part by part what to take from it and what to keep from the base set.
                         </p>
                     </header>
+                    {/* Source of the alt text's figures: the screenshot itself, src/assets/studio/anatomy-ltx-2.5.png */}
                     <figure>
                         <Image src={studioAnatomy} widths={[800, 1600, 2400]} sizes="(max-width: 1264px) 100vw, 1200px" loading="lazy" alt="LTX-2.5's anatomy in Fornax4j Studio: a video model in five parts, drawn as boxes with arrows between them. The prompt goes to the text encoder (13.1B parameters), its embeddings to the diffusion model (21.0B), whose video latents go to the upscaler (498M) and its sound latents to the audio VAE (182M); the larger latents go to the video VAE (726M), which makes the frames, and the audio VAE makes the soundtrack. A note on each part says what it does and names its file, precision and size, such as int8 and 20.0 GB for the diffusion model" />
                         <figcaption>LTX-2.5's anatomy in Fornax4j Studio: five parts, the file behind each, and what flows between them.</figcaption>
                     </figure>
-                    <figure>
-                        <Image src={studioSingleFile} widths={[800, 1600, 2400]} sizes="(max-width: 1264px) 100vw, 1200px" loading="lazy" alt="gpt-oss-20b's anatomy in Fornax4j Studio: a chat model in one file, drawn as a stack of 24 layers between the prompt and the reply, with its architecture (gpt-oss, 20.9B parameters), its context (131,072 tokens), its layers (24 deep, 2,880 wide), its tokenizer (BPE, 201,088 tokens), and its file, ggml-org/gpt-oss-20b-GGUF's gpt-oss-20b-MXFP4.gguf, 11.3 GB" />
-                        <figcaption>A model in one file: gpt-oss-20b, its 24 layers, context and tokenizer.</figcaption>
-                    </figure>
-                    <figure>
-                        <Image src={studioFineTune} widths={[800, 1600, 2400]} sizes="(max-width: 1264px) 100vw, 1200px" loading="lazy" alt="An example fine-tune of LTX-2.5, its repo and file names placeholders, planned in Fornax4j Studio's Anatomy view, before anything downloads. Over each part of the plate, the fine-tune's files that could take its place, with their sizes: for the text encoder, Q4_K_M, Q6_K or Q8_0, with the base set's own file chosen; for the diffusion model, Q4_K_M, Q6_K, Q8_0, fp8 or fp8_scaled, with Q8_0 chosen, 20.8 GB; for the upscaler, its bf16 file, not downloaded yet. Under each list, the files that can't be used there are folded away" />
-                        <figcaption>Planning a fine-tune of LTX-2.5 (an example one): pick each part's file, or keep the base set's own.</figcaption>
-                    </figure>
-                    {studio ? (
-                        <div class="get-studio" id="get-studio">
-                            <p class="get-studio-head">
-                                <strong>Download Fornax4j Studio. <a class="version" href={studio.url} aria-label={`Fornax4j Studio alpha ${studio.version}: release notes`}>alpha {studio.version}</a></strong>
-                                <span class="get-studio-sub">Models are not included: fetch them by name with <code>fornax pull</code>, as in Getting started.</span>
-                            </p>
-                            <div class="downloads">
-                                {studio.mac.appleSilicon && (
-                                    <div class="platform">
-                                        <div class="platform-head"><h3>macOS <span class="arch">(Apple Silicon, Metal)</span></h3></div>
-                                        <div class="dl-buttons">
-                                            {studio.mac.appleSilicon && (
-                                                <a class="dl-button primary" href={studio.mac.appleSilicon.url} data-thanks>
-                                                    Download .dmg <span class="dl-meta">· {studio.mac.appleSilicon.size}</span>
-                                                </a>
-                                            )}
-                                        </div>
-                                        <p class="install-hint">Open the <code>.dmg</code> and drag Fornax4j Studio to Applications.</p>
-                                    </div>
-                                )}
-                                {linuxInstalls.length > 0 && (
-                                    <div class="platform linux">
-                                        <div class="platform-head"><h3>Linux <span class="arch">(x64, Vulkan)</span></h3></div>
-                                        <div class="dl-buttons pick-row">
-                                            {linuxInstalls.length > 1 && (
-                                                <fieldset class="seg">
-                                                    <legend class="seg-legend">Which Linux?</legend>
-                                                    {linuxInstalls.map((it, n) => (
-                                                        <span><input type="radio" name="fornax-linux" id={`pick-${it.kind}`} checked={n === 0} /><label for={`pick-${it.kind}`}>{it.distro}</label></span>
-                                                    ))}
-                                                </fieldset>
-                                            )}
-                                            {linuxInstalls.map((it) => (
-                                                <a class={`dl-button primary pick-way-${it.kind}`} href={it.url} data-thanks>
-                                                    Download .{it.kind} <span class="dl-meta">· {it.size}</span>
-                                                </a>
-                                            ))}
-                                        </div>
-                                        {linuxInstalls.map((it) => (
-                                            <div class={`pick-way pick-way-${it.kind}`}>
-                                                <button type="button" class="copy light" data-copy={it.command} data-thanks aria-label={`Copy the ${it.distro} install command`}>
-                                                    <code>{it.command}</code>
-                                                    <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 1H6a2 2 0 0 0-2 2v12h2V3h10zm3 4H10a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H10V7h9z" fill="currentColor" /></svg>
-                                                </button>
-                                                <p class="pick-file">Paste it into a terminal to download and install in one step. If you used the button, install the file with <code>{it.fileCommand}</code> in the folder it downloaded to: a software centre can't open a local package by double-click.</p>
-                                            </div>
-                                        ))}
-                                        <p class="install-hint">It needs your GPU's Vulkan driver.</p>
-                                    </div>
-                                )}
-                            </div>
-                            <div class="thanks" id="studio-thanks" role="status" hidden>
-                                <p><strong>Thanks for trying Fornax4j Studio.</strong> While it downloads: if Fornax4j is useful to you, a star on GitHub is how other Java developers find it.</p>
-                                <a href={REPO} class="star-button" target="_blank" rel="noopener">★ Star Fornax4j on GitHub{fornaxStars ? <span class="dl-meta">{fornaxStars.toLocaleString('en')}</span> : null}</a>
-                            </div>
-                            <p class="note">Every release, and its notes, are on <a href={studio.url}>GitHub</a>.</p>
-                        </div>
-                    ) : (
-                        <p class="note">
-                            Builds for macOS (Apple silicon) and Linux are on their way with the first release.
-                            {studioPublic && <Fragment> Until then, <a href={`${studioUrl}#running-it`}>build it from source</a>.</Fragment>}
-                        </p>
-                    )}
+                    <StudioDownload />
                 </div>
             </section>
 
@@ -1014,10 +954,11 @@ const theme = 'vitesse-dark';
                     <div class="row">
                         <article class="feature"><h3>stable-diffusion.cpp</h3><p>Has a key/value C API, so <code>fornax-sd</code> binds it directly.</p></article>
                         <article class="feature"><h3>llama.cpp</h3><p>Its C API passes structs by value and is mid-migration to a new batch API, so <code>fornax-llama</code> binds a small, stable C layer instead.</p></article>
-                        <article class="feature"><h3>acestep.cpp and yue2.cpp</h3><p>C++ only, so each gets a C layer of about a hundred lines: a JSON request in, PCM audio out.</p></article>
+                        <article class="feature"><h3>acestep.cpp and yue2.cpp</h3><p>C++ only, so each gets a C layer: a JSON request in, PCM audio out.</p></article>
                         <article class="feature"><h3>Tool calling</h3><p><code>LlamaModel.chatJson</code> takes messages and tools in OpenAI’s format and returns a message with <code>content</code>, <code>reasoning_content</code> and <code>tool_calls</code>. It uses the model’s own chat template and tool-call format, with the same templates and parsers as llama-server.</p></article>
                         <article class="feature"><h3>ModelPool</h3><p>Keeps models resident between uses, the way ComfyUI does. It unloads idle models least recently used first to stay within a memory budget, can unload after an idle timeout, and gives each model one user at a time.</p></article>
-                        <article class="feature"><h3>Pick a backend at build time</h3><p>The Java is the same for every backend. <code>native/build.sh</code> builds the libraries for the one you name.</p></article>
+                        <article class="feature"><h3>Pick a backend at build time</h3><p>Your code is the same for every backend. <code>native/build.sh</code> builds the libraries for the one you name.</p></article>
+                        {/* Source of 512: docs/troubleshooting.md, ACE-Step on a power-limited GPU */}
                         <article class="feature"><h3>Long jobs on small power budgets</h3><p>A long GPU dispatch can trip a laptop driver’s compute timeout, so ACE-Step audio is decoded in 512-frame tiles. Tune it with <code>FORNAX_ACESTEP_VAE_CHUNK</code>.</p></article>
                         <article class="feature"><h3>The engines’ own logs</h3><p>Set <code>FORNAX_VERBOSE=1</code> to see what llama.cpp, stable-diffusion.cpp and friends print.</p></article>
                     </div>
@@ -1029,12 +970,30 @@ const theme = 'vitesse-dark';
                     <p class="eyebrow">Embabel</p>
                     <h2>A great companion for Embabel Agent.</h2>
                     <p>
-                        <a href="https://github.com/embabel/embabel-agent">Embabel Agent</a> plans with goals and actions on the JVM. Fornax4j
-                        runs local models in the same process: chat and tool calls, vision, embeddings, speech, images, songs and video. A
-                        <code>fornax-embabel</code> module, to give Embabel's agents those models, is{' '}
-                        <a href={`${REPO}/issues/9`}>in progress</a>.
+                        <a href="https://github.com/embabel/embabel-agent">Embabel Agent</a> is an agent framework for the JVM, whose agents
+                        plan with goals and actions. <a class="nowrap" href="https://github.com/embabel/embabel-agent-capabilities">embabel-agent-capabilities</a>{' '}
+                        gives them Fornax4j’s models for pictures, speech, transcription, object detection, reranking and embeddings; chat is{' '}
+                        <a href={`${REPO}/issues/9`}>coming</a>. The models run inside your JVM, or on a Fornax4j Server when you change one
+                        setting: its URL.
                     </p>
-                    <p class="embabel-links"><a href="https://embabel.com">embabel.com</a> · <a href="https://github.com/embabel/embabel-agent">Embabel Agent on GitHub</a></p>
+                    <p class="embabel-links">
+                        <a href="https://github.com/embabel/embabel-agent-capabilities"><span class="nowrap">embabel-agent-capabilities</span> on GitHub</a> ·{' '}
+                        <a href={CAPABILITIES_POST}>The announcement</a> · <a href="https://github.com/embabel/embabel-agent">Embabel Agent on GitHub</a> ·{' '}
+                        <a href="https://embabel.com">embabel.com</a>
+                    </p>
+                    <VideoPlayer
+                        title={CAPABILITIES.title}
+                        length={CAPABILITIES.length}
+                        spoken={CAPABILITIES.spoken}
+                        poster={CAPABILITIES.poster}
+                        hls={CAPABILITIES.hls}
+                        captions={CAPABILITIES.captions}
+                        end={CAPABILITIES.poster}
+                        elsewhere={CAPABILITIES.youtube}
+                        share={CAPABILITIES.youtube}
+                        shareText={CAPABILITIES.shareText}
+                        caption={`${CAPABILITIES.title}, ${CAPABILITIES.length}. With captions.`}
+                    />
                 </div>
             </section>
 
@@ -1043,6 +1002,7 @@ const theme = 'vitesse-dark';
                     <header>
                         <p class="eyebrow">Quick start</p>
                         <h2>From an empty project to a streamed reply.</h2>
+                        {/* Source of Java 22: docs/index.mdx, How it works (also docs/platforms.mdx) */}
                         <p>
                             You need Java 22 or newer, and on Linux your GPU’s Vulkan driver, which desktop installs already have
                             (if not: <a href="/docs/gpu-drivers/">Installing GPU drivers</a>). Macs need nothing more.
@@ -1071,7 +1031,7 @@ const theme = 'vitesse-dark';
                             <div class="qs-frame" id="qs-hello" hidden>
                                 <h3 class="qs-title">2. Write hello</h3>
                                 <div class="shell"><Code code={qsHello} lang="java" theme={theme} /></div>
-                                <p class="qs-note">The first run downloads Qwen3 4B (2.5 GB) into the Hugging Face cache, which <code>hf</code>, Fornax4j Studio and the <a href="/docs/guides/cli/"><code>fornax</code> command</a> share. To fetch it ahead of time: <code>fornax pull qwen3-4b</code>.</p>
+                                <p class="qs-note">The first run downloads Qwen3 4B ({helloDownload}) into the Hugging Face cache, which <code>hf</code>, Fornax4j Studio and the <a href="/docs/guides/cli/"><code>fornax</code> command</a> share. To fetch it ahead of time: <code>fornax pull qwen3-4b</code>.</p>
                             </div>
                             <div class="qs-frame" id="qs-run" hidden>
                                 <h3 class="qs-title">3. Run it</h3>
@@ -1082,7 +1042,7 @@ const theme = 'vitesse-dark';
                                 <div class="shell" data-qs-pane="gradle"><Code code={qsRunGradle} lang="sh" theme={theme} /></div>
                                 <div class="shell" data-qs-pane="maven" hidden><Code code={qsRunMaven} lang="sh" theme={theme} /></div>
                                 <pre class="qs-out" aria-label="What it prints" set:html={qsOutput} />
-                                <p class="qs-note">A real run on a Radeon 8060S: loaded in 0.7 s, then 58 tokens a second, printed as they come. The JVM needs <code>--enable-native-access=ALL-UNNAMED</code>: Gradle’s <code>application</code> block passes it, and Maven’s <code>exec:java</code> runs the app inside Maven’s own JVM, so it goes in <code>MAVEN_OPTS</code>. <a href="https://github.com/liberation-data/fornax4j/tree/main/samples/hello-fornax">samples/hello-fornax</a> is this app, ready to copy.</p>
+                                <p class="qs-note">A real run on a Radeon 8060S, with the tokens printed as they come. The JVM needs <code>--enable-native-access=ALL-UNNAMED</code>: Gradle’s <code>application</code> block passes it, and Maven’s <code>exec:java</code> runs the app inside Maven’s own JVM, so it goes in <code>MAVEN_OPTS</code>. <a href="https://github.com/liberation-data/fornax4j/tree/main/samples/hello-fornax">samples/hello-fornax</a> is this app, ready to copy.</p>
                             </div>
                             <div class="qs-frame" id="qs-more" hidden>
                                 <h3 class="qs-title">4. Add another engine</h3>
@@ -1109,19 +1069,11 @@ const theme = 'vitesse-dark';
                     </div>
                     <div class="cli" id="command">
                         <h3>Or start from the command line. {cli && <a class="version" href={cli.url} aria-label={`The fornax command ${cli.version}: release notes`}>{cli.version}</a>}</h3>
-                        <p>The <code>fornax</code> command chats, makes images and songs, speaks, transcribes and serves models, with no project to set up. <a href="/docs/guides/cli/#installing-it">More about installing it</a>. Claude Code can run it for you too, with the <a href="/docs/guides/claude-code/">Fornax4j skills</a>.</p>
-                        <div class="cli-ways">
-                            {CLI.map((way) => (
-                                <div class="cli-way">
-                                    <h4>{way.name}</h4>
-                                    <button type="button" class="copy light" data-copy={way.command} aria-label={`Copy the ${way.name} command`}>
-                                        <code>{way.command}</code>
-                                        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 1H6a2 2 0 0 0-2 2v12h2V3h10zm3 4H10a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H10V7h9z" fill="currentColor" /></svg>
-                                    </button>
-                                    <p class="install-hint" set:html={way.note} />
-                                </div>
-                            ))}
-                        </div>
+                        <button type="button" class="copy light" data-copy={CLI_INSTALL} aria-label="Copy the fornax command's install line">
+                            <code>{CLI_INSTALL}</code>
+                            <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 1H6a2 2 0 0 0-2 2v12h2V3h10zm3 4H10a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H10V7h9z" fill="currentColor" /></svg>
+                        </button>
+                        <p>Linux (Vulkan) and Apple silicon Macs (Metal). <a href="/docs/guides/cli/">The <code>fornax</code> command</a> chats, makes images and songs, transcribes and serves models, with no project to set up.</p>
                     </div>
                 </div>
             </section>
@@ -1153,48 +1105,18 @@ const theme = 'vitesse-dark';
                 <div class="wrap">
                     <p class="eyebrow" style="color: var(--glow)">Things on the JVM are about to heat up</p>
                     <h2>Fire up your JVM.</h2>
-                    <p>Open models as Java objects, on your own GPU. Fornax4j is early: try it, and tell us what breaks.</p>
+                    <p>Open models as objects in your JVM, on your own GPU. Fornax4j is early: try it, and tell us what breaks.</p>
                     <div class="actions">
                         <a href={REPO} class="button primary">★ Star Fornax4j on GitHub{fornaxStars ? <span class="cta-count">{fornaxStars.toLocaleString('en')}</span> : null}</a>
                         <a href="/docs/getting-started/" class="button ghost">Getting started</a>
-                        <a href={studioHref} class="button ghost">Download Fornax4j Studio</a>
+                        <a href={studioHref} class="button ghost">{studioLabel}</a>
                     </div>
                 </div>
             </section>
         </main>
 
-        <footer>
-            <div class="wrap">
-                <div class="about">
-                    <img src={logoSmall.src} alt="" width="40" height="40" />
-                    <p>
-                        Fornax4j is a community project by Liberation Data, the home of <a href="https://drivine.org">Drivine</a>. It grew out of <a href="https://endlesscountry.com">Endless Country</a>, a country-music side quest made with open models.
-                        Founded by Jasper Blues, creator of Typhoon. Sponsored by Rod Johnson, creator of the Spring Framework and Embabel.
-                        Apache 2.0. The engines it builds against are MIT-licensed.
-                    </p>
-                </div>
-                <nav aria-label="Footer">
-                    <div><span>Fornax4j</span><a href="/docs/download/">Download the docs</a><a href={REPO}>GitHub</a><a href={`${REPO}/blob/main/LICENSE`}>Apache 2.0</a></div>
-                    <div><span>Engines</span><a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a><a href="https://github.com/leejet/stable-diffusion.cpp">stable-diffusion.cpp</a><a href="https://github.com/ServeurpersoCom/acestep.cpp">acestep.cpp</a><a href="https://github.com/ServeurpersoCom/yue2.cpp">yue2.cpp</a><a href="https://github.com/ggml-org/whisper.cpp">whisper.cpp</a><a href="https://github.com/betweentwomidnights/stems.cpp">stems.cpp</a><a href="https://onnxruntime.ai/">ONNX Runtime</a></div>
-                    <div><span>Liberation Data</span><a href="https://liberation-data.com">Home</a><a href="https://github.com/liberation-data">GitHub</a><a href="https://drivine.org">Drivine</a></div>
-                </nav>
-            </div>
-            <ElementsFooter lit="fire" />
-        </footer>
+        <SiteFooter />
 
-        <script>
-            // Starting a Studio download (or copying a Linux install command) shows the thank-you note with a star link.
-            // The link still downloads as normal: this only reveals the note.
-            const thanks = document.getElementById('studio-thanks');
-            for (const el of document.querySelectorAll('[data-thanks]')) el.addEventListener('click', () => { if (thanks) thanks.hidden = false; });
-        </script>
-        <script>
-            // The GitHub menu closes on a click outside it or Escape, as a menu should.
-            for (const menu of document.querySelectorAll<HTMLDetailsElement>('.repo-menu')) {
-                document.addEventListener('click', (e) => { if (menu.open && !menu.contains(e.target as Node)) menu.open = false; });
-                document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && menu.open) { menu.open = false; menu.querySelector('summary')?.focus(); } });
-            }
-        </script>
         <script>
             // The dark section's fire drifts slower than the page (a gentle parallax); unmoved for reduced motion and on
             // phones.
@@ -1250,20 +1172,14 @@ const theme = 'vitesse-dark';
             }
         </script>
         <script>
+            import { enableCopy } from '../lib/copy';
             const status = document.querySelector<HTMLElement>('.installs .sr');
-            for (const button of document.querySelectorAll<HTMLButtonElement>('.copy')) {
-                button.addEventListener('click', async () => {
-                    try {
-                        await navigator.clipboard.writeText(button.dataset.copy ?? '');
-                        button.classList.add('done');
-                        if (status) status.textContent = 'Copied';
-                        setTimeout(() => {
-                            button.classList.remove('done');
-                            if (status) status.textContent = '';
-                        }, 1200);
-                    } catch {
-                        /* No clipboard (an insecure context): the command is on screen to select. */
-                    }
+            // The hero's and the command line's; the Studio downloads' own copy theirs (components/StudioDownload.astro).
+            for (const root of document.querySelectorAll('.installs, .cli')) {
+                enableCopy(root, () => {
+                    if (!status) return;
+                    status.textContent = 'Copied';
+                    setTimeout(() => (status.textContent = ''), 1200);
                 });
             }
             const tabs = document.querySelectorAll<HTMLButtonElement>('.tabs button');
@@ -1343,153 +1259,19 @@ const theme = 'vitesse-dark';
         </script>
 
         <script>
-            // The explainer's player, as on drivine.org and the Embabel Worlds page. The video loads only when asked for, and
-            // plays with its controls and its captions, on from the start (the CC button turns them off). It plays from its
-            // HLS segments where there are some: Safari plays the playlist itself, other browsers through hls.js (its light
-            // build, fetched once the page has loaded, so a press doesn't wait for it). Where neither can, or hls.js fails,
-            // the whole mp4 plays; where that fails too, the poster says so. At the end the logo the video holds goes back
-            // over it, with Watch again and Share.
-            let hlsJs: Promise<typeof import('hls.js/light').default | undefined> | undefined;
-            const loadHls = () => (hlsJs ??= import('hls.js/light').then((it) => (it.default.isSupported() ? it.default : undefined), () => undefined));
-            const nativeHls = (video: HTMLVideoElement) => video.canPlayType('application/vnd.apple.mpegurl') !== '';
-            const unplayable = (player: HTMLElement) => {
-                const note = document.createElement('p');
-                note.className = 'unplayable';
-                note.setAttribute('role', 'status');
-                note.textContent = "This browser can't play the video.";
-                player.querySelector('video')?.remove();
-                player.querySelector('.play')?.remove();
-                player.append(note);
-            };
-            const source = (video: HTMLVideoElement, player: HTMLElement) => {
-                const { hls, video: mp4 } = player.dataset;
-                // hls.js, while it has the video.
-                let through: { destroy(): void } | undefined;
-                let fellBack = false;
-                // The mp4, once: after it, nothing is left to try.
-                const fallback = () => {
-                    through?.destroy();
-                    through = undefined;
-                    if (fellBack || !mp4) return unplayable(player);
-                    fellBack = true;
-                    video.src = mp4;
-                    void video.play().catch(() => {});
-                };
-                // Added before the poster's own listeners, it keeps each error from them, so the poster waits for a frame
-                // that plays, or says nothing would.
-                video.addEventListener('error', (event) => {
-                    event.stopImmediatePropagation();
-                    if (video.error) fallback();
-                });
-                if (!hls) return fallback();
-                if (nativeHls(video)) {
-                    video.src = hls;
-                    return;
-                }
-                void loadHls().then((Hls) => {
-                    if (!Hls) return fallback();
-                    const it = new Hls();
-                    through = it;
-                    it.on(Hls.Events.ERROR, (_, data) => data.fatal && through === it && fallback());
-                    it.loadSource(hls);
-                    it.attachMedia(video);
-                    void video.play().catch(() => {});
-                });
-            };
-            const playVideo = () => {
-                const player = document.querySelector<HTMLElement>('.explainer .player');
-                // Once it has said it can't play, the hero's pill doesn't try again.
-                if (!player || player.querySelector('.unplayable')) return;
-                // Started by the hero's pill, the poster's own listener is still waiting.
-                player.removeEventListener('click', playVideo);
-                const video = document.createElement('video');
-                source(video, player);
-                video.controls = true;
-                video.autoplay = true;
-                video.playsInline = true;
-                video.preload = 'auto';
-                video.setAttribute('aria-label', player.dataset.title!);
-                if (player.dataset.captions) {
-                    const captions = document.createElement('track');
-                    captions.kind = 'captions';
-                    captions.src = player.dataset.captions;
-                    captions.srclang = 'en';
-                    captions.label = 'English';
-                    captions.default = true;
-                    video.append(captions);
-                }
-                const endFrame = document.querySelector<HTMLTemplateElement>('#video-end')?.content.firstElementChild;
-                const end = endFrame ? (document.importNode(endFrame, true) as HTMLElement) : undefined;
-                const ending = document.querySelector<HTMLElement>('.ending-share');
-                const endingHome = ending?.parentElement;
-                const again = document.createElement('button');
-                again.type = 'button';
-                again.className = 'play again';
-                again.setAttribute('aria-label', `Watch again: ${player.dataset.title}`);
-                again.innerHTML = '<span><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor" /></svg>Watch again</span>';
-                again.addEventListener('click', () => {
-                    video.currentTime = 0;
-                    void video.play();
-                    video.focus({ preventScroll: true });
-                });
-                video.addEventListener('ended', () => {
-                    // The focus, if it was on the video, goes to the button rather than staying on a finished video.
-                    const focused = document.activeElement === video;
-                    if (end) player.append(end);
-                    player.append(again);
-                    if (ending) player.append(ending);
-                    if (focused) again.focus({ preventScroll: true });
-                });
-                video.addEventListener('play', () => {
-                    end?.remove();
-                    again.remove();
-                    if (ending && endingHome) endingHome.append(ending);
-                });
-                // Until its first frame is in, the poster stays and its button says Loading: started cold, a browser shows
-                // only a grey box. aria-disabled rather than disabled, so the focus stays on it and a screen reader hears it.
-                const button = player.querySelector<HTMLButtonElement>('.play');
-                const label = button?.querySelector('span');
-                if (button && label) {
-                    button.setAttribute('aria-disabled', 'true');
-                    button.removeAttribute('aria-label');
-                    label.replaceChildren(label.querySelector('svg')!, 'Loading…');
-                }
-                let shown = false;
-                const show = () => {
-                    if (shown) return;
-                    shown = true;
-                    player.replaceChildren(video);
-                    video.focus({ preventScroll: true });
-                };
-                for (const event of ['loadeddata', 'playing']) video.addEventListener(event, show, { once: true });
-                player.prepend(video);
-                // Played from the press itself, which Safari asks of a video with sound. Through hls.js the video has no
-                // source yet, so this play is interrupted (AbortError) and played again once it has one; a source that
-                // fails (NotSupportedError) has the mp4 tried. Anything else (autoplay blocked): its own controls show.
-                video.play().catch((error) => !['AbortError', 'NotSupportedError'].includes(error.name) && show());
-            };
-            document.querySelector('.explainer .player')?.addEventListener('click', playVideo, { once: true });
-            // The hero's pill takes the visitor down to the video and plays it from the start.
+            // The hero's pill takes the visitor down to the explainer and plays it from the start (the player itself is
+            // VideoPlayer's: pressing it plays it, once it has said it can't, nothing).
             document.querySelector<HTMLAnchorElement>('.video-tip')?.addEventListener('click', (event) => {
-                if (!document.querySelector('.explainer .player')) return;
+                const player = document.querySelector<HTMLElement>('.explainer .player');
+                if (!player) return;
                 event.preventDefault();
                 const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
                 document.getElementById('video')?.scrollIntoView({ behavior: still ? 'auto' : 'smooth' });
                 history.replaceState(null, '', '#video');
-                const video = document.querySelector<HTMLVideoElement>('.explainer video');
-                if (!video) return playVideo();
+                const video = player.querySelector('video');
+                if (!video) return player.click();
                 video.currentTime = 0;
                 void video.play();
-            });
-            // Once the page has loaded: the playlist and its header (a few hundred bytes each), and hls.js where it will
-            // play, so a press doesn't wait for them. The segments are left until then.
-            addEventListener('load', () => {
-                const { hls, hlsInit } = document.querySelector<HTMLElement>('.explainer .player')?.dataset ?? {};
-                if (!hls) return;
-                // The playlist at its own address, ?v= and all, and the header beside it, as the player will ask for them.
-                const playlist = new URL(hls, location.href);
-                for (const url of [playlist, ...(hlsInit ? [new URL(hlsInit, playlist)] : [])]) void fetch(url).catch(() => {});
-                if (!nativeHls(document.createElement('video'))) void loadHls();
             });
         </script>
     </body>

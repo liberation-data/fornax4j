@@ -163,12 +163,19 @@ export function studioRepoPublic(): Promise<boolean> {
     return open;
 }
 
-/** A public repo's star count for the nav's GitHub menu, fetched at build time; undefined if GitHub can't say. */
-export async function repoStars(repo: string): Promise<number | undefined> {
-    try {
-        const it = await githubJson(`repos/${repo}`);
-        return typeof it?.stargazers_count === 'number' ? it.stargazers_count : undefined;
-    } catch {
-        return undefined;
+const stars = new Map<string, Promise<number | undefined>>();
+
+/**
+ * A public repo's star count for the nav's GitHub menu and the star buttons, fetched at build time; undefined if GitHub
+ * can't say. Asked once per repo per build, however many pages and parts of a page show it.
+ */
+export function repoStars(repo: string): Promise<number | undefined> {
+    let it = stars.get(repo);
+    if (!it) {
+        it = githubJson(`repos/${repo}`)
+            .then((answer) => (typeof answer?.stargazers_count === 'number' ? answer.stargazers_count : undefined))
+            .catch(() => undefined);
+        stars.set(repo, it);
     }
+    return it;
 }
