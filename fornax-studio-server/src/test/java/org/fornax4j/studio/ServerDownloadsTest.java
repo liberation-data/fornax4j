@@ -516,6 +516,39 @@ class ServerDownloadsTest {
     }
 
     /**
+     * The stop sent once a cancelled start is answered holds up no other pull while the server takes its time: another
+     * model's download is asked for meanwhile, not after it.
+     */
+    @Test void aSlowStopAfterTheStartHoldsUpNoOtherPull() throws Exception {
+        remote.close();
+        remote = new StubFornaxServer(true);
+        serve(new Placement(remote.url(), null, true, true));
+        var held = new CountDownLatch(1);
+        var stopHeld = new CountDownLatch(1);
+        remote.downloadGate.set(held);
+        remote.cancelGate.set(stopHeld);
+        remote.downloadAsked = new CountDownLatch(1);
+        CompletableFuture<String> stream, other;
+        try {
+            stream = pullAsync("qwen3-4b");
+            assertTrue(remote.downloadAsked.await(10, TimeUnit.SECONDS), "the download route was asked");
+            assertEquals(Json.obj("cancelled", true), Json.object(call("POST", "/api/models/pull/cancel", "{\"id\": \"qwen3-4b\"}").body()));
+            held.countDown();
+            await(() -> remote.downloads.contains("DELETE qwen3-4b"), "the stop");
+            other = pullAsync("someone/Other-GGUF:Q4_K_M");
+            await(() -> remote.downloads.stream().anyMatch(d -> d.startsWith("POST ") && !d.equals("POST qwen3-4b")),
+                    "the other model's download, while the stop is held");
+        } finally {
+            held.countDown();
+            stopHeld.countDown();
+        }
+        String s = stream.get(10, TimeUnit.SECONDS);
+        assertFalse(events(s, "cancelled").isEmpty(), s);
+        remote.downloading.keySet().forEach(id -> remote.finish(id, null, null));
+        event(other.get(10, TimeUnit.SECONDS), "done");
+    }
+
+    /**
      * A second pull while the first's start is on its way waits for it, and then watches that download: one start on
      * the server, not two, and neither pull's download put in place of the other's.
      */

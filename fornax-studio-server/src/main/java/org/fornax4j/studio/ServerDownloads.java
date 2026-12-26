@@ -218,51 +218,50 @@ final class ServerDownloads implements ModelDownloads {
     @Override public void pull(String name, String token, Sse sse) {
         String id = id(name);
         Follow follow;
-        boolean attached;
+        boolean attached, stop = false;
+        RuntimeException unstarted = null;
         synchronized (active) {   // one download per model: a second request watches the first's
             follow = active.get(id);
             attached = follow != null;
             if (!attached) {
                 Follow f = follow = new Follow();
                 active.put(id, f);   // before the start is sent, so that a cancel meanwhile finds it (#1217)
-                Download started;
+                Download started = null;
                 try { started = placement.download(id, p -> progress(id, f, p)); }
-                catch (RuntimeException e) {   // a CancellationException: this request was stopped while asking
-                    boolean stop;
-                    synchronized (f) {   // so that a cancel after this finds it gone, and asks the server
-                        active.remove(id, f);
-                        stop = f.stopped;
-                    }
-                    // cancelled while a start went unanswered (timed out, or its connection lost): the server may have
-                    // started it all the same, so it is stopped there if the server lists it downloading
-                    if (stop) {
-                        try {
-                            if (stopListed(id)) {
-                                sse.send("cancelled", Json.obj("id", id));
-                                return;
-                            }
-                        } catch (RuntimeException s) {
-                            sse.send("error", failure(id, stopFailure(s)));
-                            return;
-                        }
-                    }
-                    if (e instanceof CancellationException) sse.send("cancelled", Json.obj("id", id));
-                    else sse.send("error", failure(id, e));
-                    return;
-                }
-                boolean stop;
+                catch (RuntimeException e) { unstarted = e; }   // a CancellationException: this request was stopped while asking
                 synchronized (f) {
-                    f.download = started;
+                    if (started == null) active.remove(id, f);   // so that a cancel after this finds it gone, and asks the server
+                    else f.download = started;
                     stop = f.stopped;
                 }
-                started.result().whenComplete((m, error) -> active.remove(id, f));
-                if (stop) {   // cancelled while the start was on its way: stopped now, on the server that answered
-                    try { started.cancel(); }
-                    catch (RuntimeException e) {   // its partial files may be left there: said, not taken for cancelled
-                        sse.send("error", failure(id, stopFailure(e)));
+                if (started != null) started.result().whenComplete((m, error) -> active.remove(id, f));
+            }
+        }
+        // a cancel while the start was on its way is sent to the server here, out of the lock on active, so that a slow
+        // server's stop holds up no other pull
+        if (unstarted != null) {
+            // cancelled while a start went unanswered (timed out, or its connection lost): the server may have started
+            // it all the same, so it is stopped there if the server lists it downloading
+            if (stop) {
+                try {
+                    if (stopListed(id)) {
+                        sse.send("cancelled", Json.obj("id", id));
                         return;
                     }
+                } catch (RuntimeException e) {
+                    sse.send("error", failure(id, stopFailure(e)));
+                    return;
                 }
+            }
+            if (unstarted instanceof CancellationException) sse.send("cancelled", Json.obj("id", id));
+            else sse.send("error", failure(id, unstarted));
+            return;
+        }
+        if (stop) {   // cancelled while the start was on its way: stopped now, on the server that answered
+            try { follow.download.cancel(); }
+            catch (RuntimeException e) {   // its partial files may be left there: said, not taken for cancelled
+                sse.send("error", failure(id, stopFailure(e)));
+                return;
             }
         }
         ModelSet s = set(name);

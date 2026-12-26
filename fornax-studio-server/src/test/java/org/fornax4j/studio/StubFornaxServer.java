@@ -89,6 +89,8 @@ final class StubFornaxServer implements AutoCloseable {
      * answer is slow (#1217). Only that one {@code POST} waits.
      */
     final AtomicReference<CountDownLatch> downloadGate = new AtomicReference<>();
+    /** Held, as {@link #downloadGate} is, before the next download {@code DELETE} is acted on and answered. */
+    final AtomicReference<CountDownLatch> cancelGate = new AtomicReference<>();
     /** The download route's refusal of a {@code DELETE} in place of stopping the download: its status; 0 for none. */
     volatile int cancelStatus;
     /** Counted down as each download route's request arrives, after it is recorded in {@link #downloads}. */
@@ -426,27 +428,28 @@ final class StubFornaxServer implements AutoCloseable {
         String method = ex.getRequestMethod();
         downloads.add(method + " " + id);
         downloadAsked.countDown();
+        if (method.equals("DELETE")) held(cancelGate);
         if (method.equals("DELETE") && cancelStatus != 0) {
             send(ex, cancelStatus, "{\"error\": {\"message\": \"the disk is busy\", \"type\": \"server_error\"}}");
         } else if (method.equals("DELETE")) {
             downloading.remove(id);
             send(ex, 200, Json.write(listed(id)));
         } else if (downloadStatus != 0) {
-            held();
+            held(downloadGate);
             send(ex, downloadStatus, downloadBody);
         } else if (served.containsKey(id) && !downloading.containsKey(id)) {
             send(ex, 200, Json.write(listed(id)));   // on disk already
         } else {
             downloadErrors.remove(id);
             downloading.putIfAbsent(id, new long[] {0, 1000});
-            held();
+            held(downloadGate);
             send(ex, 202, Json.write(listed(id)));
         }
     }
 
-    /** Waits for {@link #downloadGate}, when set, before a download {@code POST}'s answer, and clears it. */
-    private void held() {
-        CountDownLatch gate = downloadGate.getAndSet(null);
+    /** Waits for {@code gate} ({@link #downloadGate} or {@link #cancelGate}), when set, and clears it. */
+    private static void held(AtomicReference<CountDownLatch> held) {
+        CountDownLatch gate = held.getAndSet(null);
         if (gate == null) return;
         try { gate.await(30, TimeUnit.SECONDS); }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); }
