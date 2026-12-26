@@ -14,7 +14,8 @@ class CallScopeTest {
     @Test void aPrincipalHasOneKeyForTheLifeOfTheProcess() {
         assertSame(CallScope.of("IDENTIFIED", "ada"), CallScope.of("IDENTIFIED", "ada"));
         assertNotEquals(CallScope.of("IDENTIFIED", "ada"), CallScope.of("PLUGIN", "ada"));
-        assertFalse(CallScope.of("IDENTIFIED", "ada").toString().contains("ada"), "opaque");
+        // a name with letters hex never has, so the key's hex identity hash can't contain it by chance (#1333)
+        assertFalse(CallScope.of("IDENTIFIED", "zoe").toString().contains("zoe"), "opaque");
     }
 
     @Test void boundOnlyWhileTheWorkRuns() {
