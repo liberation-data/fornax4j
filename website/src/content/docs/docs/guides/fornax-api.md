@@ -580,10 +580,11 @@ The shared server is one per account on a machine, so where it keeps its data (i
 its models are settings of the machine and the account, never of the app that happens to start it. An app with a home of
 its own (a sandbox, a per-app `HOME`) starts, and finds, the same server as every other. The launcher (`fornax server
 --detach`, however it was reached), the server and `ServerDiscovery` all take each of them from the first of: the
-machine's `shared-server.properties` (`/etc/fornax4j`), the account's (`~/.config/fornax4j`, `~/Library/Application
+machine's `shared-server.properties` (`/etc/fornax4j`, `%ProgramData%\fornax4j` on Windows), the account's (`~/.config/fornax4j`, `~/Library/Application
 Support/fornax4j` on macOS, `~\AppData\Local\fornax4j` on Windows), else the default under the account's home:
-`~/.local/share/fornax/server` (or the platform's place) and `~/.cache/huggingface`. The machine-wide file is supported
-on Linux and macOS; on Windows from a later release. The account's home comes from the OS's record of the account, never
+`~/.local/share/fornax/server` (or the platform's place) and `~/.cache/huggingface`. The machine-wide file is taken
+only when an administrator owns it and no one else can write it: by sshd's StrictModes on Linux and macOS, by its owner
+and ACL on Windows. The account's home comes from the OS's record of the account, never
 from `HOME` or the `user.home` property: the passwd entry (`getpwuid_r`) on Linux and macOS, and the profile folder
 (`SHGetKnownFolderPath`) on Windows. It is looked up once, the first time
 a shared place is needed; an account the OS gives no home for is an error that says so, with no fallback. Its keys are
