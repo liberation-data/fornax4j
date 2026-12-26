@@ -42,9 +42,10 @@ const parse = (source: string): Part => ({ source, nodes: satteri.markdownToMdas
 
 const sourceOf = (source: string, node: Node) => source.slice(node.position!.start.offset, node.position!.end.offset);
 
-/** A node's text as a reader sees it: text and inline code, not HTML tags. */
+/** A node's text: text, inline code, and HTML as written less its comments, which a reader never sees. */
 const textOf = (node: Node): string =>
-    node.type === 'text' || node.type === 'inlineCode' ? node.value! : (node.children ?? []).map(textOf).join('');
+    node.type === 'html' ? node.value!.replace(/<!--[\s\S]*?-->/g, '')
+        : node.type === 'text' || node.type === 'inlineCode' ? node.value! : (node.children ?? []).map(textOf).join('');
 
 /** Whether a node is a paragraph that opens with a rule's mark. */
 const opensWithMark = (source: string, node: Node | undefined) =>
@@ -67,12 +68,12 @@ function* walk(nodes: Node[], parent?: Node): Generator<[Node, Node | undefined]
 const looseOf = ({ source, nodes }: Part): string[] => {
     const loose: string[] = [];
     const visit = (node: Node, covered: boolean) => {
-        if (node.type === 'code' || node.type === 'yaml' || (node.type === 'html' && node.value!.startsWith('<!--'))) {
+        if (node.type === 'code' || node.type === 'yaml') {
             return;
         }
         if (['paragraph', 'heading', 'table', 'blockquote', 'html'].includes(node.type)) {
             const prose = node.type === 'paragraph' && (covered || opensWithMark(source, node));
-            if (!prose && KEYWORD.test(node.type === 'html' ? node.value! : textOf(node))) {
+            if (!prose && KEYWORD.test(textOf(node))) {
                 loose.push(sourceOf(source, node));
             }
             return;
@@ -223,7 +224,13 @@ test('a quote, an HTML block or text after a note starts a block with no blank l
         '',
         '<!-- an old wording: apps MUST do this',
         '     and SHOULD do that -->',
-    ]), ['> A quote that MUST hold.', '<div>HTML that MUST hold.</div>', 'Text after the note that MUST hold.']);
+        '',
+        '<!-- a note --> An app MUST see text after a comment on its line.',
+        '',
+        '> <p>A quoted HTML block that MUST hold.</p>',
+    ]), ['> A quote that MUST hold.', '<div>HTML that MUST hold.</div>', 'Text after the note that MUST hold.',
+        '<!-- a note --> An app MUST see text after a comment on its line.',
+        '> <p>A quoted HTML block that MUST hold.</p>']);
     assert.deepEqual(looseIn([':::note', 'An aside that MUST hold.', ':::']), ['An aside that MUST hold.']);
 });
 
@@ -276,6 +283,7 @@ test('a checklist that restates, adds, leaves out or reorders a rule fails', () 
     assert.equal(problems(`${good}1. Never logs the token.\n`).length, 1);
     assert.equal(problems(`${good}  - [Rule 2.2](#rule-2-2): nested under another\n`).length, 2);
     assert.equal(problems(`${good}\nAn app MUST also do this.\n`).length, 1);
+    assert.equal(problems(`${good}\n<p>An app MUST also do this.</p>\n`).length, 1);
     assert.equal(problems(good.replace('the home', 'never `HOME`')).length, 2);
     assert.equal(problems(good.replace('(#rule-2-1)', '(#rule-2-2)')).length, 2);
 });
