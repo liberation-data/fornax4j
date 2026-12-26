@@ -22,6 +22,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Supplier;
 
 /**
  * Getting models with a Fornax4j Server: they download to the server's disk, through its download route
@@ -94,17 +95,22 @@ final class ServerDownloads implements ModelDownloads {
      * request that asked it, never another model's pull or cancel, nor a cancel of this one (#1217).
      *
      * <ul>
-     *   <li>{@code STARTING}: its start is on its way. A cancel asks nothing of the server, and makes it
+     *   <li>{@code STARTING}: its start is on its way ({@link #start}). A cancel asks nothing of the server, and makes it
      *       {@code STOP_ON_ANSWER}: else the cancel would find the server listing the model downloading, and join it
      *       with a second {@code POST} to stop it, which may start it again.</li>
      *   <li>{@code RUNNING}: the server answered; its result decides the end. A cancel makes it {@code STOPPING}.</li>
-     *   <li>{@code STOPPING}: one stop is under way ({@link #stop}, or {@code stopListed} for a start that went unanswered), and decides the end, whatever the result says
-     *       meanwhile: a stop the server refuses is an error, as partial files may be left there, though fornax-api's
-     *       result already says cancelled. A further cancel asks nothing more.</li>
+     *   <li>{@code STOPPING}: one stop is under way, and decides the end, whatever the result says meanwhile: a stop the
+     *       server refuses is an error, as partial files may be left there, though fornax-api's result already says
+     *       cancelled. A further cancel asks nothing more.</li>
      *   <li>{@code ENDED}: out of {@link #active}; every watcher sends {@link #ended}.</li>
      * </ul>
      *
-     * A pull of a model followed here watches its follow, whatever its state but ended, rather than start it again:
+     * <p>Each state but {@code ENDED} has one owner, who moves it on: the starting pull, {@code STARTING} and
+     * {@code STOP_ON_ANSWER}; fornax-api's result, {@code RUNNING}; whoever made it {@code STOPPING}, that. An owner's
+     * every call that may end it runs in {@link #settle}, which ends it whatever the call throws, an Error included;
+     * and {@link #progress} throws nothing, so fornax-api's following, which ends {@code RUNNING}, never stops for it.
+     *
+     * <p>A pull of a model followed here watches its follow, whatever its state but ended, rather than start it again:
      * one start on the server per model, a stopping one's watcher told how the stop went.
      */
     private final class Follow {
@@ -139,8 +145,47 @@ final class ServerDownloads implements ModelDownloads {
             return true;
         }
 
-        /** The server answered the start: followed now, or, cancelled meanwhile, stopped. */
-        void answered(Download d) {
+        /**
+         * Ends it from {@code from} as {@code work} says: with the end it gives, or, whatever it throws, the end that is
+         * ({@link #failed}), the throwable then thrown on to whoever asked.
+         */
+        private void settle(State from, Supplier<End> work) {
+            End end = null;
+            try { end = work.get(); }
+            catch (Throwable t) { end = failed(t); throw t; }
+            finally { if (end != null) end(from, end); }   // null: it went on to another state, another owner's
+        }
+
+        /**
+         * The end a throwable makes, and throws nothing: cancelled (a request stopped while asking), the server's failure
+         * (any other RuntimeException: its calls'), or Studio's own ({@link #unreadable}: an Error, or a failure to say).
+         */
+        private End failed(Throwable t) {
+            try {
+                if (t instanceof CancellationException) return cancelled(id);
+                if (t instanceof RuntimeException e) return new End("error", failure(id, e));
+            } catch (Throwable x) { t = x; }
+            return unreadable(t);
+        }
+
+        /**
+         * Asks the server to start it: answered, it is followed, or, cancelled meanwhile, stopped. Unanswered or
+         * refused, that is its end, unless a cancel came meanwhile: then the server, which may have started it all the
+         * same (an answer timed out, or its connection lost), has it stopped if it lists it downloading.
+         *
+         * @throws RuntimeException the start's or the stop's failure, or an Error, once it has ended with it
+         */
+        void start(Supplier<Download> ask) {
+            Download d;
+            try { d = ask.get(); }
+            catch (Throwable e) {
+                End unstarted = failed(e);
+                if (!end(State.STARTING, unstarted)) {   // STOP_ON_ANSWER, the only other state now
+                    synchronized (this) { state = State.STOPPING; }
+                    settle(State.STOPPING, () -> stopListed(id) ? cancelled(id) : unstarted);
+                }
+                throw e;
+            }
             boolean stop;
             synchronized (this) {
                 download = d;
@@ -148,37 +193,14 @@ final class ServerDownloads implements ModelDownloads {
                 state = stop ? State.STOPPING : State.RUNNING;
                 answered.complete(null);   // its only dependents are the watchers' waits, so under the lock
             }
-            d.result().whenComplete((m, error) -> end(State.RUNNING, outcome(d)));
-            if (stop) {
-                try { stop(d); }
-                catch (RuntimeException e) {}   // its end says so to every watcher, and no request asks after it
-            }
-        }
-
-        /**
-         * The start went unanswered, or was refused: its end, unless a cancel came meanwhile. Then the server, which may
-         * have started it all the same (an answer timed out, or its connection lost), has it stopped if it lists it
-         * downloading.
-         */
-        void unanswered(Throwable e) {
-            End unstarted;
-            // an Error is Studio's own, never the server's words: said as Studio's (unreadable)
-            try { unstarted = e instanceof CancellationException ? cancelled(id) : e instanceof Error x ? unreadable(x)
-                    : new End("error", failure(id, e)); }
-            catch (RuntimeException | Error x) { unstarted = unreadable(x); }
-            if (end(State.STARTING, unstarted)) return;
-            synchronized (this) { state = State.STOPPING; }   // from STOP_ON_ANSWER, the only other state now
-            End end;
-            try { end = stopListed(id) ? cancelled(id) : unstarted; }
-            catch (RuntimeException x) { end = new End("error", failure(id, stopFailure(x))); }
-            catch (Error x) { end = unreadable(x); }
-            end(State.STOPPING, end);
+            if (stop) settle(State.STOPPING, () -> stopped(d));
+            else d.result().whenComplete((m, error) -> settle(State.RUNNING, () -> outcome(d)));
         }
 
         /**
          * A cancel: true once it is stopped, or will be on the server's answer; false when it ended meanwhile.
          *
-         * @throws RuntimeException the stop's failure ({@link #stop})
+         * @throws RuntimeException the stop's failure, once it has ended with it
          */
         boolean cancel() {
             Download d;
@@ -191,27 +213,14 @@ final class ServerDownloads implements ModelDownloads {
                     default -> throw new AssertionError(state);
                 }
             }
-            stop(d);
+            settle(State.STOPPING, () -> stopped(d));
             return true;
         }
 
-        /**
-         * Stops {@code d} on the server that answered, from {@code STOPPING}, which ends it: cancelled, or done should it
-         * have finished first; an error when the server refuses the stop.
-         *
-         * @throws RuntimeException the stop's failure, as a failure of the server
-         */
-        private void stop(Download d) {
-            try { d.cancel(); }
-            catch (RuntimeException e) {
-                RuntimeException failed = stopFailure(e);
-                end(State.STOPPING, new End("error", failure(id, failed)));
-                throw failed;
-            } catch (Error e) {   // ended all the same, so no watcher waits on a stop that went nowhere
-                end(State.STOPPING, unreadable(e));
-                throw e;
-            }
-            end(State.STOPPING, outcome(d));
+        /** Stops {@code d} on the server that answered: cancelled, or done should it have finished first. */
+        private End stopped(Download d) {
+            d.cancel();
+            return outcome(d);
         }
 
         /**
@@ -225,13 +234,8 @@ final class ServerDownloads implements ModelDownloads {
                     "reason", "SERVER", "server", server));
         }
 
-        /** How {@code d} ended, as its result says: done, cancelled (as is one that hasn't), or the error it failed with. */
+        /** How {@code d} ended, as its result says: done, cancelled (as is one that hasn't), or what it failed with. */
         private End outcome(Download d) {
-            try { return read(d); }
-            catch (RuntimeException | Error e) { return unreadable(e); }   // it ends all the same, never left running
-        }
-
-        private End read(Download d) {
             if (!d.result().isDone()) return cancelled(id);
             try {
                 d.result().join();
@@ -239,28 +243,33 @@ final class ServerDownloads implements ModelDownloads {
             } catch (CancellationException e) {
                 return cancelled(id);
             } catch (CompletionException e) {
-                Throwable t = e.getCause();
-                return t instanceof CancellationException ? cancelled(id) : new End("error", failure(id, t));
+                return failed(e.getCause());
             }
         }
 
-        /** Tells the watchers how far the server has got, in the events' shape, with the rate since the first bytes seen. */
+        /**
+         * Tells the watchers how far the server has got, in the events' shape, with the rate since the first bytes seen.
+         * Throws nothing: it is news, never the download's end, and a throw would stop fornax-api's following, which
+         * ends it, on its thread, or, on the start's, leave the server downloading with nothing here to stop it.
+         */
         void progress(DownloadProgress p) {
-            long done = p.downloadedBytes(), total = p.totalBytes(), now = System.nanoTime();
-            if (firstBytes < 0 && done >= 0) {
-                firstBytes = done;
-                firstNanos = now;
-            }
-            double seconds = (now - firstNanos) / 1e9;
-            double rate = firstBytes >= 0 && seconds >= 0.5 ? Math.max(0, done - firstBytes) / seconds : 0;
-            double fraction = p.fraction();
-            Double eta = rate > 0 && total >= 0 && done >= 0 ? Math.max(0, total - done) / rate : null;
-            Map<String, Object> data = Json.obj("id", id, "role", "model", "file", id, "index", 0L, "count", 1L,
-                    "phase", "DOWNLOADING", "bytesDone", Math.max(0, done), "bytesTotal", total,
-                    "setBytesDone", Math.max(0, done), "setBytesTotal", total, "fraction", Double.isNaN(fraction) ? -1.0 : fraction,
-                    "bytesPerSecond", rate, "etaSeconds", eta);
-            last = data;
-            for (Sse w : watchers) if (!w.send("progress", data)) watchers.remove(w);
+            try {
+                long done = p.downloadedBytes(), total = p.totalBytes(), now = System.nanoTime();
+                if (firstBytes < 0 && done >= 0) {
+                    firstBytes = done;
+                    firstNanos = now;
+                }
+                double seconds = (now - firstNanos) / 1e9;
+                double rate = firstBytes >= 0 && seconds >= 0.5 ? Math.max(0, done - firstBytes) / seconds : 0;
+                double fraction = p.fraction();
+                Double eta = rate > 0 && total >= 0 && done >= 0 ? Math.max(0, total - done) / rate : null;
+                Map<String, Object> data = Json.obj("id", id, "role", "model", "file", id, "index", 0L, "count", 1L,
+                        "phase", "DOWNLOADING", "bytesDone", Math.max(0, done), "bytesTotal", total,
+                        "setBytesDone", Math.max(0, done), "setBytesTotal", total,
+                        "fraction", Double.isNaN(fraction) ? -1.0 : fraction, "bytesPerSecond", rate, "etaSeconds", eta);
+                last = data;
+                for (Sse w : watchers) if (!w.send("progress", data)) watchers.remove(w);
+            } catch (Throwable t) {}   // this report lost; the next comes, and the end
         }
     }
 
@@ -394,30 +403,25 @@ final class ServerDownloads implements ModelDownloads {
                 break;
             }
         }
-        if (!attached) {
-            Follow f = follow;
-            Download started = null;
-            try { started = placement.download(id, f::progress); }
-            catch (RuntimeException e) { f.unanswered(e); }   // a CancellationException: this request was stopped while asking
-            catch (Error e) {   // ended all the same, so no later pull of the model waits on a start nobody makes
-                f.unanswered(e);
-                throw e;
+        Follow f = follow;
+        try { if (!attached) f.start(() -> placement.download(id, f::progress)); }
+        catch (RuntimeException e) {}   // its end, as the follow's every watcher is told; an Error goes on, once told
+        finally {
+            CompletableFuture.anyOf(f.answered, f.ended).join();
+            if (f.answered.isDone()) {
+                ModelSet s = set(name);
+                sse.send("start", Json.obj("id", id, "title", s == null ? id : s.title(),
+                        "license", s == null ? null : s.license(), "gated", s != null && s.gated(), "attached", attached,
+                        "server", placement.server()));
+                Map<String, Object> last = f.last;
+                if (last != null) sse.send("progress", last);
+                f.watchers.add(sse);
             }
-            if (started != null) f.answered(started);
+            End end;
+            try { end = f.ended.join(); }
+            finally { f.watchers.remove(sse); }
+            sse.send(end.event(), end.data());
         }
-        CompletableFuture.anyOf(follow.answered, follow.ended).join();
-        if (follow.answered.isDone()) {
-            ModelSet s = set(name);
-            sse.send("start", Json.obj("id", id, "title", s == null ? id : s.title(), "license", s == null ? null : s.license(),
-                    "gated", s != null && s.gated(), "attached", attached, "server", placement.server()));
-            Map<String, Object> last = follow.last;
-            if (last != null) sse.send("progress", last);
-            follow.watchers.add(sse);
-        }
-        End end;
-        try { end = follow.ended.join(); }
-        finally { follow.watchers.remove(sse); }
-        sse.send(end.event(), end.data());
     }
 
     /** The references this studio follows downloading on the server (a catalogue set's download is in its listing). */
@@ -451,8 +455,8 @@ final class ServerDownloads implements ModelDownloads {
             for (Follow f; (f = active.get(id)) != null; )
                 if (f.cancel()) return true;   // else it ended meanwhile: whatever follows it now, else what the server lists
             return stopListed(id);
-        } catch (RuntimeException e) {
-            throw stopFailure(e);
+        } catch (RuntimeException e) {   // said as a failure of the server (Placement.failure), unless one already
+            throw e instanceof Placement.InvalidServer ? e : placement.failure(e);
         }
     }
 
@@ -468,11 +472,6 @@ final class ServerDownloads implements ModelDownloads {
         if (!downloading) return false;
         placement.download(id, p -> {}).cancel();
         return true;
-    }
-
-    /** A stop that failed, as a failure of the server ({@link Placement#failure}), unless it is one already. */
-    private RuntimeException stopFailure(RuntimeException e) {
-        return e instanceof Placement.ServerFailure || e instanceof Placement.InvalidServer ? e : placement.failure(e);
     }
 
     /**

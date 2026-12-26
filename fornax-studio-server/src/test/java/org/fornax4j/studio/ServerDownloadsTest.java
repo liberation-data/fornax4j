@@ -772,11 +772,13 @@ class ServerDownloadsTest {
         } finally {
             held.countDown();
         }
-        first.get(10, TimeUnit.SECONDS);   // its handler logs the Error: the stream ends, with nothing more to send
-        String s = second.get(10, TimeUnit.SECONDS);
-        String message = (String) event(s, "error").get("message");
-        assertFalse(message.startsWith("The server ("), message);
-        assertTrue(message.contains("Studio's own failure") && message.contains(remote.url()), message);
+        // the starting pull's stream ends with it too, before its handler logs the Error
+        for (String s : List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS))) {
+            assertEquals(1, events(s, "error").size(), s);
+            String message = (String) event(s, "error").get("message");
+            assertFalse(message.startsWith("The server ("), message);
+            assertTrue(message.contains("Studio's own failure") && message.contains(remote.url()), message);
+        }
         var third = pullStarted("qwen3-4b");
         assertEquals(2, starts.get(), "started again");
         call("POST", "/api/models/pull/cancel", "{\"id\": \"qwen3-4b\"}");
@@ -802,6 +804,38 @@ class ServerDownloadsTest {
         assertEquals(2, starts.get(), "started again");
         call("POST", "/api/models/pull/cancel", "{\"id\": \"qwen3-4b\"}");
         assertFalse(events(second.get(10, TimeUnit.SECONDS), "cancelled").isEmpty());
+    }
+
+    /**
+     * The progress callback throws nothing, whatever goes wrong in it: a throw would stop fornax-api's following, which
+     * ends the download, and leave the stream waiting for an end that never comes.
+     */
+    @Test void aProgressThatFailsLeavesTheDownloadToEnd() throws Exception {
+        serveOn(new ErrorProvider() {
+            @Override public org.fornax4j.api.Download download(String id, java.util.function.Consumer<org.fornax4j.api.DownloadProgress> p) {
+                var result = new CompletableFuture<org.fornax4j.api.ModelInfo>();
+                Thread.ofVirtual().start(() -> {   // as fornax-api's following does: it stops where its callback throws
+                    p.accept(null);
+                    result.completeExceptionally(new IllegalStateException("the Hub refused it"));
+                });
+                return new org.fornax4j.api.Download(id, result, () -> result.cancel(false));
+            }
+        });
+        String s = pullAsync("qwen3-4b").get(10, TimeUnit.SECONDS);
+        assertTrue(((String) event(s, "error").get("message")).contains("the Hub refused it"), s);
+    }
+
+    /** A download that fails with an {@link Error} (Studio's own, never the server's) ends in Studio's words. */
+    @Test void aDownloadThatFailsWithAnErrorEndsInStudiosWords() throws Exception {
+        serveOn(new ErrorProvider() {
+            @Override public org.fornax4j.api.Download download(String id, java.util.function.Consumer<org.fornax4j.api.DownloadProgress> p) {
+                return new org.fornax4j.api.Download(id, CompletableFuture.failedFuture(new Error("Studio's own failure")), () -> {});
+            }
+        });
+        String s = pullAsync("qwen3-4b").get(10, TimeUnit.SECONDS);
+        String message = (String) event(s, "error").get("message");
+        assertFalse(message.startsWith("The server ("), message);
+        assertTrue(message.contains("Studio's own failure") && message.contains(remote.url()), message);
     }
 
     /** A server whose downloads are {@code provider}'s, in-process ({@link Placement#hosted}), its health the stub's. */
