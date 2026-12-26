@@ -21,9 +21,10 @@ workflow (`/prompt`), then reads its results (`/history`, `/ws`).
 
 Fornax4j has no separate process to talk to. Your Java code loads a model and calls it:
 
+<!-- snippet: Images#flux-by-name -->
 ```java
 try (var images = new DiffusionModel(DiffusionModel.Config.builder().model("flux2-klein").build())) {
-    BufferedImage img = images.generate(new DiffusionModel.Request("a neon sign", 1024, 1024, 20, 4.0, 7)).get(0);
+    BufferedImage img = images.generate(new DiffusionModel.Request("a neon sign that says FORNAX", 768, 768, 12, 4.0, 7)).get(0);
 }
 ```
 
