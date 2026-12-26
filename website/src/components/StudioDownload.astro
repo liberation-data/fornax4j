@@ -59,7 +59,7 @@ const linuxInstalls = studioInstalls(studio);
                             <p class="pick-file">
                                 {it.kind === 'rpm'
                                     ? <Fragment>dnf asks you to trust the repository's key: its fingerprint is <code>{PACKAGES_FINGERPRINT}</code>. </Fragment>
-                                    : <Fragment>If <code>curl</code> isn't found, run <code>sudo apt install curl</code>, then paste again. apt trusts the key for this repository only. </Fragment>}
+                                    : <Fragment>apt trusts the key for this repository only. </Fragment>}
                                 The <a href={PACKAGES_README}>package repository's README</a> has the key, older versions, and how to remove it.
                             </p>
                             <div class="once">

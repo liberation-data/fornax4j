@@ -194,7 +194,8 @@ test('each Linux system installs from the package repository first, and the file
     assert.equal(by.rpm.repoCommand, 'sudo curl -fsSLo /etc/yum.repos.d/liberation-data.repo https://packages.liberation-data.com/liberation-data.repo && sudo dnf install fornax-studio');
     assert.equal(by.rpm.upgradeCommand, 'sudo dnf upgrade');
     assert.equal(by.rpm.fileCommand, 'sudo dnf install ./fornax-studio.rpm');
-    assert.equal(by.deb.repoCommand, 'sudo curl -fsSLo /etc/apt/keyrings/liberation-data.asc https://packages.liberation-data.com/liberation-data.asc'
+    assert.equal(by.deb.repoCommand, 'sudo apt update && sudo apt install -y curl'
+        + ' && sudo curl -fsSLo /etc/apt/keyrings/liberation-data.asc https://packages.liberation-data.com/liberation-data.asc'
         + ' && sudo curl -fsSLo /etc/apt/sources.list.d/liberation-data.sources https://packages.liberation-data.com/liberation-data.sources'
         + ' && sudo apt update && sudo apt install fornax-studio');
     assert.equal(by.deb.upgradeCommand, 'sudo apt update && sudo apt upgrade');
