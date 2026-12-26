@@ -501,6 +501,14 @@ public class WindowsOwnershipTest {
         public final List<String> calls = Collections.synchronizedList(new ArrayList<>());
         public volatile int open;
         public volatile int cancels;
+        /** A step ("info folder", "openEntry", "security entry", "reopen", "close entry" and the rest) that throws. */
+        public String faultAt;
+        /** What {@link #faultAt} throws: a failure that isn't an IOException, as a bug or bytes not parsed would be. */
+        public java.util.function.Function<String, RuntimeException> fault = at -> new IllegalStateException("a fault at " + at);
+
+        void fault(String step) {
+            if (step.equals(faultAt)) throw fault.apply(step);
+        }
 
         @Override public Handle openFolder(Path folder) throws IOException {
             assertEquals(FOLDER, folder);
@@ -512,6 +520,7 @@ public class WindowsOwnershipTest {
         @Override public Handle openEntry(Handle folder, String name) throws IOException {
             assertEquals("folder", ((Counted) folder).what(), "opened in the folder's handle");
             calls.add("openEntry " + name);
+            fault("openEntry");
             if (entryOpen != null) throw entryOpen;
             return handle("entry", entryAttributes, links);
         }
@@ -519,6 +528,7 @@ public class WindowsOwnershipTest {
         @Override public Security security(Handle h) throws IOException {
             String what = ((Counted) h).what();
             calls.add("security " + what);
+            fault("security " + what);
             if (what.equals("folder")) {
                 if (folderSecurityFailure != null) throw folderSecurityFailure;
                 return folderSecurity;
@@ -532,6 +542,7 @@ public class WindowsOwnershipTest {
             assertEquals("entry", ((Counted) entry).what(), "opened again through the metadata handle");
             assertFalse(((Counted) entry).closed, "through a handle still open");
             calls.add("reopen");
+            fault("reopen");
             if (hang != null) {
                 try {
                     if (!hang.await(30, TimeUnit.SECONDS)) fail("never cancelled");
@@ -551,6 +562,7 @@ public class WindowsOwnershipTest {
         @Override public byte[] read(Handle h, int max) throws IOException {
             assertEquals("data", ((Counted) h).what(), "read from the data handle alone");
             calls.add("read");
+            fault("read");
             if (heldReads > 0) {
                 heldReads--;
                 throw new Held("the file");
@@ -590,13 +602,17 @@ public class WindowsOwnershipTest {
 
             String what() { return what; }
 
-            @Override public Info info() { return info; }
+            @Override public Info info() {
+                fault("info " + what);
+                return info;
+            }
 
             @Override public void close() {
                 assertFalse(closed, "closed twice");
                 closed = true;
                 synchronized (Fake.this) { open--; }
                 calls.add("close " + what);
+                fault("close " + what);
             }
         }
 
@@ -650,6 +666,59 @@ public class WindowsOwnershipTest {
                 WindowsOwnership.key(s, info, new Security(ADMINISTRATORS, plainMkdir())),
                 WindowsOwnership.key(s, info, new Security(ADMINISTRATORS, fixed(), new byte[] {1}))))
             assertNotEquals(k, other);
+    }
+
+    /** Each step after the folder's owner is read, in another account's folder, where there's a file to examine. */
+    static final List<String> PAST_THE_OWNER = List.of("info folder", "openEntry", "security entry", "info entry",
+            "close entry", "close folder");
+
+    /**
+     * Where no administrator owns the folder, or its owner can't be read, any failure past that point, of a call or of
+     * judging what it gave, is a skip: another account can't turn its own folder into a refusal for every account.
+     */
+    @Test void anyFailureInAFolderNoAdministratorOwnsIsASkip() {
+        for (boolean unknown : new boolean[] {false, true}) {
+            for (String step : PAST_THE_OWNER) {
+                var fake = new Fake();
+                fake.folderSecurity = new Security(ME, made());
+                if (unknown) fake.folderSecurityFailure = new java.nio.file.AccessDeniedException("fornax4j");
+                fake.fileSecurity = new Security(ME, made());
+                fake.faultAt = step;
+                var x = assertThrows(TrustedFile.Skipped.class, () -> read(fake), step + (unknown ? ", owner unknown" : ""));
+                assertTrue(x.getMessage().endsWith(NOT_USED + FOLDER_FIX), x.getMessage());
+            }
+        }
+    }
+
+    /** Where an administrator owns the folder, a failure that isn't foreseen stays a refusal: fail closed. */
+    @Test void anUnforeseenFailureInAnAdministratorsFolderIsRefused() {
+        for (String step : List.of("info folder", "openEntry", "security entry", "info entry", "reopen", "read",
+                "close folder")) {
+            var fake = new Fake();
+            fake.faultAt = step;
+            var x = assertThrows(IllegalStateException.class, () -> read(fake), step);
+            assertEquals("a fault at " + step, x.getMessage());
+        }
+    }
+
+    /**
+     * A folder whose owner and ACL can't be parsed has an owner not known, so a user's file in it is skipped; an
+     * administrator's file in it, with one link, is refused, as in any folder whose owner can't be read.
+     */
+    @Test void aFolderWhoseOwnerAndAclCantBeParsedIsOfAnOwnerUnknown() {
+        var fake = new Fake();
+        fake.faultAt = "security folder";
+        fake.fault = at -> new IllegalArgumentException("not a SID (revision 7, 1 sub-authorities)");
+        fake.fileSecurity = new Security(ME, made());
+        var x = assertThrows(TrustedFile.Skipped.class, () -> read(fake));
+        assertTrue(x.getMessage().startsWith("is skipped: who owns its folder, " + FOLDER + ", can't be read"),
+                x.getMessage());
+        var administrators = new Fake();
+        administrators.faultAt = "security folder";
+        administrators.fault = fake.fault;
+        var refused = assertThrows(IllegalArgumentException.class, () -> read(administrators));
+        assertFalse(refused instanceof TrustedFile.Skipped, refused.getMessage());
+        assertTrue(refused.getMessage().contains("an owner this user can't read"), refused.getMessage());
     }
 
     /** No folder, or no file in an administrator's right folder: no config. */

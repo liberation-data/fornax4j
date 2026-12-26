@@ -201,7 +201,20 @@ into the machine's file. The account's file says what it did before, without lin
 ### On Windows
 
 The rule: refuse whenever there's evidence an administrator was involved (an administrator-owned folder or file) and
-the result can't be trusted or read; skip only when no administrator was involved.
+the result can't be trusted or read; skip only when no administrator was involved. Two cases are skipped on purpose:
+
+- A folder whose owner can't be read is skipped, as one another account owns is. Any account can deny everyone the
+  right to read the owner of a folder it made, so refusing it would let any account stop every account's shared server.
+- In a folder another account made, an administrator's file with more than one link is skipped. Another account can
+  make such a link to any administrator's file, so it says nothing of what an administrator meant.
+
+Where no administrator owns the folder, or its owner can't be read, any failure in examining what is in it is a skip
+too; where an administrator owns it, one is a refusal.
+
+**Known limit:** a program that holds an administrator's file open stops a shared server from starting for every account
+with no copy of a recent good read: new accounts, and every account after the administrator next edits the file. It
+says so plainly, and an administrator fixes it by closing that program ([below](#a-file-held-open)). Reading the policy
+from the registry ([#1324](https://github.com/liberation-data/fornax4j/issues/1324)) will remove this case.
 
 Policy is never a boundary against an account's own process, since it can start its own JVM with any settings. The
 boundaries are across accounts, and against one account hiding an administrator's policy from the others.
@@ -262,17 +275,20 @@ With no such copy, it refuses, since skipping it would let any user drop the mac
 
 ```text
 the Fornax4j shared server's config C:\ProgramData\fornax4j\shared-server.properties is held open, or locked, by
-another program, so it couldn't be read: only a shared server starting while it is held is affected; try again, or
-have an administrator find what holds it; this account has no copy of its settings from a good read of the file as it
-is now to use instead (…)
+another program, so it couldn't be read: only a shared server starting while it is held is affected; to find which
+program holds it, search Resource Monitor's CPU tab, Associated Handles, for shared-server.properties, or run
+Sysinternals' handle shared-server.properties, then close that program and start again; this account has no copy of
+its settings from a good read of the file as it is now to use instead (…)
 ```
 
 The copy is `machine-config-cache.properties` in the account's own folder, `~\AppData\Local\fornax4j`, never in
 `ProgramData`. It holds the settings the file made, not its bytes, and is written whole, then moved into place, on
 every good read. The account could edit it, which is fine: the machine's file sets policy across accounts, never
 against an account's own processes. A copy that is corrupt, or that the machine's file couldn't have made, is as if
-there were none. Only a shared server starting while the file is held is affected; one already running isn't. An
-administrator can find which program holds it with, for example, Resource Monitor's "Associated Handles" search.
+there were none. Only a shared server starting while the file is held is affected; one already running isn't. To
+find which program holds it, search for `shared-server.properties` under "Associated Handles" on Resource Monitor's CPU
+tab, or run Sysinternals' `handle shared-server.properties`; closing that program is the fix. Writing the file again
+doesn't help while the program holds it.
 
 #### Making the folder
 

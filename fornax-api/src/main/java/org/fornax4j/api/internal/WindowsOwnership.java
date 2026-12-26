@@ -494,8 +494,9 @@ public final class WindowsOwnership {
 
     /** What a refusal says, after the file's name, of a file still held open or locked after the budget. */
     public static final String HELD = "is held open, or locked, by another program, so it couldn't be read: only a "
-            + "shared server starting while it is held is affected; try again, or have an administrator find what "
-            + "holds it";
+            + "shared server starting while it is held is affected; to find which program holds it, search Resource "
+            + "Monitor's CPU tab, Associated Handles, for shared-server.properties, or run Sysinternals' handle "
+            + "shared-server.properties, then close that program and start again";
 
     /**
      * The content of {@code file}, a full path, at most {@code max} bytes and one more (so that a longer one shows),
@@ -523,51 +524,63 @@ public final class WindowsOwnership {
             apply(decide(folder, Found.failed(describe(e)), at, Found.failed("its folder couldn't be opened"), could));
             return null;
         }
-        Handle file = null;
+        Security dirSecurity = null;
+        Found dirFound = null;
+        Outcome o = null;
         try {
-            Security dirSecurity;
+            Handle file = null;
             try {
-                dirSecurity = h.security(dir);
-            } catch (IOException e) {
-                dirSecurity = null;
-            }
-            Info dirInfo = dir.info();
-            Found dirFound = dirSecurity == null ? new Found(true, null, null, dirInfo.attributes(), dirInfo.links())
-                    : Found.seen(dirSecurity, dirInfo.attributes(), dirInfo.links());
-            // an administrator's folder that is a link, not a folder, or wrong: refused whatever is in it; and nothing
-            // is opened through a link, nor in what isn't a folder
-            boolean decided = dirFound.administrators() && (dirFound.reparse() || !dirFound.directory()
-                    || unsafe(folder, true, dirSecurity, could) != null);
-            Found entry;
-            if (decided) entry = Found.NONE;
-            else if (dirFound.reparse()) entry = Found.failed("its folder is a link, not followed");
-            else if (!dirFound.directory()) entry = Found.failed("its folder isn't a folder");
-            else {
                 try {
-                    file = h.openEntry(dir, at.getFileName().toString());
-                    entry = seen(h, file);
-                } catch (NoSuchFileException e) {
-                    entry = Found.NONE;
-                } catch (IOException e) {
-                    entry = Found.failed(describe(e));
+                    dirSecurity = h.security(dir);
+                } catch (IOException | RuntimeException e) {   // unreadable, or not to be parsed: its owner unknown
+                }
+                Info dirInfo = dir.info();
+                dirFound = dirSecurity == null ? new Found(true, null, null, dirInfo.attributes(), dirInfo.links())
+                        : Found.seen(dirSecurity, dirInfo.attributes(), dirInfo.links());
+                // an administrator's folder that is a link, not a folder, or wrong: refused whatever is in it; and
+                // nothing is opened through a link, nor in what isn't a folder
+                boolean decided = dirFound.administrators() && (dirFound.reparse() || !dirFound.directory()
+                        || unsafe(folder, true, dirSecurity, could) != null);
+                Found entry;
+                if (decided) entry = Found.NONE;
+                else if (dirFound.reparse()) entry = Found.failed("its folder is a link, not followed");
+                else if (!dirFound.directory()) entry = Found.failed("its folder isn't a folder");
+                else {
+                    try {
+                        file = h.openEntry(dir, at.getFileName().toString());
+                        entry = seen(h, file);
+                    } catch (NoSuchFileException e) {
+                        entry = Found.NONE;
+                    } catch (IOException e) {
+                        entry = Found.failed(describe(e));
+                    }
+                }
+                o = decide(folder, dirFound, at, entry, could);
+                if (o.read()) {   // only ever in an administrator's folder
+                    String key = key(dirSecurity, file.info(), entry.security());
+                    Handle handed = file;
+                    file = null;   // the data's reading closes it
+                    return new TrustedFile.Content(data(h, handed, max, timing, key), key);
+                }
+            } finally {
+                try {
+                    if (file != null) file.close();
+                } finally {
+                    dir.close();
                 }
             }
-            Outcome o = decide(folder, dirFound, at, entry, could);
-            if (!o.read()) {
-                apply(o);
-                return null;
-            }
-            String key = key(dirSecurity, file.info(), entry.security());
-            Handle handed = file;
-            file = null;   // the data's reading closes it
-            return new TrustedFile.Content(data(h, handed, max, timing, key), key);
-        } finally {
-            try {
-                if (file != null) file.close();
-            } finally {
-                dir.close();
-            }
+        } catch (IOException | RuntimeException e) {
+            // The rule: where no administrator owns the folder, or its owner can't be read, nothing in it is the
+            // machine's, so any failure past that point, of a call or of judging what it gave, is a skip, never a
+            // refusal; where an administrator owns it, it stays what it is, a refusal (fail closed). Errors pass.
+            if (owned(dirSecurity)) throw e;
+            if (e instanceof InterruptedIOException) Thread.currentThread().interrupt();
+            Found d = dirFound != null ? dirFound : dirSecurity == null ? new Found(true, null, null, 0, 0)
+                    : Found.seen(dirSecurity, DIRECTORY, 1);
+            if (o == null) o = decide(folder, d, at, Found.failed(describe(e)), could);   // else a close failed after
         }
+        apply(o);   // outside the catch: a refusal decide() makes in another account's folder stays one
+        return null;
     }
 
     /** What {@code file}'s handle says of it: its owner and DACL, attributes and links; a failure to read them, said. */
@@ -581,7 +594,7 @@ public final class WindowsOwnership {
     }
 
     /** An open or a read that failed, as a phrase. */
-    private static String describe(IOException e) {
+    private static String describe(Exception e) {
         if (e instanceof AccessDeniedException) return "this user may not open it";
         if (e instanceof Held) return "another program holds it open";
         return e.getMessage() == null ? e.toString() : e.getMessage();
@@ -651,7 +664,7 @@ public final class WindowsOwnership {
                 }
                 try {
                     entry.close();
-                } catch (IOException ignored) {   // what was read, or why not, is what matters
+                } catch (IOException | RuntimeException ignored) {   // what was read, or why not, is what matters
                 }
             }
             // said only once every handle of this thread's is closed
