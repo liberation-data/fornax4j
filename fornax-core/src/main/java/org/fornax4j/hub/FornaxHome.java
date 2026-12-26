@@ -14,9 +14,9 @@ import java.util.function.Function;
 
 /**
  * Fornax4j's own folders, where it keeps what is its own rather than a model's files (those are in the Hugging Face
- * cache): the fine-tune sets {@code fornax pull} assembles ({@link FineTunes}), always in the account's own data
- * folder's {@code sets/} ({@link #sets()}), and the versions of {@code fornax} the installer puts in {@link #root()}
- * ({@code website/public/install.sh}), the same folder unless {@value #ENV} moves the versions.
+ * cache): the fine-tune sets {@code fornax pull} assembles ({@link FineTunes}), in the account's own data folder's
+ * {@code sets/} ({@link #sets()}; the shared server's, {@link #sharedSets}), and the versions of {@code fornax} the
+ * installer puts in {@link #root()} ({@code website/public/install.sh}).
  */
 public final class FornaxHome {
     private FornaxHome() {}

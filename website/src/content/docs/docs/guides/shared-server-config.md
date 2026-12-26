@@ -53,8 +53,8 @@ allow-user-config = true
   commands ([below](#the-clis-own-commands)). Without it they are in the account's data folder:
   `~/.local/share/fornax/sets` on Linux and macOS, `~\AppData\Local\fornax\sets` on Windows. An app's own sets
   (`Fornax.open`, a server of an app's own) stay in the account's data folder either way, as an app's model cache
-  stays its own. Sets the shared server kept in the account's folder before `data-dir` moved them, or on Windows in
-  `~\.local\share\fornax\sets`, are still used while the new folder has none, with a warning that says how to
+  stays its own. Sets in `~/.local/share/fornax/sets` (`~\.local\share\fornax\sets` on Windows), where the shared
+  server kept them before, are still used while the new folder has none, with a warning that says how to
   [move them](/docs/guides/models/#moving-fine-tune-sets-from-an-earlier-folder).
 - `model-cache`: a Hugging Face home, the folder `HF_HOME` would name; the models are in its `hub` folder. By default
   `~/.cache/huggingface`. For a cache named today by `HF_HUB_CACHE=/x/hub`, it is `/x`.
@@ -159,7 +159,7 @@ shared server's own data directory that way is still the shared server.
 
 So is a `FornaxServer` an app builds itself with `discovery(true)` and the shared server's data directory: its
 `build()` applies this file as `fornax server` does, whoever builds it. Its models are in `model-cache`, with that
-cache's token file, the account's fine-tune sets and `model-dirs`; the Hub is `hub-endpoint`, online unless `offline`
+cache's token file, its fine-tune sets (where [`data-dir`](#the-keys) puts them) and `model-dirs`; the Hub is `hub-endpoint`, online unless `offline`
 is `true`; the workers its models run in (`fornax.isolation=process`) are given the same, by the server, so an app's own server in
 the same JVM gives its workers its own. What the app gives its builder wins: a hub built with its own `cacheRoot`,
 `token` or `tokenFile`, `sets` or `home`, `modelFolders`, `endpoint` or `offline` keeps each of those, and the file
