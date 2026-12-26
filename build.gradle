@@ -166,6 +166,7 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
         if (gpuMemory) {
             def report = layout.buildDirectory.file("gpu-memory/${name}.tsv").get().asFile
             def plan = providers.gradleProperty('fornax.gpuMemory.plan').getOrElse('false')
+            def taskPath = path   // read now: the closure below can't reach the task's script object under the configuration cache
             systemProperty 'junit.jupiter.extensions.autodetection.enabled', 'true'
             systemProperty 'fornax.gpuMemory', gpuMemory
             systemProperty 'fornax.gpuMemory.catalog', rootProject.file('website/src/data/catalog.json').absolutePath
@@ -178,7 +179,7 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
                 if (desc.parent != null || !report.exists()) return
                 def lines = report.readLines().findAll { !it.startsWith('fetch\t') }.collect { it.split('\t', 4) }
                 def shown = plan == 'true' ? lines : lines.findAll { it[0] == 'skip' }
-                println "gpu-memory, ${path}: ${lines.count { it[0] == 'run' }} run, ${lines.count { it[0] == 'skip' }} skipped, " +
+                println "gpu-memory, ${taskPath}: ${lines.count { it[0] == 'run' }} run, ${lines.count { it[0] == 'skip' }} skipped, " +
                         "${lines.count { it[0] == 'unknown' }} of unknown need (they run) for a ${gpuMemory} GB GPU; ${report}"
                 shown.each { println "  ${it[0].padRight(7)} ${it[1]}: ${it[2]} GB, ${it[3]}" }
             }

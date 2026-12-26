@@ -75,6 +75,13 @@ public final class GpuMemoryCondition implements ExecutionCondition, TestExecuti
         return settings;
     }
 
+    /** Forgets the switches and what was recorded, so that a test can run JUnit again with others. */
+    static synchronized void reset() {
+        settings = null;
+        read = false;
+        recorded.clear();
+    }
+
     @Override
     public ConditionEvaluationResult evaluateExecutionCondition(ExtensionContext context) {
         Settings s = settings();

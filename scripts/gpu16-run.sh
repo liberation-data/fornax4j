@@ -51,8 +51,10 @@ major=$(java -version 2>&1 | sed -n 's/.*version "\([0-9]*\).*/\1/p' | head -1)
 
 # The GPU: its name, memory and CUDA architecture, from nvidia-smi where there is one
 gpu=unknown; gb=${FORNAX_GPU_MEMORY:-}; arch=${CUDA_ARCH:-}
-if command -v nvidia-smi > /dev/null; then
-    IFS=, read -r name mib driver cap < <(nvidia-smi --query-gpu=name,memory.total,driver_version,compute_cap --format=csv,noheader,nounits | head -1)
+# (one that fails, with no driver loaded, says so on stdout or nothing: the defaults then, rather than 0 GB or an exit)
+if command -v nvidia-smi > /dev/null &&
+        smi=$(nvidia-smi --query-gpu=name,memory.total,driver_version,compute_cap --format=csv,noheader,nounits | head -1) &&
+        IFS=, read -r name mib driver cap <<< "$smi" && [[ ${mib// /} =~ ^[0-9]+$ ]]; then
     gpu="$name (driver ${driver# }, compute ${cap# })"
     [ -n "$gb" ] || gb=$(awk -v m="$mib" 'BEGIN { printf "%.1f", m / 1024 }')
     [ -n "$arch" ] || arch=$(echo "$cap" | tr -d ' .')
