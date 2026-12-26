@@ -1,0 +1,31 @@
+---
+/**
+ * The footer of the site's own pages (the landing page, /studio/): who makes Fornax4j, links to the repo, the engines
+ * and Liberation Data, and the elements strip shared by Liberation Data's sites. Styled by styles/site.css.
+ */
+import { getImage } from 'astro:assets';
+import logo from '../assets/logo.png';
+import ElementsFooter from './elements-footer/ElementsFooter.astro';
+import { FORNAX_REPO } from '../lib/github';
+
+const REPO = `https://github.com/${FORNAX_REPO}`;
+const logoSmall = await getImage({ src: logo, width: 144, format: 'png' });
+---
+<footer>
+    <div class="wrap">
+        <div class="about">
+            <img src={logoSmall.src} alt="" width="40" height="40" />
+            <p>
+                Fornax4j is a community project by Liberation Data, the home of <a href="https://drivine.org">Drivine</a>. It grew out of <a href="https://endlesscountry.com">Endless Country</a>, a country-music side quest made with open models.
+                Founded by Jasper Blues, creator of Typhoon. Sponsored by Rod Johnson, creator of the Spring Framework and Embabel.
+                Apache 2.0. The engines it builds against are MIT-licensed.
+            </p>
+        </div>
+        <nav aria-label="Footer">
+            <div><span>Fornax4j</span><a href="/docs/download/">Download the docs</a><a href={REPO}>GitHub</a><a href={`${REPO}/blob/main/LICENSE`}>Apache 2.0</a></div>
+            <div><span>Engines</span><a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a><a href="https://github.com/leejet/stable-diffusion.cpp">stable-diffusion.cpp</a><a href="https://github.com/ServeurpersoCom/acestep.cpp">acestep.cpp</a><a href="https://github.com/ServeurpersoCom/yue2.cpp">yue2.cpp</a><a href="https://github.com/ggml-org/whisper.cpp">whisper.cpp</a><a href="https://github.com/betweentwomidnights/stems.cpp">stems.cpp</a><a href="https://onnxruntime.ai/">ONNX Runtime</a></div>
+            <div><span>Liberation Data</span><a href="https://liberation-data.com">Home</a><a href="https://github.com/liberation-data">GitHub</a><a href="https://drivine.org">Drivine</a></div>
+        </nav>
+    </div>
+    <ElementsFooter lit="fire" />
+</footer>

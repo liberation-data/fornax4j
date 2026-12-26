@@ -1,0 +1,108 @@
+/*
+ * The site's own pages (the landing page, /studio/), not the docs (Starlight's, styles/docs.css): the palette, the
+ * base type, the nav (components/SiteNav.astro), the footer (components/SiteFooter.astro), and the controls more than
+ * one part of a page uses: copy buttons, download buttons and the version pill. Each page's own sections are styled
+ * in the page.
+ */
+:root {
+    --abyss: #170d08;
+    --char: #22140d;
+    --ink: #2a1a12;
+    --muted: #6a5146;
+    --paper: #fbf7f2;
+    --card: #ffffff;
+    --line: #ecdfd3;
+    --tint: #f6ebe0;
+    --ember: #b4410f;
+    --accent: #f39a3d;
+    --glow: #ffcf7a;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; font-family: Ubuntu, 'Segoe UI', sans-serif; color: var(--ink); background: var(--paper); -webkit-text-size-adjust: 100%; }
+a { color: var(--ember); }
+a:hover { color: #8a300a; }
+code, pre { font-family: 'JetBrains Mono', ui-monospace, monospace; font-variant-ligatures: none; }
+:not(pre) > code { font-size: 0.9em; padding: 1px 5px; border-radius: 5px; background: var(--tint); }
+.wrap { max-width: 1200px; margin: 0 auto; }
+.eyebrow { margin: 0; font-weight: 700; font-size: 14px; letter-spacing: 0.22em; color: var(--ember); text-transform: uppercase; }
+h2 { margin: 0; font-weight: 700; font-size: clamp(30px, 3.4vw, 44px); line-height: 1.15; }
+section { scroll-margin-top: 16px; }
+
+.nav { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; width: 100%; padding: 24px 32px; }
+.nav a { color: #f6e9dc; text-decoration: none; }
+.nav a:hover { color: #fff; text-decoration: underline; }
+.brand { display: flex; align-items: center; gap: 12px; font-weight: 700; letter-spacing: 0.03em; font-size: 20px; }
+.brand .j { color: var(--accent); }
+/* The way home: Liberation Data's mark before this site's brand, its name too where there's room. The same on
+   fornax4j.org, drivine.org and Desk, apart from the width its name needs; keep them in step. */
+.crumbs { display: flex; align-items: center; gap: 12px; }
+.nav .home { display: flex; align-items: center; gap: 9px; min-height: 36px; font-size: 15px; font-weight: 500; color: rgba(255, 255, 255, 0.88); text-decoration: none; white-space: nowrap; }
+.nav .home:hover, .nav .home:focus-visible { color: #fff; text-decoration: underline; text-underline-offset: 4px; }
+.home svg { width: 28px; height: 28px; flex: none; }
+.crumbs .slash { color: rgba(255, 255, 255, 0.45); }
+@media (max-width: 1180px) { .home span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } }
+.nav-links { display: flex; flex-wrap: wrap; align-items: center; gap: 28px; font-size: 16px; }
+/* Tighter, so the links stay on the crumbs' row on a small tablet. */
+@media (max-width: 880px) { .nav-links { gap: 18px; } }
+@media (max-width: 810px) { .nav-links { gap: 14px; font-size: 15px; } }
+.repo-menu { position: relative; }
+.repo-menu summary { cursor: pointer; list-style: none; color: inherit; }
+.repo-menu summary::-webkit-details-marker { display: none; }
+.repo-menu summary::after { content: ' ▾'; font-size: 0.8em; }
+.repo-menu summary:hover { text-decoration: underline; }
+.repo-menu .menu { position: absolute; right: 0; top: calc(100% + 10px); z-index: 5; display: flex; flex-direction: column; min-width: 300px; padding: 6px; background: var(--char); border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45); }
+.repo-menu .menu a { display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 44px; padding: 8px 12px; border-radius: 8px; color: #e6d4c6; text-decoration: none; }
+.repo-menu .menu a:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.repo-menu .menu .studio-repo { border-top: 1px solid rgba(255, 255, 255, 0.12); border-radius: 0 0 8px 8px; margin-top: 4px; }
+.repo-menu .menu strong { color: #fff; margin-right: 6px; }
+.repo-menu .count { color: var(--glow); font-size: 14px; font-weight: 700; white-space: nowrap; }
+.repo-menu .hint { margin: 4px 12px 6px; font-size: 13px; color: #b39c8c; }
+@media (max-width: 760px) { .nav { padding: 20px 16px; } .nav-links { gap: 18px; font-size: 15px; } .nav-links .wide { display: none; } }
+@media (max-width: 625px) { .nav-links { gap: 13px; font-size: 14px; } }
+/* On a narrow phone the links wrap and GitHub can start a line, where a menu hung from its right edge would run
+   off the left of the screen: there it hangs from the nav instead, across it between the gutters. */
+@media (max-width: 480px) { .repo-menu { position: static; } .repo-menu .menu { top: calc(100% - 10px); left: 16px; right: 16px; min-width: 0; } }
+
+.copy { position: relative; display: inline-flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.28); background: rgba(20, 8, 3, 0.6); color: #fff; font: inherit; cursor: pointer; }
+.copy:hover { border-color: var(--accent); }
+.copy code { font-size: 14px; padding: 0; background: none; color: #fff; }
+.copy.done::after { content: 'Copied'; position: absolute; inset: 0; display: grid; place-items: center; border-radius: 7px; background: var(--accent); color: var(--abyss); font-weight: 700; }
+
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+.dl-button {
+    display: inline-flex; align-items: baseline; gap: 8px; padding: 11px 18px; border-radius: 10px;
+    border: 1.5px solid var(--line); background: #fff; color: var(--ink);
+    font-weight: 700; font-size: 16px; text-decoration: none; white-space: nowrap;
+}
+.dl-button:hover { border-color: var(--ember); color: var(--ink); }
+.dl-button.primary { background: var(--accent); border-color: var(--accent); color: var(--abyss); }
+.dl-button.primary:hover { border-color: var(--accent); color: var(--abyss); filter: brightness(1.07); }
+.dl-meta { font-weight: 500; font-size: 13px; color: var(--muted); }
+.dl-button.primary .dl-meta { color: #5a2a0e; }
+
+.version { display: inline-block; padding: 2px 9px; border: 1px solid var(--line); border-radius: 999px; font-size: 14px; font-weight: 500; line-height: 1.4; vertical-align: middle; white-space: nowrap; color: var(--muted); text-decoration: none; }
+.version:hover, .version:focus-visible { color: inherit; border-color: currentColor; }
+
+.copy.light { border-color: var(--line); background: #fff; color: var(--ink); text-align: left; width: 100%; justify-content: space-between; }
+.copy.light code { color: var(--ink); overflow-wrap: anywhere; font-size: 13px; }
+.copy.light svg { flex: none; }
+.copy.light:hover { border-color: var(--ember); }
+
+footer { background: var(--abyss); color: #cdb6a5; padding: 56px 32px; }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 32px 56px; justify-content: space-between; align-items: flex-start; }
+footer .about { flex: 1 1 360px; display: flex; gap: 16px; align-items: flex-start; font-size: 15px; line-height: 1.6; }
+footer .about p { margin: 0; }
+footer nav { display: flex; flex-wrap: wrap; gap: 20px 48px; font-size: 15px; }
+footer nav div { display: flex; flex-direction: column; gap: 8px; }
+footer nav span { font-size: 12px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: #8e7464; }
+footer a { color: #f2e4d8; text-decoration: none; }
+footer a:hover { color: #fff; text-decoration: underline; }
+/* The elements strip (components/elements-footer/, a copy of the Liberation Data site's): its colours here, Fire lit. */
+footer { --elements-rule: rgba(242, 228, 216, 0.12); --elements-quiet: #977c6c; --elements-text: #cdb6a5; --elements-lit-text: #f2e4d8; --elements-fire: var(--accent); }
+
+@media (max-width: 600px) {
+    footer { padding-left: 16px; padding-right: 16px; }
+    .copy code { font-size: 13px; }
+}
