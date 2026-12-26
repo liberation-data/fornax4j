@@ -1052,11 +1052,13 @@ tasks.register('apiCompat', Exec) {
             c.incoming.artifacts.artifacts
         }
         // The baseline: the newest fornax-bom on Maven Central older than this build's version. Its POM names every
-        // module that release published, at the release's version; the natives POMs and jars hold no Java API.
+        // module that release published, at the release's version; the natives POMs and jars hold no Java API (a release
+        // that published new natives lists their jars at its own version too, so they go by name).
         def bom = new groovy.xml.XmlSlurper().parse(baselineFiles(["org.fornax4j:fornax-bom:(,$apiRelease)@pom".toString()], false).first().file)
         def baseline = bom.version.text()
         def baselineModules = bom.dependencyManagement.dependencies.dependency
-                .findAll { it.groupId.text() == 'org.fornax4j' && it.version.text() == baseline }*.artifactId*.text() - pomOnly
+                .findAll { it.groupId.text() == 'org.fornax4j' && it.version.text() == baseline }*.artifactId*.text()
+                .findAll { n -> !pomOnly.any { n == it || n.startsWith("$it-") } }
         def missing = apiModules - baselineModules
         def removed = baselineModules - apiModules
         // Their jars at exactly that version, without their dependencies: one that fails to resolve fails the check
