@@ -90,6 +90,13 @@ jobs:
           shellcheck -S warning native/ffmpeg/build.sh native/ffmpeg/build-test.sh fornax-av/src/test/resources/org/fornax4j/av/make-fixtures.sh
           native/ffmpeg/build-test.sh
 
+      # How scripts/gpu-tests.sh sizes a model the catalogue hasn't got by asking the Hub (#1335), against a made-up curl:
+      # the headers of each answer of a redirect chain, the token never on a command line. The rest of it needs a GPU.
+      - name: Test the GPU test script's Hub sizes
+        run: |
+          shellcheck -S warning scripts/gpu-tests.sh scripts/gpu-tests-test.sh
+          scripts/gpu-tests-test.sh
+
       # Everything the release (and plugin.yml) asks Maven Central and the Central Portal, and its one upload
       # (.github/scripts/central.sh, #823, #923, #1126), against a local server that throttles, errs, stalls, talks
       # garbage and puts workflow commands in its bodies: a definite answer or couldn't tell, never a guess; one upload

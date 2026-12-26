@@ -1,5 +1,6 @@
 package org.fornax4j.server;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -16,6 +17,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.fornax4j.Json.get;
 
 /** The server with real models: Qwen3 4B for chat, and Qwen3-Embedding 0.6B if it is downloaded too. */
+@Models("qwen3-4b")
 class FornaxServerIT {
     static FornaxServer server;
     static final HttpClient HTTP = HttpClient.newHttpClient();
@@ -62,6 +64,7 @@ class FornaxServerIT {
         assertTrue(((String) get(j, "choices", 0, "message", "tool_calls", 0, "function", "arguments")).contains("Nashville"));
     }
 
+    @Models("qwen3-embedding-0.6b")
     @Test void embeddings() throws Exception {
         Weights w = Weights.QWEN3_EMBEDDING_0_6B;
         assumeTrue(w.downloaded(), "model not downloaded: " + w.downloadCommand());

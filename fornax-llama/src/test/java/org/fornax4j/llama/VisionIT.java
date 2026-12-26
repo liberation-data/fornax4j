@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -26,6 +27,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * Runs Qwen3-VL 4B on small generated images when it's in the Hugging Face cache and the native library is built;
  * skipped otherwise.
  */
+@Models("qwen3-vl-4b")
 class VisionIT {
     static final Weights W = Weights.QWEN3_VL_4B;
     static final Options GREEDY = Options.DEFAULT.withTemperature(0).withMaxTokens(32);

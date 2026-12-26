@@ -1,5 +1,6 @@
 package org.fornax4j.server;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.fornax4j.Audio;
@@ -58,6 +59,7 @@ class ProviderEnginesIT {
      * Started with Kokoro and whisper, which warm loads through the runtime: the speech is a stereo 16-bit WAV with the
      * same samples on both sides, and transcribed (verbose_json) it has its words with their times.
      */
+    @Models({"kokoro", "whisper-base.en"})
     @Test void speechAndItsTranscriptOverHttp() throws Exception {
         assumeSpeechAndWhisper();
         List<String> logged = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -112,6 +114,7 @@ class ProviderEnginesIT {
     }
 
     /** A long transcription under way is stopped by close(), which doesn't wait for its end, and the call fails. */
+    @Models({"kokoro", "whisper-base.en"})
     @Test void closeStopsATranscriptionUnderWay() throws Exception {
         assumeSpeechAndWhisper();
         Audio said;
@@ -132,6 +135,7 @@ class ProviderEnginesIT {
     }
 
     /** An image under way is stopped by close() at its next step, and the call fails. */
+    @Models("flux2-klein")
     @Test void closeStopsAnImageUnderWay() throws Exception {
         assumeTrue(FornaxHub.standard().status(ModelCatalog.require("flux2-klein")).available(), "not downloaded: fornax pull flux2-klein");
         var e = engines();

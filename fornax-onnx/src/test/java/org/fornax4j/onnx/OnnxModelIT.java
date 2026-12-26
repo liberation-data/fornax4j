@@ -16,6 +16,7 @@ import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import org.fornax4j.Models;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -26,6 +27,7 @@ import org.fornax4j.onnx.OnnxScanTest.Pb;
  * {@link OnnxModel} in process and in an isolation worker, the breaker, and the pins. Needs
  * {@code -Pfornax.onnx.library}; the MiniLM test needs MiniLM in the Hugging Face cache.
  */
+@Models({})   // none but what a method names
 class OnnxModelIT {
 
     static final String MINILM_SHA256 = "6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452";
@@ -157,6 +159,7 @@ class OnnxModelIT {
     }
 
     @Test
+    @Models("sentence-transformers/all-MiniLM-L6-v2/onnx/model.onnx@1110a243fdf4706b3f48f1d95db1a4f5529b4d41")
     void miniLmInAWorkerMatchesInProcess() throws Exception {
         assumeTrue(Files.exists(OrtSessionIT.MINILM), "MiniLM isn't in the HF cache");
         var source = new OnnxModel.Source(new OnnxModel.Pinned(OrtSessionIT.MINILM, MINILM_SHA256));

@@ -1,5 +1,6 @@
 package org.fornax4j.gpu;
 
+import org.fornax4j.Models;
 import org.fornax4j.api.Fornax;
 import org.fornax4j.api.FornaxConfig;
 import org.fornax4j.api.Song;
@@ -25,6 +26,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 // 40 minutes a test, not the build's 10 (#1290): BatchParkLock.check waits up to 10 minutes to run, 5 to park, 30 s to
 // transcribe and 20 to finish, and its own message says more than a JUnit timeout.
 @Timeout(value = 40, unit = TimeUnit.MINUTES)
+@Models({"yue2", "whisper-base.en", "kokoro"})
 class Yue2GateLockIT {
     static final String SONG = "yue2";
 

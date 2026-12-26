@@ -13,6 +13,7 @@ import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -24,6 +25,7 @@ import org.fornax4j.onnx.OnnxScanTest.Pb;
  * is Shape(w) over a 600 MB initializer, written a chunk at a time (the heap couldn't hold it whole), under the build
  * directory rather than /tmp, which may be a RAM disk. Needs ONNX Runtime.
  */
+@Models({})
 class BigModelIT {
 
     static final long FLOATS = 150_000_000L;   // 600 MB

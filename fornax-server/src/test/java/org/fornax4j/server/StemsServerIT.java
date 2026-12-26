@@ -1,5 +1,6 @@
 package org.fornax4j.server;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -24,6 +25,7 @@ import static org.fornax4j.Json.get;
  * otherwise. The server is started with its file by path, so nothing is downloaded, and lists it as a stems model. The
  * song is three seconds made here, so the separation is quick on the CPU.
  */
+@Models("thepatch/htdemucs-GGUF/htdemucs-42M-v1.0-F32.gguf")
 class StemsServerIT {
     static final Weights W = Weights.HTDEMUCS;
     static final int RATE = 44100, SECONDS = 3;

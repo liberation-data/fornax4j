@@ -1,5 +1,7 @@
 package org.fornax4j.sd;
 
+import org.fornax4j.Models;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.HfCache;
 
@@ -15,9 +17,11 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * Upscaler on its model thread, with RealESRGAN_x4plus on a 16x16 image when the weights are in the Hugging Face
  * cache; skipped otherwise.
  */
+@Models("Comfy-Org/Real-ESRGAN/RealESRGAN_x4plus.safetensors")
 class UpscalerIT {
 
     @Test
+    @Tag("basic")
     void upscalesOnItsThreadAndClosesOnce() {
         var esrgan = HfCache.find("Comfy-Org/Real-ESRGAN", "RealESRGAN_x4plus.safetensors");
         assumeTrue(esrgan.isPresent(), "RealESRGAN_x4plus not downloaded");

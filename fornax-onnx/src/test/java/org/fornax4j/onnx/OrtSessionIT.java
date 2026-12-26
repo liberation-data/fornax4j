@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import org.fornax4j.Models;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -25,9 +26,10 @@ import org.fornax4j.onnx.OnnxScanTest.Pb;
  * {@code -Pfornax.onnx.library=<libonnxruntime>}, and for the embedding test MiniLM at its pinned commit in the
  * Hugging Face cache; skips without them.
  */
+@Models({})   // none but what a method names
 class OrtSessionIT {
 
-    static final Path MINILM = Path.of(System.getProperty("user.home"), ".cache/huggingface/hub",
+    static final Path MINILM = org.fornax4j.HfCache.root().resolve(
             "models--sentence-transformers--all-MiniLM-L6-v2/snapshots/1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
             "onnx/model.onnx");
 
@@ -46,6 +48,7 @@ class OrtSessionIT {
     }
 
     @Test
+    @Models("sentence-transformers/all-MiniLM-L6-v2/onnx/model.onnx@1110a243fdf4706b3f48f1d95db1a4f5529b4d41")
     void miniLmMatchesOrtsOwnJavaApi() throws Exception {
         assumeTrue(Files.exists(MINILM), "MiniLM isn't in the HF cache");
         // "hello world" in BERT's uncased WordPiece: [CLS] hello world [SEP]
@@ -107,6 +110,7 @@ class OrtSessionIT {
      */
     @Test
     @SuppressWarnings("unchecked")
+    @Models("sentence-transformers/all-MiniLM-L6-v2/onnx/model.onnx@1110a243fdf4706b3f48f1d95db1a4f5529b4d41")
     void miniLmVectorsMatchEmbabels() throws Exception {
         assumeTrue(Files.exists(MINILM), "MiniLM isn't in the HF cache");
         var wp = WordPiece.fromTokenizerJson(WordPieceIT.TOKENIZER);

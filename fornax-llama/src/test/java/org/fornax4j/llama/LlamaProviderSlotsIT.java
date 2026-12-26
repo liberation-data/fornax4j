@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.HfCache;
 import org.fornax4j.LocalRuntime;
@@ -20,6 +21,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * slots, and counted in the pool with their KV cache. Qwen3 0.6B when it's in the Hugging Face cache and the native
  * library is built; skipped otherwise.
  */
+@Models("qwen3-0.6b")
 class LlamaProviderSlotsIT {
     static final String REPO = "Qwen/Qwen3-0.6B-GGUF", FILE = "Qwen3-0.6B-Q8_0.gguf";
 

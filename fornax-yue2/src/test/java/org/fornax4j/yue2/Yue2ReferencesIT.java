@@ -1,11 +1,13 @@
 package org.fornax4j.yue2;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** Yue2Model by catalogue name and model reference: refusals, which need the native library but no model. */
+@Models({})
 class Yue2ReferencesIT {
     @Test
     void anotherEnginesSetOrAFileIsRefusedBeforeAnyDownload() {

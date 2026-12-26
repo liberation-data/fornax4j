@@ -1,5 +1,6 @@
 package org.fornax4j.server;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -21,6 +22,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * {@code FORNAX_TEST_NATIVES_JAR}; it is extracted to {@code FORNAX_CACHE_DIR} if set (to reuse an extraction), else
  * a temporary folder. The library's GPU check runs, so a GPU build needs this machine's GPU. Nothing is loaded.
  */
+@Models({})
 class PluginNativesIT {
     @TempDir Path dir;
 

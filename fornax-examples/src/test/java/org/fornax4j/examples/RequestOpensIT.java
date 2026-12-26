@@ -1,5 +1,6 @@
 package org.fornax4j.examples;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
@@ -78,6 +79,8 @@ class RequestOpensIT {
 
     @ParameterizedTest
     @EnumSource(value = Engine.class, mode = EnumSource.Mode.EXCLUDE, names = "CONTROL")
+    @Models({"qwen3-vl-4b", "qwen3-asr-0.6b", "qwen3-embedding-0.6b", "qwen3-reranker-0.6b", "kokoro", "voxcpm2",
+            "flux2-klein", "whisper-base.en", "thepatch/htdemucs-GGUF/htdemucs-42M-v1.0-F32.gguf", "ace-step", "yue2"})
     void aRequestOpensNothing(Engine engine) throws Exception {
         assumeTrue(engine.downloaded.get(), "model not downloaded");
         var log = run(engine);
@@ -99,6 +102,8 @@ class RequestOpensIT {
     /** The watcher sees what it is for: a file an engine opens, its model's, while it loads. */
     @ParameterizedTest
     @EnumSource(value = Engine.class, names = {"KOKORO", "WHISPER"})
+    @Models({"qwen3-vl-4b", "qwen3-asr-0.6b", "qwen3-embedding-0.6b", "qwen3-reranker-0.6b", "kokoro", "voxcpm2",
+            "flux2-klein", "whisper-base.en", "thepatch/htdemucs-GGUF/htdemucs-42M-v1.0-F32.gguf", "ace-step", "yue2"})
     void theWatcherSeesAModelLoad(Engine engine) throws Exception {
         assumeTrue(engine.downloaded.get(), "model not downloaded");
         Files.createFile(dir.resolve("on"));
@@ -112,6 +117,8 @@ class RequestOpensIT {
      */
     @ParameterizedTest
     @EnumSource(value = Engine.class, mode = EnumSource.Mode.EXCLUDE, names = "CONTROL")
+    @Models({"qwen3-vl-4b", "qwen3-asr-0.6b", "qwen3-embedding-0.6b", "qwen3-reranker-0.6b", "kokoro", "voxcpm2",
+            "flux2-klein", "whisper-base.en", "thepatch/htdemucs-GGUF/htdemucs-42M-v1.0-F32.gguf", "ace-step", "yue2"})
     void aPlantedLibraryIsNotLoaded(Engine engine) throws Exception {
         assumeTrue(engine.downloaded.get(), "model not downloaded");
         Path lib = mark();
@@ -130,6 +137,7 @@ class RequestOpensIT {
 
     /** The mark is left when its library is loaded, with the same environment: the test above isn't passing for nothing. */
     @org.junit.jupiter.api.Test
+    @Models({})
     void theMarkIsLeftWhenALibraryIsLoaded() throws Exception {
         Path lib = mark();
         run(Engine.CONTROL, dir, Path.of(System.getProperty("fornax.library.path")), java.util.Map.of("CONTROL", lib.toString()));

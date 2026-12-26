@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -32,6 +33,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * which no release is: skipped with any other. On the CPU, so that nothing is ever left running.
  */
 @Timeout(300)
+@Models("qwen3-0.6b")
 class ModelFailedIT {
     private static MethodHandle throwAt;
     private String gguf;
@@ -109,6 +111,7 @@ class ModelFailedIT {
         }
     }
 
+    @Models("qwen3-embedding-0.6b")
     @Test void anEmbeddingModel() {
         var w = LlamaModel.Weights.QWEN3_EMBEDDING_0_6B;
         var file = HfCache.find(w.repo, w.modelFile);

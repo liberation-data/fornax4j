@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.HfCache;
 
@@ -14,6 +15,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * a library with the patch: without it, these requests may end the process. Against Qwen3 0.6B, when it's in the
  * Hugging Face cache and the native library is built; skipped otherwise.
  */
+@Models("qwen3-0.6b")
 class GrammarRejectsIT {
     /** A range the wrong way round: a class with no characters in it. */
     private static final String NONE = "{\"type\":\"string\",\"pattern\":\"^[b-a]$\"}";

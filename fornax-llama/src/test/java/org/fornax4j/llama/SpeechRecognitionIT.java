@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * worker process, each within a word error rate of its script. Skipped unless the model is in the Hugging Face cache
  * and the native library is built.
  */
+@Models("qwen3-asr-0.6b")
 class SpeechRecognitionIT {
     static final Weights W = Weights.QWEN3_ASR_0_6B;
     static final Options GREEDY = Options.DEFAULT.withTemperature(0).withMaxTokens(256);

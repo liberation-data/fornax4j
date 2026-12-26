@@ -1,5 +1,6 @@
 package org.fornax4j.contract;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -16,6 +17,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** {@link ChatContract} on a Fornax4j Server in this process, through fornax-api's client. */
+@Models("qwen3-4b")
 class RemoteChatIT extends ChatContract {
     static FornaxServer server;
     static Fornax fornax;

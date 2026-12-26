@@ -151,6 +151,43 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
         // ITs hold their latency targets (WhisperListenIT, StreamedSpeechIT) only on a free GPU: -Pfornax.gpu=true (or -D)
         def gpu = providers.gradleProperty('fornax.gpu').orElse(providers.systemProperty('fornax.gpu')).orNull
         if (gpu) systemProperty 'fornax.gpu', gpu
+        // -Pfornax.gpuTests=basic: the tests tagged basic (@Tag("basic")), a few of each engine's on small models: a quick
+        // check of a GPU or a backend (#1335). With -Pfornax.gpuMemory, the basic ones that fit.
+        def gpuTests = providers.gradleProperty('fornax.gpuTests').orNull
+        if (gpuTests) {
+            useJUnitPlatform { includeTags gpuTests }
+            filter.failOnNoMatchingTests = false   // across every module, some of which have none
+        }
+        // -Pfornax.gpuMemory=16: the tests whose models fit a 16 GB GPU, by what the catalogue says the models each declares
+        // (@Models) need, and none of the rest, each skipped with why (#1335). fornax-core's test GpuMemoryCondition
+        // decides; the decisions go to build/gpu-memory/<task>.tsv, and the skipped are listed at the end.
+        // -Pfornax.gpuMemory.plan=true decides and runs nothing: a list, without a GPU or models.
+        // -Pfornax.gpuMemory.sizes=<file>: sizes the Hub gave for files outside the catalogue not yet downloaded (repo,
+        // file and bytes, tab-separated), so that a plan before the downloads decides as the run after them (gpu-tests.sh).
+        def gpuMemory = providers.gradleProperty('fornax.gpuMemory').orNull
+        if (gpuMemory) {
+            def report = layout.buildDirectory.file("gpu-memory/${name}.tsv").get().asFile
+            def plan = providers.gradleProperty('fornax.gpuMemory.plan').getOrElse('false')
+            def taskPath = path   // read now: the closure below can't reach the task's script object under the configuration cache
+            systemProperty 'junit.jupiter.extensions.autodetection.enabled', 'true'
+            systemProperty 'fornax.gpuMemory', gpuMemory
+            systemProperty 'fornax.gpuMemory.catalog', rootProject.file('website/src/data/catalog.json').absolutePath
+            systemProperty 'fornax.gpuMemory.report', report.absolutePath
+            systemProperty 'fornax.gpuMemory.plan', plan
+            def sizes = providers.gradleProperty('fornax.gpuMemory.sizes').orNull
+            if (sizes) systemProperty 'fornax.gpuMemory.sizes', file(sizes).absolutePath
+            filter.failOnNoMatchingTests = false   // --tests '*IT' across every module, some of which have none
+            outputs.upToDateWhen { false }         // the decisions are made, written and shown on every run
+            doFirst { report.delete() }
+            afterSuite { desc, result ->
+                if (desc.parent != null || !report.exists()) return
+                def lines = report.readLines().collect { it.split('\t', 4) }.findAll { it[0] in ['run', 'skip', 'unknown'] }
+                def shown = plan == 'true' ? lines : lines.findAll { it[0] == 'skip' }
+                println "gpu-memory, ${taskPath}: ${lines.count { it[0] == 'run' }} run, ${lines.count { it[0] == 'skip' }} skipped, " +
+                        "${lines.count { it[0] == 'unknown' }} of unknown need (they run) for a ${gpuMemory} GB GPU; ${report}"
+                shown.each { println "  ${it[0].padRight(7)} ${it[1]}: ${it[2]} GB, ${it[3]}" }
+            }
+        }
     }
 
     if (name != 'fornax-core' && name != 'fornax-api' && name != 'fornax-gpu-arbiter' && !name.startsWith('fornax-natives-') && !name.startsWith('fornax-onnxruntime-') && !name.startsWith('fornax-ffmpeg-')) dependencies { api project(':fornax-core') }
@@ -481,6 +518,7 @@ project(':fornax-examples') {
         implementation project(':fornax-yue2')
         implementation project(':fornax-whisper')
         implementation project(':fornax-demucs')
+        testImplementation project(':fornax-core').sourceSets.test.output   // Models, for -Pfornax.gpuMemory
     }
     // The docs' Java blocks: src/snippets/java, compiled (never run) by every build, and copied into README.md and the
     // website's pages by scripts/Snippets.java. checkSnippets fails the build when a doc's block differs from its
@@ -555,6 +593,7 @@ project(':fornax-core') {
         api project(':fornax-api')   // the capability types its pooling and the providers implement; the one Json
         api project(':fornax-gpu-arbiter')   // the GPU gate its engine calls enter, and the engines' yield points bind to
         testImplementation project(':fornax-gpu-arbiter').sourceSets.test.output   // GpuGateTesting, for the turns bound to a model's thread
+        testImplementation 'org.junit.platform:junit-platform-launcher'   // GpuMemoryCondition lists a plan as a test listener
         // XZ for Java (pure Java, 0BSD): unpacks a natives jar's natives.tar.xz (#794), as the JDK has no xz decoder
         implementation 'org.tukaani:xz:1.12'
     }
@@ -583,8 +622,33 @@ project(':fornax-core') {
     tasks.named('test', Test) {
         environment 'FORNAX_HOME', layout.buildDirectory.dir('tmp/test-fornax-home').get().asFile.absolutePath
         environment 'XDG_DATA_HOME', layout.buildDirectory.dir('tmp/test-xdg-data').get().asFile.absolutePath
+        systemProperty 'fornax.repo', rootProject.projectDir.absolutePath   // ModelNeedsTest reads the catalogue's catalog.json
+        inputs.file(rootProject.file('website/src/data/catalog.json')).withPathSensitivity(PathSensitivity.RELATIVE)
     }
 }
+
+// Every test of every integration test declares the models it loads (@Models), by names the catalogue has
+// (ModelsCheck, #1335): it loads every module's compiled tests, as JUnit finds them. On the root project, so that one
+// module's check doesn't compile every module's tests: the root's check runs it.
+apply plugin: 'jvm-toolchains'   // javaToolchains, for the JDK the tests are built for
+def testedModules = { rootProject.subprojects.findAll { it.file('src/test/java').isDirectory() && it.plugins.hasPlugin('java') } }
+def checkModels = tasks.register('checkModels', JavaExec) {
+    group = 'verification'
+    description = 'Fails when a test of an integration test (*IT) is covered by no @Models, or one names a model the catalogue hasn\'t got'
+    classpath = files({ testedModules().collect { it.sourceSets.test.runtimeClasspath } })
+    mainClass = 'org.fornax4j.ModelsCheck'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+    def catalog = rootProject.file('website/src/data/catalog.json')
+    inputs.file(catalog).withPathSensitivity(PathSensitivity.RELATIVE)
+    // the modules' test classes, as a file collection made now: the arguments, read at execution, reach no project
+    def testClasses = files({ testedModules().collect { it.sourceSets.test.output.classesDirs } })
+    def catalogPath = catalog.absolutePath
+    argumentProviders.add({ [catalogPath] + testClasses.files*.absolutePath } as CommandLineArgumentProvider)
+    def stamp = layout.buildDirectory.file('check-models.ok')
+    outputs.file(stamp)
+    doLast { stamp.get().asFile.text = 'ok' }
+}
+tasks.named('check') { dependsOn checkModels }
 
 project(':fornax-jitllm') {
     dependencies {
@@ -763,6 +827,7 @@ project(':fornax') {
         api project(':fornax-yue2')
         api project(':fornax-demucs')
         testImplementation project(':fornax-server')
+        testImplementation project(':fornax-core').sourceSets.test.output   // Models, for -Pfornax.gpuMemory
     }
 }
 
@@ -1232,7 +1297,8 @@ project(':fornax-studio-server') {
         inputs.file engineSources
         inputs.dir enginePatches
         inputs.property 'commit', fornaxCommit
-        inputs.property 'version', project.version.toString()
+        def version = project.version.toString()   // read now: doLast can't reach the project under the configuration cache
+        inputs.property 'version', version
         outputs.dir aboutDir
         doLast {
             def lines = engineSources.readLines()
@@ -1243,7 +1309,7 @@ project(':fornax-studio-server') {
             def facts = new Properties()
             facts['fornax.commit'] = fornaxCommit.get()
             // the shared server's version check: the jar's manifest has no version
-            facts['fornax.version'] = project.version.toString()
+            facts['fornax.version'] = version
             facts['engines'] = engines.collect { it[0] }.join(',')
             engines.each { name, commit ->
                 facts["${name}.upstream".toString()] = tags[name] ?: commit.take(7)

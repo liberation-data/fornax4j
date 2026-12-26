@@ -1,7 +1,9 @@
 package org.fornax4j.tts;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.Audio;
 import org.fornax4j.api.Fornax;
@@ -20,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** Runs against Kokoro-82M when it's in the Hugging Face cache and the native library is built; skipped otherwise. */
+@Models("kokoro")
 class TtsModelIT {
     static final TtsModel.Weights W = TtsModel.Weights.KOKORO;
     static final String TEXT = "Fornax runs open generative models inside your Java application.";
@@ -60,6 +63,7 @@ class TtsModelIT {
     }
 
     @Test
+    @Tag("basic")
     void speaksASentence() {
         Audio a = model.speak(TEXT, "bm_george");
         // 9 words at a narrator's 2-3.5 words a second

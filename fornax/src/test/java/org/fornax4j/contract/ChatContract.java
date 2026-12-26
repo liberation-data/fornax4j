@@ -1,5 +1,6 @@
 package org.fornax4j.contract;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.ThrowingConsumer;
 import org.fornax4j.api.Capability;
@@ -341,6 +342,7 @@ abstract class ChatContract {
 
     /** An image shown to a vision model: the PNG goes in-process as to a server, and the model sees it. */
     @Test
+    @Models("qwen3-vl-4b")
     void aVisionModelSeesAnImage() throws Exception {
         Sides.assumeDownloaded(Sides.VISION);
         var red = new java.awt.image.BufferedImage(64, 64, java.awt.image.BufferedImage.TYPE_INT_RGB);

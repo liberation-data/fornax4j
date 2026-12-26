@@ -1,7 +1,9 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.HfCache;
 import org.fornax4j.llama.LlamaModel.Message;
@@ -23,6 +25,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * A model loaded with slots (continuous batching) against Qwen3 0.6B, when it's in the Hugging Face cache and the
  * native library is built; skipped otherwise.
  */
+@Models("qwen3-0.6b")
 class BatchedLlamaIT {
     static final String REPO = "Qwen/Qwen3-0.6B-GGUF", FILE = "Qwen3-0.6B-Q8_0.gguf";
     static final Options GREEDY = Options.DEFAULT.withTemperature(0).withSeed(1).withMaxTokens(48);
@@ -51,6 +54,7 @@ class BatchedLlamaIT {
      * Batched decoding sums in a different order, so greedy replies can drift from the serial ones; this reports how
      * many characters each shares with its serial reply, and needs the start of each to agree.
      */
+    @Tag("basic")
     @Test void concurrentGreedyChatsMatchTheSerialOnesAtTheStart() {
         List<String> serial = new ArrayList<>();
         try (LlamaModel one = new LlamaModel(path, -1, 2048)) {

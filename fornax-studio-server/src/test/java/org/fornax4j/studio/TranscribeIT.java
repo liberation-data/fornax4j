@@ -1,5 +1,6 @@
 package org.fornax4j.studio;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -88,6 +89,7 @@ class TranscribeIT {
     }
 
     @Test
+    @Models("whisper-large-v3-turbo")
     void whisperGivesTheTextAndEachWordsTimes() throws Exception {
         var done = transcribe("transcription:whisper-large-v3-turbo", ", \"words\": true");
         assertWer((String) done.get("text"));
@@ -101,6 +103,7 @@ class TranscribeIT {
     }
 
     @Test
+    @Models("qwen3-asr-0.6b")
     void qwen3AsrGivesTheTextAlone() throws Exception {
         var done = transcribe("transcription:qwen3-asr-0.6b", "");
         assertWer((String) done.get("text"));
@@ -112,6 +115,7 @@ class TranscribeIT {
 
     /** The clip is one piece: a caller that throws stops it while it is being heard, not once it has been. */
     @Test
+    @Models("qwen3-asr-0.6b")
     void qwen3AsrStopsPartWayThroughAPiece() throws Exception {
         var m = studio.catalog().find("transcription:qwen3-asr-0.6b").orElseThrow();
         assumeTrue(m.available(), m.id() + " isn't downloaded");

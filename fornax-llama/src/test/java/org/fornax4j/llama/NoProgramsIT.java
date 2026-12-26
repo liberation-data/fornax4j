@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * ffmpeg that only leave a mark, so it doesn't matter whether the machine has them.
  */
 @DisabledOnOs(OS.WINDOWS)   // the marks are shell scripts
+@Models("qwen3-vl-4b")
 class NoProgramsIT {
     @TempDir Path dir;
 
@@ -41,6 +43,7 @@ class NoProgramsIT {
     }
 
     @Test
+    @Models("qwen3-asr-0.6b")
     void anAudioFileThatCantBeDecodedIsHandedToNoProgram() throws Exception {
         assumeTrue(LlamaModel.Weights.QWEN3_ASR_0_6B.downloaded(), LlamaModel.Weights.QWEN3_ASR_0_6B.downloadCommand());
         assertEquals(List.of("manifest refused", "playlist refused"), sorted(Files.readAllLines(run("audio"))));

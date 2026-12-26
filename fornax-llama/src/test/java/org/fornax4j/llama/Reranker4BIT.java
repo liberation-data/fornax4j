@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * is built; skipped otherwise. The GGUF is a community conversion, so the reference is llama.cpp's own llama-embedding
  * on the same file and pairs, as RerankIT's is for the 0.6B.
  */
+@Models("Voodisss/Qwen3-Reranker-4B-GGUF-llama_cpp/Qwen3-Reranker-4B.Q8_0.gguf")
 class Reranker4BIT {
     static final Weights W = Weights.QWEN3_RERANKER_4B;
     /** As RerankIT.LLAMA_EMBEDDING, with the 4B: the first column ("yes") of llama-embedding's raw output. */

@@ -1,5 +1,6 @@
 package org.fornax4j.gpu;
 
+import org.fornax4j.Models;
 import org.fornax4j.acestep.AceStepModel;
 import org.fornax4j.acestep.AceStepProvider;
 import org.fornax4j.api.Fornax;
@@ -69,6 +70,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  */
 // 55 minutes a test, not the build's 10 (#1290): its waits add up to 50 minutes: two listens of 5, a first step in 10, the renders in 30, and its own message says more than a JUnit timeout.
 @Timeout(value = 55, unit = TimeUnit.MINUTES)
+@Models({"whisper-large-v3-turbo", "kokoro"})
 class LiveDuringRenderIT {
     static final String TRANSCRIPTION = "whisper-large-v3-turbo", VIDEO = "ltx-2.5-distilled", SONG = "ace-step-turbo";
     static final double PIECE = 0.02, PAUSE = 1.5;
@@ -282,6 +284,7 @@ class LiveDuringRenderIT {
     }
 
     @Test
+    @Models("ltx-2.5-distilled")
     void liveSpeechBesideAVideoRender() throws Exception {
         assumeTrue(FornaxHub.standard().status(ModelCatalog.require(VIDEO)).available(), "not downloaded: " + VIDEO);
         // small and short: a 256x160 draft (512x320 refined), 17 frames, the distilled recipe's 8 + 3 steps
@@ -324,6 +327,7 @@ class LiveDuringRenderIT {
      * yield points (or from its start to the first), not parked, polled every millisecond.
      */
     @Test
+    @Models("ace-step-turbo")
     void liveSpeechBesideASong() throws Exception {
         assumeTrue(FornaxHub.standard().status(ModelCatalog.require(SONG)).available(), "not downloaded: " + SONG);
         String request = AceStepProvider.request(ModelCatalog.require(SONG), "lo-fi piano, soft drums, warm tape",

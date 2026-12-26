@@ -1,5 +1,6 @@
 package org.fornax4j.cli;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -37,6 +38,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * upsampler freed before the image model loads. Skipped unless flux3-klein's pup group is in the Hugging Face cache
  * ({@code fornax pull flux3-klein --with pup}); the end-to-end test needs flux3-klein itself too.
  */
+@Models({"unsloth/flux-3-image-klein-pup-GGUF/flux-3-image-klein-pup-Q8_0.gguf",
+        "unsloth/flux-3-image-klein-pup-GGUF/mmproj-F16.gguf",
+        "black-forest-labs/flux-3-image-klein-pup/system_prompts.json"})
 class UpsampleIT {
     static final ModelSet KLEIN = ModelCatalog.require("flux3-klein");
     static Map<String, Path> pup;
@@ -113,6 +117,7 @@ class UpsampleIT {
      * load: back near where it began, not the upsampler's on top.
      */
     @Test
+    @Models("flux3-klein")
     void imageUpsampleDrawsWithTheCaption(@TempDir Path dir) throws Exception {
         assumeTrue(FornaxHub.standard().status(KLEIN).available(), "flux3-klein not downloaded: fornax pull flux3-klein");
         Path png = dir.resolve("upsampled.png");
