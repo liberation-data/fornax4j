@@ -506,8 +506,13 @@ public class WindowsOwnershipTest {
         /** What {@link #faultAt} throws: a failure that isn't an IOException, as a bug or bytes not parsed would be. */
         public java.util.function.Function<String, RuntimeException> fault = at -> new IllegalStateException("a fault at " + at);
 
+        /** The step at which {@link #faultAt} threw, once it did. */
+        public volatile String faulted;
+
         void fault(String step) {
-            if (step.equals(faultAt)) throw fault.apply(step);
+            if (!step.equals(faultAt)) return;
+            faulted = step;
+            throw fault.apply(step);
         }
 
         @Override public Handle openFolder(Path folder) throws IOException {
@@ -685,9 +690,32 @@ public class WindowsOwnershipTest {
                 fake.fileSecurity = new Security(ME, made());
                 fake.faultAt = step;
                 var x = assertThrows(TrustedFile.Skipped.class, () -> read(fake), step + (unknown ? ", owner unknown" : ""));
+                assertEquals(step, fake.faulted, "the step was reached");
                 assertTrue(x.getMessage().endsWith(NOT_USED + FOLDER_FIX), x.getMessage());
             }
         }
+    }
+
+    /** An administrator's file in another account's folder: a failure after decide() refuses it leaves it refused. */
+    @Test void aCloseFailureAfterASquatIsRefusedStill() {
+        for (String step : List.of("close entry", "close folder")) {
+            var fake = new Fake();
+            fake.folderSecurity = new Security(ME, made());
+            fake.faultAt = step;
+            var x = assertThrows(IllegalArgumentException.class, () -> read(fake), step);
+            assertEquals(step, fake.faulted, "the step was reached");
+            assertFalse(x instanceof TrustedFile.Skipped, x.getMessage());
+            assertTrue(x.getMessage().startsWith("belongs to Administrators (S-1-5-32-544), but its folder, " + FOLDER),
+                    x.getMessage());
+        }
+    }
+
+    /** The reading thread's close of the file failing, as a bug would, doesn't lose what it read. */
+    @Test void aFailedCloseOfTheReadFileKeepsWhatWasRead() throws IOException {
+        var fake = new Fake();
+        fake.faultAt = "close entry";
+        assertEquals("offline = true\n", read(fake));
+        assertEquals("close entry", fake.faulted);
     }
 
     /** Where an administrator owns the folder, a failure that isn't foreseen stays a refusal: fail closed. */

@@ -226,8 +226,9 @@ file or folder itself gives anyone else a right that writes: write or append dat
 write extended attributes or attributes, delete, delete what is in it, change permissions, change the owner, generic
 write or full control. Read and execute are fine. `OWNER RIGHTS` counts as an administrator when the owner is one;
 `CREATOR OWNER`, in a rule for the object itself, as anyone else. A rule only inherited by what is made in the folder
-isn't counted. A conditional rule, or a kind Fornax4j doesn't know, makes the ACL wrong, as does having no ACL at all (a
-NULL DACL). Deny rules aren't weighed: a right granted is refused even where a deny would stop it.
+isn't counted. A conditional rule, an allow rule whose SID can't be read, or a kind Fornax4j doesn't know, makes the
+ACL wrong, as does having no ACL at all (a NULL DACL). Deny rules aren't weighed: a right granted is refused even where
+a deny would stop it.
 
 | `%ProgramData%\fornax4j` | `shared-server.properties` in it | Outcome |
 |---|---|---|
