@@ -131,7 +131,8 @@ No variable of the caller's moves these places, nor the fine-tune sets
 `XDG_CACHE_HOME`, `LOCALAPPDATA`, `FORNAX_HOME` or `FORNAX_MODEL_DIRS`. A shared server, or an app that starts it,
 says once that it ignores one that names another place (`HF_HUB_CACHE`, `HF_HOME`, `XDG_CACHE_HOME`,
 a `FORNAX_MODEL_DIRS` listing a folder that isn't in `model-dirs`), a `FORNAX_HOME` whose `sets/` holds fine-tune sets
-(which aren't the account's: running install.sh again moves them), or a token variable that is set. Nor does the caller's `HF_ENDPOINT` or `HF_HUB_OFFLINE` reach it: the shared server asks
+(which aren't the account's: running install.sh again moves them; with a `data-dir`, which aren't the
+shared server's: move them into its `sets` yourself), or a token variable that is set. Nor does the caller's `HF_ENDPOINT` or `HF_HUB_OFFLINE` reach it: the shared server asks
 its `hub-endpoint`, online unless `offline = true`, as one app's mirror or offline setting shouldn't be every app's.
 
 The launcher is given only an allowlist of the caller's environment: the system's basics (`PATH`, `HOME`, the locale,
@@ -495,7 +496,7 @@ starts the user's install.
 Fine-tune sets now always live in your account's data folder (`~/.local/share/fornax/sets`;
 `~\AppData\Local\fornax\sets` on Windows), for every app: the shared server, `fornax`'s commands, `Fornax.open` and
 a server of an app's own; for the shared server and `fornax`'s commands, in its `data-dir`'s `sets` when a file sets
-[`data-dir`](#the-keys). install.sh moves them there from an
+[`data-dir`](#the-keys). install.sh moves them into `~/.local/share/fornax/sets` from an
 earlier `FORNAX_HOME` or `XDG_DATA_HOME` install. No app's `FORNAX_HOME`, `-Dfornax.home` or `XDG_DATA_HOME`, and no
 install record, moves them, and the launcher takes `FORNAX_HOME` out of the shared server's environment.
 

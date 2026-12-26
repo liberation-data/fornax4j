@@ -647,7 +647,8 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
      * and that the shared server ignores, as it reads these locations: each that is set and names another place,
      * {@code HF_HUB_CACHE} ({@link #hubCache}), {@code HF_HOME} ({@link #modelCache}), {@code XDG_CACHE_HOME} when
      * {@code HF_HOME} isn't set (it is read for the cache only then), {@code FORNAX_HOME} when its {@code sets} holds sets and isn't
-     * {@code sets} (the shared server's, {@link #sets}; null not to ask), as those aren't the account's, each of {@link #MODEL_DIRS_VARIABLES} that
+     * {@code sets} (the shared server's, {@link #sets}; null not to ask), as those aren't the account's (with a
+     * {@value #DATA_DIR}, the shared server's, where install.sh doesn't move them), each of {@link #MODEL_DIRS_VARIABLES} that
      * lists a folder not in {@link #modelDirs}, and {@code HF_TOKEN} or
      * {@code HUGGING_FACE_HUB_TOKEN}, set at all ({@link #tokenFile} is read in their place); null for none. The one
      * message the launcher, {@code fornax server} and {@code fornax}'s other commands say, each once.
@@ -679,8 +680,10 @@ public record SharedLocations(Path dataDir, String dataDirFrom, Path modelCache,
                 .append(folders.size() == 1 ? "s" : "").append(" other model folders: set ").append(MODEL_DIRS)
                 .append(" in ").append(FILE).append(" to search them");
         if (setsMoved) b.append("; ignoring the fine-tune sets in ").append(otherSets).append(" (FORNAX_HOME=")
-                .append(fornaxHome).append("), which aren't the account's (those are in ").append(sets)
-                .append("), and running install.sh again moves them there");
+                .append(fornaxHome).append(DEFAULT.equals(dataDirFrom)
+                        ? "), which aren't the account's (those are in " + sets + "), and running install.sh again moves"
+                                + " them there"
+                        : "), which aren't the shared server's (those are in " + sets + "): move the ones to keep there");
         if (!tokens.isEmpty()) b.append("; ignoring ").append(String.join(" and ", tokens))
                 .append(", as its Hugging Face token is the one in ").append(tokenFile());
         return b.toString();

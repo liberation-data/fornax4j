@@ -77,13 +77,14 @@ public final class FornaxHome {
     }
 
     /**
-     * {@link #sets()} on the OS {@code osName}: the folder {@link #sets(String, String, Function, String)} finds as
-     * every OS had it before #1275, kept while it alone has sets, else the account's on {@code osName}
-     * ({@link #accountSets(String, String)}); the two are one but on Windows.
+     * {@link #sets()} on the OS {@code osName}: the account's on {@code osName} ({@link #accountSets(String, String)}),
+     * or the folder every OS had before #1275 ({@link #accountSets(String)}) while it alone has sets, the two one but
+     * on Windows; then, from that, the earlier places {@link #sets(String, String, Function, String)} finds, so a
+     * warning names the folder used now.
      */
     static Path sets(String osName, String accountHome, String property, Function<String, String> env,
             String userHome) {
-        return earlierOr(sets(accountHome, property, env, userHome), accountSets(osName, accountHome));
+        return sets(earlierOr(accountSets(accountHome), accountSets(osName, accountHome)), property, env, userHome);
     }
 
     /**
@@ -171,7 +172,12 @@ public final class FornaxHome {
      * {@code user.home}, which only say where an earlier Fornax4j kept the sets ({@link #legacyRoot}).
      */
     static Path sets(String accountHome, String property, Function<String, String> env, String userHome) {
-        Path sets = accountSets(accountHome), legacy;
+        return sets(accountSets(accountHome), property, env, userHome);
+    }
+
+    /** {@link #sets(String, String, Function, String)}, the account's folder {@code sets}. */
+    private static Path sets(Path sets, String property, Function<String, String> env, String userHome) {
+        Path legacy;
         boolean named;
         try {
             legacy = legacyRoot(property, env, userHome).resolve("sets").toAbsolutePath();

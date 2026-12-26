@@ -722,6 +722,15 @@ class SharedLocationsTest {
                 + " (those are in " + sets + "), and running install.sh again moves them there; ignoring HF_TOKEN, as its"
                 + " Hugging Face token is the one in " + l.tokenFile(),
                 l.ignoredVariables(Map.of("FORNAX_HOME", fh, "HF_TOKEN", "hf_x")::get, sets));
+
+        // with a data-dir (#1275) its sets aren't where install.sh moves them: the message doesn't say it does
+        write(user(), "data-dir = /srv/fornax\n");
+        var d = resolve();
+        Path dirSets = d.sets("Linux", home());
+        assertEquals("the shared server's models are in " + d.hubCache() + " (model-cache from the default); ignoring "
+                + "the fine-tune sets in " + f.resolve("sets") + " (FORNAX_HOME=" + fh + "), which aren't the shared"
+                + " server's (those are in " + dirSets + "): move the ones to keep there",
+                d.ignoredVariables(Map.of("FORNAX_HOME", fh)::get, dirSets));
     }
 
     /**

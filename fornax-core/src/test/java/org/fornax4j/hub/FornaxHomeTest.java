@@ -341,6 +341,15 @@ class FornaxHomeTest {
         assertEquals(tmp.resolve("both/AppData/Local/fornax/sets"), found[0]);
         assertEquals(List.of(unused(tmp.resolve("both/.local/share/fornax/sets"),
                 tmp.resolve("both/AppData/Local/fornax/sets"))), said);
+
+        // sets only in a full-path FORNAX_HOME 0.4.8 kept them in: one warning, naming the new folder, not the old one
+        String fh = tmp.resolve("fh").toString();
+        Path fhSets = tmp.resolve("fh/fx/sets");
+        manifest(fhSets, "c.json");
+        said = logged(() -> found[0] = FornaxHome.sets(w, fh, null, Map.of("FORNAX_HOME", fhSets.getParent()
+                .toString())::get, fh));
+        assertEquals(fhSets, found[0]);
+        assertEquals(List.of(using(fhSets, tmp.resolve("fh/AppData/Local/fornax/sets"))), said);
     }
 
     /** An install record at {@code home}, naming {@code launcher}, as install.sh writes it: 0644. */

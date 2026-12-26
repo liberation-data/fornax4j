@@ -75,7 +75,7 @@ fornax video ltx-2.5-distilled "a fox in the snow at dusk"   # a clip with sound
   `FORNAX_VERSION=0.4.9` installs that release, and `FORNAX_HOME` and `FORNAX_BIN_DIR` move the two folders
   (`FORNAX_HOME` is ignored unless it is a full path, and install.sh says so). `FORNAX_HOME` moves only the versions
   and `current`: the record stays in `~/.local/share/fornax/install.json`, naming the launcher in `FORNAX_HOME`, so
-  apps that start the [shared server](/docs/guides/shared-server-config/) find the install. Fornax4j keeps fine-tune sets in your account's data folder (`~/.local/share/fornax/sets`), for every app, or for the shared server in the `data-dir` its [config](/docs/guides/shared-server-config/#the-keys) sets; install.sh moves them there from an earlier `FORNAX_HOME` or `XDG_DATA_HOME` install.
+  apps that start the [shared server](/docs/guides/shared-server-config/) find the install. Fornax4j keeps fine-tune sets in your account's data folder (`~/.local/share/fornax/sets`), for every app, or for the shared server and `fornax`'s commands in the `sets` of the `data-dir` its [config](/docs/guides/shared-server-config/#the-keys) sets; install.sh moves them into `~/.local/share/fornax/sets` from an earlier `FORNAX_HOME` or `XDG_DATA_HOME` install.
   **If you installed with `FORNAX_HOME`, run install.sh once more after upgrading**, with the same `FORNAX_HOME`: an
   earlier install.sh wrote the record in `FORNAX_HOME`; the run writes the account's record naming your install,
   removes the old one, and moves your sets (or, when it can't rename them in one step, names them; nothing is
