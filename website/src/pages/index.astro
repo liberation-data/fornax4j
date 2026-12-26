@@ -478,10 +478,10 @@ const theme = 'vitesse-dark';
             .dashes li::before { content: '—'; color: var(--accent); font-weight: 700; }
             .dark .dashes { color: #ecdccf; }
             .dark :not(pre) > code { background: rgba(255, 255, 255, 0.09); color: #fff; }
-            /* The code panel: an ember edge, a drop shadow and a faint glow, as if lit by the fire behind. Beside the
-               list (wide screens), it stays in view while the list scrolls past; .dark clips rather than hides its
-               overflow, so the panel can stick. */
-            .panel { flex: 1.4 1 540px; min-width: 0; background: #120a06; border: 1px solid rgba(243, 154, 61, 0.25); border-radius: 16px; overflow: hidden; box-shadow: 0 24px 48px rgba(0, 0, 0, 0.5), 0 0 48px rgba(243, 154, 61, 0.12); }
+            /* The code panel stands out by its edge, not a glow or a shadow: the accent, 3:1 or more against both the
+               panel and the fire round it. Beside the list (wide screens), it stays in view while the list scrolls past;
+               .dark clips rather than hides its overflow, so the panel can stick. */
+            .panel { flex: 1.4 1 540px; min-width: 0; background: #120a06; border: 1px solid var(--accent); border-radius: 16px; overflow: hidden; }
             @media (min-width: 1024px) { .panel { position: sticky; top: 96px; } }
             /* Comments: vitesse-dark's #758575dd is 4.0:1 on the panel; this is 5.4:1, still well under the code's 11.9:1. */
             .panel pre.astro-code span[style*='#758575'] { color: #7a8a79 !important; }
@@ -530,8 +530,9 @@ const theme = 'vitesse-dark';
             .mchart-bar { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px; align-items: center; font-size: 14px; color: var(--ink); }
             .mchart-track { display: block; }
             .mchart-fill { display: flex; align-items: center; justify-content: flex-end; box-sizing: border-box; min-width: 72px; height: 32px; padding: 0 12px; border-radius: 8px; font-size: 14px; font-weight: 700; white-space: nowrap; }
-            .mchart-fornax { background: linear-gradient(90deg, #f6b25a, var(--accent)); color: var(--abyss); }
-            .mchart-other { background: #e2d5c9; color: var(--ink); }
+            /* Each bar's edge is 3:1 or more on the card behind it, its gradient's top (#f1eaee) included. */
+            .mchart-fornax { background: linear-gradient(90deg, #f6b25a, var(--accent)); color: var(--abyss); border: 1px solid var(--ember); }
+            .mchart-other { background: #e2d5c9; color: var(--ink); border: 1px solid var(--muted); }
             .mchart-note { margin: 0; font-size: 14px; line-height: 1.6; color: var(--muted); }
             .mchart-note a { display: inline-block; padding: 12px 0; margin: -12px 0; white-space: nowrap; font-weight: 500; }
             .mchart-note a::after { content: ' →'; }
