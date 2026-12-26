@@ -289,7 +289,7 @@ const qsTranscribe = `try (var whisper = new WhisperModel("whisper-base.en")) {
     Transcript t = whisper.transcribe(Audio.readWav(new File("hello.wav")));
     System.out.println(t.text());   // and t.segments(), with word timings
 }`;
-// A real run of qsHello (Qwen3 4B Q4_K_M, Radeon 8060S, Vulkan): loaded in 0.7 s, 58 tokens/s.
+// A real run of qsHello (Qwen3 4B Q4_K_M, Radeon 8060S, Vulkan).
 const qsOutput = `<span class="prompt">$</span> ./gradlew run
 Fornax breathes warm flame—
 crackling, ancient, deep in stone,
@@ -1026,7 +1026,7 @@ const theme = 'vitesse-dark';
                                 <div class="shell" data-qs-pane="gradle"><Code code={qsRunGradle} lang="sh" theme={theme} /></div>
                                 <div class="shell" data-qs-pane="maven" hidden><Code code={qsRunMaven} lang="sh" theme={theme} /></div>
                                 <pre class="qs-out" aria-label="What it prints" set:html={qsOutput} />
-                                <p class="qs-note">A real run on a Radeon 8060S: loaded in 0.7 s, then 58 tokens a second, printed as they come. The JVM needs <code>--enable-native-access=ALL-UNNAMED</code>: Gradle’s <code>application</code> block passes it, and Maven’s <code>exec:java</code> runs the app inside Maven’s own JVM, so it goes in <code>MAVEN_OPTS</code>. <a href="https://github.com/liberation-data/fornax4j/tree/main/samples/hello-fornax">samples/hello-fornax</a> is this app, ready to copy.</p>
+                                <p class="qs-note">A real run on a Radeon 8060S, with the tokens printed as they come. The JVM needs <code>--enable-native-access=ALL-UNNAMED</code>: Gradle’s <code>application</code> block passes it, and Maven’s <code>exec:java</code> runs the app inside Maven’s own JVM, so it goes in <code>MAVEN_OPTS</code>. <a href="https://github.com/liberation-data/fornax4j/tree/main/samples/hello-fornax">samples/hello-fornax</a> is this app, ready to copy.</p>
                             </div>
                             <div class="qs-frame" id="qs-more" hidden>
                                 <h3 class="qs-title">4. Add another engine</h3>
