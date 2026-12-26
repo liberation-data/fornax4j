@@ -44,11 +44,18 @@ const sourceOf = (source: string, node: Node) => source.slice(node.position!.sta
 
 /**
  * A node's text: text, inline code, and HTML as written less its comments, which a reader never sees. A comment ends as
- * a browser ends it: `<!-->` and `<!--->` are whole comments, and `--!>` closes one as `-->` does.
+ * a browser ends it: `<!-->` and `<!--->` are whole comments, and `--!>` closes one as `-->` does. HTML that leaves a
+ * comment open fails: a browser hides the blocks after it, which the parser reads as text.
  */
-const textOf = (node: Node): string =>
-    node.type === 'html' ? node.value!.replace(/<!--(?:-?>|[\s\S]*?--!?>)/g, '')
-        : node.type === 'text' || node.type === 'inlineCode' ? node.value! : (node.children ?? []).map(textOf).join('');
+const textOf = (node: Node): string => {
+    if (node.type !== 'html') {
+        return node.type === 'text' || node.type === 'inlineCode' ? node.value!
+            : (node.children ?? []).map(textOf).join('');
+    }
+    const text = node.value!.replace(/<!--(?:-?>|[\s\S]*?--!?>)/g, '');
+    assert.ok(!text.includes('<!--'), `a comment left open, hiding what follows it: ${node.value}`);
+    return text;
+};
 
 /** Whether a node is a paragraph that opens with a rule's mark. */
 const opensWithMark = (source: string, node: Node | undefined) =>
@@ -277,6 +284,7 @@ test('rules are read with the section they sit in; a mark not in the one form, o
         [['2', '2', '1'], ['3', '2', '2']]);
     assert.deepEqual(rulesOf(parse(`## 2. Two\n\n\`\`\`\n${mark('2.1')}A.\n\`\`\``)), []);
     assert.deepEqual(rulesOf(parse(`## 2. Two\n\n<!-- ${mark('2.1')}A rule taken out. -->\n\nText <!-- ${mark('2.2')} -->.`)), []);
+    assert.throws(() => rulesOf(parse(`## 2. Two\n\n<div>\n<!-- old\n\n${mark('2.1')}A.\n\n--></div>`)));
     assert.throws(() => rulesOf(parse('## 2. Two\n\n<a id="rule-2-1" href="#rule-2-2">**Rule 2.1**</a> A.')));
     assert.throws(() => rulesOf(parse(`## 2. Two\n\nAs in ${mark('2.1')}A.`)));
     assert.throws(() => rulesOf(parse(`## 2. Two\n\n| ${mark('2.1')}A. |\n|---|`)));
