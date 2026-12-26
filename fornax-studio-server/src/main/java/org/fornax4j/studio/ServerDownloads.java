@@ -82,10 +82,18 @@ final class ServerDownloads implements ModelDownloads {
     private final List<ModelSet> sets;
     private final Map<String, Follow> active = new ConcurrentHashMap<>();
 
-    /** One download on the server, and the streams watching it. */
+    /**
+     * One download on the server, and the streams watching it. It is in {@link #active} from before its start is sent,
+     * so a cancel while the server's answer is on its way finds it, and asks nothing of the server: the download is
+     * stopped once the answer comes ({@link #stopped}). Else the cancel would find the server listing the model as
+     * downloading, and send the download route a second {@code POST} to stop it (#1217).
+     */
     private static final class Follow {
         final List<Sse> watchers = new CopyOnWriteArrayList<>();
-        Download download;   // set under the lock on active, before the follow is put there
+        /** Null while its start is on its way; set, under this follow's lock, once the server has answered. */
+        Download download;
+        /** Whether a cancel came while its start was on its way (under this follow's lock). */
+        boolean stopped;
         volatile Map<String, Object> last;
         /** The first bytes seen, and when, for the rate. */
         long firstBytes = -1, firstNanos;
@@ -215,16 +223,31 @@ final class ServerDownloads implements ModelDownloads {
             attached = follow != null;
             if (!attached) {
                 Follow f = follow = new Follow();
-                try { f.download = placement.download(id, p -> progress(id, f, p)); }
+                active.put(id, f);   // before the start is sent, so that a cancel meanwhile finds it (#1217)
+                Download started;
+                try { started = placement.download(id, p -> progress(id, f, p)); }
                 catch (CancellationException e) {   // this request was stopped while asking: nothing failed
+                    active.remove(id, f);
                     sse.send("cancelled", Json.obj("id", id));
                     return;
                 } catch (RuntimeException e) {
+                    active.remove(id, f);
                     sse.send("error", failure(id, e));
                     return;
                 }
-                active.put(id, f);
-                f.download.result().whenComplete((m, error) -> active.remove(id, f));
+                boolean stop;
+                synchronized (f) {
+                    f.download = started;
+                    stop = f.stopped;
+                }
+                started.result().whenComplete((m, error) -> active.remove(id, f));
+                if (stop) {   // cancelled while the start was on its way: stopped now, on the server that answered
+                    try { started.cancel(); }
+                    catch (RuntimeException e) {   // its partial files may be left there: said, not taken for cancelled
+                        sse.send("error", failure(id, e instanceof Placement.InvalidServer ? e : placement.failure(e)));
+                        return;
+                    }
+                }
             }
         }
         ModelSet s = set(name);
@@ -295,7 +318,15 @@ final class ServerDownloads implements ModelDownloads {
         Follow f = active.get(id);
         try {
             if (f != null) {
-                f.download.cancel();
+                Download d;
+                synchronized (f) {
+                    d = f.download;
+                    if (d == null) {   // its start is on its way: stopped once it is answered, nothing sent now
+                        f.stopped = true;
+                        return true;
+                    }
+                }
+                d.cancel();
                 return true;
             }
             List<ModelInfo> listed = placement.served();

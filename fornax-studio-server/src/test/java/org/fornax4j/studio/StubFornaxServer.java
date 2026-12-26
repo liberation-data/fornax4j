@@ -18,6 +18,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * A Fornax4j Server's routes as fornax-api's client calls them, answered from what a test sets: {@code /health},
@@ -82,6 +83,15 @@ final class StubFornaxServer implements AutoCloseable {
     volatile String downloadBody;
     /** The ids of each download route's request, as decoded, in order: "POST id" or "DELETE id". */
     final List<String> downloads = new CopyOnWriteArrayList<>();
+    /**
+     * Held until counted down before the next download {@code POST} answers, when set, once the download has started
+     * here: a server that has acted on the request but whose answer is slow (#1217). Only that one {@code POST} waits.
+     */
+    final AtomicReference<CountDownLatch> downloadGate = new AtomicReference<>();
+    /** The download route's refusal of a {@code DELETE} in place of stopping the download: its status; 0 for none. */
+    volatile int cancelStatus;
+    /** Counted down as each download route's request arrives, after it is recorded in {@link #downloads}. */
+    volatile CountDownLatch downloadAsked = new CountDownLatch(0);
     /** The models loaded, and those pinned, as the listing gives them; the model routes change them. */
     final java.util.Set<String> loaded = java.util.concurrent.ConcurrentHashMap.newKeySet();
     final java.util.Set<String> pinned = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -414,7 +424,10 @@ final class StubFornaxServer implements AutoCloseable {
     private void download(HttpExchange ex, String id) throws IOException {
         String method = ex.getRequestMethod();
         downloads.add(method + " " + id);
-        if (method.equals("DELETE")) {
+        downloadAsked.countDown();
+        if (method.equals("DELETE") && cancelStatus != 0) {
+            send(ex, cancelStatus, "{\"error\": {\"message\": \"the disk is busy\", \"type\": \"server_error\"}}");
+        } else if (method.equals("DELETE")) {
             downloading.remove(id);
             send(ex, 200, Json.write(listed(id)));
         } else if (downloadStatus != 0) {
@@ -424,6 +437,11 @@ final class StubFornaxServer implements AutoCloseable {
         } else {
             downloadErrors.remove(id);
             downloading.putIfAbsent(id, new long[] {0, 1000});
+            CountDownLatch gate = downloadGate.getAndSet(null);
+            if (gate != null) {
+                try { gate.await(30, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
             send(ex, 202, Json.write(listed(id)));
         }
     }

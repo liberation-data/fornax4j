@@ -19,6 +19,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
@@ -445,12 +446,60 @@ class ServerDownloadsTest {
 
     /** Cancel stops the download on the server (which deletes its partial files there), and the stream says so. */
     @Test void cancelStopsItOnTheServer() throws Exception {
+        remote.downloadAsked = new CountDownLatch(1);
         var stream = pullAsync("qwen3-4b");
-        await(() -> remote.downloads.contains("POST qwen3-4b"), "the download route");
+        assertTrue(remote.downloadAsked.await(10, TimeUnit.SECONDS), "the download route was asked");
         var r = call("POST", "/api/models/pull/cancel", "{\"id\": \"qwen3-4b\"}");
         assertEquals(Json.obj("cancelled", true), Json.object(r.body()));
         assertFalse(events(stream.get(10, TimeUnit.SECONDS), "cancelled").isEmpty());
         assertEquals(List.of("POST qwen3-4b", "DELETE qwen3-4b"), remote.downloads);
+    }
+
+    /**
+     * A cancel while the server's answer to the start is still on its way stops that download, once its answer comes,
+     * and asks the server to start nothing more: one {@code POST}, then the {@code DELETE} (#1217). It used to find no
+     * download followed here yet, see the server list it as downloading, and start it again to stop it.
+     */
+    @Test void aCancelDuringTheStartSendsNoSecondStart() throws Exception {
+        String stream = cancelledDuringTheStart();
+        assertFalse(events(stream, "cancelled").isEmpty(), stream);
+        assertEquals(List.of("POST qwen3-4b", "DELETE qwen3-4b"), remote.downloads);
+    }
+
+    /** That stop, refused by the server once its start is answered, is the stream's error, not a cancel: files may be left. */
+    @Test void aStopTheServerRefusesAfterTheStartIsAnError() throws Exception {
+        remote.cancelStatus = 500;
+        String stream = cancelledDuringTheStart();
+        assertTrue(events(stream, "cancelled").isEmpty(), stream);
+        var e = event(stream, "error");
+        assertEquals("SERVER", e.get("reason"));
+        assertTrue(((String) e.get("message")).contains("the disk is busy"), e.toString());
+        assertEquals(List.of("POST qwen3-4b", "DELETE qwen3-4b"), remote.downloads);
+    }
+
+    /**
+     * Pulls qwen3-4b from a server that starts it but holds its answer, cancels it meanwhile (nothing more sent), then
+     * lets the answer go: the pull's stream.
+     */
+    private String cancelledDuringTheStart() throws Exception {
+        int cancelStatus = remote.cancelStatus;
+        remote.close();
+        remote = new StubFornaxServer(true);   // the start held, the rest answered
+        remote.cancelStatus = cancelStatus;
+        serve(new Placement(remote.url(), null, true, true));
+        var held = new CountDownLatch(1);
+        remote.downloadGate.set(held);
+        remote.downloadAsked = new CountDownLatch(1);
+        var stream = pullAsync("qwen3-4b");
+        try {
+            assertTrue(remote.downloadAsked.await(10, TimeUnit.SECONDS), "the download route was asked");
+            var r = call("POST", "/api/models/pull/cancel", "{\"id\": \"qwen3-4b\"}");
+            assertEquals(Json.obj("cancelled", true), Json.object(r.body()));
+            assertEquals(List.of("POST qwen3-4b"), remote.downloads, "nothing more was sent while the start was on its way");
+        } finally {
+            held.countDown();
+        }
+        return stream.get(10, TimeUnit.SECONDS);
     }
 
     /** A download someone else started on the server can be stopped from here too; nothing downloading is nothing to stop. */
