@@ -162,7 +162,9 @@ final class ServerDownloads implements ModelDownloads {
          */
         void unanswered(Throwable e) {
             End unstarted;
-            try { unstarted = e instanceof CancellationException ? cancelled(id) : new End("error", failure(id, e)); }
+            // an Error is Studio's own, never the server's words: said as Studio's (unreadable)
+            try { unstarted = e instanceof CancellationException ? cancelled(id) : e instanceof Error x ? unreadable(x)
+                    : new End("error", failure(id, e)); }
             catch (RuntimeException | Error x) { unstarted = unreadable(x); }
             if (end(State.STARTING, unstarted)) return;
             synchronized (this) { state = State.STOPPING; }   // from STOP_ON_ANSWER, the only other state now
@@ -205,14 +207,22 @@ final class ServerDownloads implements ModelDownloads {
                 RuntimeException failed = stopFailure(e);
                 end(State.STOPPING, new End("error", failure(id, failed)));
                 throw failed;
+            } catch (Error e) {   // ended all the same, so no watcher waits on a stop that went nowhere
+                end(State.STOPPING, unreadable(e));
+                throw e;
             }
             end(State.STOPPING, outcome(d));
         }
 
-        /** The end of a follow whose own end couldn't be worked out: an error, so that it ends whatever went wrong. */
+        /**
+         * The end of a follow whose own end couldn't be worked out: an error, so that it ends whatever went wrong. Its
+         * words are Studio's, naming the server, as Studio's own about the server are ({@link #failure}).
+         */
         private End unreadable(Throwable t) {
-            return new End("error", Json.obj("id", id, "message", "Studio couldn't tell how the download ended: " + t,
-                    "reason", "SERVER", "server", placement.server()));
+            String server = placement.server();
+            return new End("error", Json.obj("id", id, "message", "Studio couldn't tell how the download"
+                    + (server == null ? "" : " on the server (" + server + ")") + " ended: " + t,
+                    "reason", "SERVER", "server", server));
         }
 
         /** How {@code d} ended, as its result says: done, cancelled (as is one that hasn't), or the error it failed with. */

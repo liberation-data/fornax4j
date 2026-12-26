@@ -749,6 +749,75 @@ class ServerDownloadsTest {
     }
 
     /**
+     * An {@link Error} from a start (Studio's own, never the server's) ends the follow: a pull watching it meanwhile ends
+     * with an error in Studio's words, naming the server, not under the server's name; and a later pull starts it again.
+     */
+    @Test void anErrorFromTheStartEndsItInStudiosWords() throws Exception {
+        var held = new CountDownLatch(1);
+        var starts = new java.util.concurrent.atomic.AtomicInteger();
+        serveOn(new ErrorProvider() {
+            @Override public org.fornax4j.api.Download download(String id, java.util.function.Consumer<org.fornax4j.api.DownloadProgress> p) {
+                if (starts.incrementAndGet() > 1) return new org.fornax4j.api.Download(id, new CompletableFuture<>(), () -> {});
+                try { held.await(10, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                throw new Error("Studio's own failure");
+            }
+        });
+        CompletableFuture<String> first, second;
+        try {
+            first = pullAsync("qwen3-4b");
+            await(() -> starts.get() == 1, "the start");
+            second = pullAsync("qwen3-4b");
+            awaitAPullWaiting("the second pull waiting for the first's start");
+        } finally {
+            held.countDown();
+        }
+        first.get(10, TimeUnit.SECONDS);   // its handler logs the Error: the stream ends, with nothing more to send
+        String s = second.get(10, TimeUnit.SECONDS);
+        String message = (String) event(s, "error").get("message");
+        assertFalse(message.startsWith("The server ("), message);
+        assertTrue(message.contains("Studio's own failure") && message.contains(remote.url()), message);
+        var third = pullStarted("qwen3-4b");
+        assertEquals(2, starts.get(), "started again");
+        call("POST", "/api/models/pull/cancel", "{\"id\": \"qwen3-4b\"}");
+        third.get(10, TimeUnit.SECONDS);
+    }
+
+    /** An {@link Error} from a stop ends the follow too: its stream ends with an error, and a later pull starts it again. */
+    @Test void anErrorFromTheStopEndsIt() throws Exception {
+        var starts = new java.util.concurrent.atomic.AtomicInteger();
+        serveOn(new ErrorProvider() {
+            @Override public org.fornax4j.api.Download download(String id, java.util.function.Consumer<org.fornax4j.api.DownloadProgress> p) {
+                var result = new CompletableFuture<org.fornax4j.api.ModelInfo>();
+                if (starts.incrementAndGet() > 1) return new org.fornax4j.api.Download(id, result, () -> result.cancel(false));
+                return new org.fornax4j.api.Download(id, result, () -> { throw new Error("Studio's own failure"); });
+            }
+        });
+        var first = pullStarted("qwen3-4b");
+        assertEquals(500, call("POST", "/api/models/pull/cancel", "{\"id\": \"qwen3-4b\"}").statusCode());
+        String s = first.get(10, TimeUnit.SECONDS);
+        assertTrue(events(s, "cancelled").isEmpty(), s);
+        assertTrue(((String) event(s, "error").get("message")).contains("Studio's own failure"), s);
+        var second = pullStarted("qwen3-4b");
+        assertEquals(2, starts.get(), "started again");
+        call("POST", "/api/models/pull/cancel", "{\"id\": \"qwen3-4b\"}");
+        assertFalse(events(second.get(10, TimeUnit.SECONDS), "cancelled").isEmpty());
+    }
+
+    /** A server whose downloads are {@code provider}'s, in-process ({@link Placement#hosted}), its health the stub's. */
+    private void serveOn(ErrorProvider provider) throws Exception {
+        serve(Placement.hosted(URI.create(remote.url()), null, org.fornax4j.api.internal.Hosting.over(List.of(provider))));
+    }
+
+    /** A provider of nothing but downloads, as a test makes them throw. */
+    private abstract static class ErrorProvider implements org.fornax4j.api.spi.LocalProvider {
+        @Override public java.util.Set<org.fornax4j.api.Capability> capabilities() { return java.util.Set.of(); }
+        @Override public org.fornax4j.api.Model open(String id) { throw new IllegalArgumentException(id); }
+        @Override public List<org.fornax4j.api.ModelInfo> models() { return List.of(); }
+        @Override public void close() {}
+    }
+
+    /**
      * Pulls qwen3-4b from a server, {@code set} as the test needs, that acts on the start but holds its answer, cancels
      * it meanwhile (nothing more sent), then lets the answer go: the pull's stream.
      */
