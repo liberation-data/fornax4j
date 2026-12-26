@@ -466,6 +466,35 @@ class ServerDownloadsTest {
         assertEquals(List.of("POST qwen3-4b", "DELETE qwen3-4b"), remote.downloads);
     }
 
+    /**
+     * A cancel again, while the start is on its way or while its stop is, is told the download is being cancelled and
+     * asks nothing more of the server: one {@code POST}, one {@code DELETE}.
+     */
+    @Test void aCancelAgainSendsNothingMore() throws Exception {
+        remote.close();
+        remote = new StubFornaxServer(true);
+        serve(new Placement(remote.url(), null, true, true));
+        var held = new CountDownLatch(1);
+        var stopHeld = new CountDownLatch(1);
+        remote.downloadGate.set(held);
+        remote.cancelGate.set(stopHeld);
+        remote.downloadAsked = new CountDownLatch(1);
+        var stream = pullAsync("qwen3-4b");
+        try {
+            assertTrue(remote.downloadAsked.await(10, TimeUnit.SECONDS), "the download route was asked");
+            for (int i = 0; i < 2; i++)   // the second finds it to be stopped on the answer
+                assertEquals(Json.obj("cancelled", true), Json.object(call("POST", "/api/models/pull/cancel", "{\"id\": \"qwen3-4b\"}").body()));
+            held.countDown();
+            await(() -> remote.downloads.contains("DELETE qwen3-4b"), "the stop");
+            assertEquals(Json.obj("cancelled", true), Json.object(call("POST", "/api/models/pull/cancel", "{\"id\": \"qwen3-4b\"}").body()));
+        } finally {
+            held.countDown();
+            stopHeld.countDown();
+        }
+        assertEquals(1, events(stream.get(10, TimeUnit.SECONDS), "cancelled").size());
+        assertEquals(List.of("POST qwen3-4b", "DELETE qwen3-4b"), remote.downloads);
+    }
+
     /** That stop, refused by the server once its start is answered, is the stream's error, not a cancel: files may be left. */
     @Test void aStopTheServerRefusesAfterTheStartIsAnError() throws Exception {
         String stream = cancelledDuringTheStart(r -> r.cancelStatus = 500);
