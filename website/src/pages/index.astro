@@ -30,6 +30,7 @@ import StudioDownload from '../components/StudioDownload.astro';
 import ModelShowcase from '../components/ModelShowcase.astro';
 import { ENGINES, engineAnchor } from '../lib/engines';
 import catalogData from '../data/catalog.json';
+import benchmarkData from '../data/benchmarks.json';
 import { formatBytes, type Catalog } from '../lib/catalog';
 
 const REPO = `https://github.com/${FORNAX_REPO}`;
@@ -49,6 +50,55 @@ const trioPeak = TRIO.every((m) => m?.memory.basis === 'measured') ? formatBytes
 // linked only when the build has it, so the link is never a 404.
 const hasDocsPage = (slug: string) => ['md', 'mdx'].some((ext) => existsSync(`src/content/docs/docs/${slug}.${ext}`));
 const hasCompare = hasDocsPage('compare');
+
+// Measured's bars: chat generation against llama-bench, and ACE-Step songs against ComfyUI, read from the Benchmarks
+// page's own data. A group, row, column or figure that isn't there fails the build rather than drawing a wrong bar.
+const benchGroup = (id: string) => {
+    const g = (benchmarkData.groups as any[]).find((x) => x.id === id);
+    if (!g) throw new Error(`index.astro: no benchmark group "${id}" in benchmarks.json`);
+    return g;
+};
+const benchRow = (g: any, runner: string, engine = '') => {
+    const r = (g.rows as any[]).find((x) => x.runner === runner && x.engine.startsWith(engine));
+    if (!r) throw new Error(`index.astro: no row "${runner}"${engine ? ` for ${engine}` : ''} in benchmark group "${g.id}"`);
+    return r;
+};
+const benchCell = (g: any, r: any, column: string) => {
+    const i = (g.columns as string[]).indexOf(column);
+    if (i < 0) throw new Error(`index.astro: no column "${column}" in benchmark group "${g.id}"`);
+    return r.values[i] as string;
+};
+const benchFigure = (g: any, r: any, column: string, unit: string) => {
+    const cell = benchCell(g, r, column);
+    const m = new RegExp(`^(\\d+(?:\\.\\d+)?) ${unit.replace('/', '\\/')}$`).exec(cell);
+    if (!m) throw new Error(`index.astro: "${cell}" in benchmark group "${g.id}" isn't a figure in ${unit}`);
+    return { value: Number(m[1]), text: cell };
+};
+const chatGroup = benchGroup('chat');
+const songsGroup = benchGroup('songs');
+const SONG_ENGINE = 'ACE-Step 1.5 turbo';
+const chatModel = chatGroup.title.replace(/^Chat:\s*/, '');
+const songEngine = benchRow(songsGroup, 'Fornax4j', SONG_ENGINE).engine as string;
+type MBar = { runner: string; fornax: boolean; value: number; text: string };
+type MSet = { label: string; bars: MBar[] };
+const chatSets: MSet[] = [{
+    label: 'Generation',
+    bars: [['Fornax4j', true], ['llama-bench', false]].map(([runner, fornax]) =>
+        ({ runner: runner as string, fornax: fornax as boolean, ...benchFigure(chatGroup, benchRow(chatGroup, runner as string), 'Generation', 'tok/s') })),
+}];
+const songSets: MSet[] = ['Cold', 'Warm'].map((column) => ({
+    label: column,
+    bars: [['Fornax4j', true], ['ComfyUI', false]].map(([runner, fornax]) =>
+        ({ runner: runner as string, fornax: fornax as boolean, ...benchFigure(songsGroup, benchRow(songsGroup, runner as string, SONG_ENGINE), column, 's') })),
+}));
+const songWeights = (runner: string) => benchCell(songsGroup, benchRow(songsGroup, runner, SONG_ENGINE), 'Weights');
+// Each group scaled to its own longest bar.
+const mchartGroups = [
+    { title: `Chat, ${chatModel}`, unit: 'tokens a second, higher is better', sets: chatSets },
+    { title: `Songs, ${songEngine}`, unit: 'seconds, lower is better', sets: songSets },
+].map((g) => ({ ...g, max: Math.max(...g.sets.flatMap((s) => s.bars.map((b) => b.value))) }));
+const mchartLabel = mchartGroups.map((g) => `${g.title}, ${g.unit}: `
+    + g.sets.map((s) => `${s.label}: ${s.bars.map((b) => `${b.runner} ${b.text}`).join(', ')}`).join('; ') + '.').join(' ');
 const DESCRIPTION = 'Open models as plain calls from Java and Kotlin: chat, vision, documents, images, songs, video and speech, running on your GPU, inside your JVM.';
 
 // The link preview: the video's title card (logo, fornax4j, tagline), 1200×630, at an absolute URL on the site's domain.
@@ -460,6 +510,26 @@ const theme = 'vitesse-dark';
             /* Each line's link: a 44 px target without moving the line. */
             .result-lines a { display: inline-block; padding: 8px 0; margin: -8px 0; white-space: nowrap; font-weight: 500; }
             .result-lines a::after { content: ' →'; }
+            /* Measured's bars beside the lines on a wide screen, under them on a narrow one; figures from benchmarks.json. */
+            .mchart-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 48px; align-items: start; }
+            @media (max-width: 860px) { .mchart-layout { grid-template-columns: minmax(0, 1fr); gap: 32px; } }
+            .mchart-col { display: flex; flex-direction: column; gap: 16px; }
+            .mchart { display: flex; flex-direction: column; gap: 16px; padding: 24px; border: 1px solid var(--line); border-radius: 16px; background: linear-gradient(#f1eaee, var(--card) 66%); }
+            .mchart-group { display: flex; flex-direction: column; gap: 8px; }
+            .mchart-group + .mchart-group { padding-top: 16px; border-top: 1px solid var(--line); }
+            .mchart-title { margin: 0; font-size: 16px; font-weight: 700; line-height: 1.4; color: var(--ink); }
+            .mchart-unit { margin: -8px 0 0; font-size: 14px; line-height: 1.5; color: var(--muted); }
+            .mchart-set { display: flex; flex-direction: column; gap: 4px; }
+            .mchart-set-label { margin: 4px 0 0; font-size: 13px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+            .mchart-bar { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px; align-items: center; font-size: 14px; color: var(--ink); }
+            .mchart-track { display: block; }
+            .mchart-fill { display: flex; align-items: center; justify-content: flex-end; box-sizing: border-box; min-width: 72px; height: 32px; padding: 0 12px; border-radius: 8px; font-size: 14px; font-weight: 700; white-space: nowrap; }
+            .mchart-fornax { background: linear-gradient(90deg, #f6b25a, var(--accent)); color: var(--abyss); }
+            .mchart-other { background: #e2d5c9; color: var(--ink); }
+            .mchart-note { margin: 0; font-size: 14px; line-height: 1.6; color: var(--muted); }
+            .mchart-note a { display: inline-block; padding: 12px 0; margin: -12px 0; white-space: nowrap; font-weight: 500; }
+            .mchart-note a::after { content: ' →'; }
+            @media (max-width: 480px) { .mchart { padding: 16px; } .mchart-bar { grid-template-columns: 88px minmax(0, 1fr); } }
 
             .steps { margin: 0; padding: 0; list-style: none; counter-reset: step; display: flex; flex-direction: column; gap: 16px; }
             .steps li { counter-increment: step; display: grid; grid-template-columns: 40px 1fr; gap: 14px; align-items: start; font-size: 17px; line-height: 1.5; color: #ecdccf; }
@@ -800,10 +870,34 @@ const theme = 'vitesse-dark';
             </section>
 
             <section class="results" id="results" aria-label="Measured, platforms and comparison">
-                <div class="wrap result-lines">
+                <div class="wrap mchart-layout">
+                <div class="result-lines">
                     <p><strong>Measured.</strong> Qwen3 4B streams 70 tokens a second into a Java callback, within 3% of llama.cpp’s own <code>llama-bench</code>, on a Radeon 8060S with Vulkan. <a href="/docs/benchmarks/">Benchmarks</a></p>
                     <p><strong>Runs on.</strong> Vulkan and ROCm on AMD, and Metal on Apple silicon, each tested every night. NVIDIA runs through Vulkan today; tested CUDA support is coming. <a href="/docs/platforms/">Set up on your platform</a></p>
                     {hasCompare && <p><strong>Compared.</strong> Next to ComfyUI, Ollama and LM Studio, with a source for every claim. <a href="/docs/compare/">How Fornax4j compares</a></p>}
+                </div>
+                <div class="mchart-col">
+                    <div class="mchart" role="img" aria-label={mchartLabel}>
+                        {mchartGroups.map((g) => (
+                            <div class="mchart-group">
+                                <p class="mchart-title">{g.title}</p>
+                                <p class="mchart-unit">{g.unit}</p>
+                                {g.sets.map((s) => (
+                                    <div class="mchart-set">
+                                        {g.sets.length > 1 && <p class="mchart-set-label">{s.label}</p>}
+                                        {s.bars.map((b) => (
+                                            <div class="mchart-bar">
+                                                <span class="mchart-runner">{b.runner}</span>
+                                                <span class="mchart-track"><span class:list={['mchart-fill', b.fornax ? 'mchart-fornax' : 'mchart-other']} style={`width: ${(b.value / g.max) * 100}%`}>{b.text}</span></span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                ))}
+                            </div>
+                        ))}
+                    </div>
+                    <p class="mchart-note">Songs aren’t like for like: ComfyUI ran {songWeights('ComfyUI')}, Fornax4j {songWeights('Fornax4j')}. Every figure, YuE2’s included, with the commands behind it: <a href="/docs/benchmarks/">Benchmarks</a></p>
+                </div>
                 </div>
             </section>
 
