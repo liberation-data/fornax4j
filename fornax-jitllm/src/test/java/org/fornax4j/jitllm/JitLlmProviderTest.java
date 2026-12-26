@@ -308,6 +308,11 @@ class JitLlmProviderTest {
         assertEquals(notALanguageModel.getMessage(), engine.getMessage());
         var memory = new IllegalStateException("jitllm ran out of GPU memory");
         assertSame(memory, JitLlmProvider.loadError(f, memory));
+        // only the code jitllm writes at its message's start counts, as a server reads it: not an (rc=7) further on
+        var named = new IllegalStateException("jitllm ran out of GPU memory loading /m/q (rc=7): x.gguf");
+        assertSame(named, JitLlmProvider.loadError(f, named));
+        var built = ChatJson.badRequest("unsupported architecture qwen3vl");
+        assertEquals(IllegalArgumentException.class, JitLlmProvider.loadError(f, built).getClass());
     }
 
     /** A use it loads nothing for is its own fault, not the request's. */

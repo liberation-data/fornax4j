@@ -67,8 +67,11 @@ decltype(auto) reading_reply(F && parse) {
     }
 }
 
-// The code a chat's exception fails it with: REPLY_UNREADABLE for a reply the parser couldn't read, else 7, the request's.
-int chat_failure(const std::exception & e) { return dynamic_cast<const unreadable_reply *>(&e) ? REPLY_UNREADABLE : 7; }
+// The code a call's exception fails it with: REPLY_UNREADABLE for a reply the parser couldn't read, else otherwise (a
+// chat's 7, the request's; guarded's own failed). The one place that rule lives.
+int chat_failure(const std::exception & e, int otherwise = 7) {
+    return dynamic_cast<const unreadable_reply *>(&e) ? REPLY_UNREADABLE : otherwise;
+}
 
 char * dup(const std::string & s) {
     char * p = (char *) malloc(s.size() + 1);
@@ -78,15 +81,16 @@ char * dup(const std::string & s) {
 }
 
 // Runs what a call does apart from computing (parsing, tokenizing, allocating): an exception there fails the call, where
-// crossing the C boundary would end the process. failed is what the function returns for one. A call on a handle that may
-// compute goes through on_handle, which runs this inside the model's breaker.
+// crossing the C boundary would end the process. failed is what the function returns for one, or for an int call
+// chat_failure's REPLY_UNREADABLE for a reply the parser couldn't read. A call on a handle that may compute goes through
+// on_handle, which runs this inside the model's breaker.
 template <class R, class F>
 R guarded(const char * what, R failed, F && body) noexcept {
     try {
         return body();
     } catch (const std::exception & e) {
         try { g_err = std::string(what) + ": " + e.what(); } catch (...) { g_err.clear(); }
-        if constexpr (std::is_same_v<R, int>) if (dynamic_cast<const unreadable_reply *>(&e)) return REPLY_UNREADABLE;
+        if constexpr (std::is_same_v<R, int>) return chat_failure(e, failed);
     }
     return failed;
 }

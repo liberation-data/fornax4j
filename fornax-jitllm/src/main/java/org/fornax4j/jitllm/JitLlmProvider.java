@@ -99,7 +99,7 @@ public final class JitLlmProvider extends InProcessProvider implements JsonChat 
      */
     static RuntimeException loadError(Found f, RuntimeException e) {
         if (e instanceof IllegalArgumentException) return new IllegalStateException(e.getMessage(), e);
-        if (String.valueOf(e.getMessage()).contains("(rc=7)"))
+        if (EngineFailure.code(e).orElse(-1) == ChatJson.BAD_REQUEST)   // read where the engine writes it, as a server reads it
             return new IllegalArgumentException(f.id() + ": " + EngineFailure.withoutCode(e), e);
         return e;
     }
