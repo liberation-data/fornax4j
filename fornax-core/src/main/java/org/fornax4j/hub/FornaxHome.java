@@ -1,18 +1,16 @@
 package org.fornax4j.hub;
 
 import org.fornax4j.HfCache;
+import org.fornax4j.api.SharedLocations;
 import org.fornax4j.api.internal.InstallRecord;
 
-import java.io.IOException;
 import java.lang.System.Logger.Level;
-import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
-import java.util.stream.Stream;
 
 /**
  * Fornax4j's own folders, where it keeps what is its own rather than a model's files (those are in the Hugging Face
@@ -92,7 +90,7 @@ public final class FornaxHome {
      * config sets no {@code data-dir} ({@link #sharedSets}): {@code sets/} in the account's own data folder,
      * {@code ~/.local/share/fornax} under the account's home from the OS
      * ({@link org.fornax4j.api.internal.AccountHome}), {@code ~\AppData\Local\fornax} on Windows
-     * ({@link org.fornax4j.api.SharedLocations#accountSets(String, String)}). Never from {@code user.home},
+     * ({@link SharedLocations#accountSets(String, String)}). Never from {@code user.home},
      * {@value #PROPERTY}, {@value #ENV}, {@code XDG_DATA_HOME} or an install record, so no app that starts the shared
      * server, or runs {@code fornax}'s commands for it, and no install made elsewhere, moves them: {@value #ENV}
      * places only an install's versions. install.sh moves sets kept in an earlier {@value #ENV} or
@@ -106,38 +104,39 @@ public final class FornaxHome {
 
     /** {@link #accountSets()} on the OS {@code osName}, for the account's home {@code accountHome}. */
     static Path accountSets(String osName, String accountHome) {
-        return org.fornax4j.api.SharedLocations.accountSets(osName, accountHome);
+        return SharedLocations.accountSets(osName, accountHome);
     }
 
     /**
      * The account's sets' folder as every OS had it before #1275, {@code ~/.local/share/fornax/sets} under the
      * account's home {@code accountHome}: still the account's on Linux, macOS and the others.
      */
-    static Path accountSets(String accountHome) { return org.fornax4j.api.SharedLocations.accountSets(accountHome); }
+    static Path accountSets(String accountHome) { return SharedLocations.accountSets(accountHome); }
 
     /**
      * The shared server's fine-tune sets' folder, for the shared server and {@code fornax}'s commands, which use what
      * it does (#1275): {@code sets} in the {@code data-dir} its config {@code l} sets, else the account's
-     * ({@link org.fornax4j.api.SharedLocations#sets}). Sets kept before #1275 in the account's
+     * ({@link SharedLocations#sets}). Sets kept before #1275 in the account's
      * {@code ~/.local/share/fornax/sets} ({@link #accountSets(String)}), the shared server's folder whatever its config
-     * said, aren't lost: while that folder alone has sets it is used, by reads and pulls alike, with a warning that
-     * says how to move them, as {@link #sets()} finds an earlier place ({@link #find}). Without {@link #sets()}'s
+     * said, aren't lost: while that folder alone has sets it is used, by reads and pulls alike. The choice is
+     * {@link SharedLocations#setsInUse}'s, the launcher's too, settled once a process and warned of
+     * here, with how to move them, as {@link #sets()} finds an earlier place ({@link #find}). Without {@link #sets()}'s
      * other fallbacks, which follow an app's own settings: no app's environment moves the shared server's sets.
      *
      * @throws org.fornax4j.api.internal.AccountHome.Unknown when the OS can't give the account's home
      */
-    public static Path sharedSets(org.fornax4j.api.SharedLocations l) {
+    public static Path sharedSets(SharedLocations l) {
         return sharedSets(l, System.getProperty("os.name"), org.fornax4j.api.internal.AccountHome.home());
     }
 
-    /** {@link #sharedSets(org.fornax4j.api.SharedLocations)} on the OS {@code osName}, for {@code accountHome}. */
-    static Path sharedSets(org.fornax4j.api.SharedLocations l, String osName, String accountHome) {
-        return earlierOr(accountSets(accountHome), l.sets(osName, accountHome));
+    /** {@link #sharedSets(SharedLocations)} on the OS {@code osName}, for {@code accountHome}. */
+    static Path sharedSets(SharedLocations l, String osName, String accountHome) {
+        return l.setsInUse(osName, accountHome, FornaxHome::earlierOr);
     }
 
     /**
      * {@code sets}, or {@code earlier} while it alone has sets ({@link #find}): settled once a process for the pair
-     * ({@link #FOUND}). No file is looked at when the two are one folder by name, the usual case.
+     * ({@link #FOUND}). No file is looked at, nor anything kept, when the two are one folder by name, the usual case.
      */
     private static Path earlierOr(Path earlier, Path sets) {
         if (earlier.toAbsolutePath().normalize().equals(sets.toAbsolutePath().normalize())) return sets;
@@ -208,11 +207,12 @@ public final class FornaxHome {
      * {@link #expandHome(String, String)}, {@link #sets(String, String, Function, String)}'s last three parameters,
      * the imports only they use, and FornaxHomeTest's tests of them; then
      * {@link #sets(String, String, Function, String)} is {@link #accountSets(String)}. The rest of the finding,
-     * {@link #earlierOr}, {@link #FOUND}, {@link #find}, {@link #MOVING}, {@link #hasSets} and {@link #sameFolder},
-     * and the models guide's "Moving fine-tune sets from an earlier folder", stay while #1275's earlier place is found ({@link #sharedSets}, and Windows' {@link #sets()}):
-     * when that goes too, {@link FineTunes#LOCK}, used only by {@link #hasSets}, can be the literal in
-     * {@code FineTunes.locked} again, and the guide's section can go, with the links to it: its environment table's
-     * sentence on earlier sets, and the changelog's.
+     * {@link #earlierOr}, {@link #FOUND}, {@link #find} and {@link #MOVING}, with
+     * {@link SharedLocations#earlierOr} and {@link SharedLocations#holdsSets}, and
+     * the models guide's "Moving fine-tune sets from an earlier folder", stay while #1275's earlier place is found
+     * ({@link #sharedSets}, and Windows' {@link #sets()}): when that goes too, {@link FineTunes#LOCK}, which
+     * {@code holdsSets} passes over, can be the literal in {@code FineTunes.locked} again, and the guide's section can
+     * go, with the links to it: its environment table's sentence on earlier sets, and the changelog's.
      */
     private static Path legacyRoot(String property, Function<String, String> env, String userHome) {
         if (property != null && !property.isBlank()) return expandHome(property, userHome);
@@ -235,24 +235,24 @@ public final class FornaxHome {
     /**
      * Which of {@code legacy}, where an earlier Fornax4j kept the sets ({@link #legacyRoot}), and {@code sets}, where
      * they are kept now, to use, logging a warning where the user has something to do. The old place while only it
-     * has sets; else the new, the old named in a warning if it has sets too. Only looks: no
-     * file or folder is made, moved or deleted, at either place. An old {@code sets} that is a link is fine, followed
-     * only to list it.
+     * has sets ({@link SharedLocations#earlierOr}, the shared server's launcher's choice too); else
+     * the new, the old named in a warning if it has sets too. Only looks: no file or folder is made, moved or
+     * deleted, at either place. An old {@code sets} that is a link is fine, followed only to list it.
      */
     static Path find(Path legacy, Path sets) {
-        if (!hasSets(legacy) || sameFolder(legacy, sets)) return sets;
         var log = System.getLogger(FornaxHome.class.getPackageName());
-        if (hasSets(sets)) {
+        if (SharedLocations.earlierOr(legacy, sets) != sets) {
+            log.log(Level.WARNING, "Using Fornax4j's fine-tune sets from " + legacy + ", where an earlier Fornax4j"
+                    + " kept them. Fornax4j keeps them in " + sets + " now, and a later release stops looking there:"
+                    + " to move them, stop Fornax4j and move the contents of " + legacy + " into " + sets + ": see "
+                    + MOVING + " (#1204)");
+            return legacy;
+        }
+        if (SharedLocations.holdsSets(legacy) && !SharedLocations.same(legacy, sets))
             log.log(Level.WARNING, "Fine-tune sets in " + legacy + ", where an earlier Fornax4j kept them, aren't"
                     + " used: Fornax4j uses those in " + sets + " now. To use the old ones, stop Fornax4j and move them"
                     + " into " + sets + ", checking first for sets of the same name: see " + MOVING + " (#1261)");
-            return sets;
-        }
-        log.log(Level.WARNING, "Using Fornax4j's fine-tune sets from " + legacy + ", where an earlier Fornax4j kept"
-                + " them. Fornax4j keeps them in " + sets + " now, and a later release stops looking there: to move"
-                + " them, stop Fornax4j and move the contents of " + legacy + " into " + sets + ": see " + MOVING
-                + " (#1204)");
-        return legacy;
+        return sets;
     }
 
     /**
@@ -261,26 +261,4 @@ public final class FornaxHome {
      */
     static final String MOVING =
             "https://fornax4j.org/docs/guides/models/#moving-fine-tune-sets-from-an-earlier-folder";
-
-    /**
-     * Whether {@code dir} is a folder with sets in it: anything but FineTunes' lock file, which a pull leaves behind;
-     * false when it can't be listed. Follows a link to list where it leads.
-     */
-    private static boolean hasSets(Path dir) {
-        if (!Files.isDirectory(dir)) return false;
-        try (Stream<Path> in = Files.list(dir)) {
-            return in.anyMatch(p -> !p.getFileName().toString().equals(FineTunes.LOCK));
-        } catch (IOException | RuntimeException e) {
-            return false;
-        }
-    }
-
-    /** Whether the two name one folder (one a link to the other, say), so the old place is the new. */
-    private static boolean sameFolder(Path a, Path b) {
-        try {
-            return Files.exists(b) && Files.isSameFile(a, b);
-        } catch (IOException | RuntimeException e) {
-            return false;
-        }
-    }
 }

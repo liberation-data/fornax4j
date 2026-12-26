@@ -234,7 +234,7 @@ public final class FineTunes {
 
     /**
      * The file in the folder whose lock is held while a manifest is written ({@link #locked}): left behind, so that
-     * FornaxHome, asking whether a folder has sets, passes over it.
+     * {@link org.fornax4j.api.SharedLocations#holdsSets}, asking whether a folder has sets, passes over it by this name.
      */
     static final String LOCK = ".names.lock";
 

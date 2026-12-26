@@ -131,8 +131,9 @@ No variable of the caller's moves these places, nor the fine-tune sets
 `XDG_CACHE_HOME`, `LOCALAPPDATA`, `FORNAX_HOME` or `FORNAX_MODEL_DIRS`. A shared server, or an app that starts it,
 says once that it ignores one that names another place (`HF_HUB_CACHE`, `HF_HOME`, `XDG_CACHE_HOME`,
 a `FORNAX_MODEL_DIRS` listing a folder that isn't in `model-dirs`), a `FORNAX_HOME` whose `sets/` holds fine-tune sets
-(which aren't the account's: running install.sh again moves them; with a `data-dir`, which aren't the
-shared server's: move them into its `sets` yourself), or a token variable that is set. Nor does the caller's `HF_ENDPOINT` or `HF_HUB_OFFLINE` reach it: the shared server asks
+(which aren't the account's: running install.sh again moves them, but on Windows, where install.sh doesn't run,
+move them yourself; with a `data-dir`, which aren't the shared server's: move them into its `sets` yourself; never the
+folder the shared server still uses while it kept them there [before](#the-keys)), or a token variable that is set. Nor does the caller's `HF_ENDPOINT` or `HF_HUB_OFFLINE` reach it: the shared server asks
 its `hub-endpoint`, online unless `offline = true`, as one app's mirror or offline setting shouldn't be every app's.
 
 The launcher is given only an allowlist of the caller's environment: the system's basics (`PATH`, `HOME`, the locale,

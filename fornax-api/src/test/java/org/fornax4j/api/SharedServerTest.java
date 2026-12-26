@@ -378,6 +378,26 @@ class SharedServerTest {
     }
 
     /**
+     * With a data-dir set and the sets the shared server kept before #1275 still only in the account's folder, which
+     * an explicit FORNAX_HOME names, the server uses those (FornaxHome.sharedSets): the launcher mustn't say it ignores
+     * them (#1275).
+     */
+    @Test void theLauncherDoesntSayItIgnoresTheSetsTheServerUses() throws Exception {
+        Path account = SharedLocations.accountSets(home().toString());
+        Files.createDirectories(account);
+        Files.writeString(account.resolve("a.json"), "{}");
+        Path userConfig = SharedLocations.userConfigDir(System.getProperty("os.name"), home().toString());
+        Files.createDirectories(userConfig);
+        Files.writeString(userConfig.resolve(SharedLocations.FILE), "data-dir = " + tmp.resolve("srv") + "\n");
+        var e = env(Map.of("FORNAX_HOME", account.getParent().toString()));
+        var shared = e.locations();
+        assertEquals(tmp.resolve("srv"), shared.dataDir());
+        Path sets = SharedServer.sets(e, shared);
+        assertEquals(account, sets, "the account's, while the data-dir's has none, as the server has it");
+        assertNull(shared.ignoredVariables(e.variables()::get, sets), "the launcher says nothing of the sets it uses");
+    }
+
+    /**
      * A launcher whose Java no installer wrote in (from before 0.4.9) is given the app's JAVA_HOME, where it finds its
      * Java; one with its Java written in isn't (#1261).
      */

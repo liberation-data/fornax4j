@@ -731,6 +731,45 @@ class SharedLocationsTest {
                 + "the fine-tune sets in " + f.resolve("sets") + " (FORNAX_HOME=" + fh + "), which aren't the shared"
                 + " server's (those are in " + dirSets + "): move the ones to keep there",
                 d.ignoredVariables(Map.of("FORNAX_HOME", fh)::get, dirSets));
+
+        // on Windows, where install.sh doesn't run, the account's aren't where it moves them either (#1275)
+        Path winSets = SharedLocations.accountSets("Windows 11", home());
+        assertEquals("the shared server's models are in " + l.hubCache() + " (model-cache from the default); ignoring "
+                + "the fine-tune sets in " + f.resolve("sets") + " (FORNAX_HOME=" + fh + "), which aren't the account's"
+                + " (those are in " + winSets + "): move the ones to keep there",
+                l.ignoredVariables(Map.of("FORNAX_HOME", fh)::get, winSets, "Windows 11"));
+        assertEquals(l.ignoredVariables(Map.of("FORNAX_HOME", fh)::get, sets),
+                l.ignoredVariables(Map.of("FORNAX_HOME", fh)::get, sets, "Mac OS X"), "install.sh's on macOS too");
+    }
+
+    /**
+     * The folder the shared server's sets are used from (#1275), the launcher's answer and the server's: its sets
+     * folder, but the account's ~/.local/share/fornax/sets, where it kept them before whatever its data-dir or OS, while
+     * only that holds sets (a pull's lock file isn't a set). Nothing made or moved.
+     */
+    @Test void theSetsInUseAreTheEarlierFolderWhileOnlyItHoldsSets() throws IOException {
+        Path account = SharedLocations.accountSets(home());
+        write(user(), "data-dir = " + tmp.resolve("srv") + "\n");
+        var d = resolve();
+        Path dirSets = tmp.resolve("srv/sets");
+        assertEquals(dirSets, d.setsInUse("Linux", home()), "sets in neither");
+        Files.createDirectories(account);
+        Files.writeString(account.resolve(".names.lock"), "");
+        assertEquals(dirSets, d.setsInUse("Linux", home()), "a lock file alone");
+        Files.writeString(account.resolve("a.json"), "{}");
+        assertEquals(account, d.setsInUse("Linux", home()), "only the earlier folder has sets");
+        assertFalse(Files.exists(dirSets), "nothing made");
+        Path winSets = SharedLocations.accountSets("Windows 11", home());
+        assertEquals(account, SharedLocations.resolve(tmp.resolve("none"), tmp.resolve("none"), "Windows 11", home())
+                .setsInUse("Windows 11", home()), "on Windows with no data-dir");
+        Files.createDirectories(dirSets);
+        Files.writeString(dirSets.resolve("b.json"), "{}");
+        assertEquals(dirSets, d.setsInUse("Linux", home()), "both: the folder of now");
+        List<Path> asked = new java.util.ArrayList<>();
+        assertEquals(dirSets, d.setsInUse("Linux", home(), (a, b) -> { asked.addAll(List.of(a, b)); return b; }));
+        assertEquals(List.of(account, dirSets), asked, "the pick is given the earlier folder, then the one of now");
+        assertTrue(Files.exists(account.resolve("a.json")), "nothing moved");
+        assertFalse(Files.exists(winSets), "nothing made");
     }
 
     /**

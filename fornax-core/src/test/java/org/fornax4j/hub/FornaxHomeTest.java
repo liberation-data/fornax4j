@@ -293,12 +293,14 @@ class FornaxHomeTest {
             return FornaxHome.sharedSets(locations(home, only), "Linux", home);
         });
         assertEquals(newSets(), found[0], "the account's, while the data-dir's has none");
+        assertEquals(found[0], locations(home, only).setsInUse("Linux", home), "the launcher's answer too");
         assertEquals(List.of(using(newSets(), only.resolve("sets"))), said);
 
         Path both = tmp.resolve("both");
         manifest(both.resolve("sets"), "b.json");
         said = logged(() -> found[0] = FornaxHome.sharedSets(locations(home, both), "Linux", home));
         assertEquals(both.resolve("sets"), found[0]);
+        assertEquals(found[0], locations(home, both).setsInUse("Linux", home), "the launcher's answer too");
         assertEquals(List.of(unused(newSets(), both.resolve("sets"))), said);
     }
 

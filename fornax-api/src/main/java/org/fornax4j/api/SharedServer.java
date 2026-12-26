@@ -610,11 +610,19 @@ public final class SharedServer {
      * said once in this JVM, as a warning.
      */
     static Map<String, String> childEnvironment(Environment env, SharedLocations shared, Path launcher) {
-        return childEnvironment(env.variables(), shared, shared == null ? null : shared.sets(env.osName(), env.home()),
-                launcher, env::home, m -> {
-                    if (IGNORED_WARNED.compareAndSet(false, true))
-                        System.getLogger(SharedServer.class.getName()).log(System.Logger.Level.WARNING, m);
-                });
+        return childEnvironment(env.variables(), shared, sets(env, shared), launcher, env::home, m -> {
+            if (IGNORED_WARNED.compareAndSet(false, true))
+                System.getLogger(SharedServer.class.getName()).log(System.Logger.Level.WARNING, m);
+        });
+    }
+
+    /**
+     * The fine-tune sets the shared server of {@code shared}'s locations uses, for {@code env}'s OS and account home
+     * ({@link SharedLocations#setsInUse}, as the server finds them), which the launcher says what it ignores beside
+     * ({@link SharedLocations#ignoredVariables}); null for no shared server.
+     */
+    static Path sets(Environment env, SharedLocations shared) {
+        return shared == null ? null : shared.setsInUse(env.osName(), env.home());
     }
 
     /**
