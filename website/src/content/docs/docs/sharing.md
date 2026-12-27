@@ -62,7 +62,7 @@ An example (every value in it is made up):
   "url": "http://127.0.0.1:54154",
   "port": 54154,
   "pid": 41237,
-  "version": "0.4.9",
+  "version": "0.4.10",
   "token": "kM3v...43 characters, base64url, no padding",
   "started": "2026-12-18T05:12:09Z",
   "pidStarted": "2026-12-18T05:12:07.412Z"
@@ -215,7 +215,7 @@ The install record is `~/.local/share/fornax/install.json` under the account's h
 example (the path, version and time are made up):
 
 ```json
-{"format": 1, "launcher": "/home/jo/.local/share/fornax/fornax-cli-0.4.9/bin/fornax", "version": "0.4.9",
+{"format": 1, "launcher": "/home/jo/.local/share/fornax/fornax-cli-0.4.10/bin/fornax", "version": "0.4.10",
  "installedBy": "install.sh", "installedAt": "2026-12-25T01:02:03Z"}
 ```
 
@@ -261,16 +261,42 @@ MUST NOT ask again at every start.
    from a mirror the app chose;
 2. check the manifest's signature with [minisign](https://jedisct1.github.io/minisign/) against Fornax4j's public key,
    which the app pins in its own code;
-3. check the archive's SHA-256 against the signed manifest, and its own signature against the same key;
+3. check the archive's SHA-256 against the signed manifest;
 4. on any mismatch, refuse to install, delete what it downloaded, and tell the person which check failed.
 
 <a id="rule-3-6" href="#rule-3-6">**Rule 3.6**</a> A `SHA256SUMS` from the same release page shows the bytes arrived
 whole, not who made them: an app MUST NOT take it in place of the signature.
 
+Each archive also has its own `.minisig` beside it, for people who check a download by hand with the minisign command
+line tool. The docs zip and the docs in one file have no `.minisig` of their own: their lines in `SHA256SUMS`, which is
+signed, cover them.
+
 ### The release manifest
 
 Each release attaches a `manifest.json` and its `manifest.json.minisig`, signed with Fornax4j's key, and a stable
-URL always gives the latest one, so an installer never reads release pages. An example (the version, date, sizes and
+URL always gives the latest one, so an installer never reads release pages:
+`https://github.com/liberation-data/fornax4j/releases/latest/download/manifest.json` (and `manifest.json.minisig`
+beside it), which GitHub's own redirect sends to the latest release, never a pre-release. Releases after 0.4.9 have
+them. They are attached an hour or two after the release itself appears, after its upload to Maven Central, so for that
+while the URL may answer 404, or give the manifest before its `.minisig`: an installer takes either as no release to
+offer yet, and asks again later.
+
+Fornax4j's key, also in
+[`fornax4j-release.pub`](https://github.com/liberation-data/fornax4j/blob/main/fornax4j-release.pub) in the repository:
+
+```
+untrusted comment: minisign public key B65C5F3976113F2A
+RWQqPxF2OV9ctlwlyfWy16Pjj6AVjtQtmNb9ywEJl9t8q0cN8GE4h1ZU
+```
+
+Releases sign in minisign's legacy mode (`minisign -S -l`): each signature is Ed25519 over the file itself, algorithm
+`Ed`, so any Ed25519 library checks it, with no BLAKE2b (Java's own `Signature.getInstance("Ed25519")` does;
+fornax-api's checker is `org.fornax4j.api.internal.Minisign`). The manifest, `SHA256SUMS` and each archive are signed,
+and each trusted comment names the file and the version: `file:manifest.json version:0.4.10`.
+
+Today's archives are the `fornax-cli` zips that install.sh installs, keyed by the platform their names end in
+(`linux-x86_64-vulkan`, `macos-aarch64-metal`); `installedSize` is the zip's unzipped total. Until an older fornax-api
+reads the manifest, `minimumClient` is the release's own version. An example (the version, date, sizes and
 digests are made up):
 
 ```json
@@ -279,21 +305,21 @@ digests are made up):
   "version": "0.4.10",
   "line": "0.4",
   "released": "2027-01-08T10:00:00Z",
-  "minimumClient": "0.4.9",
+  "minimumClient": "0.4.10",
   "platforms": {
     "linux-x86_64-vulkan": {
-      "url": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-server-0.4.10-linux-x86_64-vulkan.tar.gz",
+      "url": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-cli-0.4.10-linux-x86_64-vulkan.zip",
       "size": 98500000,
       "installedSize": 214000000,
       "sha256": "9f2c...64 hex digits",
-      "signature": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-server-0.4.10-linux-x86_64-vulkan.tar.gz.minisig"
+      "signature": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-cli-0.4.10-linux-x86_64-vulkan.zip.minisig"
     },
     "macos-aarch64-metal": {
-      "url": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-server-0.4.10-macos-aarch64-metal.tar.gz",
+      "url": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-cli-0.4.10-macos-aarch64-metal.zip",
       "size": 83000000,
       "installedSize": 181000000,
       "sha256": "0b7e...64 hex digits",
-      "signature": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-server-0.4.10-macos-aarch64-metal.tar.gz.minisig"
+      "signature": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-cli-0.4.10-macos-aarch64-metal.zip.minisig"
     }
   }
 }
@@ -331,7 +357,8 @@ digests are made up):
 ```
 
 <a id="rule-3-7" href="#rule-3-7">**Rule 3.7**</a> The sizes are in bytes, for the offer above. An installer MUST refuse
-a manifest whose `version` isn't the one it asked for, or whose platform entry it doesn't find.
+a manifest whose `version` isn't the version its signature's trusted comment names, or isn't the one it asked for (when
+it asked for one rather than the latest), or whose platform entry it doesn't find.
 
 ### Where it goes
 
@@ -339,7 +366,7 @@ Per user, in Fornax4j's own place, never inside an app's folder: `~/.local/share
 Linux and macOS alike. It is a fixed place, so every app finds it without anyone's environment: `HOME` and
 `XDG_DATA_HOME` don't move it.
 
-Each version goes in its own folder there (`fornax-cli-0.4.9/`), a `current` link points at the one in use, and the
+Each version goes in its own folder there (`fornax-cli-0.4.10/`), a `current` link points at the one in use, and the
 install record (`install.json`, above) sits beside them, where `SharedServer` reads it. Earlier versions stay beside
 the new one, and `current` switches by an atomic rename, so an update or a rollback is a switch, not an overwrite. A
 person who installs with install.sh may set `FORNAX_HOME` to put the versions elsewhere, but the record always stays in
@@ -376,12 +403,12 @@ only its own entry in the client registry (section 5), through Fornax4j.
 
 ### Compatibility lines
 
-- A server's line is `0.y` before 1.0 (`0.4.9` is on `0.4`) and the major version from 1.0 (`1.2.3` is on `1`).
+- A server's line is `0.y` before 1.0 (`0.4.10` is on `0.4`) and the major version from 1.0 (`1.2.3` is on `1`).
   `GET /v1/info` says it as `line`, and fornax-api's `CompatibilityLine.of(version)` computes it.
 - Within a line, a release never breaks an app that works with an earlier release of that line. A breaking change
   starts a new line.
 - <a id="rule-4-1" href="#rule-4-1">**Rule 4.1**</a> An app MUST declare the range it works with, not only a minimum.
-  fornax-api's default is the app's own line at its version or later (`[0.4.9,0.5)` for an app on 0.4.9);
+  fornax-api's default is the app's own line at its version or later (`[0.4.10,0.5)` for an app on 0.4.10);
   `versions("0.4")` or an interval says another. A bare version is refused, as it could mean "exactly" or "or later".
 - A server outside the range is `IncompatibleServer`, and is left running.
 - There are two checks, one each way. The app's own range, through `SharedServer.Options`' `versions(...)`, says the
@@ -436,7 +463,7 @@ The file, in Fornax4j's install folder:
     {
       "id": "org.example.app",
       "name": "Example App",
-      "versions": "[0.4.9,0.5)",
+      "versions": "[0.4.10,0.5)",
       "appVersion": "2.3.0",
       "registered": "2026-12-27T09:00:00Z",
       "lastSeen": "2026-12-27T09:00:00Z"

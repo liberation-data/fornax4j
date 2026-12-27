@@ -13,7 +13,7 @@ messages until the release that has them is on Maven Central and its advisory is
 | 2 | **Test** it: the full suites on Vulkan, HIP and Metal, and the model-free build | the raw logs are read, the skips counted against the last release's, and the libraries' hashes are of this commit. Every test task ran: a run that rebuilt the natives passes `--rerun` to its test tasks (`./gradlew :fornax-llama:test --rerun --tests ...`) or runs `cleanTest` first, and no test task in the log says UP-TO-DATE or FROM-CACHE. Until [#880](https://github.com/liberation-data/fornax4j/issues/880) a test task's inputs name the natives' folder but not the libraries in it, so after `native/build.sh` rebuilds one, Gradle can call the task up to date and show the old results, saying nothing (a stale Metal pass, #875) | |
 | 3 | **Dry run:** `gh workflow run release.yml --ref <branch> -f dry_run=true` (add `-f version=<version>` if `gradle.properties` doesn't say `<version>-SNAPSHOT`) | it passes, every job. Before tagging, every time: it runs tests without a GPU, which the suites don't, and checks `jbang-catalog.json`, the changelog's top heading and the docs against the version | |
 | 4 | **Tag and publish** `v<version>` on GitHub, from that commit | the release workflow waits for approval | maintainer |
-| 5 | **Upload** to maven.liberation-data.com, then Maven Central ([below](#our-own-repository)) | `release-assets`: install.sh's downloads and `SHA256SUMS` are on the release; `verify-central` passes: the sample builds from repo1.maven.org; and then `docs-assets`: the docs zip and the docs' single file are on the release, and it has started the Website workflow, which serves the tag's docs pages with them at `/docs.zip` and `/fornax4j-docs.md` (the site serves the newest release by version, not a draft or pre-release, that has its docs zip, single file and their `.sha256` files, so until then it keeps the last release's docs, and each build says, in one line, which release it passed over). If `verify-central` fails or times out, re-run it (Re-run failed jobs): `docs-assets` runs again with it. If only the Website run didn't start (a warning in `docs-assets`), run the Website workflow by hand. If it published the engines', ONNX Runtime's or ffmpeg's jars, their `artifact.sha256` lines it printed are pinned in a pull request of their own, checked against the jars it uploaded and Maven Central's ([the engines'](#the-engines-natives-jars), [ONNX Runtime's](#onnx-runtimes-jars), [ffmpeg's](#ffmpegs-jars)): the next release fails until they are. That pull request also runs `scripts/update-verification-metadata.sh`, which then lists the new jars' checksums from Central, where the next release resolves them (`gradle/verification-metadata.xml`, #1166) | maintainer, in `release` |
+| 5 | **Upload** to maven.liberation-data.com, then Maven Central ([below](#our-own-repository)) | `release-assets`: install.sh's downloads, `SHA256SUMS` and the release manifest `manifest.json`, each with its `.minisig`, are on the release; `verify-central` passes: the sample builds from repo1.maven.org; and then `docs-assets`: the docs zip and the docs' single file are on the release, and it has started the Website workflow, which serves the tag's docs pages with them at `/docs.zip` and `/fornax4j-docs.md` (the site serves the newest release by version, not a draft or pre-release, that has its docs zip, single file and their `.sha256` files, so until then it keeps the last release's docs, and each build says, in one line, which release it passed over). If `verify-central` fails or times out, re-run it (Re-run failed jobs): `docs-assets` runs again with it. If only the Website run didn't start (a warning in `docs-assets`), run the Website workflow by hand. If it published the engines', ONNX Runtime's or ffmpeg's jars, their `artifact.sha256` lines it printed are pinned in a pull request of their own, checked against the jars it uploaded and Maven Central's ([the engines'](#the-engines-natives-jars), [ONNX Runtime's](#onnx-runtimes-jars), [ffmpeg's](#ffmpegs-jars)): the next release fails until they are. That pull request also runs `scripts/update-verification-metadata.sh`, which then lists the new jars' checksums from Central, where the next release resolves them (`gradle/verification-metadata.xml`, #1166) | maintainer, in `release` |
 | 6 | **JBang catalog:** pull `fornax4j/jbang-catalog`, then copy the tag's `jbang-catalog.json` | its `check-drift.sh` passes, and `jbang fornax@fornax4j --version` says the version (GitHub caches the file for 5 minutes) | |
 | 7 | **Studio:** `fornax.ref` is the tag's commit, `package.json` has its version, `npm test`, and the install checks for rpm and deb | the packaging jobs pass on the pull request and, by hand, the signed Mac build on main | maintainer, to merge |
 | 8 | **Studio's release:** publish `v<version>` as a pre-release, so that it isn't the latest before its downloads are there | the .deb, .rpm, .dmg and .zip are attached | maintainer, in `release`, once per workflow |
@@ -172,6 +172,36 @@ deletes after. Then every signature must be that key's: in a release, the releas
 (`D69F0A52E1FB250B`), so a release signed by any other key put into the environment stops before anything is uploaded;
 in a dry run, never that id. A new release key changes the pin in the pull request that says so.
 
+**The minisign key** (`MINISIGN_SECRET_KEY`, the key file `minisign -G -E` wrote, and `MINISIGN_PASSWORD`) is the
+`release` environment's alone too, read on the same condition ([#1378](https://github.com/liberation-data/fornax4j/issues/1378)).
+After building the `fornax-cli` downloads, the publish job writes the release manifest (`scripts/release-manifest.sh`,
+tested by `scripts/release-manifest-test.sh` in CI), then "Sign the downloads with minisign"
+(`.github/scripts/minisign-sign.sh`, tested by `minisign-sign-test.sh` in CI) signs `manifest.json`, `SHA256SUMS` and
+each `fornax-cli` zip in legacy mode (`minisign -S -l`, so fornax-api's `Minisign` checks them with the JDK's Ed25519),
+with minisign from Ubuntu's archive (the step logs its version). The key goes to minisign through a pipe
+(`-s /dev/fd/3`) and the password on its stdin, so neither is written to disk or put on a command line, and the script
+runs nothing but minisign while it holds them. Then each signature is checked with `minisign -V` against
+`fornax4j-release.pub` at the repository's root, whose key `Minisign.FORNAX4J_KEY` builds in (MinisignTest checks they
+are the same). A dry run gets no key and signs with a throwaway one made in the step. `release-assets` checks each of
+those files' signature against `fornax4j-release.pub` again, then attaches exactly those files and their `.minisig`.
+
+`portal-token-check.yml` checks the key before a release does: in the `release` environment, with minisign from
+Ubuntu's archive (it logs the version), it signs a throwaway file with the environment's key and password, handled as
+the release handles them (the same script), and checks the signature's key id and the signature against
+`fornax4j-release.pub`. Run it after putting a new minisign key or password into the environment, as for any secret.
+
+If the step fails, nothing has been uploaded yet: fix it and run the job again (Re-run failed jobs, which asks for the
+approval again).
+- "isn't set in the release environment": put the secret in (`gh secret set MINISIGN_SECRET_KEY --env release <
+  key-file`, and the same for `MINISIGN_PASSWORD`), and run `portal-token-check.yml` (above).
+- "Wrong password": `MINISIGN_PASSWORD` isn't the key file's password.
+- "doesn't verify with fornax4j-release.pub": the environment's key isn't the one whose public key is in the repository.
+  Put the right key in. A new key is a change of its own: the new `fornax4j-release.pub`, `Minisign.FORNAX4J_KEY`,
+  and the key in the CLI guide and the sharing spec, in one pull request, since apps that pinned the old key refuse
+  releases signed with the new one.
+- minisign itself failed to install or run: Ubuntu 24.04 has 0.11, which reads keys made by 2.0.1 with `-E`. A later
+  runner image with a minisign that can't is fixed in the step, never by downloading minisign from elsewhere.
+
 **One signed bundle, both places.** The publish job signs into a local repository and checks it, as before, then zips
 what it holds of `org.fornax4j` with each file's checksums: the bundle, kept as the run's artifact
 `maven-bundle-<version>`. `.github/scripts/maven-mirror.sh` pushes the bundle's files to liberation-data/maven, then
@@ -311,7 +341,8 @@ reviewer. A dry run skips the environment, so it never has the token and can't s
 **Check it** after putting a new token (or any secret) into the environment, before the release that needs it:
 `gh workflow run portal-token-check.yml --ref main`, then approve it in `release`. It checks that each secret the
 publish job reads is set, then asks the Portal one authenticated, read-only question: whether `fornax-core` at the
-changelog's top version is published. Yes or no is the Portal accepting the token; nothing is uploaded. Anything else
+changelog's top version is published. Yes or no is the Portal accepting the token; nothing is uploaded. Then it signs
+a throwaway file with the minisign key and checks it against `fornax4j-release.pub` ([above](#our-own-repository)). Anything else
 fails it: an answer of 401 or 403 is a refused token, and a 429 or 5xx is the Portal unable to answer (run it again).
 
 **Moving a secret into the environment.** An environment secret wins over a repository secret of the same name, so

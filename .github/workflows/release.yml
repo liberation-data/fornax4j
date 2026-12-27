@@ -8,7 +8,8 @@
 # and signs every jar as a release does (with a throwaway key, #1171), and stops before the upload; the signed
 # repository is left as an artifact to look through. A run by hand that isn't a dry run must be on a v* tag.
 # A release also gets, attached on GitHub, the fornax command's distribution for each platform and a SHA256SUMS of
-# them, which install.sh (fornax4j.org/install.sh) installs from; a dry run keeps them as an artifact.
+# them, which install.sh (fornax4j.org/install.sh) installs from, and the release manifest (manifest.json) that names
+# them for an app's installer, each signed with minisign (#1378); a dry run keeps them as an artifact.
 # It gets the docs as Markdown too, fornax4j-docs-<version>.zip (its format is in RELEASING.md) and every page in one
 # file, fornax4j-docs-<version>.md, built by the docs job
 # from the tagged tree, with its line in SHA256SUMS and its own .sha256.
@@ -1042,6 +1043,40 @@ jobs:
           acct=$(getent passwd "$(id -un)" | cut -d: -f6)
           "$acct/.local/bin/fornax" --version | grep -Fx "fornax $VERSION"
 
+      # The release manifest (#1378): manifest.json, as the sharing spec describes it, for the fornax-cli downloads
+      # above: an entry per platform with its URL, size, unzipped size, SHA-256 and signature's URL. release-assets
+      # attaches it, so releases/latest/download/manifest.json is always the latest release's.
+      - name: Write the release manifest
+        run: scripts/release-manifest.sh "$RUNNER_TEMP/cli-dist" "$VERSION"
+
+      # minisign from Ubuntu's own archive, logging its version. The runner's Microsoft apt source answers 403 at
+      # times, and nothing here comes from it, so it goes first (#910).
+      - name: Install minisign
+        run: |
+          set -euo pipefail
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          sudo apt-get update -qq && sudo apt-get install -y -qq minisign > /dev/null
+          minisign -v
+
+      # manifest.json, SHA256SUMS and each fornax-cli zip, signed with minisign in legacy mode (-l: Ed25519 over the
+      # file itself, which fornax-api's Minisign checks with the JDK alone), each with a .minisig beside it that
+      # release-assets attaches (.github/scripts/minisign-sign.sh, tested by minisign-sign-test.sh in CI). The same set
+      # release-assets verifies and uploads: a file added here is added there too. The key (MINISIGN_SECRET_KEY, the key
+      # file, and MINISIGN_PASSWORD) is the release environment's alone, as the Maven signing key is (#1171): a release
+      # signs with it or fails here, before anything is uploaded. The script gives minisign the key through a pipe and
+      # the password on its stdin, so neither is written to disk nor on a command line, and runs nothing else while it
+      # holds them. A dry run gets neither and signs with a throwaway key made here. Then every signature is checked
+      # against the key it must be: the repository's fornax4j-release.pub in a release, so one signed with any other key
+      # fails the release.
+      - name: Sign the downloads with minisign
+        env:
+          MINISIGN_SECRET_KEY: ${{ needs.version.outputs.dry_run != 'true' && secrets.MINISIGN_SECRET_KEY || '' }}
+          MINISIGN_PASSWORD: ${{ needs.version.outputs.dry_run != 'true' && secrets.MINISIGN_PASSWORD || '' }}
+        run: |
+          set -euo pipefail
+          zips=("$RUNNER_TEMP/cli-dist/fornax-cli-$VERSION-"*.zip)
+          .github/scripts/minisign-sign.sh "$RUNNER_TEMP/cli-dist" "$VERSION" manifest.json SHA256SUMS "${zips[@]##*/}"
+
       - uses: actions/upload-artifact@v7
         with:
           name: fornax-cli-dist-${{ env.VERSION }}
@@ -1138,9 +1173,10 @@ jobs:
             *) echo "::error::Couldn't tell whether Maven Central took Fornax4j $VERSION: see the steps above"; exit 1 ;;
           esac
 
-  # After the upload to Maven Central: the fornax-cli downloads and their SHA256SUMS, which install.sh fetches, onto the
-  # GitHub release. Not the docs: docs-assets attaches them once Central serves the release. One of the two jobs that
-  # write to the repository; neither runs a build.
+  # After the upload to Maven Central: the fornax-cli downloads and their SHA256SUMS, which install.sh fetches, and the
+  # release manifest, each with its minisign signature (#1378), onto the GitHub release. Not the docs: docs-assets
+  # attaches them once Central serves the release. One of the two jobs that write to the repository; neither runs a
+  # build.
   release-assets:
     name: Attach the fornax-cli downloads to v${{ needs.version.outputs.version }}
     needs: [version, publish]
@@ -1155,10 +1191,25 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      # fornax4j-release.pub alone, to check the signatures against
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: fornax4j-release.pub
+          sparse-checkout-cone-mode: false
+
       - uses: actions/download-artifact@v8
         with:
           name: fornax-cli-dist-${{ env.VERSION }}
           path: cli-dist
+
+      # minisign from Ubuntu's own archive, as the publish job installs it (the Microsoft apt source first, #910).
+      - name: Install minisign
+        run: |
+          set -euo pipefail
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          sudo apt-get update -qq && sudo apt-get install -y -qq minisign > /dev/null
+          minisign -v
 
       - name: Upload them
         run: |
@@ -1168,7 +1219,14 @@ jobs:
             echo "::notice::no GitHub release v$VERSION to attach the fornax-cli downloads to"; exit 0
           fi
           (cd cli-dist && sha256sum -c SHA256SUMS)
-          gh release upload "v$VERSION" cli-dist/fornax-cli-*.zip cli-dist/SHA256SUMS --clobber
+          # What is attached, each with its .minisig: the set the publish job's "Sign the downloads with minisign" signs
+          # (a file added there is added here). Each must verify with fornax4j-release.pub, or nothing is attached.
+          files=(cli-dist/fornax-cli-"$VERSION"-*.zip cli-dist/SHA256SUMS cli-dist/manifest.json)
+          for f in "${files[@]}"; do
+            minisign -V -q -p fornax4j-release.pub -m "$f" -x "$f.minisig" \
+              || { echo "::error::${f#cli-dist/} doesn't verify with fornax4j-release.pub"; exit 1; }
+          done
+          gh release upload "v$VERSION" "${files[@]}" "${files[@]/%/.minisig}" --clobber
 
   # After a release: wait until Maven Central serves every artifact, then build the sample from Central alone, the
   # way a user would (built, not run: runners have no GPU to run it on). No secrets: it asks repo1.maven.org alone, as
