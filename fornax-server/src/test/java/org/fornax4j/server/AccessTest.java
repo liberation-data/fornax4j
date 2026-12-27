@@ -3696,6 +3696,7 @@ class AccessTest {
      * one without the totals for a caller refused {@code observe}, decided in its clip's own call; the whole one for a
      * caller allowed it. Its holder ({@link #noRoom}'s {@code CHAT:a}) is no model the server keeps, so with rules it is
      * hidden from both ({@link Access#knowing}): the two compose, its size not in the sum without the totals either.
+     * The {@code observe} carries the clip's call id and its request's id (#1134), and is in the clip's record.
      */
     @Test void aClipRefusedForWantOfMemoryFailsWithoutTheTotals() throws Exception {
         var refused = noRoom();
@@ -3707,6 +3708,8 @@ class AccessTest {
         for (boolean observes : List.of(false, true)) {
             decide = (c, a) -> a.kind().equals("observe") && !observes ? Decision.refuse("not an operator")
                     : Decision.allow();
+            asked.clear();
+            records.clear();
             var r = sendAs("POST", "/v1/videos", "{\"model\": \"" + VIDEO + "\", \"prompt\": \"a kiln\", \"frames\": 9}",
                     "alice");
             assertEquals(200, r.statusCode(), r.body());
@@ -3719,6 +3722,21 @@ class AccessTest {
             Map<?, ?> error = (Map<?, ?>) job.get("error");
             assertEquals("insufficient_memory", error.get("code"), job.toString());
             assertEquals(observes ? whole : withoutTotals, error.get("message"), job.toString());
+            List<Action> observed = asked.stream().filter(x -> x.kind().equals("observe")).toList();
+            assertEquals(1, observed.size(), "observe asked once, by the clip: " + asked);
+            Action observe = observed.getFirst();
+            assertNotEquals(observe.request(), observe.call(), "asked in the clip's call, under its request");
+            Event clip = null, request = null;
+            while (clip == null || request == null) {
+                Event e = records.poll(10, TimeUnit.SECONDS);
+                assertNotNull(e, "the request's record and its clip's: " + request + ", " + clip);
+                if (e.call().equals(observe.call())) clip = e;
+                if (e.call().equals(observe.request())) request = e;
+            }
+            assertEquals(observe.request(), clip.request(), "the clip's record has its request's id");
+            assertEquals(observe.request(), request.request(), "and that is the id of the request that made the job");
+            assertTrue(clip.actions().contains(observe), clip.toString());
+            assertFalse(request.actions().contains(observe), request.toString());
         }
     }
 
