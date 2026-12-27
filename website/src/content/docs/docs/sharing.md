@@ -637,7 +637,8 @@ fornax-api takes the account's home from the OS ([Rule 2.1](#rule-2-1)). Today, 
   `XDG_CACHE_HOME`), and with none of them `.cache/huggingface` in the account's home, whatever `HOME` says: most often
   the cache the shared server uses too. To keep the tests' downloads out of it, set `HF_HOME` to a temporary folder and
   unset `HF_HUB_CACHE`, which wins over it. It unpacks its native libraries into the account's cache as well
-  (`~/.cache/fornax`, `~/Library/Caches/fornax` on macOS) unless `FORNAX_CACHE_DIR` names another, by its full path.
+  (`$XDG_CACHE_HOME/fornax` or `~/.cache/fornax`, `~/Library/Caches/fornax` on macOS) unless `FORNAX_CACHE_DIR`
+  names another, by its full path.
 - It reads and writes fine-tune sets in the account's `sets/` folder (in `~/.local/share/fornax`), which no variable
   moves today. Keep the tests from pulling fine-tunes.
 - Without `FORNAX_SERVER_COMMAND`, the tests' server is started with the account's installed launcher, the one the
