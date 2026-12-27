@@ -555,8 +555,9 @@ class SharedPlacementTest {
         var status = call(server, "GET", "/api/models");
         assertNotNull(status.get("problem"), status.toString());
         for (String route : List.of("/api/models/load", "/api/models/pin", "/api/models/unpin", "/api/models/unload",
-                "/api/models/estimate")) {
-            var r = post(server, route, "{\"id\": \"video:ltx-2.5-distilled\", \"contextLengths\": [4096]}");
+                "/api/models/estimate", "/api/video")) {
+            var r = post(server, route, "{\"id\": \"video:ltx-2.5-distilled\", \"contextLengths\": [4096], "
+                    + "\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"a fox\"}");
             assertEquals(409, r.statusCode(), route + ": " + r.body());
             assertEquals(Features.VIDEO_NEEDS_OWN_SERVER, Json.object(r.body()).get("error"), route);
         }
