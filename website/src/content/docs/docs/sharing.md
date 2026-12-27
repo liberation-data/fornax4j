@@ -628,11 +628,18 @@ fornax-api takes the account's home from the OS ([Rule 2.1](#rule-2-1)). Today, 
 - Add `start(false)` where the tests need no server. `connect()` then joins one that runs for that folder, and with
   none it throws `NotRunning` and starts nothing.
 - A server started for the tests' folder is detached, as the shared one is, and keeps running after the tests. Stop it
-  when they end: its pid is in that folder's `server.json`.
+  when they end: its pid is in that folder's `server.json`. It never starts through the login service, which serves
+  only the shared server's data directory.
+- It listens on the shared server's port, 54154, as `connect()` gives it no other: while the shared server runs, the
+  tests' can't start, and while the tests' runs, the shared one can't. A stand-in launcher in `FORNAX_SERVER_COMMAND`
+  that runs the installed one with what it is given and `--port 0` gets it a free port.
 - A server for the tests' folder still uses the model cache the app's environment names (`HF_HUB_CACHE`, `HF_HOME` or
   `XDG_CACHE_HOME`), and with none of them `.cache/huggingface` in the account's home, whatever `HOME` says: most often
   the cache the shared server uses too. To keep the tests' downloads out of it, set `HF_HOME` to a temporary folder and
-  unset `HF_HUB_CACHE`, which wins over it.
+  unset `HF_HUB_CACHE`, which wins over it. It unpacks its native libraries into the account's cache as well
+  (`~/.cache/fornax`, `~/Library/Caches/fornax` on macOS) unless `FORNAX_CACHE_DIR` names another, by its full path.
+- It reads and writes fine-tune sets in the account's `sets/` folder (in `~/.local/share/fornax`), which no variable
+  moves today. Keep the tests from pulling fine-tunes.
 - Without `FORNAX_SERVER_COMMAND`, the tests' server is started with the account's installed launcher, the one the
   install record names. `FORNAX_SERVER_COMMAND` names a stand-in, looked for before any installed one (section 3).
 
