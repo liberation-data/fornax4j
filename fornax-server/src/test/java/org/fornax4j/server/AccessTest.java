@@ -3527,6 +3527,8 @@ class AccessTest {
         assertEquals(List.of(true), e.asked());
         assertEquals(Event.Outcome.COMPLETED, e.outcome());
         assertEquals(200, e.status());
+        assertNull(e.bodySha256(), "a GET reads no body: none to hash");
+        assertEquals(java.time.Duration.ZERO, e.gpuTime(), "an observe runs nothing on the GPU");
     }
 
     /**
@@ -3546,6 +3548,8 @@ class AccessTest {
         assertEquals(Event.Outcome.FAILED, e.outcome());
         assertEquals(200, e.status());
         assertEquals(List.of(true), e.asked());
+        assertNull(e.bodySha256(), "a GET reads no body: none to hash");
+        assertEquals(java.time.Duration.ZERO, e.gpuTime(), "an observe runs nothing on the GPU");
     }
 
     /**
@@ -3566,6 +3570,8 @@ class AccessTest {
         assertEquals(List.of("estimate", "observe"), e.actions().stream().map(Action::kind).toList());
         assertEquals(Event.Outcome.FAILED, e.outcome());
         assertEquals(200, e.status());
+        assertNull(e.bodySha256(), "a GET reads no body: none to hash");
+        assertEquals(java.time.Duration.ZERO, e.gpuTime(), "an observe runs nothing on the GPU");
     }
 
     /**
@@ -3875,6 +3881,9 @@ class AccessTest {
             assertEquals(observe.request(), request.request(), "and that is the id of the request that made the job");
             assertTrue(clip.actions().contains(observe), clip.toString());
             assertFalse(request.actions().contains(observe), request.toString());
+            assertNull(clip.bodySha256(), "a failed clip has no body of its own either");
+            assertNotNull(request.bodySha256(), "its request's own record has its body's: " + request);
+            assertEquals(java.time.Duration.ZERO, request.gpuTime(), "the clip's work is no time of its request's");
         }
     }
 
