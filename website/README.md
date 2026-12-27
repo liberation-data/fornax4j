@@ -41,6 +41,12 @@ npm test          # src/lib's tests (node:test)
   `fornax4j:docs-release` meta tag. The landing page links into the docs, so it links only to pages the latest release
   has: one only main has is a 404. Its test is `scripts/docs-from-release-test.sh`. To see the site as it would be
   published: `scripts/docs-from-release.sh [<tag>]` in a scratch clone, then the `npm run build` it prints.
+  `npm test` runs on the push against the release's pages too, so a test in `src/lib/` that reads one page by name
+  skips, saying so, when `FORNAX_DOCS_TAG` is set and that release hasn't the page yet (`sharing-spec.test.ts`,
+  #1355); in a scratch clone, give `npm test` the same `FORNAX_DOCS_TAG`.
+- **After a merge, check the deploy.** A pull request's green build doesn't mean the push's deploy is: wait for
+  `website.yml`'s run on the merge commit, and fetch each changed page for a 200 and a string it should now hold (not
+  a docs page: the deploy has the release's, so a change to one on main shows with the next release).
 - The docs are Markdown in `src/content/docs/docs/`, served at `/docs/`; the sidebar is in `src/sidebar.mjs`, which
   `astro.config.mjs` imports.
   `src/styles/docs.css` gives Starlight the landing page's palette, and `src/components/docs/` holds its overrides:

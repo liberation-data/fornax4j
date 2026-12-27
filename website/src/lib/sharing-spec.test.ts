@@ -10,7 +10,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
@@ -34,7 +34,7 @@ const satteri = await import(pathToFileURL(
     createRequire(fromAstro.resolve('@astrojs/markdown-satteri')).resolve('satteri')).href);
 const FEATURES = { features: { gfm: true, directive: true } };
 
-const CHECKLIST = '12. Conformance checklist';
+const CHECKLIST = '11. Conformance checklist';
 const KEYWORD = /\b(?:MUST|SHOULD)\b/;
 const MARK = /^<a id="rule-(\d+)-(\d+)" href="#rule-\1-\2">\*\*Rule \1\.\2\*\*<\/a> /;
 
@@ -306,45 +306,53 @@ test('a checklist that restates, adds, leaves out or reorders a rule fails', () 
     assert.equal(problems(good.replace('(#rule-2-1)', '(#rule-2-2)')).length, 2);
 });
 
-const page = parse(readFileSync(new URL('../content/docs/docs/sharing.md', import.meta.url), 'utf8'));
-const headings = page.nodes.filter((n) => n.type === 'heading' && n.depth === 2).map(textOf);
-const [first, list, after] = [/^1\. /, CHECKLIST, /^13\. /]
-    .map((h) => page.nodes.findIndex((n) => n.type === 'heading' && n.depth === 2
-        && (typeof h === 'string' ? textOf(n) === h : h.test(textOf(n)))));
-const body: Part = { source: page.source, nodes: page.nodes.slice(first, list) };
-const checklist: Part = { source: page.source, nodes: page.nodes.slice(list + 1, after) };
-const rules = rulesOf(body);
-const ids = rules.map(([, s, n]) => `${s}.${n}`);
+// A deploy builds the latest release's docs (scripts/docs-from-release.sh exports FORNAX_DOCS_TAG), and a release from
+// before the spec has no such page: its checks wait for the release that has it. Anywhere else the page must be there.
+const PAGE = new URL('../content/docs/docs/sharing.md', import.meta.url);
+const release = process.env.FORNAX_DOCS_TAG;
+if (!existsSync(PAGE) && release) {
+    test('the sharing spec\'s page', { skip: `the docs of ${release} have no sharing spec yet` }, () => {});
+} else {
+    const page = parse(readFileSync(PAGE, 'utf8'));
+    const headings = page.nodes.filter((n) => n.type === 'heading' && n.depth === 2).map(textOf);
+    const [first, list, after] = [/^1\. /, CHECKLIST, /^13\. /]
+        .map((h) => page.nodes.findIndex((n) => n.type === 'heading' && n.depth === 2
+            && (typeof h === 'string' ? textOf(n) === h : h.test(textOf(n)))));
+    const body: Part = { source: page.source, nodes: page.nodes.slice(first, list) };
+    const checklist: Part = { source: page.source, nodes: page.nodes.slice(list + 1, after) };
+    const rules = rulesOf(body);
+    const ids = rules.map(([, s, n]) => `${s}.${n}`);
 
-test('the sharing spec\'s body numbers its rules once each, in their own sections', () => {
-    assert.ok(first >= 0 && first < list && list < after, `sections 1, 12 and 13 aren't found, in that order: ${headings}`);
-    assert.ok(rules.length > 20, `only ${rules.length} rules`);
-    assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), [], 'a rule numbered twice');
-    for (const [section, s, n] of rules) {
-        assert.equal(s, section, `Rule ${s}.${n} sits in section ${section}`);
-    }
-});
-
-test('every MUST and SHOULD of the sharing spec\'s body is inside a numbered rule', () => {
-    assert.deepEqual(looseOf(body), []);
-});
-
-test('the sharing spec\'s checklist links each rule once, in order, and restates none', () => {
-    assert.deepEqual(checklistProblemsOf(checklist, ids), []);
-});
-
-test('every link to a rule on the sharing spec goes to a rule there, and one that names a rule names that one', () => {
-    const anchors = new Set(ids.map((id) => `#rule-${id.replace('.', '-')}`));
-    for (const [link] of walk(page.nodes)) {
-        if (link.type !== 'link') {
-            continue;
+    test('the sharing spec\'s body numbers its rules once each, in their own sections', () => {
+        assert.ok(first >= 0 && first < list && list < after, `sections 1, 12 and 13 aren't found, in that order: ${headings}`);
+        assert.ok(rules.length > 20, `only ${rules.length} rules`);
+        assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), [], 'a rule numbered twice');
+        for (const [section, s, n] of rules) {
+            assert.equal(s, section, `Rule ${s}.${n} sits in section ${section}`);
         }
-        if (link.url!.startsWith('#rule-')) {
-            assert.ok(anchors.has(link.url!), `${sourceOf(page.source, link)}: no such rule`);
+    });
+
+    test('every MUST and SHOULD of the sharing spec\'s body is inside a numbered rule', () => {
+        assert.deepEqual(looseOf(body), []);
+    });
+
+    test('the sharing spec\'s checklist links each rule once, in order, and restates none', () => {
+        assert.deepEqual(checklistProblemsOf(checklist, ids), []);
+    });
+
+    test('every link to a rule on the sharing spec goes to a rule there, and one that names a rule names that one', () => {
+        const anchors = new Set(ids.map((id) => `#rule-${id.replace('.', '-')}`));
+        for (const [link] of walk(page.nodes)) {
+            if (link.type !== 'link') {
+                continue;
+            }
+            if (link.url!.startsWith('#rule-')) {
+                assert.ok(anchors.has(link.url!), `${sourceOf(page.source, link)}: no such rule`);
+            }
+            const named = /^Rule (\d+)\.(\d+)$/.exec(textOf(link));
+            if (named) {
+                assert.equal(link.url, `#rule-${named[1]}-${named[2]}`, sourceOf(page.source, link));
+            }
         }
-        const named = /^Rule (\d+)\.(\d+)$/.exec(textOf(link));
-        if (named) {
-            assert.equal(link.url, `#rule-${named[1]}-${named[2]}`, sourceOf(page.source, link));
-        }
-    }
-});
+    });
+}
