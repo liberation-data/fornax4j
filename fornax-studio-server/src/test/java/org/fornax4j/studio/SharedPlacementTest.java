@@ -542,7 +542,8 @@ class SharedPlacementTest {
 
     /**
      * With the shared server stopped (Stop server), the list says why and still lists this computer's video models, whose
-     * files are here, as Studio's own server lists them (#1395).
+     * files are here, as Studio's own server lists them (#1395). Loading or pinning one is still refused as video,
+     * not as a server that can't be asked.
      */
     @SuppressWarnings("unchecked")
     @Test void withTheServerStoppedThisComputersVideoModelsAreStillListed() throws Exception {
@@ -550,6 +551,11 @@ class SharedPlacementTest {
         call(server, "POST", "/api/server/stop");
         var status = call(server, "GET", "/api/models");
         assertNotNull(status.get("problem"), status.toString());
+        for (String route : List.of("/api/models/load", "/api/models/pin")) {
+            var r = post(server, route, "{\"id\": \"video:ltx-2.5-distilled\"}");
+            assertEquals(409, r.statusCode(), route + ": " + r.body());
+            assertEquals(Features.VIDEO_NEEDS_OWN_SERVER, Json.object(r.body()).get("error"), route);
+        }
         var models = (List<Map<String, Object>>) (List<?>) Json.list(status, "models");
         assertFalse(models.isEmpty(), status.toString());
         assertTrue(models.stream().allMatch(m -> "video".equals(m.get("kind"))), models.toString());

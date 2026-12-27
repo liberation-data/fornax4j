@@ -142,8 +142,7 @@ final class ServerModels implements ModelListing {
      * it ready, is {@link Placement#place}'s to say, as for any model.
      */
     @Override public Catalog.Model known(String id, Catalog.Kind kind) {
-        // listed with the shared server (this computer's: #1395), but Studio's own server alone makes video
-        if (kind == Catalog.Kind.video && placement.shared()) Features.require(placement, Features.Feature.VIDEO);
+        refuseSharedVideo(kind);
         if (!SERVER_KINDS.contains(kind))
             throw new IllegalArgumentException(id + " isn't listed on a server: Studio lists no " + kind + " model there"
                     + " (a server serves none yet)");
@@ -153,6 +152,17 @@ final class ServerModels implements ModelListing {
         if (id == null || !id.startsWith(prefix) || id.length() == prefix.length())
             throw new IllegalArgumentException("no " + kind + " model " + id + " on " + placement.server());
         return model(id.substring(prefix.length()), kind);
+    }
+
+    /** Video models are listed with the shared server (this computer's: #1395), but Studio's own server alone makes video. */
+    private void refuseSharedVideo(Catalog.Kind kind) {
+        if (kind == Catalog.Kind.video && placement.shared()) Features.require(placement, Features.Feature.VIDEO);
+    }
+
+    /** The server's listing, to act on {@code id}: a video model is refused first, whether or not the server answers. */
+    private List<ModelInfo> servedFor(String id) {
+        refuseSharedVideo(kind(id));
+        return placement.served();
     }
 
     /**
@@ -277,7 +287,7 @@ final class ServerModels implements ModelListing {
      */
     @Override public List<Map<String, Object>> estimate(String id, List<Integer> contextLengths) {
         int[] sizes = ModelListing.sizes(contextLengths);
-        String name = serverName(id, Placement.Manage.LOAD, placement.served());
+        String name = serverName(id, Placement.Manage.LOAD, servedFor(id));
         List<Map<String, Object>> out = new ArrayList<>();
         for (ContextEstimate e : placement.estimate(name, sizes)) {
             var o = Json.obj("contextLength", e.contextLength(), "memoryBytes", e.memoryBytes(), "fits", e.fits(),
@@ -300,7 +310,7 @@ final class ServerModels implements ModelListing {
     /** {@link #managed(String, Placement.Manage)}, a load or pin with a context of {@code contextLength} tokens (0: none). */
     private Map<String, Object> managed(String id, Placement.Manage action, int contextLength) {
         long deadline = System.nanoTime() + Placement.manageTimeout.toNanos();
-        String name = serverName(id, action, placement.served());
+        String name = serverName(id, action, servedFor(id));
         ModelInfo after = placement.answer(placement.manage(name, action, contextLength), deadline);
         return answer(id, action, after);
     }

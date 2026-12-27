@@ -80,6 +80,16 @@ class FineTuneListingTest {
         assertEquals(tune, catalog.find("video:" + REF).orElseThrow(), "found by the id it is listed by");
     }
 
+    /** What Studio lists with the shared server (#1395): a video fine-tune kept here is among its video models. */
+    @Test void aKeptVideoFineTuneIsAmongThisComputersVideoModels() throws Exception {
+        keep(root.resolve("sets"), "ink-tune");
+        var catalog = new Catalog(root.resolve("hub"), List.of(), new FineTunes(root.resolve("sets")));
+        try (var studio = new Studio(catalog, 1L << 30, null, java.util.EnumSet.allOf(Catalog.Kind.class), root.resolve("outputs"))) {
+            assertEquals(List.of("video:ltx-2.5-distilled", "video:ltx-2.5-dev", "video:" + REF),
+                    studio.videoModels().stream().map(m -> ((java.util.Map<?, ?>) m).get("id")).toList());
+        }
+    }
+
     @Test void itsOwnPartIsTheFileOfTheCommitItsPullPinnedNotRefsMains() throws Exception {
         keep(root.resolve("sets"), "ink-tune");
         Path cache = root.resolve("hub");
