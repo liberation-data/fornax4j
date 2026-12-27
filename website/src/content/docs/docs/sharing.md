@@ -1,6 +1,6 @@
 ---
-title: How every app shares Fornax4j
-description: The contract for apps that use Fornax4j on a desktop machine, a draft until 1.0. Find and join the one shared server, offer to install it when there is none, update it, share its models and the GPU, and opt out.
+title: Fornax4j Shared Runtime Specification (F4J-001)
+description: How every app shares Fornax4j. The contract for apps that use Fornax4j on a desktop machine, a draft until 1.0. Find and join the one shared server, offer to install it when there is none, update it, share its models and the GPU, and opt out.
 ---
 
 Fornax4j is a shared resource on each machine. Every app that uses it is a client of one Fornax4j Server per account,
@@ -8,13 +8,13 @@ not the owner of a private copy, so each model is downloaded once, loaded once a
 order. This page is the contract an app follows to take part, in any language. The words MUST, MUST NOT, SHOULD and
 MAY mean what [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) says they mean.
 
-This page is a draft until Fornax4j 1.0. Until then it may change in any way, and its changes aren't tracked or
-versioned.
+This page is the Fornax4j Shared Runtime Specification, F4J-001. It is a draft until Fornax4j 1.0, when it becomes
+F4J-001 1.0, versioned from then. Until then it may change in any way, and its changes aren't tracked or versioned.
 
 ## 1. Spec version and status
 
-- **Draft until Fornax4j 1.0.** Before 1.0 any part of this spec may change, and changes aren't tracked or
-  versioned. From 1.0 the spec is versioned. Its design is discussed on
+- **Draft until Fornax4j 1.0, when it becomes F4J-001 1.0, versioned from then.** Before 1.0 any part of this spec
+  may change, and changes aren't tracked or versioned. Its design is discussed on
   [#1024](https://github.com/liberation-data/fornax4j/issues/1024).
 - **Java 22 or newer for fornax-api.** fornax-api is compiled for Java 22 (class file version 66), so an app on Java 21
   or older can't load it. A client in another language needs no Java: the server runs on its own Java (section 3).

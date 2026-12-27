@@ -197,7 +197,7 @@ approval again).
 - "Wrong password": `MINISIGN_PASSWORD` isn't the key file's password.
 - "doesn't verify with fornax4j-release.pub": the environment's key isn't the one whose public key is in the repository.
   Put the right key in. A new key is a change of its own: the new `fornax4j-release.pub`, `Minisign.FORNAX4J_KEY`,
-  and the key in the CLI guide and the sharing spec, in one pull request, since apps that pinned the old key refuse
+  and the key in the CLI guide and F4J-001, in one pull request, since apps that pinned the old key refuse
   releases signed with the new one.
 - minisign itself failed to install or run: Ubuntu 24.04 has 0.11, which reads keys made by 2.0.1 with `-E`. A later
   runner image with a minisign that can't is fixed in the step, never by downloading minisign from elsewhere.
