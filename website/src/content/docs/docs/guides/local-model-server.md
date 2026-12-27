@@ -270,7 +270,8 @@ The setting for this is on its way to Settings.
 
 With the shared server:
 
-- **Video** says it needs Studio's own server.
+- **Video** says it needs Studio's own server. Its video models are still listed, available where their files are on this
+  computer, but loading, pinning or making a video with one is refused (409 `not_supported_in_server_mode`).
 - **Plugins** stay with Studio's own server. `FORNAX_STUDIO_PLUGINS`, `FORNAX_STUDIO_VOICE_PLUGIN` and
   `FORNAX_STUDIO_CORS_ORIGINS` aren't given to the shared server, and Studio's log says so when they're set.
 - **Hugging Face token.** Studio doesn't send the shared server its token. The server reads `HF_TOKEN`, then the file

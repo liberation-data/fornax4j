@@ -476,13 +476,9 @@ class SharedPlacementTest {
     }
 
     private Map<String, Object> call(StudioServer server, String method, String path) throws Exception {
-        try (var http = java.net.http.HttpClient.newBuilder().proxy(java.net.http.HttpClient.Builder.NO_PROXY).build()) {
-            var r = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:" + server.port()
-                    + path)).timeout(Duration.ofSeconds(30)).method(method, java.net.http.HttpRequest.BodyPublishers.noBody())
-                    .build(), java.net.http.HttpResponse.BodyHandlers.ofString());
-            assertEquals(200, r.statusCode(), r.body());
-            return Json.object(r.body());
-        }
+        var r = send(server, method, path, java.net.http.HttpRequest.BodyPublishers.noBody());
+        assertEquals(200, r.statusCode(), r.body());
+        return Json.object(r.body());
     }
 
     /**
@@ -544,11 +540,32 @@ class SharedPlacementTest {
                 .filter(path -> !path.equals("/health") && !path.equals("/v1/models")).toList(), current.paths.toString());
     }
 
+    /**
+     * With the shared server stopped (Stop server), the list says why and still lists this computer's video models, whose
+     * files are here, as Studio's own server lists them (#1395).
+     */
+    @SuppressWarnings("unchecked")
+    @Test void withTheServerStoppedThisComputersVideoModelsAreStillListed() throws Exception {
+        var server = studioOnShared();
+        call(server, "POST", "/api/server/stop");
+        var status = call(server, "GET", "/api/models");
+        assertNotNull(status.get("problem"), status.toString());
+        var models = (List<Map<String, Object>>) (List<?>) Json.list(status, "models");
+        assertFalse(models.isEmpty(), status.toString());
+        assertTrue(models.stream().allMatch(m -> "video".equals(m.get("kind"))), models.toString());
+        assertEquals(Json.list(Json.object(Json.write(Json.obj("models", sharedStudio.videoModels()))), "models"), models);
+    }
+
     private static java.net.http.HttpResponse<String> post(StudioServer server, String path, String body) throws Exception {
+        return send(server, "POST", path, java.net.http.HttpRequest.BodyPublishers.ofString(body));
+    }
+
+    private static java.net.http.HttpResponse<String> send(StudioServer server, String method, String path,
+                                                           java.net.http.HttpRequest.BodyPublisher body) throws Exception {
         try (var http = java.net.http.HttpClient.newBuilder().proxy(java.net.http.HttpClient.Builder.NO_PROXY).build()) {
             return http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:" + server.port()
-                    + path)).timeout(Duration.ofSeconds(30)).POST(java.net.http.HttpRequest.BodyPublishers.ofString(body))
-                    .build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+                    + path)).timeout(Duration.ofSeconds(30)).method(method, body).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
         }
     }
 
