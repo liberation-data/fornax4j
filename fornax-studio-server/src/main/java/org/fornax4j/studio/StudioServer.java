@@ -32,6 +32,9 @@ import org.fornax4j.api.Stems;
 import org.fornax4j.api.Track;
 import org.fornax4j.api.Transcriber;
 import org.fornax4j.api.Transcription;
+import org.fornax4j.api.Video;
+import org.fornax4j.api.VideoMaker;
+import org.fornax4j.api.VideoRequest;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.HubException;
 import org.fornax4j.hub.HubToken;
@@ -129,7 +132,7 @@ import java.util.regex.Pattern;
  *                                  here a status {state: upsampling} comes first, a model without one is a 400 and one not on disk a 404 (code model_not_found, field upsample) naming the pull, nothing loaded;
  *                                  an empty or too long caption is the stream's error; with a server, the server's to do and refuse. The preset's defaults say which models have one (upsampler, {@link Upsamplers#preset})
  * POST /api/song                   generates a song, with ACE-Step or YuE2 (status, done | error); with a server, there
- * POST /api/video                  generates a video clip with sound, with LTX-2.5 (status, progress, done | error); with a server, a 409 (Studio doesn't make video there yet)
+ * POST /api/video                  generates a video clip with sound, with LTX-2.5 (status, progress, done | error); with a server, as a job there, its progress told alike, with a "queued" status while it waits its turn there ({@link #videoOnServer}, fornax4j#1206)
  *                                  Reserved on the generation streams, not sent yet: a stage event {node, elapsedMs}, naming the anatomy's node (a part's id) whose stage
  *                                  has ended, with the time it took (#899); a page ignores events it doesn't know until then
  * POST /api/inspect                asks a vision model about an image, free text or to a JSON schema (status, token, done | error)
@@ -192,9 +195,9 @@ import java.util.regex.Pattern;
  *
  * Where models run ({@link Placement}): with a Fornax4j Server ({@code FORNAX_SERVER}, with {@code FORNAX_API_KEY};
  * {@code FORNAX_STUDIO_PLACEMENT} says whether the app provided it or Studio's settings chose it), nothing runs on this
- * computer, whatever {@code FORNAX_LOCAL} says (fornax4j#417). Chat, the tool-calling demo, inspect, images, songs and
- * transcription run a model the server serves there (images, songs and transcription since fornax-studio#143, through
- * fornax-api's typed remote calls), their status and done events saying where ({@code ranOn}: the server's URL, or
+ * computer, whatever {@code FORNAX_LOCAL} says (fornax4j#417). Chat, the tool-calling demo, inspect, images, songs,
+ * video and transcription run a model the server serves there (images, songs and transcription since
+ * fornax-studio#143, video since fornax4j#1206, through fornax-api's typed remote calls), their status and done events saying where ({@code ranOn}: the server's URL, or
  * "this computer" with no server); a model it doesn't serve is a 409 naming it and the server
  * ({@code "code": "model_not_served"}), and
  * inspect's reading model must be served there, its schema filler being one the server serves. A server that can't be reached or refuses the
@@ -202,10 +205,10 @@ import java.util.regex.Pattern;
  * can't be used (not a URL, one with user info, a query or a fragment, or a key for plain http to another computer)
  * leaves the backend running, the status saying why, and those requests a 409 naming the problem
  * ({@code "code": "server_unusable"}). With no server, {@code FORNAX_LOCAL=off} refuses every model (a 400). With a
- * server, usable or not, what has no remote path yet (video, and setting the hub token but for a server in this backend,
- * whose hub reads the token set here: fornax4j#797) is refused at its route as
+ * server, usable or not, what has no remote path (setting the hub token but for a server in this backend, whose hub
+ * reads the token set here: fornax4j#797) is refused at its route as
  * {@linkplain Features not supported}, a 409, and never runs here instead. Loading, unloading and pinning a model of any
- * kind the server lists (#558: its image, song, speech, transcription, stems and rerank models too) go to the server's
+ * kind the server lists (#558: its image, song, video, speech, transcription, stems and rerank models too) go to the server's
  * model routes ({@link ServerModels}); a refusal there is a 409 with the server's
  * words under its name (fornax-api's, naming the server, for a size not sent to a server too old for one) and a
  * {@code code} ({@code insufficient_memory}, {@code model_not_found}, {@code model_refused},
@@ -1736,9 +1739,15 @@ public final class StudioServer {
      * drafts at width x height with manual sigmas, upscales the latent x2 with the learned upscaler and refines, so the
      * clip is twice the size; otherwise one pass at width x height in steps. Without audio, the model is loaded without
      * its audio VAE ({@link Studio#silent}).
+     *
+     * <p>With a server the clip is made there ({@link #videoOnServer}), as a job, its progress told in the same events.
      */
     private void video(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
+        if (placement.onServer()) {
+            videoOnServer(ex, req);
+            return;
+        }
         var m = studio.model(Json.str(req, "model", ""), Catalog.Kind.video);
         var d = m.defaults();
         String prompt = Json.str(req, "prompt", "").trim();
@@ -1791,6 +1800,74 @@ public final class StudioServer {
                         "width", f0.getWidth(), "height", f0.getHeight(), "frames", video.frames().size(), "fps", video.fps(),
                         "videoSeconds", video.seconds(), "audio", video.audio() != null, "steps", steps, "cfg", cfg, "seed", seed,
                         "twoStage", twoStage, "seconds", seconds, "stub", studio.stubbed(Catalog.Kind.video)));
+                used(m.id(), null);
+            } catch (RuntimeException | LinkageError e) {
+                sse.send("error", failed(e));
+            }
+        }
+    }
+
+    /**
+     * The clip made on the server (fornax4j#1206), as a job there ({@code POST /v1/videos}, through fornax-api's
+     * {@code VideoMaker}), polled until it is done, its mp4 then fetched and written to the outputs as a clip made here
+     * is. The request is the same, the model one the server serves ({@link ServerModels}: {@code video:ltx-2.5-distilled}
+     * is the server's {@code ltx-2.5-distilled}), with what differs: the server makes each set's clip by its own recipe
+     * (the distilled set's two-stage, dev's one pass), so a {@code twoStage} other than the model's own, or a
+     * {@code strength} other than its default, is a 400 rather than ignored; the steps are sent for one pass alone, and
+     * with {@code cfg} only where the request or the preset gives them, else the server's own (each null in done). The
+     * first and end frames go as PNGs, as they are: the server crops and scales them to the clip as this computer would.
+     * Everything is checked as the server checks it before anything is sent, a 400 here rather than the stream's error.
+     *
+     * <p>The stream tells the job's progress as a clip made here does ({@link ServerVideo}), with a {@code queued}
+     * status while it waits behind other clips there. done is a clip made here's, its size, frames, fps, length, sound
+     * and seed the server's, {@code stub} false and {@code ranOn} the server's URL. A page that leaves deletes the job,
+     * which stops the server's work. What the server refuses (a model not loaded where it loads models only when told,
+     * a full line, ffmpeg missing there) or a server lost mid-job is the stream's error, naming the server, as an
+     * image's is; nothing runs here instead.
+     */
+    private void videoOnServer(HttpExchange ex, Map<String, Object> req) throws IOException {
+        var m = serverModels.known(Json.str(req, "model", ""), Catalog.Kind.video);
+        var d = m.defaults();
+        String prompt = Json.str(req, "prompt", "").trim();
+        if (prompt.isEmpty()) throw new IllegalArgumentException("no prompt");
+        int width = (int) Json.num(req, "width", Json.num(d, "width", VideoRequest.WIDTH));
+        int height = (int) Json.num(req, "height", Json.num(d, "height", VideoRequest.HEIGHT));
+        int frames = (int) Json.num(req, "frames", Json.num(d, "frames", VideoRequest.FRAMES));
+        int fps = (int) Json.num(req, "fps", Json.num(d, "fps", VideoRequest.FPS));
+        boolean canTwoStage = Json.bool(d, "twoStage", true);
+        boolean twoStage = Json.bool(req, "twoStage", canTwoStage), audio = Json.bool(req, "audio", true);
+        if (twoStage != canTwoStage)
+            throw new IllegalArgumentException("a server makes " + m.name() + "'s clips by its own recipe, "
+                    + (canTwoStage ? "two-stage" : "one pass") + ": leave twoStage out");
+        if (req.containsKey("strength") && Json.dbl(req, "strength", 0) != Json.dbl(d, "strength", Double.NaN))
+            throw new IllegalArgumentException("a server makes a clip at its model's own strength: leave strength out");
+        Integer steps = !twoStage && (req.containsKey("steps") || d.containsKey("steps"))
+                ? (int) Json.num(req, "steps", Json.num(d, "steps", 20)) : null;
+        Double cfg = req.containsKey("cfg") || d.containsKey("cfg") ? Json.dbl(req, "cfg", Json.dbl(d, "cfg", 1.0)) : null;
+        if (cfg != null) VideoGeneration.check(m.name(), canTwoStage, Json.bool(d, "cfgFixed", false), twoStage, cfg);
+        long seed = Json.num(req, "seed", -1);
+        if (seed < 0) seed = (long) (Math.random() * Integer.MAX_VALUE);
+        BufferedImage first = image(Json.str(req, "image", "")), end = image(Json.str(req, "endImage", ""));
+        var request = new VideoRequest(prompt, width, height, frames, fps, steps, cfg, seed,
+                first == null ? null : RemoteChat.png(first), audio, end == null ? null : RemoteChat.png(end));
+        Requests.video(request);   // as the server checks it: a 400 here, not an error once the stream has begun
+        List<ModelInfo> served = placement.served();
+        var where = place(m, served, Capability.VIDEO);
+        Long size = served.stream().filter(s -> s.id().equals(where.serverName()) && s.diskBytes() > 0)
+                .map(ModelInfo::diskBytes).findFirst().orElse(null);
+
+        try (var sse = new Sse(ex)) {
+            try {
+                var told = new ServerVideo(sse, m.id(), size, where.ranOn());
+                long t0 = System.nanoTime();
+                Video clip = onServer(sse, () -> placement.remote(where, VideoMaker.class).videoAsync(request, told));
+                double seconds = (System.nanoTime() - t0) / 1e9;
+                String name = "video-" + stamp() + ".mp4";
+                Files.write(studio.outputs().resolve(name), clip.mp4());
+                sse.send("done", Json.obj("url", "/api/outputs/" + name, "file", studio.outputs().resolve(name).toString(),
+                        "width", clip.width(), "height", clip.height(), "frames", clip.frames(), "fps", clip.fps(),
+                        "videoSeconds", clip.seconds(), "audio", clip.audio(), "steps", steps, "cfg", cfg, "seed", clip.seed(),
+                        "twoStage", twoStage, "seconds", seconds, "stub", false, "ranOn", where.ranOn()));
                 used(m.id(), null);
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", failed(e));

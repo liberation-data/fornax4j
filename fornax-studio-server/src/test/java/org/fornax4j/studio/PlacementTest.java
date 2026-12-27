@@ -48,7 +48,7 @@ class PlacementTest {
      * token) isn't supported.
      */
     static final Map<String, Object> SERVER_FEATURES = Json.obj("chat", "server", "tools", "server", "inspect", "server",
-            "image", "server", "song", "server", "video", "unsupported", "transcription", "server", "stems", "server",
+            "image", "server", "song", "server", "video", "server", "transcription", "server", "stems", "server",
             "load", "server", "pull", "server", "hubToken", "unsupported");
 
     /**
@@ -70,10 +70,11 @@ class PlacementTest {
         try (var p = of("FORNAX_SERVER", "not a url", Placement.MARKER, "settings")) {
             assertTrue(p.onServer());
             assertEquals(SERVER_FEATURES, Features.of(p, p.health()));
-            var e = assertThrows(Features.NotSupported.class, () -> Features.require(p, Features.Feature.VIDEO));
+            var e = assertThrows(Features.NotSupported.class, () -> Features.require(p, Features.Feature.HUB_TOKEN));
             assertEquals(Features.NOT_SUPPORTED, e.getMessage());
             Features.require(p, Features.Feature.CHAT);   // chat goes to the placement, which says why it can't
             Features.require(p, Features.Feature.IMAGE);   // and so does an image (fornax-studio#143)
+            Features.require(p, Features.Feature.VIDEO);   // and a video (fornax4j#1206)
         }
     }
 

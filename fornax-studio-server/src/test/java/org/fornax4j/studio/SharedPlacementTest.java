@@ -392,24 +392,22 @@ class SharedPlacementTest {
     // ---- what the shared server doesn't do for Studio (decisions c, d and e) ----
 
     /**
-     * The features are a server's; video and setting the Hugging Face token are refused saying plainly what to do:
-     * video needs Studio's own server, and the shared server reads its model cache's token file, never HF_TOKEN.
+     * The features are a server's, video's among them (#1206); setting the Hugging Face token is refused saying plainly
+     * what to do: the shared server reads its model cache's token file, never HF_TOKEN.
      */
-    @Test void videoAndTheHubTokenSayWhatToDoInstead() throws Exception {
+    @Test void theHubTokenSaysWhatToDoInstead() throws Exception {
         var stub = stub("t");
         Placement p = shared();
         assertEquals(PlacementTest.SERVER_FEATURES, p.status().get("features"));
-        var video = assertThrows(Features.NotSupported.class, () -> Features.require(p, Features.Feature.VIDEO));
-        assertEquals(Features.VIDEO_NEEDS_OWN_SERVER, video.getMessage());
-        assertTrue(video.getMessage().startsWith("Video needs Studio's own server"), video.getMessage());
-        assertEquals(Features.NOT_SUPPORTED_CODE, video.code, "the page's code, as with any server");
+        Features.require(p, Features.Feature.VIDEO);   // made on the shared server, as on any (#1206)
         var token = assertThrows(Features.NotSupported.class, () -> Features.require(p, Features.Feature.HUB_TOKEN));
         assertEquals(Features.HUB_TOKEN_SHARED, token.getMessage());
         assertTrue(token.getMessage().contains("model cache's token file alone, never HF_TOKEN"), token.getMessage());
+        assertEquals(Features.NOT_SUPPORTED_CODE, token.code, "the page's code, as with any server");
         // with any other server, as before
         try (var other = new Placement(stub.url(), null, true, true)) {
             assertEquals(Features.NOT_SUPPORTED,
-                    assertThrows(Features.NotSupported.class, () -> Features.require(other, Features.Feature.VIDEO))
+                    assertThrows(Features.NotSupported.class, () -> Features.require(other, Features.Feature.HUB_TOKEN))
                             .getMessage());
         }
     }
@@ -432,6 +430,8 @@ class SharedPlacementTest {
     private final AtomicInteger startedOnes = new AtomicInteger();
     /** {@link #studioOnShared}'s placement. */
     private Placement sharedPlacement;
+    /** {@link #studioOnShared}'s models here. */
+    private Studio sharedStudio;
 
     /**
      * What opens the client, as the backend's does, but where a join that may start one finds none running, a stand-in
@@ -460,7 +460,7 @@ class SharedPlacementTest {
     private StudioServer studioOnShared() throws Exception {
         current = stub("token-0");
         Placement p = sharedPlacement = Placement.shared(joinOnly(data()).start(true), this::openStarting, logged::add);
-        var studio = closed(new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null,
+        var studio = sharedStudio = closed(new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null,
                 java.util.EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs")));
         var server = new StudioServer(studio, 0, null, Pulls.standard(studio.catalog()), null, p);
         closing.add(server::stop);
@@ -474,12 +474,89 @@ class SharedPlacementTest {
     }
 
     private Map<String, Object> call(StudioServer server, String method, String path) throws Exception {
+        var r = send(server, method, path, java.net.http.HttpRequest.BodyPublishers.noBody());
+        assertEquals(200, r.statusCode(), r.body());
+        return Json.object(r.body());
+    }
+
+    /**
+     * With the shared server, video models are the server's, as every other kind's (#1206): listed as it lists them, by
+     * Studio's id for the set ({@code video:ltx-2.5-distilled}, the server's {@code ltx-2.5-distilled}), loaded and pinned
+     * there; and a clip is made there, through the server Studio joined, written to the outputs as one made here.
+     */
+    @SuppressWarnings("unchecked")
+    @Test void videoModelsAreTheServersAndAClipIsMadeThere() throws Exception {
+        var server = studioOnShared();
+        current.served = Map.of("qwen3-0.6b", List.of("chat"), "ltx-2.5-distilled", List.of("video"));
+        var models = (List<Map<String, Object>>) (List<?>) Json.list(call(server, "GET", "/api/models"), "models");
+        assertEquals(List.of("chat:qwen3-0.6b", "video:ltx-2.5-distilled"),
+                models.stream().map(m -> (String) m.get("id")).sorted().toList(), "the server's alone: none of this computer's");
+        var ltx = models.stream().filter(m -> m.get("id").equals("video:ltx-2.5-distilled")).findFirst().orElseThrow();
+        assertEquals("video", ltx.get("kind"));
+        assertEquals(true, ltx.get("available"), "the server has it");
+        assertEquals(List.of(), ltx.get("parts"), "its files are the server's");
+        assertEquals(Features.Use.SERVER.key, ((Map<?, ?>) call(server, "GET", "/api/placement").get("features")).get("video"));
+
+        for (String route : List.of("/api/models/load", "/api/models/pin"))
+            assertEquals(200, post(server, route, "{\"id\": \"video:ltx-2.5-distilled\"}").statusCode(), route);
+        assertEquals(List.of("load ltx-2.5-distilled", "pin ltx-2.5-distilled"), current.manages);
+
+        current.videoPolls.add("\"status\":\"completed\",\"progress\":100");
+        var r = post(server, "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"a fox\", \"frames\": 9}");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.body().contains("event: done"), r.body());
+        var done = Json.object(r.body().substring(r.body().indexOf("event: done\ndata: ") + "event: done\ndata: ".length()).strip());
+        assertEquals(current.url(), done.get("ranOn"));
+        assertArrayEquals(StubFornaxServer.MP4, java.nio.file.Files.readAllBytes(Path.of((String) done.get("file"))));
+        assertEquals("ltx-2.5-distilled", current.work.getFirst().get("model"));
+    }
+
+    /**
+     * The shared server stopped and another started in its place mid-clip: the job, which only the server that took it
+     * had, is lost, and the stream says so naming the server it was on, as for any request lost once sent, soon rather
+     * than after a poll's retries; nothing is written. Stopped with Stop server, a clip is refused before the stream,
+     * as any request then is, and none starts.
+     */
+    @Test void aSharedServerStoppedMidClipIsTheStreamsError() throws Exception {
+        var server = studioOnShared();
+        current.served = Map.of("ltx-2.5-distilled", List.of("video"));
+        var first = current;
+        var stream = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+            try { return post(server, "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"a fox\"}").body(); }
+            catch (Exception e) { throw new AssertionError(e); }
+        });
+        String job = "GET /v1/videos/" + StubFornaxServer.VIDEO_ID;
+        long deadline = System.nanoTime() + 10_000_000_000L;
+        while (!first.videoAsks.contains(job) && System.nanoTime() < deadline) Thread.sleep(20);
+        assertTrue(first.videoAsks.contains(job), "followed: " + first.videoAsks);
+        first.close();   // stopped, and another run started: another port, another token
+        current = stub("token-restarted");
+        String s = stream.get(20, java.util.concurrent.TimeUnit.SECONDS);
+        assertTrue(s.contains("event: error\ndata: "), s);
+        String said = Json.str(Json.object(s.substring(s.indexOf("event: error\ndata: ") + "event: error\ndata: ".length()).lines()
+                .findFirst().orElseThrow()), "message", "");
+        assertTrue(said.startsWith("can't reach the server (" + first.url() + ")"), said);
+        assertFalse(s.contains("event: done"), s);
+        assertEquals(List.of(), current.videoAsks, "the new run never had the job: " + current.videoAsks);
+        assertFalse(java.nio.file.Files.exists(dir.resolve("outputs")) && java.nio.file.Files.list(dir.resolve("outputs"))
+                .anyMatch(f -> f.getFileName().toString().endsWith(".mp4")), "nothing written");
+
+        call(server, "POST", "/api/server/stop");
+        var refused = post(server, "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"a fox\"}");
+        assertEquals(502, refused.statusCode(), refused.body());
+        assertTrue(Json.str(Json.object(refused.body()), "error", "").startsWith(Placement.NOT_JOINED), refused.body());
+    }
+
+    private static java.net.http.HttpResponse<String> post(StudioServer server, String path, String body) throws Exception {
+        return send(server, "POST", path, java.net.http.HttpRequest.BodyPublishers.ofString(body));
+    }
+
+    private static java.net.http.HttpResponse<String> send(StudioServer server, String method, String path,
+                                                           java.net.http.HttpRequest.BodyPublisher body) throws Exception {
         try (var http = java.net.http.HttpClient.newBuilder().proxy(java.net.http.HttpClient.Builder.NO_PROXY).build()) {
-            var r = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:" + server.port()
-                    + path)).timeout(Duration.ofSeconds(30)).method(method, java.net.http.HttpRequest.BodyPublishers.noBody())
-                    .build(), java.net.http.HttpResponse.BodyHandlers.ofString());
-            assertEquals(200, r.statusCode(), r.body());
-            return Json.object(r.body());
+            return http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:" + server.port()
+                    + path)).timeout(Duration.ofSeconds(30)).method(method, body).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
         }
     }
 

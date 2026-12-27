@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * The image, song and transcribe routes with a Fornax4j Server (fornax-studio#143): each runs on the model the server
+ * The image, song, video and transcribe routes with a Fornax4j Server (fornax-studio#143, fornax4j#1206): each runs on the model the server
  * serves, through fornax-api's typed calls, its result written to the outputs as a run here writes it; what the server
  * refuses is the stream's error in the server's words. Against {@link StubFornaxServer}, which answers as fornax-server's
  * handlers do: no network, no engine, no real model.
@@ -55,6 +55,7 @@ class ServerRunsTest {
         served.put("qwen3-asr-0.6b", List.of("transcription"));
         served.put("lfm3-audio-asr", List.of("transcription", "language"));
         served.put("htdemucs", List.of("stems"));
+        served.put("ltx-2.5-distilled", List.of("video"));
         remote.served = served;
         // every kind stubbed here, so that a run on this computer would answer rather than fail: none must
         studio = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
@@ -111,11 +112,10 @@ class ServerRunsTest {
         return r.body();
     }
 
-    @Test void thePlacementSaysImagesSongsAndTranscriptionRunOnTheServerAndVideoDoesnt() throws Exception {
-        var features = Json.object(call("GET", "/api/placement", null).body()).get("features");
+    @Test void thePlacementSaysImagesSongsVideoAndTranscriptionRunOnTheServer() throws Exception {
+        var features = (Map<?, ?>) Json.object(call("GET", "/api/placement", null).body()).get("features");
         assertEquals(PlacementTest.SERVER_FEATURES, features);
-        assertEquals(Json.obj("error", Features.NOT_SUPPORTED, "code", Features.NOT_SUPPORTED_CODE, "feature", "video"),
-                Json.object(call("POST", "/api/video", "{}").body()));
+        for (String f : List.of("image", "song", "video", "transcription")) assertEquals("server", features.get(f), f);
     }
 
     // ---- images ----
@@ -411,6 +411,160 @@ class ServerRunsTest {
             assertFalse(remote.work.isEmpty(), "the server was asked");
             r.body().close();   // the page leaves
             assertTrue(remote.hungUpOn.await(10, TimeUnit.SECONDS), "the server was hung up on");
+            assertEquals(List.of(), Files.list(studio.outputs()).toList(), "nothing written");
+        } finally {
+            Sse.keepAliveMillis = was;
+        }
+    }
+
+    // ---- video (fornax4j#1206) ----
+
+    /** The page's request for a clip of the distilled set, as its Video window makes it, with {@code more} besides. */
+    private static Map<String, Object> clip(Object... more) {
+        var req = Json.obj("model", "video:ltx-2.5-distilled", "prompt", "a fox at dusk", "width", 672, "height", 448,
+                "frames", 9, "fps", 24, "cfg", 1, "seed", 7, "twoStage", true, "audio", true);
+        for (int i = 0; i < more.length; i += 2) req.put((String) more[i], more[i + 1]);
+        return req;
+    }
+
+    /**
+     * A clip is made on the server as a job: posted by the server's name for the model with what the page asked, its
+     * progress told as a clip made here tells it (loading, loaded, generating, each step of each stage, encoding), and
+     * once it is done, its mp4 fetched into the outputs, where the page plays it from, and the job deleted there.
+     */
+    @Test void aClipIsMadeOnTheServerItsProgressToldAsHere() throws Exception {
+        remote.videoPolls.addAll(List.of(
+                "\"status\":\"queued\",\"queue_position\":1",
+                "\"status\":\"in_progress\",\"phase\":\"loading\",\"progress\":0,\"step\":0,\"steps\":0,\"stage\":1",
+                "\"status\":\"in_progress\",\"phase\":\"generating\",\"progress\":25,\"step\":4,\"steps\":8,\"stage\":1,\"remaining_seconds\":42.5",
+                "\"status\":\"in_progress\",\"phase\":\"generating\",\"progress\":80,\"step\":2,\"steps\":3,\"stage\":2",
+                "\"status\":\"in_progress\",\"phase\":\"encoding\",\"progress\":99,\"step\":3,\"steps\":3,\"stage\":2",
+                "\"status\":\"completed\",\"progress\":100"));
+        String s = post("/api/video", clip()).body();
+
+        assertEquals(Json.obj("path", "/v1/videos", "model", "ltx-2.5-distilled", "prompt", "a fox at dusk", "size", "672x448",
+                "frames", 9L, "fps", 24L, "cfg_scale", 1.0, "seed", 7L, "audio", true), remote.work.getFirst(),
+                "by the server's name; no steps, which the two-stage recipe fixes; no frames sent");
+        assertEquals(List.of("queued", "queued", "loading", "loaded", "generating", "encoding"),
+                events(s, "status").stream().map(e -> e.get("state")).toList(), s);
+        for (var status : events(s, "status")) assertEquals(remote.url(), status.get("ranOn"), status.toString());
+        assertEquals(List.of(2L, 1L), events(s, "status").stream().filter(e -> e.get("state").equals("queued"))
+                .map(e -> e.get("queuePosition")).toList(), "its place in the server's line");
+        var loading = events(s, "status").get(2);
+        assertEquals("video:ltx-2.5-distilled", loading.get("model"));
+        assertTrue(events(s, "status").get(3).get("loadSeconds") instanceof Number, s);
+        var progress = events(s, "progress");
+        assertEquals(List.of(List.of(4L, 8L, 1L, 2L), List.of(2L, 3L, 2L, 2L)), progress.stream()
+                .map(p -> List.of(p.get("step"), p.get("steps"), p.get("stage"), p.get("stages"))).toList(), s);
+        assertTrue(progress.stream().allMatch(p -> p.get("secondsPerStep") instanceof Number), s);
+        assertEquals(42.5, progress.getFirst().get("remainingSeconds"));
+        assertNull(progress.getLast().get("remainingSeconds"));
+
+        var done = event(s, "done");
+        assertEquals(List.of(1344L, 896L, 9L, 24L, 0.375, true, 7L, true, false), List.of(done.get("width"), done.get("height"),
+                done.get("frames"), done.get("fps"), done.get("videoSeconds"), done.get("audio"), done.get("seed"),
+                done.get("twoStage"), done.get("stub")), "the clip as the server made it: " + done);
+        assertNull(done.get("steps"), "the server's own");
+        assertEquals(1.0, done.get("cfg"));
+        assertEquals(remote.url(), done.get("ranOn"));
+        assertTrue(String.valueOf(done.get("url")).matches("/api/outputs/video-.*\\.mp4"), done.toString());
+        assertArrayEquals(StubFornaxServer.MP4, output(done));
+        String job = "/v1/videos/" + StubFornaxServer.VIDEO_ID;
+        long deadline = System.nanoTime() + 10_000_000_000L;
+        while (!remote.videoAsks.contains("DELETE " + job) && System.nanoTime() < deadline) Thread.sleep(20);
+        assertTrue(remote.videoAsks.indexOf("GET " + job + "/content") < remote.videoAsks.indexOf("DELETE " + job),
+                "fetched, then let go of: " + remote.videoAsks);
+        assertFalse(studio.isLoaded("video:ltx-2.5-distilled"), "nothing loaded on this computer");
+    }
+
+    /**
+     * A first and an end frame go to the server as PNGs, a JPEG too, as they were: the server crops and scales them. One
+     * pass, dev's recipe, sends its steps; a recipe other than the model's own, or a strength, is a 400 before anything
+     * is sent, as is anything the server would refuse.
+     */
+    @Test void framesAndARecipeGoToTheServerAsItTakesThem() throws Exception {
+        remote.served = Map.of("ltx-2.5-distilled", List.of("video"), "ltx-2.5-dev", List.of("video"));
+        remote.videoPolls.add("\"status\":\"completed\",\"progress\":100");
+        var jpeg = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(320, 200, BufferedImage.TYPE_INT_RGB), "jpg", jpeg);
+        String s = post("/api/video", clip("image", "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(jpeg.toByteArray()),
+                "endImage", png(300, 200))).body();
+        event(s, "done");
+        var sent = remote.work.getFirst();
+        var first = ImageIO.read(new ByteArrayInputStream(Base64.getDecoder().decode((String) sent.get("input_reference"))));
+        assertEquals(List.of(320, 200), List.of(first.getWidth(), first.getHeight()), "as it was, now a PNG");
+        var end = ImageIO.read(new ByteArrayInputStream(Base64.getDecoder().decode((String) sent.get("end_image"))));
+        assertEquals(List.of(300, 200), List.of(end.getWidth(), end.getHeight()));
+
+        remote.work.clear();
+        event(post("/api/video", clip("model", "video:ltx-2.5-dev", "twoStage", false, "steps", 12, "cfg", 3.0)).body(), "done");
+        assertEquals(12L, remote.work.getFirst().get("steps"), "one pass: its steps");
+        assertEquals("ltx-2.5-dev", remote.work.getFirst().get("model"));
+        assertEquals(3.0, remote.work.getFirst().get("cfg_scale"));
+
+        remote.work.clear();
+        for (var bad : List.of(clip("twoStage", false), clip("model", "video:ltx-2.5-dev", "twoStage", true),
+                clip("strength", 0.2), clip("cfg", 3.0), clip("frames", 10), clip("width", 100), clip("prompt", " "),
+                clip("image", "bm90IGFuIGltYWdl"))) {
+            var r = post("/api/video", bad);
+            assertEquals(400, r.statusCode(), bad + ": " + r.body());
+        }
+        var recipe = post("/api/video", clip("twoStage", false));
+        assertTrue(recipe.body().contains("by its own recipe, two-stage"), recipe.body());
+        assertEquals(List.of(), remote.work, "nothing sent");
+    }
+
+    /** A video model the server doesn't serve is refused naming it, before the stream, and nothing is made here. */
+    @Test void aVideoModelTheServerDoesntServeIsRefusedNamingIt() throws Exception {
+        var r = post("/api/video", clip("model", "video:ltx-2.5-dev", "twoStage", false));
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(Placement.MODEL_NOT_SERVED, Json.object(r.body()).get("code"));
+        assertTrue(Json.str(Json.object(r.body()), "error", "").contains(remote.url()), r.body());
+        assertEquals(List.of(), remote.work);
+    }
+
+    /**
+     * The server's refusal of the job (a model not loaded where it loads them only when told to, a full line) and a job
+     * that fails there are the stream's error, in its words under its name; nothing is written.
+     */
+    @Test void aJobTheServerRefusesOrFailsIsTheStreamsError() throws Exception {
+        remote.videoStatus = 409;
+        remote.videoBody = Json.write(Json.obj("error", Json.obj("message", "ltx-2.5-distilled isn't loaded SERVER-WORDS",
+                "code", "model_not_loaded"), "id", "ltx-2.5-distilled"));
+        var notLoaded = event(post("/api/video", clip()).body(), "error");
+        assertEquals("the server (" + remote.url() + "): ltx-2.5-distilled isn't loaded SERVER-WORDS", notLoaded.get("message"));
+
+        remote.videoStatus = 429;
+        remote.videoRetryAfter = "60";
+        remote.videoBody = Json.write(Json.obj("error", Json.obj("message", "4 videos are waiting SERVER-WORDS",
+                "code", "video_queue_full")));
+        var busy = event(post("/api/video", clip()).body(), "error");
+        assertEquals("the server (" + remote.url() + "): 4 videos are waiting SERVER-WORDS", busy.get("message"));
+
+        remote.videoStatus = 0;
+        remote.videoPolls.add("\"status\":\"failed\",\"error\":{\"code\":\"model_failed\",\"message\":\"the GPU fell over\"}");
+        var failed = event(post("/api/video", clip()).body(), "error");
+        assertEquals("the GPU fell over", failed.get("message"), failed.toString());
+        assertEquals(List.of(), Files.list(studio.outputs()).toList(), "nothing written");
+    }
+
+    /** A page that leaves a clip deletes its job on the server, which stops the server's work there. */
+    @Test void aPageThatLeavesAClipDeletesItsJob() throws Exception {
+        long was = Sse.keepAliveMillis;
+        Sse.keepAliveMillis = 100;   // so that the page's leaving is noticed soon
+        try {
+            remote.videoPolls.add("\"status\":\"in_progress\",\"phase\":\"generating\",\"progress\":10,\"step\":1,\"steps\":8,\"stage\":1");
+            var r = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/video"))
+                    .POST(HttpRequest.BodyPublishers.ofString(Json.write(clip()))).build(), HttpResponse.BodyHandlers.ofInputStream());
+            String job = "/v1/videos/" + StubFornaxServer.VIDEO_ID;
+            long deadline = System.nanoTime() + 10_000_000_000L;
+            while (!remote.videoAsks.contains("GET " + job) && System.nanoTime() < deadline) Thread.sleep(20);
+            assertTrue(remote.videoAsks.contains("GET " + job), "followed: " + remote.videoAsks);
+            r.body().close();   // the page leaves
+            deadline = System.nanoTime() + 10_000_000_000L;
+            while (!remote.videoAsks.contains("DELETE " + job) && System.nanoTime() < deadline) Thread.sleep(20);
+            assertTrue(remote.videoAsks.contains("DELETE " + job), "the job deleted: " + remote.videoAsks);
+            assertFalse(remote.videoAsks.contains("GET " + job + "/content"), "never fetched");
             assertEquals(List.of(), Files.list(studio.outputs()).toList(), "nothing written");
         } finally {
             Sse.keepAliveMillis = was;

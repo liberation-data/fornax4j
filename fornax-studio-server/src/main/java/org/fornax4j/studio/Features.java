@@ -9,11 +9,10 @@ import java.util.Map;
  * a route refuses it for the same reason, so the two can't disagree.
  *
  * <p>In server placement (a server provided by the app, or set in Settings, usable or not), a feature with a remote
- * path ({@link Use#SERVER}: chat, tools, Inspect, images, songs, transcription, stems, loading models and
- * downloading them)
- * goes to the server, and every other (video, which a server serves since fornax4j#554 but Studio doesn't make there
- * yet, and setting the hub token, which is {@link Use#LOCAL} for a server in this backend, whose hub reads the token
- * set here) is {@link Use#UNSUPPORTED}: its route answers {@link NotSupported} and it never
+ * path ({@link Use#SERVER}: chat, tools, Inspect, images, songs, video (as a job there, fornax4j#1206),
+ * transcription, stems, loading models and downloading them)
+ * goes to the server, and every other (setting the hub token, which is {@link Use#LOCAL} for a server in this backend,
+ * whose hub reads the token set here) is {@link Use#UNSUPPORTED}: its route answers {@link NotSupported} and it never
  * runs on this computer instead. Each lifts its refusal here as its remote path lands. Downloading is {@link Use#OFF} where the server says it doesn't
  * download a model on request ({@link Placement#downloads}: its host manages its models, or it is older than its
  * download route), and loading where the server is older than its model routes ({@link Placement#loads}), each refused
@@ -21,8 +20,8 @@ import java.util.Map;
  * splitting a track into stems, which Studio's own pool has no engine for yet ({@link Use#NEEDS_SERVER}).
  *
  * <p>With the shared server ({@link Placement#shared}) the table is a server's, and a refusal says plainly what to do
- * instead: video needs Studio's own server ({@link #VIDEO_NEEDS_OWN_SERVER}), until a remote video path lands; and the
- * Hugging Face token isn't Studio's to set, as the shared server reads its model cache's token file ({@link #HUB_TOKEN_SHARED}).
+ * instead: the Hugging Face token isn't Studio's to set, as the shared server reads its model cache's token file
+ * ({@link #HUB_TOKEN_SHARED}). Video runs there as on any server (fornax4j#1206).
  * Plugins, which aren't a feature here, are refused at the backend's start in the same words' spirit
  * ({@code StudioServer.sharedNotes}).
  */
@@ -79,10 +78,6 @@ final class Features {
     /** The refusal's code. */
     static final String NOT_SUPPORTED_CODE = "not_supported_in_server_mode";
 
-    /** Video's refusal with the shared server: it needs Studio's own, so that the person knows what to choose. */
-    static final String VIDEO_NEEDS_OWN_SERVER = "Video needs Studio's own server: the shared Fornax4j server doesn't "
-            + "make Studio's videos yet. Choose Studio's own server in Settings, and start Studio again";
-
     /**
      * The words of setting the Hugging Face token with the shared server: Studio passes it none (fornax4j#1205), as the
      * server reads its model cache's token file alone (#1261).
@@ -106,12 +101,12 @@ final class Features {
     private static Use use(Placement p, Feature f, Placement.Health health) {
         if (!p.onServer()) return f == Feature.STEMS ? Use.NEEDS_SERVER : Use.LOCAL;
         return switch (f) {
-            // images, songs and transcription through fornax-api's typed remote calls (fornax-studio#143)
-            case CHAT, TOOLS, INSPECT, IMAGE, SONG, TRANSCRIPTION, STEMS -> Use.SERVER;
+            // images, songs, video and transcription through fornax-api's typed remote calls (fornax-studio#143,
+            // fornax4j#1206)
+            case CHAT, TOOLS, INSPECT, IMAGE, SONG, VIDEO, TRANSCRIPTION, STEMS -> Use.SERVER;
             // asked of the server each time: one that can't be asked is tried, and its failure names it
             case PULL -> health.downloads() == Boolean.FALSE ? Use.OFF : Use.SERVER;
             case LOAD -> health.loads() == Boolean.FALSE ? Use.OFF : Use.SERVER;
-            case VIDEO -> Use.UNSUPPORTED;
             // a server in this backend reads the token Studio's app sets here, at each Hub request (fornax4j#797); a
             // server elsewhere has its own
             case HUB_TOKEN -> p.inProcess() ? Use.LOCAL : Use.UNSUPPORTED;
@@ -128,11 +123,8 @@ final class Features {
     /** Refuses {@code f} where it isn't supported in {@code p}, the server turns it off, or it needs a server and there is none. */
     static void require(Placement p, Feature f) {
         Use use = use(p, f);
-        if (use == Use.UNSUPPORTED) throw !p.shared() ? new NotSupported(f) : switch (f) {
-            case VIDEO -> new NotSupported(f, VIDEO_NEEDS_OWN_SERVER, NOT_SUPPORTED_CODE);
-            case HUB_TOKEN -> new NotSupported(f, HUB_TOKEN_SHARED, NOT_SUPPORTED_CODE);
-            default -> new NotSupported(f);
-        };
+        if (use == Use.UNSUPPORTED)
+            throw p.shared() && f == Feature.HUB_TOKEN ? new NotSupported(f, HUB_TOKEN_SHARED, NOT_SUPPORTED_CODE) : new NotSupported(f);
         if (use == Use.NEEDS_SERVER) throw new NotSupported(f, "Splitting a track into stems runs on a Fornax4j server:"
                 + " turn on Settings → Other apps and start Studio again, or set a server in Settings", NEEDS_SERVER_CODE);
         if (use == Use.OFF) throw new NotSupported(f, p.server() + switch (f) {

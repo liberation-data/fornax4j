@@ -25,12 +25,13 @@ import java.util.concurrent.FutureTask;
  * gives them; {@link #kinds}): each it serves for chat as a chat model, and those that also see as vision models too;
  * each it serves for embeddings as an embedding model (fornax-studio#102); each that draws or edits images as an image
  * model (its {@code capabilities} say which: {@code image}, {@code image_edit}, or both); and each it serves for songs,
- * speech, transcription, stems or reranking as a model of that kind (#558). Studio runs chat, vision, image, song and
- * transcription models there (fornax-studio#143); the rest (speech, stems, rerank) it loads, unloads and pins there,
- * for the server's other clients (a Desk host's apps), and nothing runs on this computer instead. Video, which a server
- * serves since #554, isn't listed yet: Studio makes clips on this computer alone. Each is listed by an id of its kind and its name: one of this computer's presets' own id where the server's model is one of them,
+ * video, speech, transcription, stems or reranking as a model of that kind (#558). Studio runs chat, vision, image,
+ * song, video (#1206) and transcription models there (fornax-studio#143); the rest (speech, stems, rerank) it loads,
+ * unloads and pins there, for the server's other clients (a Desk host's apps), and nothing runs on this computer
+ * instead. Each is listed by an id of its kind and its name: one of this computer's presets' own id where the server's model is one of them,
  * whatever the server's spelling of it ({@code chat:qwen3-4b}, {@code vision:qwen3-vl-4b}, {@code image:qwen-image-2512},
- * {@code song:acestep-turbo}, {@code transcription:whisper-base.en}, as this computer's are), else a catalogue set's id
+ * {@code song:acestep-turbo}, {@code video:ltx-2.5-distilled}, {@code transcription:whisper-base.en}, as this computer's
+ * are), else a catalogue set's id
  * or the server's name ({@code chat:org/name:Q4_K_M}, {@code embedding:qwen3-embedding-0.6b}, {@code speech:kokoro}),
  * with its {@code capabilities} as the server says them, in its spelling. The list is asked
  * with a short wait ({@link Placement#checkTimeout}): the page polls it. A model's state is the server's: loaded, loading, downloading
@@ -106,7 +107,7 @@ final class ServerModels implements ModelListing {
     /**
      * The kinds of model the server's model {@code m} is listed as, by its capabilities: chat, and vision too for one
      * that also sees; embedding; image, for one that draws or edits (or both); song, speech, transcription, stems or
-     * rerank. None for one the server serves for nothing Studio lists: video (served since #554, not listed yet), or a model it can't run, which it
+     * rerank; video (#1206). None for one the server serves for nothing Studio lists: a model it can't run, which it
      * lists with no capabilities (a vision model where jitllm runs the language models, a reranker with no reranker).
      */
     static Set<Catalog.Kind> kinds(ModelInfo m) {
@@ -119,6 +120,7 @@ final class ServerModels implements ModelListing {
         if (c.contains(Capability.EMBEDDING)) out.add(Catalog.Kind.embedding);
         if (c.contains(Capability.IMAGE) || c.contains(Capability.IMAGE_EDIT)) out.add(Catalog.Kind.image);
         if (c.contains(Capability.SONG)) out.add(Catalog.Kind.song);
+        if (c.contains(Capability.VIDEO)) out.add(Catalog.Kind.video);
         if (c.contains(Capability.SPEECH)) out.add(Catalog.Kind.speech);
         if (c.contains(Capability.TRANSCRIPTION)) out.add(Catalog.Kind.transcription);
         if (c.contains(Capability.STEMS)) out.add(Catalog.Kind.stems);
@@ -133,9 +135,6 @@ final class ServerModels implements ModelListing {
      * it ready, is {@link Placement#place}'s to say, as for any model.
      */
     @Override public Catalog.Model known(String id, Catalog.Kind kind) {
-        if (!SERVER_KINDS.contains(kind))
-            throw new IllegalArgumentException(id + " isn't listed on a server: Studio lists no " + kind + " model there"
-                    + " (a server serves none yet)");
         var here = id == null ? null : studio.catalog().find(id).filter(m -> m.kind() == kind).orElse(null);
         if (here != null) return here;
         String prefix = kind.name() + ":";
@@ -145,15 +144,8 @@ final class ServerModels implements ModelListing {
     }
 
     /**
-     * The kinds of model Studio lists on a server, and loads there: every kind but video, which a server serves since
-     * #554 but Studio runs on this computer alone, until it makes clips there too.
-     */
-    static final Set<Catalog.Kind> SERVER_KINDS = EnumSet.complementOf(EnumSet.of(Catalog.Kind.video));
-
-    /**
      * The kind a listed id names by its prefix ({@code vision:}, {@code image:}, {@code speech:} and the rest), else
-     * chat (a catalogue id too, and a reference, whose {@code org/name} isn't a kind). {@code video:} names video, which
-     * {@link #known} refuses.
+     * chat (a catalogue id too, and a reference, whose {@code org/name} isn't a kind).
      */
     static Catalog.Kind kind(String id) {
         int colon = id == null ? -1 : id.indexOf(':');
@@ -197,7 +189,8 @@ final class ServerModels implements ModelListing {
     /**
      * The server's model {@code served} as a model of {@code kind}: one of this computer's presets of the kind, by its
      * id, name, engine, defaults and licence, when it is one (a vision preset's settings are made for Inspect, an image
-     * preset's say whether it takes reference images, a transcription preset's whether it times words); else the
+     * preset's say whether it takes reference images, a transcription preset's whether it times words, a video preset's
+     * its size, frames and recipe); else the
      * catalogue set's title, engine and licence, or its name alone (an embedder's made readable: {@link ServedTitle}),
      * with the kind's defaults and the set's own (MedGemma's frequency penalty) (none but a chat or vision model's:
      * nothing here generates with an embedder, and nothing has defaults for the rest). It has no parts: its files are the server's.
@@ -225,6 +218,7 @@ final class ServerModels implements ModelListing {
             case vision -> studio.catalog().visionPresets();
             case image -> studio.catalog().imagePresets();
             case song -> studio.catalog().songPresets();
+            case video -> studio.catalog().videoPresets();
             case transcription -> studio.catalog().transcriptionPresets();
             default -> List.of();
         };

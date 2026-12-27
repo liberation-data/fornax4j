@@ -230,7 +230,7 @@ class ServerDownloadsTest {
         assertEquals("MISSING", downloading.get("state"));
         assertEquals(true, downloading.get("downloading"));
         assertEquals(remote.url(), downloading.get("server"));
-        assertNull(catalogued("ltx-2.5-distilled"), "a video set isn't offered: Studio doesn't list or make video on a server yet (#554)");
+        assertEquals("MISSING", catalogued("ltx-2.5-distilled").get("state"), "a video set is offered: Studio makes video there (#1206)");
         assertEquals(List.of("chat", "tools"), downloading.get("capabilities"),
                 "as the catalogue declares it, downloaded or not, as this computer's catalogue lists it (fornax4j#540)");
         assertEquals(List.of("chat", "vision", "tools"), catalogued("qwen3-vl-4b").get("capabilities"));
@@ -1034,12 +1034,11 @@ class ServerDownloadsTest {
     }
 
     /**
-     * A set Studio doesn't list on a server, so not offered there, isn't got there either: video (#554) and detection
-     * (#751), which a server serves but Studio doesn't list there yet, segmentation and a voice activity detector.
+     * A set Studio doesn't list on a server, so not offered there, isn't got there either: detection (#751), which a
+     * server serves but Studio doesn't list there yet, segmentation and a voice activity detector.
      */
     @Test void aSetNothingRunsOnTheServerIsntGotThere() throws Exception {
-        for (String id : List.of("ltx-2.5-distilled", "video:ltx-2.5-distilled", "grounding-dino-tiny", "sam2.1-tiny",
-                "silero-vad", "ltx-2.5-distilled+acme/Tune:q8_0"))   // nor a fine-tune of one (#899)
+        for (String id : List.of("grounding-dino-tiny", "sam2.1-tiny", "silero-vad"))
             // a pull that went would stream until it ended
             for (String route : List.of("/api/models/pull", "/api/models/plan")) {
                 var r = assertTimeoutPreemptively(Duration.ofSeconds(10),
@@ -1048,8 +1047,8 @@ class ServerDownloadsTest {
                 assertTrue(r.body().contains("can't be downloaded to the server"), r.body());
                 assertNull(catalogued(id), id);
             }
-        assertTrue(Json.object(call("POST", "/api/models/pull", "{\"id\": \"ltx-2.5-dev\"}").body()).toString()
-                .contains("a server runs no video models"));
+        assertTrue(Json.object(call("POST", "/api/models/pull", "{\"id\": \"sam2.1-tiny\"}").body()).toString()
+                .contains("a server runs no "), "said as the set's kind");
         assertTrue(remote.downloads.isEmpty(), "nothing reached the server");
     }
 
@@ -1099,8 +1098,8 @@ class ServerDownloadsTest {
         @SuppressWarnings("unchecked")
         var kinds = Json.list(Json.object(call("GET", "/api/catalogue", null).body()), "models").stream()
                 .map(m -> ((Map<String, Object>) m).get("kind")).collect(java.util.stream.Collectors.toSet());
-        assertEquals(java.util.Set.of("chat", "vision", "embedding", "rerank", "image", "song", "speech", "transcription"),
-                kinds, "the catalogue has no stems sets, which are got by reference; its reranker since #745");
+        assertEquals(java.util.Set.of("chat", "vision", "embedding", "rerank", "image", "song", "speech", "transcription", "video"),
+                kinds, "the catalogue has no stems sets, which are got by reference; its reranker since #745, video since #1206");
         assertTrue(remote.downloads.isEmpty(), "listing downloads nothing");
     }
 
