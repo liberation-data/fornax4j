@@ -15,8 +15,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * {@link Minisign} on signatures minisign made (minisign/make-fixtures.sh, with a throwaway key whose secret half was
  * deleted): a good one passes and gives its trusted comment; one byte changed in the file, the signature, the trusted
  * comment or its signature, another key's signature, a prehashed one, and a truncated or garbled file each fail,
- * naming the check. A manifest's signature passes for its own version alone, and no other file's passes for a
- * manifest's. And the key built in is the repository's {@code fornax4j-release.pub}.
+ * naming the check. A manifest's signature passes and gives the version its trusted comment names; one naming
+ * another file or a malformed version is refused. And the key built in is the repository's {@code fornax4j-release.pub}.
  */
 class MinisignTest {
     private static final Minisign TEST_KEY = Minisign.of(publicKeyLine(text("test.pub")));
@@ -25,34 +25,34 @@ class MinisignTest {
         assertEquals("file:good.txt version:test", TEST_KEY.verify(bytes("good.txt"), bytes("good.txt.minisig")));
     }
 
-    /** A release's manifest, signed as the release workflow signs it: its trusted comment names it and the version. */
-    @Test void aManifestPassesForItsOwnVersion() throws Minisign.Failure {
-        TEST_KEY.verifyManifest(bytes("manifest.json"), bytes("manifest.json.minisig"), "0.4.10");
-    }
-
-    /** Another release's manifest, its signature good, is refused for the version asked for. */
-    @Test void aManifestForAnotherVersionIsRefused() {
-        var f = assertThrows(Minisign.Failure.class,
-                () -> TEST_KEY.verifyManifest(bytes("manifest.json"), bytes("manifest.json.minisig"), "0.4.11"));
-        assertEquals(Minisign.Check.TRUSTED_COMMENT, f.check());
-        assertEquals("the trusted comment is \"file:manifest.json version:0.4.10\", not \"file:manifest.json version:0.4.11\"",
-                f.getMessage());
+    /** A release's manifest, signed as the release workflow signs it: its trusted comment gives the version. */
+    @Test void aManifestPassesAndGivesItsVersion() throws Minisign.Failure {
+        assertEquals("0.4.10", TEST_KEY.verifyManifest(bytes("manifest.json"), bytes("manifest.json.minisig")));
     }
 
     /** Another file's good signature, by the same key, isn't a manifest's: its trusted comment names that file. */
     @Test void anotherFilesSignatureIsNoManifests() {
         var f = assertThrows(Minisign.Failure.class,
-                () -> TEST_KEY.verifyManifest(bytes("good.txt"), bytes("good.txt.minisig"), "test"));
+                () -> TEST_KEY.verifyManifest(bytes("good.txt"), bytes("good.txt.minisig")));
         assertEquals(Minisign.Check.TRUSTED_COMMENT, f.check());
-        assertTrue(f.getMessage().contains("\"file:good.txt version:test\""), f.getMessage());
+        assertEquals("the trusted comment is \"file:good.txt version:test\", not \"file:manifest.json version:<version>\"",
+                f.getMessage());
     }
 
-    /** The signature is checked before the comment: a changed manifest fails on its signature, whatever the version. */
+    /** A manifest whose signed comment names no release's version (a leading zero, as release-manifest.sh refuses). */
+    @Test void aManifestNamingAMalformedVersionIsRefused() {
+        var f = assertThrows(Minisign.Failure.class,
+                () -> TEST_KEY.verifyManifest(bytes("manifest.json"), bytes("bad-version.minisig")));
+        assertEquals(Minisign.Check.TRUSTED_COMMENT, f.check());
+        assertEquals("the trusted comment's version \"0.04.10\" isn't a release's version", f.getMessage());
+    }
+
+    /** The signature is checked before the comment: a changed manifest fails on its signature. */
     @Test void aChangedManifestFailsOnItsSignature() {
         byte[] changed = bytes("manifest.json");
         changed[changed.length - 3]++;
         var f = assertThrows(Minisign.Failure.class,
-                () -> TEST_KEY.verifyManifest(changed, bytes("manifest.json.minisig"), "0.4.10"));
+                () -> TEST_KEY.verifyManifest(changed, bytes("manifest.json.minisig")));
         assertEquals(Minisign.Check.SIGNATURE, f.check());
     }
 

@@ -46,8 +46,10 @@ keyline=$(sed -n 2p "$d/release.key")
 [ "$(grep -rlF -- "$keyline" "$d")" = "$d/release.key" ] || bad "the key was written to disk: $(grep -rlF -- "$keyline" "$d")"
 # ... the key and password never reach the environment of any command it runs (under any name), nor a command line,
 # minisign's included; and no command but minisign gets fd 3, the key's pipe. printf and cat are here too: run from PATH
-# rather than as bash's builtins, they would be given the key or password as an argument.
+# rather than as bash's builtins, they would be given the key or password as an argument. PATH is the stand-ins alone
+# (and bash, the script's own interpreter), so a command the script runs that has none here fails the test.
 mkdir "$d/bin"
+ln -s "$(command -v bash)" "$d/bin/bash"
 for c in minisign dirname mktemp sed grep rm printf cat; do
   cat > "$d/bin/$c" << EOF
 #!/usr/bin/env bash
@@ -61,10 +63,10 @@ EOF
   chmod +x "$d/bin/$c"
 done
 fresh
-PATH=$d/bin:$PATH MINISIGN_SECRET_KEY=$(cat "$d/release.key") MINISIGN_PASSWORD='pass word' \
+MINISIGN_SECRET_KEY=$(cat "$d/release.key") MINISIGN_PASSWORD='pass word' PATH=$d/bin \
   expect 0 "manifest.json: signed" "$d/dist" 1.2.3 manifest.json
 fresh
-PATH=$d/bin:$PATH DRY_RUN=true expect 0 "manifest.json: signed" "$d/dist" 1.2.3 manifest.json
+PATH=$d/bin DRY_RUN=true expect 0 "manifest.json: signed" "$d/dist" 1.2.3 manifest.json
 rm -rf "${d:?}/bin"
 
 # a release with no key, no password, or the wrong password: refused, and nothing verifies

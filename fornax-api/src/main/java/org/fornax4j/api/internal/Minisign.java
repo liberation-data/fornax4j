@@ -15,6 +15,7 @@ import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 /**
  * Checks a <a href="https://jedisct1.github.io/minisign/">minisign</a> signature with the JDK's Ed25519 (#1378): the
@@ -36,7 +37,7 @@ import java.util.Objects;
  *
  * {@link #verify} checks, in order, that it parses, that the algorithm is {@code Ed}, that the key id is this key's,
  * the file's signature, and the trusted comment's, and returns the trusted comment; {@link #verifyManifest} also checks
- * that comment names the manifest and the release asked for, so a caller needn't read it. Each failure is a
+ * that comment names the manifest and a release's version, and returns the version. Each failure is a
  * {@link Failure} naming the {@link Check} that failed. It reads the file whole, so it is for small files such as the
  * manifest; an archive is checked by the SHA-256 the checked manifest gives.
  *
@@ -64,6 +65,13 @@ public final class Minisign {
     private static final String TRUSTED = "trusted comment: ";
     /** X.509 SubjectPublicKeyInfo's DER for an Ed25519 key, up to the key's 32 bytes (RFC 8410). */
     private static final byte[] ED25519_SPKI = HexFormat.of().parseHex("302a300506032b6570032100");
+    private static final String MANIFEST_COMMENT = "file:manifest.json version:";
+    /**
+     * A release's version as scripts/release-manifest.sh takes it: major.minor.patch, no leading zeros, an optional
+     * -suffix; ASCII digits alone.
+     */
+    private static final Pattern RELEASE_VERSION =
+            Pattern.compile("(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?");
 
     /** A checker for signatures by Fornax4j's release key (after the constants {@link #of} reads). */
     public static final Minisign FORNAX4J = of(FORNAX4J_KEY);
@@ -186,19 +194,29 @@ public final class Minisign {
     /**
      * Checks {@code signatureFile} as this key's signature of {@code manifest}, a release's {@code manifest.json}, as
      * {@link #verify} does, and that its trusted comment is the one the release workflow signs it with,
-     * {@code file:manifest.json version:<version>}: so the manifest of another release, signed as that release's, or
-     * another file a release signs, is refused. {@code version} is the release the installer asked for (the sharing
-     * spec's Rule 3.7).
+     * {@code file:manifest.json version:<version>}, {@code <version>} a release's version as
+     * {@code scripts/release-manifest.sh} takes it ({@code major.minor.patch}, no leading zeros, an optional
+     * {@code -suffix}); and returns that version. Another file a release signs is refused. So the caller learns which release
+     * the manifest is without reading the still-unchecked JSON: for the latest manifest, it asked for no version.
      *
+     * <p>The installer then checks the returned version equals the manifest's own {@code version} field, and, when it
+     * asked for a version, that one (the sharing spec's Rule 3.7): so another release's manifest, signed as that
+     * release's, is refused.
+     *
+     * @return the version the trusted comment names
      * @throws Failure naming the first check that failed; {@link Check#TRUSTED_COMMENT} when the trusted comment, whose
-     *     signature matches, names another file or version
+     *     signature matches, names another file or no well-formed version
      */
-    public void verifyManifest(byte[] manifest, byte[] signatureFile, String version) throws Failure {
-        Objects.requireNonNull(version, "version");
-        String expected = "file:manifest.json version:" + version;
+    public String verifyManifest(byte[] manifest, byte[] signatureFile) throws Failure {
         String comment = verify(manifest, signatureFile);
-        if (!comment.equals(expected))
-            throw new Failure(Check.TRUSTED_COMMENT, "the trusted comment is \"" + comment + "\", not \"" + expected + "\"");
+        if (!comment.startsWith(MANIFEST_COMMENT))
+            throw new Failure(Check.TRUSTED_COMMENT, "the trusted comment is \"" + comment + "\", not \""
+                    + MANIFEST_COMMENT + "<version>\"");
+        String version = comment.substring(MANIFEST_COMMENT.length());
+        if (!RELEASE_VERSION.matcher(version).matches())
+            throw new Failure(Check.TRUSTED_COMMENT, "the trusted comment's version \"" + version
+                    + "\" isn't a release's version");
+        return version;
     }
 
     /** Its four lines, split at \n (a \r before it dropped); one empty line after them at most, from the last \n. */

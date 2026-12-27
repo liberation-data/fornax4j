@@ -355,7 +355,8 @@ digests are made up):
 ```
 
 <a id="rule-3-7" href="#rule-3-7">**Rule 3.7**</a> The sizes are in bytes, for the offer above. An installer MUST refuse
-a manifest whose `version` isn't the one it asked for, or whose platform entry it doesn't find.
+a manifest whose `version` isn't the version its signature's trusted comment names, or isn't the one it asked for (when
+it asked for one rather than the latest), or whose platform entry it doesn't find.
 
 ### Where it goes
 
