@@ -222,7 +222,7 @@ String res = llm.chatJson("""
 }`
 };
 
-// The quick start (#start): four steps, each a frame with tabs where there's a choice to make. Source of the 0.4.9 here and
+// The quick start (#start): four steps, each a frame with tabs where there's a choice to make. Source of the 0.4.10 here and
 // in `installs`: RELEASING.md step 10 (README, samples and the landing page) names each release once it is on Maven Central.
 const qsGradle = `// build.gradle.kts
 plugins { application }
@@ -230,7 +230,7 @@ repositories { mavenCentral() }
 val natives =   // the natives jar for the OS and arch building it
     if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64-metal" else "linux-x86_64-vulkan"
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.4.9"))
+    implementation(platform("org.fornax4j:fornax-bom:0.4.10"))
     implementation("org.fornax4j:fornax-llama")
     runtimeOnly("org.fornax4j:fornax-natives-$natives")
 }
@@ -247,7 +247,7 @@ const qsMaven = `<!-- pom.xml: Maven picks the natives jar for the machine build
         <dependency>
             <groupId>org.fornax4j</groupId>
             <artifactId>fornax-bom</artifactId>
-            <version>0.4.9</version>
+            <version>0.4.10</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -311,7 +311,7 @@ const QS_STEPS: [string, string, string][] = [
 
 // The fornax command's one-line install, under the quick start: the CLI guide's own (docs/guides/cli.md).
 const CLI_INSTALL = 'curl -fsSL https://fornax4j.org/install.sh | sh';
-const installs = ['implementation("org.fornax4j:fornax-llama:0.4.9")', 'fornax pull qwen3-4b'];
+const installs = ['implementation("org.fornax4j:fornax-llama:0.4.10")', 'fornax pull qwen3-4b'];
 const theme = 'vitesse-dark';
 ---
 
