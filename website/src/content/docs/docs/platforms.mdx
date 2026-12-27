@@ -138,14 +138,15 @@ suite on an Apple M2 Max every night.
 
 CUDA on NVIDIA is supported. Fornax4j's quick GPU test set (`scripts/gpu-tests.sh basic cuda`) runs on it each week
 on a 16 GB NVIDIA card, a Tesla T4: chat, batched chat, embeddings, rerank, image generation, upscaling, music
-(ACE-Step), stem separation (Demucs), speech and transcription (Whisper). There's no CUDA natives jar yet, so you
+(ACE-Step), stem separation (Demucs), speech and transcription (Whisper); its detection test skips itself there for
+now ([#1370](https://github.com/liberation-data/fornax4j/issues/1370)). There's no CUDA natives jar yet, so you
 build the libraries once from source. NVIDIA GPUs also run through Vulkan, with the published Linux natives (not
 tested yet): see [there](#linux-amd-intel-or-nvidia-with-vulkan).
 
 <Steps>
 
-1. **Install the CUDA toolkit** (with cuBLAS), with `CUDA_PATH` pointing at it and `nvcc` on the `PATH`, and the build tools from the ROCm
-   steps above.
+1. **Install the CUDA toolkit** (with cuBLAS), with `CUDA_PATH` pointing at it and `nvcc` on the `PATH`, and the
+   build tools from the ROCm steps above.
 
 2. **Build and point Fornax4j at the libraries**, as for ROCm:
 

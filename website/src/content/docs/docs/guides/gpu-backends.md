@@ -111,14 +111,15 @@ What Fornax4j has learned on HIP so far, with LTX-2.5 video on the 8060S:
 
 ## CUDA
 
-For NVIDIA GPUs. Building needs the CUDA toolkit (with cuBLAS) at `CUDA_PATH`:
+For NVIDIA GPUs. Building needs the CUDA toolkit (with cuBLAS) at `CUDA_PATH`, with `nvcc` on the `PATH`:
 
 ```sh
 native/build.sh cuda
 ```
 
 `scripts/gpu-tests.sh basic cuda` runs each week on a 16 GB Tesla T4: chat, batched chat, embeddings, rerank, image
-generation, upscaling, music (ACE-Step), stem separation (Demucs), speech and transcription (Whisper).
+generation, upscaling, music (ACE-Step), stem separation (Demucs), speech and transcription (Whisper). Its detection
+test skips itself there for now ([#1370](https://github.com/liberation-data/fornax4j/issues/1370)).
 
 `-Dfornax.gpu.graphs` applies to CUDA too: Fornax4j turns ggml's CUDA graphs off by default, as on HIP. Whether CUDA
 needs that hasn't been tested; `-Dfornax.gpu.graphs=true` turns them back on.
