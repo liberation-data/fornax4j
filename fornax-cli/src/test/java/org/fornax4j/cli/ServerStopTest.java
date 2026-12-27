@@ -71,6 +71,7 @@ class ServerStopTest {
     @Test void mistakesAreRefusedBeforeAnythingIsStopped() {
         var none = new StopResult(Outcome.NOT_RUNNING, 0, "none");
         for (String[] args : List.of(new String[]{"now"}, new String[]{"--wait", "0"}, new String[]{"--wait", "soon"},
+                new String[]{"--wait", "86401"}, new String[]{"--wait", "99999999999"}, new String[]{"--wait=-5"},
                 new String[]{"--data-dir", " "}))
             assertThrows(Args.UsageException.class, () -> run(none, args), String.join(" ", args));
         assertEquals(List.of(), asked);

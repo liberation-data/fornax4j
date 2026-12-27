@@ -643,7 +643,8 @@ only once it has proved it holds its `server.json`'s token: a `server.json` nami
 crashed server's pid, given to another process since) is left alone. A server running under the login service is
 stopped through it, so the service doesn't start it again at once: `systemctl --user stop` for a Fornax4j unit of the
 user's systemd (the installed one, or the one `--detach` made), `launchctl kill SIGTERM` for the line's launchd agent.
-Any other is sent SIGTERM, and stops as at Ctrl-C. Nothing more forceful is ever sent. It returns a `StopResult`:
+Any other is sent SIGTERM, and stops as at Ctrl-C. Nothing more forceful is ever sent by `stop()` (a unit's own stop
+timeout, systemd's `TimeoutStopSec`, 90 s by default, may end it with SIGKILL). It returns a `StopResult`:
 `STOPPED`, `NOT_RUNNING`, or `COULD_NOT_STOP` (one too busy to prove itself, a service manager that refused, one
 still running when the wait ended), with a `reason` to show. Every app using the server loses its models, so ask the
 person first; a `Fornax` from `Fornax.shared()` joins or starts a server again at its next request. It isn't available

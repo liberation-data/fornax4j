@@ -162,10 +162,12 @@ public final class SharedServer {
      *   <li>One that runs under the account's service manager is stopped through it, so that the manager doesn't start
      *       it again at once: on Linux, a Fornax4j unit of the user's systemd that its cgroup puts it in (the user unit
      *       {@code fornax4j-<line>.service}, or the transient unit {@code fornax server --detach} gave it), by
-     *       {@code systemctl --user stop <unit>}; on macOS, the launchd agent {@code org.fornax4j.server-<line>} of its
-     *       version line whose pid it is, by {@code launchctl kill SIGTERM gui/<uid>/<label>}. Any other is sent
-     *       SIGTERM ({@link ProcessHandle#destroy()}), and stops as at Ctrl-C: its models unloaded, its
-     *       {@code server.json} deleted. Nothing more forceful is ever sent.
+     *       {@code systemctl --user stop --no-block <unit>}; on macOS, the launchd agent
+     *       {@code org.fornax4j.server-<line>} of its version line whose pid it is, by
+     *       {@code launchctl kill SIGTERM gui/<uid>/<label>}. Any other is sent SIGTERM
+     *       ({@link ProcessHandle#destroy()}), and stops as at Ctrl-C: its models unloaded, its {@code server.json}
+     *       deleted. Nothing more forceful is ever sent from here; a unit's own stop timeout
+     *       (systemd's {@code TimeoutStopSec}, 90 s by default) is the unit's, and may end it with SIGKILL.
      *   <li>It waits for the process to end and its {@code server.json} to go.
      * </ol>
      * Stopping isn't available on Windows yet, where the JDK can end a process only forcibly, which would leave its

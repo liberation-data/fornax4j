@@ -131,7 +131,10 @@ final class SharedServerStop {
             String unit = ServiceManager.fornaxUnit(h.cgroup(s.pid()), h.uid());
             Path systemctl = ServiceManager.first(ServiceManager.SYSTEMCTL, h);
             if (unit == null || systemctl == null) return null;
-            return new Via("the user unit " + unit, List.of(systemctl.toString(), "--user", "stop", unit));
+            // --no-block: the stop queued, and its end waited for below, up to the timeout, not systemctl's own wait,
+            // which a server finishing a model's call outlasts, its stop going on after systemctl is ended
+            return new Via("the user unit " + unit,
+                    List.of(systemctl.toString(), "--user", "stop", "--no-block", unit));
         }
         if (os.startsWith("mac")) {
             String line = CompatibilityLine.of(s.version()).orElse(null);

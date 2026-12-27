@@ -5,6 +5,7 @@ import org.fornax4j.api.SharedServer.Environment;
 import org.fornax4j.api.SharedServer.Options;
 import org.fornax4j.api.SharedServer.StopResult;
 import org.fornax4j.api.SharedServer.StopResult.Outcome;
+import org.fornax4j.api.internal.ServerLock;
 import org.fornax4j.api.internal.ServiceManager;
 import org.fornax4j.api.internal.ServiceManager.Done;
 import org.junit.jupiter.api.AfterEach;
@@ -195,9 +196,10 @@ class SharedServerStopTest {
         };
         StopResult r = stop("Linux", h);
         assertEquals(Outcome.STOPPED, r.outcome(), r.reason());
-        assertEquals(List.of(List.of("/usr/bin/systemctl", "--user", "stop", "fornax4j-0.4.service")), h.asked);
+        assertEquals(List.of(List.of("/usr/bin/systemctl", "--user", "stop", "--no-block", "fornax4j-0.4.service")),
+                h.asked);
         assertEquals("stopped the Fornax4j server at http://127.0.0.1:" + port + " (pid " + p.pid() + ") through the "
-                + "user unit fornax4j-0.4.service (--user stop fornax4j-0.4.service)", r.reason());
+                + "user unit fornax4j-0.4.service (--user stop --no-block fornax4j-0.4.service)", r.reason());
     }
 
     @Test void aTransientDetachUnitIsStoppedThroughSystemctlToo() throws Exception {
@@ -208,7 +210,8 @@ class SharedServerStopTest {
         h.executables.add(Path.of("/bin/systemctl"));
         h.answers = c -> { p.destroy(); return new Done(0, ""); };
         assertEquals(Outcome.STOPPED, stop("Linux", h).outcome());
-        assertEquals(List.of(List.of("/bin/systemctl", "--user", "stop", "fornax4j-0.4-0123abcd.service")), h.asked);
+        assertEquals(List.of(List.of("/bin/systemctl", "--user", "stop", "--no-block",
+                "fornax4j-0.4-0123abcd.service")), h.asked);
     }
 
     @Test void aUnitThatWontStopIsSaidAndNoSignalSent() throws Exception {
@@ -221,8 +224,8 @@ class SharedServerStopTest {
         StopResult r = stop("Linux", h);
         assertEquals(Outcome.COULD_NOT_STOP, r.outcome(), r.reason());
         assertFalse(r.gone());
-        assertEquals("/usr/bin/systemctl --user stop fornax4j-0.4.service exited with code 1: Failed to stop "
-                + "fornax4j-0.4.service: Access denied; the Fornax4j server at http://127.0.0.1:" + port + " (pid "
+        assertEquals("/usr/bin/systemctl --user stop --no-block fornax4j-0.4.service exited with code 1: Failed to "
+                + "stop fornax4j-0.4.service: Access denied; the Fornax4j server at http://127.0.0.1:" + port + " (pid "
                 + p.pid() + ") wasn't stopped", r.reason());
         assertFalse(p.waitFor(1, TimeUnit.SECONDS), "not signalled behind the unit's back");
     }
@@ -295,6 +298,68 @@ class SharedServerStopTest {
                 + SharedServerStop.MIN_WAIT.toSeconds() + " s: it may still be finishing a model's load or call, so "
                 + "look again soon; nothing more forceful was sent"), r.reason());
         assertTrue(p.isAlive());
+    }
+
+    /** Holds the data directory's lock, as a running or starting server does, until the channel is closed. */
+    java.nio.channels.FileChannel holdLock() throws IOException {
+        var ch = java.nio.channels.FileChannel.open(ServerLock.file(data()), java.nio.file.StandardOpenOption.CREATE,
+                java.nio.file.StandardOpenOption.WRITE);
+        ch.lock();
+        return ch;
+    }
+
+    /** A server holding the lock, its file naming it, that can't prove itself in time: not stopped, not signalled. */
+    @SuppressWarnings("try")   // the lock is held for the block, not used in it
+    @Test void aServerTooBusyToProveItselfIsntStopped() throws Exception {
+        Process p = process();
+        listed(p);
+        attests = ServerDiscoveryTest.TOKEN.replace('k', 'q');   // no proof, as one too busy to answer gives none
+        var h = new Host();
+        StopResult r;
+        try (var lock = holdLock()) {
+            r = stop("Linux", h, Duration.ofMillis(500));
+        }
+        assertEquals(Outcome.COULD_NOT_STOP, r.outcome(), r.reason());
+        assertEquals(p.pid(), r.pid());
+        assertTrue(r.reason().contains("didn't prove itself within 1 s, too busy to answer; it wasn't stopped"),
+                r.reason());
+        assertFalse(p.waitFor(1, TimeUnit.SECONDS), "never signalled");
+        assertEquals(List.of(), h.asked);
+    }
+
+    /** One still starting, holding the lock with no server.json: not stopped, said as starting. */
+    @SuppressWarnings("try")   // the lock is held for the block, not used in it
+    @Test void aServerStillStartingIsntStopped() throws Exception {
+        StopResult r;
+        try (var lock = holdLock()) {
+            r = stop("Linux", new Host(), Duration.ofMillis(300));
+        }
+        assertEquals(Outcome.COULD_NOT_STOP, r.outcome(), r.reason());
+        assertEquals(0, r.pid());
+        assertTrue(r.reason().startsWith("a Fornax4j server is starting for " + data().toAbsolutePath()), r.reason());
+    }
+
+    /** A server.json naming this very process, which proves itself: never signalled, as it would end the caller. */
+    @Test void thisProcessIsNeverSignalled() throws Exception {
+        long me = ProcessHandle.current().pid();
+        ServerDiscoveryTest.ownerOnly(file(), ServerDiscoveryTest.file("http://127.0.0.1:" + port, port, me, ""));
+        var h = new Host();
+        StopResult r = stop("Linux", h);
+        assertEquals(Outcome.COULD_NOT_STOP, r.outcome(), r.reason());
+        assertEquals(me, r.pid());
+        assertTrue(r.reason().endsWith(" is this process; it stops as this app does"), r.reason());
+        assertEquals(List.of(), h.asked);
+    }
+
+    /** The real Host's command runner: a command that hangs is ended at its timeout, one that can't start is 127. */
+    @Test void aHungCommandIsEndedAtItsTimeout() {
+        long t0 = System.nanoTime();
+        Done d = ServiceManager.run(List.of("sleep", "30"), Duration.ofMillis(300));
+        assertEquals(124, d.code(), d.out());
+        assertTrue(System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(10), "not waited out");
+        assertEquals(127, ServiceManager.run(List.of(tmp.resolve("no-such-command").toString()),
+                Duration.ofSeconds(5)).code());
+        assertEquals(new Done(0, "hi\n"), ServiceManager.run(List.of("sh", "-c", "echo hi"), Duration.ofSeconds(10)));
     }
 
     @Test void theUnitIsTheAccountsOwnFornaxUnit() {
