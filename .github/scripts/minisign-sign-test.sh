@@ -3,9 +3,9 @@
 # the release's public key and naming the file and version; a release with no key or password, a wrong password, or a
 # key that isn't the release's fails; a dry run given a key fails, and otherwise signs with a throwaway key that
 # fornax4j-release.pub doesn't verify; nothing it leaves on disk holds the key; files it can't sign are refused; a
-# throwaway key minisign can't make or that is the release's, and a trusted comment other than the one asked for, fail;
-# the key and password reach no command it runs but minisign, and minisign neither on its command line. A stand-in for
-# fornax4j-release.pub (MINISIGN_TEST_RELEASE_PUB) is taken off GitHub Actions alone. Needs minisign.
+# throwaway key minisign can't make, sign with, or that is the release's, and a trusted comment other than the one asked
+# for, fail; the key and password reach no command it runs but minisign, and minisign neither on its command line. A
+# stand-in for fornax4j-release.pub (MINISIGN_TEST_RELEASE_PUB) is taken off GitHub Actions alone. Needs minisign.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 rm=$(command -v rm) d=$(mktemp -d); trap '"$rm" -rf "${d:?}"' EXIT   # not the stand-in rm below
@@ -104,8 +104,8 @@ MINISIGN_SECRET_KEY=$(cat "$d/release.key") MINISIGN_PASSWORD='pass word' \
   expect 1 "manifest.json.minisig doesn't verify with fornax4j-release.pub" "$d/dist" 1.2.3 manifest.json
 export MINISIGN_TEST_RELEASE_PUB=$d/release.pub
 
-# minisign that goes wrong ($FAKE): a throwaway key it can't make, a throwaway key that is the release's, a trusted
-# comment other than the one asked for
+# minisign that goes wrong ($FAKE): a throwaway key it can't make, a throwaway key that is the release's, a throwaway
+# key it can't sign with, a trusted comment other than the one asked for
 mkdir "$d/fake"
 cat > "$d/fake/minisign" << EOF
 #!/usr/bin/env bash
@@ -113,6 +113,7 @@ a=("\$@")
 case "\$FAKE \$1" in
   "nokey -G") exit 1 ;;
   "releasekey -G") $(printf %q "$(command -v minisign)") "\$@" || exit; cp $(printf %q "$d/release.pub") "\${a[\$# - 3]}"; exit ;;
+  "nosign -S") exit 1 ;;
   "comment -S") for i in "\${!a[@]}"; do [ "\${a[i]}" != -t ] || a[i+1]="file:other version:0"; done ;;
 esac
 exec $(printf %q "$(command -v minisign)") "\${a[@]}"
@@ -121,6 +122,7 @@ chmod +x "$d/fake/minisign"
 fresh
 FAKE=nokey PATH=$d/fake:$PATH DRY_RUN=true expect 1 "couldn't make a throwaway key" "$d/dist" 1.2.3 manifest.json
 FAKE=releasekey PATH=$d/fake:$PATH DRY_RUN=true expect 1 "the throwaway key is the release key" "$d/dist" 1.2.3 manifest.json
+FAKE=nosign PATH=$d/fake:$PATH DRY_RUN=true expect 1 "minisign couldn't sign manifest.json with the throwaway key" "$d/dist" 1.2.3 manifest.json
 FAKE=comment PATH=$d/fake:$PATH MINISIGN_SECRET_KEY=$(cat "$d/release.key") MINISIGN_PASSWORD='pass word' \
   expect 1 "manifest.json.minisig's trusted comment is 'file:other version:0'" "$d/dist" 1.2.3 manifest.json
 [ -z "$(ls -A "$TMPDIR")" ] || bad "it left something in TMPDIR: $(ls -A "$TMPDIR")"

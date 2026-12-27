@@ -146,6 +146,11 @@ class MinisignTest {
     @Test void aPublicKeyThatIsntOneIsRefused() {
         assertThrows(IllegalArgumentException.class, () -> Minisign.of("not base64!"));
         assertThrows(IllegalArgumentException.class, () -> Minisign.of("AAAA"));
+        // a key's length, but not an Ed25519 key's ("ED" in place of "Ed")
+        byte[] raw = java.util.Base64.getDecoder().decode(Minisign.FORNAX4J_KEY);
+        raw[1] = 'D';
+        String notEd = java.util.Base64.getEncoder().encodeToString(raw);
+        assertThrows(IllegalArgumentException.class, () -> Minisign.of(notEd));
         // a signature line is base64 of the wrong length for a key
         assertThrows(IllegalArgumentException.class, () -> Minisign.of(text("good.txt.minisig").lines().toList().get(1)));
     }

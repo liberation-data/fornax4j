@@ -32,8 +32,10 @@ for zip in "$dist/fornax-cli-$version-"*.zip; do
   platform=${name#"fornax-cli-$version-"}; platform=${platform%.zip}
   [[ $platform =~ ^[a-z0-9]+-[a-z0-9_]+-[a-z0-9]+$ ]] || fail "$name names no <os>-<arch>-<backend> platform"
   size=$(wc -c < "$zip" | tr -d ' ')
-  # unzip -Zt's last line: "<n> files, <bytes> bytes uncompressed, <bytes> bytes compressed: ..."
-  installed=$(unzip -Zt "$zip" | sed -n 's/^[0-9]* files\{0,1\}, \([0-9]*\) bytes uncompressed.*/\1/p')
+  # unzip -Zt's last line: "<n> files, <bytes> bytes uncompressed, <bytes> bytes compressed: ..."; a file that isn't a
+  # zip fails unzip, and is refused below, saying so
+  installed=$(unzip -Zt "$zip" 2> /dev/null | sed -n 's/^[0-9]* files\{0,1\}, \([0-9]*\) bytes uncompressed.*/\1/p') \
+    || installed=
   [[ $installed =~ ^[1-9][0-9]*$ ]] || fail "couldn't read $name's unzipped size"
   sha=$(sha256sum "$zip" | cut -d' ' -f1)
   entries+=("$(jq -cn --arg p "$platform" --arg url "$base/$name" --argjson size "$size" \

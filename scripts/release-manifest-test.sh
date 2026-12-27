@@ -2,7 +2,7 @@
 # release-manifest.sh on a made-up release folder (#1378): the manifest has the spec's fields, an entry per fornax-cli
 # zip keyed by its platform, with the zip's URL, size, unzipped size, SHA-256 and signature URL; 0.y is the line before
 # 1.0 and the major version from 1.0; the docs and SHA256SUMS beside the zips are left out; no zip, a zip that names no
-# platform, a bad version or time are refused; and arguments it can't take are a usage error.
+# platform or can't be read, a bad version or time are refused; and arguments it can't take are a usage error.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
@@ -60,6 +60,11 @@ expect 1 "not a version: 0.4.10.1" "$d/dist" 0.4.10.1
 expect 1 "not a UTC time: yesterday" "$d/dist" 0.4.10 yesterday
 mkdir "$d/odd"; printf 'x' > "$d/odd/fornax-cli-0.4.10-linux.zip"
 expect 1 "fornax-cli-0.4.10-linux.zip names no <os>-<arch>-<backend> platform" "$d/odd" 0.4.10
+# ... a zip unzip can't read, or one with nothing in it
+mkdir "$d/broken"; printf 'x' > "$d/broken/fornax-cli-0.4.10-linux-x86_64-vulkan.zip"
+expect 1 "couldn't read fornax-cli-0.4.10-linux-x86_64-vulkan.zip's unzipped size" "$d/broken" 0.4.10
+mkdir "$d/empty"; : > "$d/empty/e"; (cd "$d/empty" && zip -q fornax-cli-0.4.10-linux-x86_64-vulkan.zip e)
+expect 1 "couldn't read fornax-cli-0.4.10-linux-x86_64-vulkan.zip's unzipped size" "$d/empty" 0.4.10
 expect 1 "no folder $d/none" "$d/none" 0.4.10
 expect 64 "usage" "$d/dist"
 expect 64 "usage" "$d/dist" 0.4.10 2027-01-08T10:00:00Z extra
