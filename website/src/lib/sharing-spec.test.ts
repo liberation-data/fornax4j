@@ -34,7 +34,7 @@ const satteri = await import(pathToFileURL(
     createRequire(fromAstro.resolve('@astrojs/markdown-satteri')).resolve('satteri')).href);
 const FEATURES = { features: { gfm: true, directive: true } };
 
-const CHECKLIST = '11. Conformance checklist';
+const CHECKLIST = '12. Conformance checklist';
 const KEYWORD = /\b(?:MUST|SHOULD)\b/;
 const MARK = /^<a id="rule-(\d+)-(\d+)" href="#rule-\1-\2">\*\*Rule \1\.\2\*\*<\/a> /;
 
@@ -308,7 +308,7 @@ test('a checklist that restates, adds, leaves out or reorders a rule fails', () 
 
 const page = parse(readFileSync(new URL('../content/docs/docs/sharing.md', import.meta.url), 'utf8'));
 const headings = page.nodes.filter((n) => n.type === 'heading' && n.depth === 2).map(textOf);
-const [first, list, after] = [/^1\. /, CHECKLIST, /^12\. /]
+const [first, list, after] = [/^1\. /, CHECKLIST, /^13\. /]
     .map((h) => page.nodes.findIndex((n) => n.type === 'heading' && n.depth === 2
         && (typeof h === 'string' ? textOf(n) === h : h.test(textOf(n)))));
 const body: Part = { source: page.source, nodes: page.nodes.slice(first, list) };
@@ -317,7 +317,7 @@ const rules = rulesOf(body);
 const ids = rules.map(([, s, n]) => `${s}.${n}`);
 
 test('the sharing spec\'s body numbers its rules once each, in their own sections', () => {
-    assert.ok(first >= 0 && first < list && list < after, `sections 1, 11 and 12 aren't found, in that order: ${headings}`);
+    assert.ok(first >= 0 && first < list && list < after, `sections 1, 12 and 13 aren't found, in that order: ${headings}`);
     assert.ok(rules.length > 20, `only ${rules.length} rules`);
     assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), [], 'a rule numbered twice');
     for (const [section, s, n] of rules) {

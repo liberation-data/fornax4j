@@ -14,6 +14,9 @@ ships, the text describes the plan, and it may change before then.
 ## 1. Spec version and status
 
 - **Spec format 1, draft.** It tracks [#1024](https://github.com/liberation-data/fornax4j/issues/1024).
+- **Java 22 or newer for fornax-api.** fornax-api is compiled for Java 22 (class file version 66), so an app on Java 21
+  or older can't load it. A client in another language needs no Java: the server runs on the Java its install found
+  (section 3).
 - Within format 1, changes only add things: new fields, new steps an app MAY take, new parts moved from Planned to
   built. A field's meaning never changes. Anything that would break an app that follows format 1 becomes format 2.
 - <a id="rule-1-1" href="#rule-1-1">**Rule 1.1**</a> The discovery file (`server.json`) and the install record
@@ -186,14 +189,32 @@ proof, after a 401 or a refused connection. It MUST NOT send again a request tha
 lost after it was sent). `Fornax.shared()` does this itself
 ([When the shared server restarts](/docs/guides/fornax-api/#join-the-shared-server)).
 
+### Starting it for a request
+
+<a id="rule-2-12" href="#rule-2-12">**Rule 2.12**</a> Starting the shared server is a side effect. An app with a local
+HTTP API of its own MUST start it only for a request that carries the app's own secret, and MUST NOT start it for a
+plain `GET`: any web page open in a browser on the machine can send a `GET` to `127.0.0.1`.
+
 ## 3. Install when none is found
 
 ### Today
 
-`SharedServer.connect()` starts a server with the first launcher it finds: `FORNAX_SERVER_COMMAND`, then the launcher
-the install record names, then where install.sh puts it, then the app's own `serverCommand(path)`. It runs it as
-`<launcher> server --detach --wait <seconds> --data-dir <data directory>`. It never runs a `fornax` found on `PATH`, and
-refuses an installed launcher that someone else could change
+When no server runs, `SharedServer.connect()` starts one with the first launcher it finds in a fixed list of places.
+It doesn't search `PATH`: a `fornax` there may be another program of that name. The list, in order:
+
+1. `FORNAX_SERVER_COMMAND`, when it is set: an override for tests and operators.
+2. The launcher the install record names. The record is `~/.local/share/fornax/install.json` (below). Only when there
+   is no file there, it reads the one an install.sh of 0.4.8 or older wrote: in `$FORNAX_HOME`, else in
+   `$XDG_DATA_HOME/fornax`.
+3. `current/bin/fornax` in `$FORNAX_HOME` when that is set; else in `~/.local/share/fornax`, then in
+   `$XDG_DATA_HOME/fornax`. This finds an install from before the record.
+4. `fornax` in `$FORNAX_BIN_DIR`, by default `~/.local/bin/fornax`.
+5. The app's own launcher, `serverCommand(path)`, for a machine where Fornax4j isn't installed.
+
+`~` is the account's home as the OS records it, never `HOME`. `FORNAX_HOME`, `FORNAX_BIN_DIR` and `XDG_DATA_HOME` are
+read from the calling app's environment, as its own choices; one that isn't a full path counts as unset. A launcher
+from steps 2–4 is passed over when it isn't an executable file, and refused, on Linux and macOS, when someone else could change it. It runs
+the launcher as `<launcher> server --detach --wait <seconds> --data-dir <data directory>`
 ([Join the shared server](/docs/guides/fornax-api/#join-the-shared-server)).
 
 The install record is `~/.local/share/fornax/install.json` under the account's home, on Linux and macOS alike, whatever
@@ -213,6 +234,13 @@ name the manager in its prompts.
 [install.sh](/docs/guides/cli/#installing-it) installs on Linux x86_64 and macOS arm64 today. It checks the zip's
 SHA-256 against the release's `SHA256SUMS`, runs on a Java 22 or newer it finds, and keeps one version: it deletes
 the ones it installed before.
+
+**Planned ([#1358](https://github.com/liberation-data/fornax4j/issues/1358)):** `connect()` says whether it started
+the server, found it running, or joined one another app was starting. Today it doesn't say.
+
+**Planned ([#1359](https://github.com/liberation-data/fornax4j/issues/1359)):** a way for an app to notice a server
+that starts after it looked and found none. Until then, an app that wants to know polls: it calls `connect()` with
+`start(false)` from time to time, which joins a server that runs and starts none.
 
 ### The first-run offer
 
@@ -580,7 +608,37 @@ On Windows `SharedServer.connect()` joins a server that is already running, and 
 from `%ProgramData%\fornax4j\shared-server.properties`; reading them from Group Policy is planned
 ([#1324](https://github.com/liberation-data/fornax4j/issues/1324)). Intel Macs aren't supported.
 
-## 11. Conformance checklist
+## 11. Common issues
+
+Apps written against this spec have met these.
+
+**An app's own HTTP API starts the server for any web page.** An app that serves a local HTTP API, for its own
+window or its own tools, may start the shared server when a request needs it. Any web page open in a browser on the
+machine can send a `GET` to `127.0.0.1`, so a route that starts the server on a plain `GET` lets any page start it.
+Start it only for a request that carries the app's own secret ([Rule 2.12](#rule-2-12)).
+
+**An app's tests start the real shared server.** Tests that start the real app, on a machine where Fornax4j is
+installed, start or join the real shared server, as the app does. A temporary `HOME` doesn't keep them apart:
+fornax-api takes the account's home from the OS ([Rule 2.1](#rule-2-1)). Today, to keep tests apart:
+
+- Give the tests a data directory of their own, a temporary folder, through `FORNAX_DATA_DIR` or
+  `SharedServer.Options`' `dataDir(...)`. `connect()` then looks for a server of that folder, and starts one for it
+  alone, never the shared one.
+- Add `start(false)` where the tests need no server. `connect()` then joins one that runs for that folder, and with
+  none it says `NotRunning` and starts nothing.
+- A server started for the tests' folder is detached, as the shared one is, and keeps running after the tests. Stop it
+  when they end: its pid is in that folder's `server.json`.
+- `FORNAX_SERVER_COMMAND` names a stand-in launcher, looked for before any installed one (section 3).
+
+**Planned ([#1360](https://github.com/liberation-data/fornax4j/issues/1360)):** one documented switch that keeps an
+app's tests apart from the shared server.
+
+**An app on Java 21 can't load fornax-api.** fornax-api needs Java 22 or newer: it is compiled with
+`options.release = 22`, class file version 66. An app on an older Java gets an `UnsupportedClassVersionError` when it
+first loads a class of fornax-api. Build and run the app on Java 22 or newer, or join the server over HTTP as a client
+in another language does (section 2).
+
+## 12. Conformance checklist
 
 Each rule an app follows is numbered once, where it is stated in sections 1–9, and only there. This list names each
 rule and links to it; the rule's own words are the requirement. An app conforms to format 1 when it meets every rule
@@ -600,6 +658,7 @@ here, its MUSTs always and its SHOULDs as RFC 2119 says. Rules for planned parts
 - [Rule 2.9](#rule-2-9): asking a busy server again
 - [Rule 2.10](#rule-2-10): the errors it shows
 - [Rule 2.11](#rule-2-11): a restarted server
+- [Rule 2.12](#rule-2-12): starting the server for a request to the app's own HTTP API
 
 **Installing and updating**
 
@@ -627,7 +686,7 @@ here, its MUSTs always and its SHOULDs as RFC 2119 says. Rules for planned parts
 - [Rule 8.1](#rule-8-1): a server of its own
 - [Rule 9.1](#rule-9-1): the app's own exit
 
-## 12. Worked example
+## 13. Worked example
 
 **Planned ([liberation-data/mail#402](https://github.com/liberation-data/mail/issues/402),
 [liberation-data/mail#31](https://github.com/liberation-data/mail/issues/31)).**
