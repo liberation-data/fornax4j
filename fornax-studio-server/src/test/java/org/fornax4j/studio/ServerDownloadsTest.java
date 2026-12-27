@@ -1067,7 +1067,8 @@ class ServerDownloadsTest {
             "song:acestep-turbo-lm4b", "ace-step",              // ACE-Step with its 4B LM: four parts
             "kokoro", "kokoro",
             "transcription:whisper-base.en", "whisper-base.en",
-            "transcription:qwen3-asr-0.6b", "qwen3-asr-0.6b");   // a server transcribes with Qwen3-ASR too (#553)
+            "transcription:qwen3-asr-0.6b", "qwen3-asr-0.6b",    // a server transcribes with Qwen3-ASR too (#553)
+            "video:ltx-2.5-distilled", "ltx-2.5-distilled");     // and makes video, which Studio sends there (#1206)
 
     /**
      * Every kind the server serves is offered, as Studio lists the server's models (image, song, speech and transcription
