@@ -16,9 +16,10 @@ import java.util.function.Consumer;
  * which a clip here never sends: it waits for its model's lease without a word.
  *
  * <p>The server is polled about once a second (fornax-api's {@code VideoMaker}), so a step may go untold, and the server
- * doesn't time its steps: {@code secondsPerStep} is timed from this stage's first step seen to this one, about a
- * poll's worth off, and null for that first one, as when the stage began isn't known (only what changes is told, so a
- * long load looks like one sighting). The server's estimate of the time left comes as {@code remainingSeconds} (null where
+ * doesn't time its steps: {@code secondsPerStep} is timed from this stage's first step seen to when this one was
+ * first seen (a step told again, only its time left changed, keeps its pace), about a poll's worth off, and null for
+ * that first one, as when the stage began isn't known (only what changes is told, so a long load looks like one
+ * sighting). The server's estimate of the time left comes as {@code remainingSeconds} (null where
  * it has none), which a clip here doesn't give.
  *
  * <p>Each event goes out with {@link Sse#stream}, which throws once the page has gone: fornax-api then fails the clip
@@ -33,9 +34,9 @@ final class ServerVideo implements Consumer<VideoProgress> {
     private VideoProgress.Phase phase;
     private int position;
     private int stage;
-    /** The first step seen of the stage being sampled, 0 before one is, and when. */
-    private int firstStep;
-    private long firstStepAt;
+    /** The first step seen of the stage being sampled, 0 before one is, and when; the last one seen, and when first. */
+    private int firstStep, lastStep;
+    private long firstStepAt, lastStepAt;
     /** When the model began to load, as first seen. */
     private long loadStart;
     /**
@@ -69,15 +70,20 @@ final class ServerVideo implements Consumer<VideoProgress> {
                 if (was != p.phase()) status(Json.obj("state", "generating"));
                 if (was != p.phase() || p.stage() != stage) {
                     stage = p.stage();
-                    firstStep = 0;
+                    firstStep = lastStep = 0;
                 }
                 if (p.step() > 0) {
                     if (firstStep == 0) {
                         firstStep = p.step();
                         firstStepAt = now;
                     }
+                    // a step told again (its time left changed) keeps when it was first seen: later polls aren't steps
+                    if (p.step() != lastStep) {
+                        lastStep = p.step();
+                        lastStepAt = now;
+                    }
                     sse.stream("progress", Json.obj("step", p.step(), "steps", p.steps(),
-                            "secondsPerStep", p.step() > firstStep ? (now - firstStepAt) / 1e9 / (p.step() - firstStep) : null,
+                            "secondsPerStep", p.step() > firstStep ? (lastStepAt - firstStepAt) / 1e9 / (p.step() - firstStep) : null,
                             "stage", p.stage(), "stages", p.stages(),
                             "remainingSeconds", p.remaining() == null ? null : p.remaining().toMillis() / 1e3));
                 }

@@ -493,6 +493,22 @@ class ServerRunsTest {
     }
 
     /**
+     * A step told again, only its time left changed, keeps the pace it had: the polls since aren't steps. A second
+     * stage's first step has no pace to tell, the first stage's steps not being its own.
+     */
+    @Test void aStepToldAgainKeepsItsPaceAndAStagesFirstHasNone() throws Exception {
+        String step = "\"status\":\"in_progress\",\"phase\":\"generating\",\"progress\":10,\"steps\":8,";
+        remote.videoPolls.addAll(List.of(step + "\"stage\":1,\"step\":1", step + "\"stage\":1,\"step\":2",
+                step + "\"stage\":1,\"step\":2,\"remaining_seconds\":30", step + "\"stage\":1,\"step\":2,\"remaining_seconds\":29",
+                step + "\"stage\":2,\"step\":1", "\"status\":\"completed\",\"progress\":100"));
+        var progress = events(post("/api/video", clip()).body(), "progress");
+        assertEquals(5, progress.size(), progress.toString());
+        var paces = progress.subList(1, 4).stream().map(p -> p.get("secondsPerStep")).toList();
+        assertEquals(List.of(paces.getFirst(), paces.getFirst(), paces.getFirst()), paces, "step 2's: " + progress);
+        assertNull(progress.get(4).get("secondsPerStep"), progress.toString());
+    }
+
+    /**
      * A first and an end frame go to the server as PNGs, a JPEG too, as they were: the server crops and scales them. One
      * pass, dev's recipe, sends its steps; a recipe other than the model's own, or a strength, is a 400 before anything
      * is sent, as is anything the server would refuse.
