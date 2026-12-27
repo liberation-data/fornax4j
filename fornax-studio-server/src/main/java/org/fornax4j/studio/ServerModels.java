@@ -28,7 +28,11 @@ import java.util.concurrent.FutureTask;
  * speech, transcription, stems or reranking as a model of that kind (#558). Studio runs chat, vision, image, song and
  * transcription models there (fornax-studio#143); the rest (speech, stems, rerank) it loads, unloads and pins there,
  * for the server's other clients (a Desk host's apps), and nothing runs on this computer instead. Video, which a server
- * serves since #554, isn't listed yet: Studio makes clips on this computer alone. Each is listed by an id of its kind and its name: one of this computer's presets' own id where the server's model is one of them,
+ * serves since #554, isn't listed as the server's: Studio makes clips on this computer alone. With the shared server,
+ * this computer's video models are listed instead, as Studio's own server lists them ({@link Studio#videoModels}:
+ * available by their files here, with their parts and sizes), so that they are seen while Studio can't make video
+ * there; loading one is refused in {@link Features}' words ({@link Features#VIDEO_NEEDS_OWN_SERVER}), as making a
+ * video is (#1395). Each is listed by an id of its kind and its name: one of this computer's presets' own id where the server's model is one of them,
  * whatever the server's spelling of it ({@code chat:qwen3-4b}, {@code vision:qwen3-vl-4b}, {@code image:qwen-image-2512},
  * {@code song:acestep-turbo}, {@code transcription:whisper-base.en}, as this computer's are), else a catalogue set's id
  * or the server's name ({@code chat:org/name:Q4_K_M}, {@code embedding:qwen3-embedding-0.6b}, {@code speech:kokoro}),
@@ -62,15 +66,18 @@ final class ServerModels implements ModelListing {
         status.put("cacheRoot", null);
         status.put("unreadable", List.of());   // files in this computer's cache, which a server's listing doesn't scan
         status.put("server", placement.server());
+        // with the shared server, this computer's video models too, as Studio's own server lists them, whether or not
+        // the server can be asked: their files are here, and Studio makes no video there yet (#1395)
+        List<Object> here = placement.shared() ? studio.videoModels() : List.of();
         List<ModelInfo> served;
         try { served = placement.served(Placement.checkTimeout); }
         catch (Placement.InvalidServer e) {
             status.put("problem", placement.problem() + " (change the server in Settings)");
-            status.put("models", List.of());
+            status.put("models", here);
             return status;
         } catch (Placement.ServerFailure e) {
             status.put("problem", listing(e.getMessage()));
-            status.put("models", List.of());
+            status.put("models", here);
             return status;
         }
         // by id: one entry each, should the server list one model by two names, the ready one where there is one, as
@@ -80,7 +87,9 @@ final class ServerModels implements ModelListing {
         boolean sizes = served != null && !served.isEmpty() && Boolean.TRUE.equals(placement.health().contextSizes());
         for (ModelInfo m : served == null ? List.<ModelInfo>of() : served)
             for (Catalog.Kind kind : kinds(m)) add(models, entry(m, kind, sizes));
-        status.put("models", List.copyOf(models.values()));
+        List<Object> listed = new ArrayList<>(models.values());
+        listed.addAll(here);   // by video: ids, which no server model's kinds give
+        status.put("models", List.copyOf(listed));
         return status;
     }
 
@@ -133,6 +142,8 @@ final class ServerModels implements ModelListing {
      * it ready, is {@link Placement#place}'s to say, as for any model.
      */
     @Override public Catalog.Model known(String id, Catalog.Kind kind) {
+        // listed with the shared server (this computer's: #1395), but Studio's own server alone makes video
+        if (kind == Catalog.Kind.video && placement.shared()) Features.require(placement, Features.Feature.VIDEO);
         if (!SERVER_KINDS.contains(kind))
             throw new IllegalArgumentException(id + " isn't listed on a server: Studio lists no " + kind + " model there"
                     + " (a server serves none yet)");
@@ -146,7 +157,8 @@ final class ServerModels implements ModelListing {
 
     /**
      * The kinds of model Studio lists on a server, and loads there: every kind but video, which a server serves since
-     * #554 but Studio runs on this computer alone, until it makes clips there too.
+     * #554 but Studio runs on this computer alone, until it makes clips there too. (With the shared server, this
+     * computer's video models are listed beside the server's, as its own, never loaded there: {@link #status}.)
      */
     static final Set<Catalog.Kind> SERVER_KINDS = EnumSet.complementOf(EnumSet.of(Catalog.Kind.video));
 

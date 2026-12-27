@@ -432,6 +432,8 @@ class SharedPlacementTest {
     private final AtomicInteger startedOnes = new AtomicInteger();
     /** {@link #studioOnShared}'s placement. */
     private Placement sharedPlacement;
+    /** {@link #studioOnShared}'s models here. */
+    private Studio sharedStudio;
 
     /**
      * What opens the client, as the backend's does, but where a join that may start one finds none running, a stand-in
@@ -460,7 +462,7 @@ class SharedPlacementTest {
     private StudioServer studioOnShared() throws Exception {
         current = stub("token-0");
         Placement p = sharedPlacement = Placement.shared(joinOnly(data()).start(true), this::openStarting, logged::add);
-        var studio = closed(new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null,
+        var studio = sharedStudio = closed(new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null,
                 java.util.EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs")));
         var server = new StudioServer(studio, 0, null, Pulls.standard(studio.catalog()), null, p);
         closing.add(server::stop);
@@ -480,6 +482,73 @@ class SharedPlacementTest {
                     .build(), java.net.http.HttpResponse.BodyHandlers.ofString());
             assertEquals(200, r.statusCode(), r.body());
             return Json.object(r.body());
+        }
+    }
+
+    /**
+     * With the shared server, this computer's video models are listed as Studio's own server lists them (#1395): a
+     * downloaded one available, with its local parts and size, one not downloaded listed not available; the server's
+     * own video model isn't listed as the server's, and the other kinds are the server's, as before. Loading one, and
+     * making a video, are still refused, saying video needs Studio's own server, and nothing is asked of the server.
+     */
+    @SuppressWarnings("unchecked")
+    @Test void thisComputersVideoModelsAreListedButNotRun() throws Exception {
+        var server = studioOnShared();
+        current.served = Map.of("qwen3-0.6b", List.of("chat"), "ltx-2.5-distilled", List.of("video"));
+        var distilled = sharedStudio.catalog().videoPresets().stream()
+                .filter(m -> m.id().equals("video:ltx-2.5-distilled")).findFirst().orElseThrow();
+        long bytes = 0;
+        for (var part : distilled.parts()) {
+            ModelFiles.put(dir.resolve("hub"), part.repo(), part.file(), new byte[10]);
+            bytes += 10;
+        }
+
+        var models = (List<Map<String, Object>>) (List<?>) Json.list(call(server, "GET", "/api/models"), "models");
+        Map<String, Map<String, Object>> byId = new java.util.LinkedHashMap<>();
+        for (var m : models) byId.put((String) m.get("id"), m);
+        var ltx = byId.get("video:ltx-2.5-distilled");
+        assertNotNull(ltx, byId.keySet().toString());
+        assertEquals("video", ltx.get("kind"));
+        assertEquals(true, ltx.get("available"), "its files are here");
+        assertEquals(bytes, ((Number) ltx.get("sizeBytes")).longValue(), "the size of its files here");
+        var parts = (List<Map<String, Object>>) ltx.get("parts");
+        assertEquals(distilled.parts().size(), parts.size());
+        assertTrue(parts.stream().allMatch(part -> Boolean.TRUE.equals(part.get("present"))), parts.toString());
+        assertEquals(false, ltx.get("loaded"));
+        var dev = byId.get("video:ltx-2.5-dev");
+        assertNotNull(dev, "one not downloaded is listed too: " + byId.keySet());
+        assertEquals("video", dev.get("kind"));
+        assertEquals(false, dev.get("available"), "its transformer isn't here");
+        assertEquals(List.of("chat:qwen3-0.6b"), byId.keySet().stream().filter(id -> !id.startsWith("video:")).toList(),
+                "the other kinds are the server's, and its own video model isn't listed as the server's");
+        assertEquals(1, models.stream().filter(m -> m.get("id").equals("video:ltx-2.5-distilled")).count(), "listed once");
+        // as Studio's own server lists it
+        assertEquals(Json.list(Json.object(Json.write(Json.obj("models", sharedStudio.videoModels()))), "models"),
+                models.stream().filter(m -> "video".equals(m.get("kind"))).toList());
+
+        assertEquals(Features.Use.UNSUPPORTED.key,
+                ((Map<?, ?>) call(server, "GET", "/api/placement").get("features")).get("video"), "still unsupported");
+        int asked = current.paths.size();
+        for (String[] route : new String[][] {
+                {"/api/models/load", "{\"id\": \"video:ltx-2.5-distilled\"}"},
+                {"/api/models/pin", "{\"id\": \"video:ltx-2.5-distilled\"}"},
+                {"/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"a fox\"}"}}) {
+            var r = post(server, route[0], route[1]);
+            assertEquals(409, r.statusCode(), route[0] + ": " + r.body());
+            var body = Json.object(r.body());
+            assertEquals(Features.VIDEO_NEEDS_OWN_SERVER, body.get("error"), route[0]);
+            assertEquals(Features.NOT_SUPPORTED_CODE, body.get("code"), route[0]);
+        }
+        // the route's health check and the listing may be read; nothing is loaded, pinned or made there
+        assertEquals(List.of(), current.paths.subList(asked, current.paths.size()).stream()
+                .filter(path -> !path.equals("/health") && !path.equals("/v1/models")).toList(), current.paths.toString());
+    }
+
+    private static java.net.http.HttpResponse<String> post(StudioServer server, String path, String body) throws Exception {
+        try (var http = java.net.http.HttpClient.newBuilder().proxy(java.net.http.HttpClient.Builder.NO_PROXY).build()) {
+            return http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:" + server.port()
+                    + path)).timeout(Duration.ofSeconds(30)).POST(java.net.http.HttpRequest.BodyPublishers.ofString(body))
+                    .build(), java.net.http.HttpResponse.BodyHandlers.ofString());
         }
     }
 

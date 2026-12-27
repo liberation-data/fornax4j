@@ -552,11 +552,33 @@ final class Studio implements AutoCloseable, ModelListing {
 
     /** The Models panel's view: every model in the catalogue, what the pool holds of it, and the memory in use. */
     @Override public Map<String, Object> status() {
+        List<Catalog.Unreadable> unreadable = new ArrayList<>();
+        List<Object> models = listed(catalog.models(unreadable));   // one scan for both lists
+        var status = memory();
+        status.put("cacheRoot", catalog.root().toString());
+        status.put("models", models);
+        status.put("unreadable", unreadable.stream().map(u -> Json.obj("repo", u.repo(), "file", u.file(),
+                "path", u.path().toString(), "reason", u.reason())).toList());
+        return status;
+    }
+
+    /**
+     * This computer's video models, the presets and the fine-tunes of them kept here, each as {@link #status} lists it:
+     * available by its files here, with its parts and size. {@link ServerModels} lists them with the shared server, where
+     * Studio makes no video yet, so that the models downloaded here are seen there, not run (#1395).
+     */
+    List<Object> videoModels() {
+        List<Catalog.Model> videos = new ArrayList<>(catalog.videoPresets());
+        videos.addAll(catalog.fineTunePresets(List.copyOf(videos)));
+        return listed(videos);
+    }
+
+    /** The models {@code all} (a list this may add to) in the status's shape, with what the pool holds of each. */
+    private List<Object> listed(List<Catalog.Model> all) {
         Map<String, ModelPool.Entry> entries = new java.util.HashMap<>();
         for (var e : pool.entries()) entries.put(e.key(), e);
         List<Object> models = new ArrayList<>();
-        List<Catalog.Unreadable> unreadable = new ArrayList<>();
-        List<Catalog.Model> all = catalog.models(unreadable);   // one scan for both lists
+        Set<Catalog.Kind> kinds = all.stream().map(Catalog.Model::kind).collect(Collectors.toSet());
         // A variant is listed while the pool holds it, so it can be seen, and unloaded, as any other model; but not one
         // with another text encoder, whose id has the encoder's path in it: its model is listed as loaded, and in use,
         // while it is, and unloading that model unloads it (#813).
@@ -573,7 +595,8 @@ final class Studio implements AutoCloseable, ModelListing {
         for (var e : entries.values())
             if (e.loaded() || e.loading()) resident.merge(LocalModels.variantOf(e.key()), e.sizeBytes(), Long::sum);
         for (var v : variants.values())
-            if (!v.id().contains(LocalModels.VARIANT) && entries.containsKey(v.id()) && entries.get(v.id()).loaded()) all.add(v);
+            if (!v.id().contains(LocalModels.VARIANT) && kinds.contains(v.kind()) && entries.containsKey(v.id())
+                    && entries.get(v.id()).loaded()) all.add(v);
         // a chat model whose GGUF a loaded vision model answers for is loaded too, in that model's memory (#991)
         // in the context that model has (#991), unless the chat model is loaded on its own too
         Map<String, Object> sharedLoad = new java.util.HashMap<>();
@@ -603,12 +626,7 @@ final class Studio implements AutoCloseable, ModelListing {
                     "contextLength", takesContext(m) ? (held instanceof Integer n ? n : defaultContext(m)) : null,
                     "maxContextLength", takesContext(m) && window(m) > 0 ? window(m) : null));
         }
-        var status = memory();
-        status.put("cacheRoot", catalog.root().toString());
-        status.put("models", models);
-        status.put("unreadable", unreadable.stream().map(u -> Json.obj("repo", u.repo(), "file", u.file(),
-                "path", u.path().toString(), "reason", u.reason())).toList());
-        return status;
+        return models;
     }
 
     /** This computer's memory, as the status gives it: the pool's budget and what it holds, the GPU's, and the stubs. */
