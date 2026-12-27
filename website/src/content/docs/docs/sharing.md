@@ -192,8 +192,9 @@ lost after it was sent). `Fornax.shared()` does this itself
 ### Starting it for a request
 
 <a id="rule-2-12" href="#rule-2-12">**Rule 2.12**</a> Starting the shared server is a side effect. An app with a local
-HTTP API of its own MUST start it only for a request that carries the app's own secret, and MUST NOT start it for a
-plain `GET`: any web page open in a browser on the machine can send a `GET` to `127.0.0.1`.
+HTTP API of its own MUST start it only for a request that carries the app's own secret in a header, and MUST NOT
+start it for a plain `GET`: any web page open in a browser on the machine can send a `GET` to `127.0.0.1`, and the
+browser adds the app's cookies to it.
 
 ## 3. Install when none is found
 
@@ -213,8 +214,8 @@ It doesn't search `PATH`: a `fornax` there may be another program of that name. 
 
 `~` is the account's home as the OS records it, never `HOME`. `FORNAX_HOME`, `FORNAX_BIN_DIR` and `XDG_DATA_HOME` are
 read from the calling app's environment, as its own choices; one that isn't a full path counts as unset. A launcher
-from steps 2–4 is passed over when it isn't an executable file, and refused, on Linux and macOS, when someone else could change it. It runs
-the launcher as `<launcher> server --detach --wait <seconds> --data-dir <data directory>`
+from steps 2–4 is passed over when it isn't an executable file, and refused, on Linux and macOS, when someone else
+could change it. It runs the launcher as `<launcher> server --detach --wait <seconds> --data-dir <data directory>`
 ([Join the shared server](/docs/guides/fornax-api/#join-the-shared-server)).
 
 The install record is `~/.local/share/fornax/install.json` under the account's home, on Linux and macOS alike, whatever
@@ -625,10 +626,14 @@ fornax-api takes the account's home from the OS ([Rule 2.1](#rule-2-1)). Today, 
   `SharedServer.Options`' `dataDir(...)`. `connect()` then looks for a server of that folder, and starts one for it
   alone, never the shared one.
 - Add `start(false)` where the tests need no server. `connect()` then joins one that runs for that folder, and with
-  none it says `NotRunning` and starts nothing.
+  none it throws `NotRunning` and starts nothing.
 - A server started for the tests' folder is detached, as the shared one is, and keeps running after the tests. Stop it
   when they end: its pid is in that folder's `server.json`.
-- `FORNAX_SERVER_COMMAND` names a stand-in launcher, looked for before any installed one (section 3).
+- A server for the tests' folder still uses the model cache the app's environment names: without `HF_HOME`,
+  `.cache/huggingface` in the app's `HOME`, most often the cache the shared server uses too. Set `HF_HOME` to a
+  temporary folder to keep the tests' downloads out of it.
+- Without `FORNAX_SERVER_COMMAND`, the tests' server is started with the account's installed launcher, the one the
+  install record names. `FORNAX_SERVER_COMMAND` names a stand-in, looked for before any installed one (section 3).
 
 **Planned ([#1360](https://github.com/liberation-data/fornax4j/issues/1360)):** one documented switch that keeps an
 app's tests apart from the shared server.
