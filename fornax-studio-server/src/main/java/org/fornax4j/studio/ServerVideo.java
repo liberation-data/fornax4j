@@ -16,8 +16,9 @@ import java.util.function.Consumer;
  * which a clip here never sends: it waits for its model's lease without a word.
  *
  * <p>The server is polled about once a second (fornax-api's {@code VideoMaker}), so a step may go untold, and the server
- * doesn't time its steps: {@code secondsPerStep} is the time since this stage began, as last seen, over its steps
- * done, about a poll's worth off. The server's estimate of the time left comes as {@code remainingSeconds} (null where
+ * doesn't time its steps: {@code secondsPerStep} is timed from this stage's first step seen to this one, about a
+ * poll's worth off, and null for that first one, as when the stage began isn't known (only what changes is told, so a
+ * long load looks like one sighting). The server's estimate of the time left comes as {@code remainingSeconds} (null where
  * it has none), which a clip here doesn't give.
  *
  * <p>Each event goes out with {@link Sse#stream}, which throws once the page has gone: fornax-api then fails the clip
@@ -32,13 +33,11 @@ final class ServerVideo implements Consumer<VideoProgress> {
     private VideoProgress.Phase phase;
     private int position;
     private int stage;
+    /** The first step seen of the stage being sampled, 0 before one is, and when. */
+    private int firstStep;
+    private long firstStepAt;
     /** When the model began to load, as first seen. */
     private long loadStart;
-    /** When the stage being sampled began: as last seen before it was. */
-    private long stageStart;
-    /** When the job was last seen, in any phase. */
-    private long lastSeen;
-
     /**
      * Tells {@code sse} of the clip {@code model} (Studio's id for it) makes on the server {@code ranOn}; {@code sizeBytes},
      * the model's size as the server lists it, said with its load, or null where it isn't known.
@@ -48,7 +47,6 @@ final class ServerVideo implements Consumer<VideoProgress> {
         this.model = model;
         this.sizeBytes = sizeBytes;
         this.ranOn = ranOn;
-        this.lastSeen = System.nanoTime();   // the job's posting: the start of whatever comes first
     }
 
     @Override public void accept(VideoProgress p) {
@@ -71,12 +69,18 @@ final class ServerVideo implements Consumer<VideoProgress> {
                 if (was != p.phase()) status(Json.obj("state", "generating"));
                 if (was != p.phase() || p.stage() != stage) {
                     stage = p.stage();
-                    stageStart = lastSeen;
+                    firstStep = 0;
                 }
-                if (p.step() > 0)
+                if (p.step() > 0) {
+                    if (firstStep == 0) {
+                        firstStep = p.step();
+                        firstStepAt = now;
+                    }
                     sse.stream("progress", Json.obj("step", p.step(), "steps", p.steps(),
-                            "secondsPerStep", (now - stageStart) / 1e9 / p.step(), "stage", p.stage(), "stages", p.stages(),
+                            "secondsPerStep", p.step() > firstStep ? (now - firstStepAt) / 1e9 / (p.step() - firstStep) : null,
+                            "stage", p.stage(), "stages", p.stages(),
                             "remainingSeconds", p.remaining() == null ? null : p.remaining().toMillis() / 1e3));
+                }
             }
             case ENCODING -> {
                 if (was != p.phase()) status(Json.obj("state", "encoding"));
@@ -84,7 +88,6 @@ final class ServerVideo implements Consumer<VideoProgress> {
         }
         phase = p.phase();
         position = p.queuePosition();
-        lastSeen = now;
     }
 
     /** A status, with where it runs. */

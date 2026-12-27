@@ -456,7 +456,6 @@ class ServerRunsTest {
         var progress = events(s, "progress");
         assertEquals(List.of(List.of(4L, 8L, 1L, 2L), List.of(2L, 3L, 2L, 2L)), progress.stream()
                 .map(p -> List.of(p.get("step"), p.get("steps"), p.get("stage"), p.get("stages"))).toList(), s);
-        assertTrue(progress.stream().allMatch(p -> p.get("secondsPerStep") instanceof Number), s);
         assertEquals(42.5, progress.getFirst().get("remainingSeconds"));
         assertNull(progress.getLast().get("remainingSeconds"));
 
@@ -475,6 +474,22 @@ class ServerRunsTest {
         assertTrue(remote.videoAsks.indexOf("GET " + job + "/content") < remote.videoAsks.indexOf("DELETE " + job),
                 "fetched, then let go of: " + remote.videoAsks);
         assertFalse(studio.isLoaded("video:ltx-2.5-distilled"), "nothing loaded on this computer");
+    }
+
+    /**
+     * A step's pace is timed between the steps seen: the server polls alike while it loads, and that load isn't a
+     * step's time. A stage's first step seen has no pace to tell.
+     */
+    @Test void aStepsPaceLeavesTheServersLoadOut() throws Exception {
+        String loading = "\"status\":\"in_progress\",\"phase\":\"loading\",\"progress\":0,\"step\":0,\"steps\":0,\"stage\":1";
+        String step = "\"status\":\"in_progress\",\"phase\":\"generating\",\"progress\":10,\"steps\":8,\"stage\":1,\"step\":";
+        remote.videoPolls.addAll(List.of(loading, loading, loading, step + 1, step + 2,
+                "\"status\":\"completed\",\"progress\":100"));
+        var progress = events(post("/api/video", clip()).body(), "progress");
+        assertEquals(2, progress.size(), progress.toString());
+        assertNull(progress.get(0).get("secondsPerStep"), progress.toString());
+        double pace = ((Number) progress.get(1).get("secondsPerStep")).doubleValue();
+        assertTrue(pace > 0.5 && pace < 2.5, "a poll apart, about a second: " + progress);
     }
 
     /**
