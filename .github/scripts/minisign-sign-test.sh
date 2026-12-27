@@ -2,8 +2,10 @@
 # minisign-sign.sh with keys made here: a release signs with the key it is given, each file's .minisig verifying with
 # the release's public key and naming the file and version; a release with no key or password, a wrong password, or a
 # key that isn't the release's fails; a dry run given a key fails, and otherwise signs with a throwaway key that
-# fornax4j-release.pub doesn't verify; the key file is gone afterwards; files it can't sign are refused. A stand-in
-# for fornax4j-release.pub (MINISIGN_TEST_RELEASE_PUB) is taken off GitHub Actions alone. Needs minisign.
+# fornax4j-release.pub doesn't verify; the key file is gone afterwards; files it can't sign are refused; a throwaway key
+# minisign can't make or that is the release's, and a trusted comment other than the one asked for, fail; the key and
+# password reach no command it runs. A stand-in for fornax4j-release.pub (MINISIGN_TEST_RELEASE_PUB) is taken off
+# GitHub Actions alone. Needs minisign.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
@@ -38,10 +40,12 @@ for f in manifest.json "a b.zip"; do
   [ "$(sed -n 2p "$d/dist/$f.minisig" | base64 -d | head -c 2)" = Ed ] || bad "$f.minisig isn't legacy mode"
 done
 [ -z "$(ls -A "$TMPDIR")" ] || bad "the key's folder was left behind: $(ls -A "$TMPDIR")"
-# ... the key and password never reach minisign's environment, nor its command line
+# ... the key and password never reach the environment of any command it runs, nor a command line
 mkdir "$d/bin"
-printf '#!/usr/bin/env bash\n[ -z "${MINISIGN_SECRET_KEY:-}${MINISIGN_PASSWORD:-}" ] || { echo "minisign was given the key in its environment"; exit 9; }\n[[ "$*" != *"pass word"* ]] || { echo "the password is on the command line"; exit 9; }\nexec %q "$@"\n' "$(command -v minisign)" > "$d/bin/minisign"
-chmod +x "$d/bin/minisign"
+for c in minisign dirname mktemp sed grep rm; do
+  printf '#!/usr/bin/env bash\n[ -z "${MINISIGN_SECRET_KEY:-}${MINISIGN_PASSWORD:-}" ] || { echo "%s was given the key in its environment"; exit 9; }\n[[ "$*" != *"pass word"* ]] || { echo "the password is on the command line"; exit 9; }\nexec %q "$@"\n' "$c" "$(command -v "$c")" > "$d/bin/$c"
+  chmod +x "$d/bin/$c"
+done
 fresh
 PATH=$d/bin:$PATH MINISIGN_SECRET_KEY=$(cat "$d/release.key") MINISIGN_PASSWORD='pass word' \
   expect 0 "manifest.json: signed" "$d/dist" 1.2.3 manifest.json
@@ -80,6 +84,27 @@ unset MINISIGN_TEST_RELEASE_PUB
 MINISIGN_SECRET_KEY=$(cat "$d/release.key") MINISIGN_PASSWORD='pass word' \
   expect 1 "manifest.json.minisig doesn't verify with fornax4j-release.pub" "$d/dist" 1.2.3 manifest.json
 export MINISIGN_TEST_RELEASE_PUB=$d/release.pub
+
+# minisign that goes wrong ($FAKE): a throwaway key it can't make, a throwaway key that is the release's, a trusted
+# comment other than the one asked for
+mkdir "$d/fake"
+cat > "$d/fake/minisign" << EOF
+#!/usr/bin/env bash
+a=("\$@")
+case "\$FAKE \$1" in
+  "nokey -G") exit 1 ;;
+  "releasekey -G") $(printf %q "$(command -v minisign)") "\$@" || exit; cp $(printf %q "$d/release.pub") "\${a[\$# - 3]}"; exit ;;
+  "comment -S") for i in "\${!a[@]}"; do [ "\${a[i]}" != -t ] || a[i+1]="file:other version:0"; done ;;
+esac
+exec $(printf %q "$(command -v minisign)") "\${a[@]}"
+EOF
+chmod +x "$d/fake/minisign"
+fresh
+FAKE=nokey PATH=$d/fake:$PATH DRY_RUN=true expect 1 "couldn't make a throwaway key" "$d/dist" 1.2.3 manifest.json
+FAKE=releasekey PATH=$d/fake:$PATH DRY_RUN=true expect 1 "the throwaway key is the release key" "$d/dist" 1.2.3 manifest.json
+FAKE=comment PATH=$d/fake:$PATH MINISIGN_SECRET_KEY=$(cat "$d/release.key") MINISIGN_PASSWORD='pass word' \
+  expect 1 "manifest.json.minisig's trusted comment is 'file:other version:0'" "$d/dist" 1.2.3 manifest.json
+[ -z "$(ls -A "$TMPDIR")" ] || bad "the key's folder was left behind: $(ls -A "$TMPDIR")"
 
 # files it can't sign: missing, a path, no folder; and usage
 fresh

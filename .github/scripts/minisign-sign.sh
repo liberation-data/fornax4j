@@ -15,6 +15,8 @@
 #
 # Needs minisign (0.11 or 2.x). Exit 0 signed and checked, 1 refused (each reason said), 64 usage.
 set -euo pipefail
+key=${MINISIGN_SECRET_KEY:-} pw=${MINISIGN_PASSWORD:-}
+unset MINISIGN_SECRET_KEY MINISIGN_PASSWORD   # before anything runs: dirname below is a command too
 here=$(cd "$(dirname "$0")" && pwd)
 pub_release=$here/../../fornax4j-release.pub
 # minisign-sign-test.sh's stand-in for fornax4j-release.pub, off GitHub Actions alone: a workflow can't move the pin
@@ -27,8 +29,6 @@ usage() { echo "usage: minisign-sign.sh <dir> <version> <file>..." >&2; exit 64;
 fail() { echo "::error::$*"; exit 1; }
 [ $# -ge 3 ] || usage
 dir=$1 version=$2; shift 2
-key=${MINISIGN_SECRET_KEY:-} pw=${MINISIGN_PASSWORD:-}
-unset MINISIGN_SECRET_KEY MINISIGN_PASSWORD
 [ -d "$dir" ] || fail "no folder $dir"
 for f in "$@"; do
   [[ $f != */* ]] || fail "$f: a file name in $dir, not a path"

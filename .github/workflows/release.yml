@@ -1202,6 +1202,10 @@ jobs:
             echo "::notice::no GitHub release v$VERSION to attach the fornax-cli downloads to"; exit 0
           fi
           (cd cli-dist && sha256sum -c SHA256SUMS)
+          # every download with its signature, or nothing attached
+          for f in cli-dist/fornax-cli-*.zip cli-dist/SHA256SUMS cli-dist/manifest.json; do
+            [ -f "$f.minisig" ] || { echo "::error::${f#cli-dist/} has no .minisig"; exit 1; }
+          done
           gh release upload "v$VERSION" cli-dist/fornax-cli-*.zip cli-dist/SHA256SUMS cli-dist/manifest.json \
               cli-dist/fornax-cli-*.zip.minisig cli-dist/SHA256SUMS.minisig cli-dist/manifest.json.minisig --clobber
 
