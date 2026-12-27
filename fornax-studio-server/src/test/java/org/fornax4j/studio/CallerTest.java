@@ -174,21 +174,21 @@ class CallerTest {
         var calls = new AtomicInteger();
         var answer = new java.util.concurrent.atomic.AtomicReference<>(new SharedServer.StopResult(
                 SharedServer.StopResult.Outcome.STOPPED, 42, "stopped the Fornax4j server at http://127.0.0.1:54154 "
-                + "(pid 42) by SIGTERM"));
+                + "(pid 42)"));
         server.stopShared = () -> {
             calls.incrementAndGet();
             return answer.get();
         };
         String path = "/api/server/stop", secret = StudioServer.SECRET_HEADER + ": " + SECRET;
         for (String[] headers : List.of(new String[]{host()}, new String[]{host(), StudioServer.SECRET_HEADER + ": x"},
-                new String[]{host(), secret, "Origin: https://evil.example"},
+                new String[]{host(), secret, "Origin: https://other.example"},
                 new String[]{host(), secret, "Origin: null"},
-                new String[]{"Host: attacker.example:" + server.port(), secret})) {
+                new String[]{"Host: rebound.example:" + server.port(), secret})) {
             String reply = send("POST", path, null, headers);
             assertTrue(reply.startsWith("HTTP/1.1 403"), String.join(", ", headers) + ": " + reply);
         }
         // a simple POST a page could send, text/plain, with the secret it can't have: refused all the same
-        assertTrue(send("POST", path, "{}", host(), "Content-Type: text/plain", "Origin: https://evil.example")
+        assertTrue(send("POST", path, "{}", host(), "Content-Type: text/plain", "Origin: https://other.example")
                 .startsWith("HTTP/1.1 403"));
         assertTrue(send("GET", path, null, host(), secret).startsWith("HTTP/1.1 405"), "POST only");
         assertEquals(0, calls.get(), "nothing refused reached the stop");
@@ -196,7 +196,7 @@ class CallerTest {
         String ok = send("POST", path, null, host(), secret);
         assertTrue(ok.startsWith("HTTP/1.1 200"), ok);
         assertEquals(Map.of("outcome", "stopped", "pid", 42L, "reason", "stopped the Fornax4j server at "
-                + "http://127.0.0.1:54154 (pid 42) by SIGTERM"), Json.object(ok.split("\n", 2)[1]));
+                + "http://127.0.0.1:54154 (pid 42)"), Json.object(ok.split("\n", 2)[1]));
         assertEquals(1, calls.get());
 
         answer.set(new SharedServer.StopResult(SharedServer.StopResult.Outcome.NOT_RUNNING, 0, "no Fornax4j server is "
@@ -210,6 +210,29 @@ class CallerTest {
         assertTrue(couldnt.startsWith("HTTP/1.1 200"), couldnt);
         assertEquals(Map.of("outcome", "could_not_stop", "pid", 7L, "reason", "it hadn't ended"),
                 Json.object(couldnt.split("\n", 2)[1]));
+    }
+
+    /**
+     * POST /api/server/start (fornax4j#1383) is behind the same checks: refused before anything is joined or started;
+     * the studio's own request gets the outcome as JSON, here could_not_start, as this studio isn't on the shared
+     * server (SharedPlacementTest starts it).
+     */
+    @Test void startingTheSharedServerIsGuarded() throws Exception {
+        start(SECRET);
+        String path = "/api/server/start", secret = StudioServer.SECRET_HEADER + ": " + SECRET;
+        for (String[] headers : List.of(new String[]{host()}, new String[]{host(), StudioServer.SECRET_HEADER + ": x"},
+                new String[]{host(), secret, "Origin: https://other.example"},
+                new String[]{host(), secret, "Origin: null"},
+                new String[]{"Host: rebound.example:" + server.port(), secret})) {
+            String reply = send("POST", path, null, headers);
+            assertTrue(reply.startsWith("HTTP/1.1 403"), String.join(", ", headers) + ": " + reply);
+        }
+        assertTrue(send("GET", path, null, host(), secret).startsWith("HTTP/1.1 405"), "POST only");
+        String ok = send("POST", path, null, host(), secret);
+        assertTrue(ok.startsWith("HTTP/1.1 200"), ok);
+        var r = Json.object(ok.split("\n", 2)[1]);
+        assertEquals("could_not_start", r.get("outcome"));
+        assertTrue(((String) r.get("reason")).contains("FORNAX_STUDIO_ENGINE=shared"), r.toString());
     }
 
     @Test void theTokenCanBeSetButNeverReadBack() throws Exception {

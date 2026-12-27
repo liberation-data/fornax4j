@@ -169,7 +169,7 @@ import java.util.regex.Pattern;
  * POST /api/models/files/delete {repo, file} | {repo, etag}  deletes a cached file, or discards an interrupted download: {bytesFreed, removed}; 409 (code DOWNLOADING) while a download holds it, (IN_USE) for a loaded model's file, 404 when nothing was there, 400 with a server or for a bad repo or path
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
  * POST /api/hub/token   {token}    the token for gated repos, from the app's keychain (null or "" clears it); 400 for one that isn't a token
- * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "inProcess" (true for a server in this backend, FORNAX_STUDIO_ENGINE=server; else absent), "portTaken" (the port that server wanted, in use by another program, so it listens on the one in "server" instead; else absent), "shared" (true for the server this user's apps share, FORNAX_STUDIO_ENGINE=shared; else absent), with it "notJoined" (why it couldn't be joined, until it is) and "olderInstall" ({launcher, version, reason}: the installed launcher passed over for Studio's own, once one was), "valid", "problem", "local": "on" | "off", "features", "devices" (what models run on there, as the server's health says: empty with no server, or one that doesn't say), and "idleMinutes" where the server's health says it (minutes, or null for never)} ({@link Placement#status}, {@link Features})
+ * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "inProcess" (true for a server in this backend, FORNAX_STUDIO_ENGINE=server; else absent), "portTaken" (the port that server wanted, in use by another program, so it listens on the one in "server" instead; else absent), "shared" (true for the server this user's apps share, FORNAX_STUDIO_ENGINE=shared; else absent), with it "notJoined" (why it couldn't be joined, until it is), "stopped" (true while Studio stopped it, POST /api/server/stop, until POST /api/server/start; else absent) and "olderInstall" ({launcher, version, reason}: the installed launcher passed over for Studio's own, once one was), "valid", "problem", "local": "on" | "off", "features", "devices" (what models run on there, as the server's health says: empty with no server, or one that doesn't say), and "idleMinutes" where the server's health says it (minutes, or null for never)} ({@link Placement#status}, {@link Features})
  * GET  /api/settings/memory       the model budget: {budgetBytes (in force), source (property, environment, settings, machine or default), savedGb, automatic (the machine's budget: bytes, source, reason)} ({@link MemorySetting})
  * POST /api/settings/memory/budget {budgetGb}  saves the budget Settings chose for the next start (null clears it): the status as GET has it; 400 for one that isn't a number of GB above 0; 500, saving nothing, where settings.json is there but can't be read
  * GET  /api/models/about?id=   a model's description, notes and usage, Studio's own with a server too: {key (what follows the kind in the id, lower-cased: chat: and vision: of one model share it), description ({text, repo, url}: its Hugging Face card's summary, read from the Hub at the first ask or when its download completes, never under HF_HUB_OFFLINE, and kept in the home; null for a card with no prose, or none read), descriptionProblem (why none was read, or null), notes ("" for none), usage ({uses, lastUsed, tokensPerSecond, firstTokenSeconds}, the speeds null for a model never timed; null when unused)} ({@link ModelAbout}); 400 with no id
@@ -185,7 +185,8 @@ import java.util.regex.Pattern;
  *                                  edges ([{from, to, label}], from the pipelines table in fornax-core, {@link org.fornax4j.hub.Pipelines}; no positions)}; 400 for no id or one that is
  *                                  no reference, 404 (code model_not_found, field id) for one that names nothing here, a fine-tune not pulled included
  * POST /api/models/notes {id, notes}  saves the person's notes on the model in the home's settings.json ("" or null removes them): the answer as GET about has it; 400 for no id, notes that aren't a string, or notes over 10,000 characters; 500, saving nothing, where settings.json is there but can't be read
- * POST /api/server/stop          stops the Fornax4j Server this user's apps share on this computer (the one FORNAX_DATA_DIR names, when set), whichever engine Studio runs on: through its user unit or launchd agent when it runs under one, else by SIGTERM, only once it has proved it is that server and its pid is shown to own the server's socket, and waited for (fornax-api's {@code SharedServer.stop()}, fornax4j#1383): {outcome: "stopped" | "not_running" | "could_not_stop", pid (the server's, or null when none proved itself), reason (what was done, or why not, in words for a person)}, always a 200. Every app using it loses its models: Studio's confirmation says so ({@link #stopShared})
+ * POST /api/server/stop          stops the Fornax4j Server this user's apps share on this computer (the one FORNAX_DATA_DIR names, when set), whichever engine Studio runs on: first, on the shared server, Studio holds off it, so that nothing of Studio's starts it again (its client closed, and every join after finds one running but never starts one: GET /api/placement says "stopped": true), then fornax-api's {@code SharedServer.stop()} (fornax4j#1383) asks the server to stop itself, POST /v1/shutdown with the discovery token, and waits for it to go; should it not stop, Studio stops holding off. {outcome: "stopped" | "not_running" | "could_not_stop", pid (the server's, or null when none proved itself), reason (what was done, or why not, in words for a person)}, always a 200. It holds its handler thread until the server has gone, up to SharedServer's timeout (30 s), and a little past it. Every app using it loses its models: Studio's confirmation says so ({@link #stopServer})
+ * POST /api/server/start         ends that holding off, and joins the shared server, starting it when none runs (FORNAX_STUDIO_ENGINE=shared): {outcome: "joined" (on it already: nothing done) | "found" (one was running, and is joined) | "started" | "could_not_start", reason (in words for a person: SharedServer's, for a failure)}, always a 200; another engine isn't on the shared server, and answers could_not_start, saying so. Guarded as every route ({@link Placement#startShared})
  * POST /api/placement/check {url, key?}  asks the server being saved in Settings for {url}/v1/models only: status, reachable, ok, models, message, warning ({@link Placement#check}); 409 (code server_provided) when provided
  * </pre>
  *
@@ -452,7 +453,11 @@ public final class StudioServer {
         });
         route("/api/server/stop", "POST", ex -> {
             drained(ex);   // nothing in the body is read
-            json(ex, 200, stopped(stopShared.get()));
+            json(ex, 200, stopped(stopServer()));
+        });
+        route("/api/server/start", "POST", ex -> {
+            drained(ex);   // nothing in the body is read
+            json(ex, 200, placement.startShared());
         });
         route("/api/placement/check", "POST", ex -> {
             // A provided server isn't Settings' to change, so there is no server being saved to check: refused before
@@ -472,7 +477,26 @@ public final class StudioServer {
      * What {@code POST /api/server/stop} calls: fornax-api's {@link SharedServer#stop()}, the shared server of this
      * user's apps; a test's stand-in, so that no test stops a real one.
      */
-    Supplier<SharedServer.StopResult> stopShared = SharedServer::stop;
+    volatile Supplier<SharedServer.StopResult> stopShared = SharedServer::stop;
+
+    /**
+     * {@code POST /api/server/stop}'s work: Studio held off the shared server first ({@link Placement#holdOff}), so that
+     * a request of Studio's can't start it again as it goes, then {@link #stopShared}; held off still once it has
+     * stopped (or none was running), until {@code POST /api/server/start}, and no longer should it not have stopped, as
+     * it still runs. Blocks the calling (handler) thread until the server has gone or the stop's timeout has passed.
+     */
+    SharedServer.StopResult stopServer() {
+        placement.holdOff();
+        SharedServer.StopResult r;
+        try {
+            r = stopShared.get();
+        } catch (RuntimeException | Error e) {
+            placement.release();
+            throw e;
+        }
+        if (r.outcome() == SharedServer.StopResult.Outcome.COULD_NOT_STOP) placement.release();
+        return r;
+    }
 
     /** {@code POST /api/server/stop}'s reply for {@code r}. */
     static Map<String, Object> stopped(SharedServer.StopResult r) {

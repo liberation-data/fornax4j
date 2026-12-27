@@ -558,11 +558,9 @@ none.
   quitting every app doesn't leave models holding memory.
 - <a id="rule-9-1" href="#rule-9-1">**Rule 9.1**</a> It stops when someone stops it: `fornax server stop`, an app's
   own Stop server through fornax-api's `SharedServer.stop()`, `kill <pid>`, or `systemctl --user stop` for a unit.
-  An app MUST NOT stop the shared server on its own exit. `fornax server stop` and `SharedServer.stop()` stop only a
-  server that has proved it holds its `server.json`'s token ([Rule 2.6](#rule-2-6)'s steps), act only on a process
-  shown to own the socket it proved itself on (never on the file's pid alone, which a sandboxed server writes in its
-  own numbering), and stop one that runs
-  under the login service through it, so it isn't started again at once.
+  An app MUST NOT stop the shared server on its own exit. Stop is `POST /v1/shutdown` with the discovery token, sent
+  once the server has proved it holds it ([Rule 2.6](#rule-2-6)'s steps); only that token stops the server. It then
+  exits 0, so a login service that restarts it only on failure leaves it stopped.
 - The login service (section 3) starts it at login, when installed; otherwise the first app that needs it starts it.
 
 ## 10. Platforms

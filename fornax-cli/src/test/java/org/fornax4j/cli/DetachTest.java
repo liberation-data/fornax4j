@@ -163,7 +163,10 @@ class DetachTest {
         assertEquals("", out.toString(StandardCharsets.UTF_8), "no URL: it isn't this command's server");
     }
 
-    /** fornax server stop (#1383): the detached server attested, sent SIGTERM, and waited for, its file gone. */
+    /**
+     * fornax server stop (#1383): the detached server asked with its discovery token (POST /v1/shutdown), and waited
+     * for: it has ended, its file gone, its log saying why.
+     */
     @Test
     void serverStopStopsTheDetachedServer() throws Exception {
         Run run = fornax("server", "--port", "0", "--detach");
@@ -172,18 +175,50 @@ class DetachTest {
         var server = ProcessHandle.of(s.pid()).orElseThrow();
         Run stop = fornax("server", "stop");
         assertEquals(0, stop.code(), stop::toString);
-        // a session's server, in this test's own cgroup: no unit, so SIGTERM
-        assertEquals(List.of("stopped the Fornax4j server at " + s.url() + " (pid " + s.pid() + ") by SIGTERM"),
+        assertEquals(List.of("stopped the Fornax4j server at " + s.url() + " (pid " + s.pid() + ")"),
                 stop.out().lines().toList(), stop::toString);
-        assertFalse(server.isAlive(), "it has ended");
         assertFalse(Files.exists(ServerDiscovery.file(data())), "its server.json has gone");
+        server.onExit().get(30, TimeUnit.SECONDS);   // its models unloaded, then it exits
+        Path log = ServerDiscovery.hostDir(data().toAbsolutePath()).resolve(Detach.LOG_NAME);
+        assertTrue(Files.readString(log).contains("stopping, as asked with the discovery token (POST /v1/shutdown)"),
+                Files.readString(log));
         // none now: exit 0 all the same, for a script
         Run again = fornax("server", "stop");
         assertEquals(0, again.code(), again::toString);
         assertEquals("no Fornax4j server is running for " + data().toAbsolutePath() + "\n", again.out());
     }
 
-    /** A server.json naming a live process that isn't the server: refused, the process and the file left alone. */
+    /**
+     * A server in the foreground, this test's child, so its exit code shows: stopped through fornax-api's
+     * SharedServer.stop() from this JVM, it exits 0 with its server.json gone.
+     */
+    @Test
+    void sharedServerStopEndsAServerWithExit0() throws Exception {
+        var pb = ChildJvm.builder(tmp, Main.class.getName());
+        pb.command().addAll(List.of("server", "--port", "0", "--shutdown-seconds", "5"));
+        Process server = pb.redirectErrorStream(true).redirectOutput(tmp.resolve("server.out").toFile()).start();
+        started.add(server.pid());
+        long until = System.nanoTime() + TimeUnit.MINUTES.toNanos(2);
+        while (ServerDiscovery.find(data()).isEmpty()) {
+            assertTrue(server.isAlive(), () -> read(tmp.resolve("server.out")));
+            assertTrue(System.nanoTime() < until, "serving within 2 minutes");
+            Thread.sleep(100);
+        }
+        var r = org.fornax4j.api.SharedServer.stop(org.fornax4j.api.SharedServer.Options.builder()
+                .dataDir(data().toAbsolutePath()).build());
+        assertEquals(org.fornax4j.api.SharedServer.StopResult.Outcome.STOPPED, r.outcome(), r.reason());
+        assertEquals(server.pid(), r.pid());
+        assertTrue(server.waitFor(30, TimeUnit.SECONDS), () -> read(tmp.resolve("server.out")));
+        assertEquals(0, server.exitValue(), () -> read(tmp.resolve("server.out")));
+        assertFalse(Files.exists(ServerDiscovery.file(data())), "its server.json has gone");
+    }
+
+    private static String read(Path p) {
+        try { return Files.readString(p); }
+        catch (java.io.IOException e) { return e.toString(); }
+    }
+
+    /** A server.json naming a live process that isn't the server: not running, the process and the file left alone. */
     @Test
     void serverStopLeavesAPidThatIsntTheServerAlone() throws Exception {
         Process other = new ProcessBuilder("sleep", "120").start();
@@ -201,8 +236,7 @@ class DetachTest {
             Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
             Run stop = fornax("server", "stop", "--wait", "5");
             assertEquals(0, stop.code(), stop::toString);
-            assertEquals("no Fornax4j server is running for " + data().toAbsolutePath() + "; its server.json names pid "
-                    + other.pid() + ", which didn't prove it is the server, so it was left alone\n", stop.out());
+            assertEquals("no Fornax4j server is running for " + data().toAbsolutePath() + "\n", stop.out());
             assertTrue(other.isAlive(), "never signalled");
             assertTrue(Files.exists(file));
         } finally {

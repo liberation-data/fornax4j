@@ -46,8 +46,8 @@ class ServerStopTest {
 
     @Test void stoppedIsExit0WithWhatWasDone() {
         Ran r = run(new StopResult(Outcome.STOPPED, 42, "stopped the Fornax4j server at http://127.0.0.1:54154 (pid "
-                + "42) by SIGTERM"));
-        assertEquals(new Ran(0, "stopped the Fornax4j server at http://127.0.0.1:54154 (pid 42) by SIGTERM\n", ""), r);
+                + "42)"));
+        assertEquals(new Ran(0, "stopped the Fornax4j server at http://127.0.0.1:54154 (pid 42)\n", ""), r);
         assertNull(asked.get(0).dataDir(), "the shared server's, as apps find it");
         assertEquals(ServerStop.WAIT, asked.get(0).timeout());
     }

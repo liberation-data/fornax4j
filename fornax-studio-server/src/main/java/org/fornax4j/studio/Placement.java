@@ -257,6 +257,7 @@ final class Placement implements AutoCloseable {
                 java.util.Objects.requireNonNull(log, "log"));
         var p = new Placement(shared);
         shared.options = options.olderInstall(p::passedOver).onRejoin(p::rejoined).build();
+        shared.joinOptions = options.start(false).build();
         try { p.join(); }
         catch (ServerFailure e) { /* said in the status (notJoined), and tried again by the next request */ }
         return p;
@@ -269,6 +270,12 @@ final class Placement implements AutoCloseable {
         final Object joining = new Object();   // one join at a time: another request waits, then uses it
         final Object moving = new Object();   // one move of the link to a server joined again at a time (rejoined)
         SharedServer.Options options;   // set once, before the first join, which reads it under joining
+        SharedServer.Options joinOptions;   // options, but never starting a server: while stopped (holdOff)
+        /**
+         * Held off the shared server ({@link #holdOff}): Studio stopped it, so a join finds one running and never
+         * starts one, until {@link #startShared} or {@link #release}.
+         */
+        volatile boolean joinOnly;
         volatile String notJoined;   // why the last join failed, in SharedServer's words (never the token); else null
         volatile SharedServer.OlderInstall olderInstall;   // the installed launcher passed over, once one was
         volatile boolean closed;   // the placement closed: a join that ends after closes what it joined
@@ -311,11 +318,18 @@ final class Placement implements AutoCloseable {
     private Link join() {
         synchronized (shared.joining) {
             if (link.fornax() != null) return link;
+            return open(shared.joinOnly ? shared.joinOptions : shared.options);
+        }
+    }
+
+    /** {@link #join}'s work, under {@link Shared#joining}, on {@code options}. */
+    private Link open(SharedServer.Options options) {
+        synchronized (shared.joining) {
             if (shared.closed) throw new CancellationException(STOPPING);
             boolean logged = shared.tries++ > 0;
             Fornax fornax;
             try {
-                fornax = shared.open.apply(shared.options);
+                fornax = shared.open.apply(options);
             } catch (RuntimeException e) {   // SharedServerException, or UnsupportedOperationException on Windows
                 String why = words(e);
                 shared.notJoined = why;
@@ -364,6 +378,71 @@ final class Placement implements AutoCloseable {
         shared.notJoined = null;
         shared.log.accept("joined the shared Fornax4j server again, at " + next.shown() + " (pid " + s.pid()
                 + "), as a request found it stopped or restarted");
+    }
+
+    /**
+     * Holds Studio off the shared server, before {@code POST /api/server/stop} stops it: the client on it is closed (so
+     * it doesn't join again, starting a server, when a request finds it gone), and from now on a join finds a server
+     * running and never starts one ({@link Shared#joinOnly}), until {@link #startShared}, or {@link #release} should
+     * the stop fail. A request that needs the server meanwhile fails, saying none is running, unless another app has
+     * started one, which it joins. Nothing for another placement.
+     */
+    void holdOff() {
+        if (shared == null) return;
+        synchronized (shared.joining) {
+            shared.joinOnly = true;
+            Fornax fornax = link.fornax();
+            link = Link.NONE;
+            shared.notJoined = null;
+            if (fornax != null) fornax.close();
+        }
+    }
+
+    /** Ends {@link #holdOff}, the server not having stopped: the next request joins it, as before. */
+    void release() {
+        if (shared != null) shared.joinOnly = false;
+    }
+
+    /** Whether Studio is held off the shared server ({@link #holdOff}): the status's {@code stopped}. */
+    boolean stopped() { return shared != null && shared.joinOnly; }
+
+    /**
+     * {@code POST /api/server/start}: ends {@link #holdOff} and joins the shared server, starting one when none runs, as
+     * {@link SharedServer#connect} reports it: {@code {outcome, reason}}, outcome {@code joined} (Studio was on it
+     * already, and nothing was done), {@code found} (one was running, and is joined), {@code started} (none was, and one
+     * was started and joined), or {@code could_not_start} with connect's words for why (never the token). Another
+     * placement isn't on the shared server, so it can't start it: {@code could_not_start}, saying so.
+     */
+    Map<String, Object> startShared() {
+        if (shared == null)
+            return Json.obj("outcome", "could_not_start", "reason", "Studio doesn't run its models on the shared "
+                    + "Fornax4j server (FORNAX_STUDIO_ENGINE=shared), so it doesn't start it");
+        synchronized (shared.joining) {
+            boolean held = shared.joinOnly;
+            shared.joinOnly = false;
+            if (!held && link.fornax() != null)
+                return Json.obj("outcome", "joined", "reason", "already on the shared Fornax4j server at " + link.shown());
+            String outcome = "found";
+            try {
+                // one running, joined without starting one: then the client is opened again as for every join, so
+                // that it starts the server again should it stop later
+                Fornax probe = shared.open.apply(shared.joinOptions);
+                probe.close();
+            } catch (SharedServerException.NotRunning e) {
+                outcome = "started";
+            } catch (RuntimeException e) {   // SharedServerException, or UnsupportedOperationException on Windows
+                shared.notJoined = words(e);
+                return Json.obj("outcome", "could_not_start", "reason", words(e));
+            }
+            try {
+                Link l = open(shared.options);
+                return Json.obj("outcome", outcome, "reason", (outcome.equals("found") ? "joined the shared Fornax4j "
+                        + "server at " : "started the shared Fornax4j server, and joined it, at ") + l.shown());
+            } catch (ServerFailure | CancellationException e) {
+                return Json.obj("outcome", "could_not_start", "reason", shared.notJoined != null ? shared.notJoined
+                        : words(e));
+            }
+        }
     }
 
     /** An installed launcher passed over for Studio's own, at a join: logged, in one line, and kept for the status. */
@@ -548,7 +627,8 @@ final class Placement implements AutoCloseable {
      * and {@code provided} too, as the backend chose it, not Settings' server field; absent otherwise. With it,
      * {@code notJoined}: why it couldn't be joined last time it was tried, until it is (its {@code server} null till
      * then); and {@code olderInstall}: the installed launcher passed over for Studio's own, {@code {launcher, version,
-     * reason}} ({@link SharedServer.OlderInstall}), once one was, for the app to offer to update it. Never the key.
+     * reason}} ({@link SharedServer.OlderInstall}), once one was, for the app to offer to update it; and
+     * {@code stopped}: true while Studio stopped it and holds off it ({@link #holdOff}), absent otherwise. Never the key.
      * The server's health is asked once for all of it.
      */
     Map<String, Object> status() {
@@ -561,6 +641,7 @@ final class Placement implements AutoCloseable {
         if (shared != null) {
             out.put("shared", true);
             if (notJoined() != null) out.put("notJoined", notJoined());
+            if (stopped()) out.put("stopped", true);
             SharedServer.OlderInstall older = shared.olderInstall;
             if (older != null)
                 out.put("olderInstall", Json.obj("launcher", older.launcher().toString(), "version", older.version(),

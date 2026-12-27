@@ -456,9 +456,10 @@ that starts it as a child process with a pipe to its stdin ([run it as a child
 process](/docs/guides/openai-server/#run-it-as-a-child-process---exit-on-stdin-eof)). With `--detach`, it goes on after
 whatever started it ends, on Linux and macOS: the command waits until the server serves, prints its URL, then its
 pid, and exits ([keep it running on its own](/docs/guides/openai-server/#keep-it-running-on-its-own---detach)).
-`fornax server stop` stops the running server, the shared one unless `--data-dir` names another: through its user unit
-or launchd agent when it runs under one, else by SIGTERM, only once it has proved it is that server and its pid is
-shown to own the server's socket, and it exits 0 when it stopped or none was running, 1 when it wasn't stopped. And with
+`fornax server stop` stops the running server, the shared one unless `--data-dir` names another: once the server has
+proved it holds its `server.json`'s token, it is asked to stop itself with that token ([`POST
+/v1/shutdown`](/docs/guides/openai-server/#stop-it-post-v1shutdown)), and exits 0 as at Ctrl-C. The command exits 0
+when it stopped or none was running, 1 when it wasn't stopped, saying why. And with
 `--progress-file F` it writes how far its start has got to `F`, for that app's bar ([show its
 startup](/docs/guides/openai-server/#show-its-startup---progress-file)). With `--warm-up`, it runs one small request on
 each `-m` model before it serves, so the first client's doesn't pay the engine's first-run costs ([warm the models

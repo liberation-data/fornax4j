@@ -154,48 +154,33 @@ public final class SharedServer {
      * <ol>
      *   <li>The server is found as {@link #connect} finds it: its {@code server.json}, the user's alone, and its proof
      *       that it holds the file's token ({@link ServerDiscovery#find(Path)}); one holding the data directory's lock
-     *       that hasn't proved itself yet (busy, or starting) is waited for, as connect waits. Nothing is ever done to a
-     *       process that hasn't proved it is the server: a {@code server.json} naming a pid that can't prove it (a
-     *       crashed server's, given to another process since) is left alone, and said as not running.
-     *   <li>It is then proved once more, by the process handle that is signalled, so a server that stopped meanwhile,
-     *       its pid given to another process, isn't taken for it.
-     *   <li>Its pid is then shown to own the socket listening on the port that answered: on Linux from
-     *       {@code /proc/net/tcp} and the pid's {@code /proc/<pid>/fd}, on macOS by {@code lsof}. The proof shows only
-     *       that whatever listens there holds the token, and {@code server.json}'s pid is the file's word: a server
-     *       started in a Flatpak or Snap sandbox writes its pid there in the sandbox's numbering, another process's
-     *       outside it. Stop acts only on a process shown to own the server's socket; where that can't be shown
-     *       (elsewhere, or {@code lsof} missing), the result is {@link StopResult.Outcome#COULD_NOT_STOP} and nothing
-     *       is signalled or asked of the service manager.
-     *   <li>One that runs under the account's service manager is stopped through it, so that the manager doesn't start
-     *       it again at once: on Linux, a Fornax4j unit of the user's systemd that its cgroup puts it in (the user unit
-     *       {@code fornax4j-<line>.service}, or the transient unit {@code fornax server --detach} gave it), by
-     *       {@code systemctl --user stop --no-block <unit>}; on macOS, the launchd agent
-     *       {@code org.fornax4j.server-<line>} of its version line whose pid it is, by
-     *       {@code launchctl kill SIGTERM gui/<uid>/<label>}. Any other is sent SIGTERM
-     *       ({@link ProcessHandle#destroy()}), and stops as at Ctrl-C: its models unloaded, its {@code server.json}
-     *       deleted. Nothing more forceful is ever sent from here; a unit's own stop timeout
-     *       (systemd's {@code TimeoutStopSec}, 90 s by default) is the unit's, and may end it with SIGKILL.
-     *   <li>It waits for the process to end and its {@code server.json} to go.
+     *       that hasn't proved itself yet (busy, or starting) is waited for, as connect waits. A {@code server.json}
+     *       whose server doesn't prove itself is not running.
+     *   <li>It is asked to stop itself: {@code POST /v1/shutdown} with the token from its {@code server.json}, the one
+     *       credential the server takes for that (not an API key). It answers 202, then closes as at Ctrl-C: its
+     *       {@code server.json} deleted, its models unloaded (waiting for a load or call under way up to its
+     *       {@code --shutdown-seconds}), and {@code fornax server} exits 0. Nothing is signalled, and no service manager
+     *       is asked: an installed login service sees a clean exit.
+     *   <li>It waits until the {@code server.json} no longer names that server and it no longer proves itself at
+     *       {@code /health}.
      * </ol>
-     * Stopping isn't available on Windows yet, where the JDK can end a process only forcibly, which would leave its
-     * {@code server.json} behind: there a running server is a {@link StopResult.Outcome#COULD_NOT_STOP}.
      *
      * @return what was done, never null: {@link StopResult.Outcome#STOPPED}, {@link StopResult.Outcome#NOT_RUNNING}, or
-     *         {@link StopResult.Outcome#COULD_NOT_STOP} with the reason (a server too busy to prove itself, a pid not
-     *         shown to own its socket, a service manager that refused, one still running at the end of the wait, a
-     *         config that isn't taken), each with words for a person
+     *         {@link StopResult.Outcome#COULD_NOT_STOP} with the reason (a server too busy to prove itself, one from
+     *         before {@code POST /v1/shutdown}, which answers 404 and is named with its version and pid to stop by
+     *         {@code kill}, a refusal, one still there at the end of the wait, a config that isn't taken), each with
+     *         words for a person
      */
     public static StopResult stop(Options options) {
-        return SharedServerStop.stop(Objects.requireNonNull(options, "options"), Environment.current(),
-                org.fornax4j.api.internal.ServiceManager.Host.REAL, org.fornax4j.api.internal.SocketOwner.REAL);
+        return SharedServerStop.stop(Objects.requireNonNull(options, "options"), Environment.current());
     }
 
     /**
      * What {@link #stop} did.
      *
      * @param outcome stopped, not running, or couldn't stop it
-     * @param pid     the server's process id, as its {@code server.json} names it, once the server proved itself (shown
-     *                to own the server's socket only when it was stopped); 0 when none proved itself
+     * @param pid     the server's process id, as its {@code server.json} names it, once the server proved itself; 0 when
+     *                none proved itself
      * @param reason  what was done, or why not, in words for a person: never null, and never the token
      */
     public record StopResult(Outcome outcome, long pid, String reason) {

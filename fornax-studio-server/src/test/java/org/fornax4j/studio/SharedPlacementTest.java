@@ -424,6 +424,127 @@ class SharedPlacementTest {
         assertTrue(StudioServer.PLUGINS_NEED_OWN_SERVER.startsWith("plugins need Studio's own server"));
     }
 
+    // ---- Studio's Stop server and Start server (fornax4j#1383) ----
+
+    /** The shared server's stand-in now, null once stopped; what each join asked for, start or not. */
+    private volatile StubFornaxServer current;
+    private final List<Boolean> starting = new CopyOnWriteArrayList<>();
+    private final AtomicInteger startedOnes = new AtomicInteger();
+    /** {@link #studioOnShared}'s placement. */
+    private Placement sharedPlacement;
+
+    /**
+     * What opens the client, as the backend's does, but where a join that may start one finds none running, a stand-in
+     * is started in its place, as the launcher would start a server: no launcher runs.
+     */
+    private Fornax openStarting(SharedServer.Options options) {
+        starting.add(options.start());
+        if (options.start() && current == null) {
+            try { current = stub("token-" + startedOnes.incrementAndGet()); }
+            catch (Exception e) { throw new AssertionError(e); }
+        }
+        return Fornax.shared(options);
+    }
+
+    /** Studio's server over a shared placement whose joins may start the server, its stop a stand-in's. */
+    private StudioServer studioOnShared() throws Exception {
+        current = stub("token-0");
+        Placement p = sharedPlacement = Placement.shared(joinOnly(data()).start(true), this::openStarting, logged::add);
+        var studio = closed(new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null,
+                java.util.EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs")));
+        var server = new StudioServer(studio, 0, null, Pulls.standard(studio.catalog()), null, p);
+        closing.add(server::stop);
+        server.start(() -> null);
+        server.stopShared = () -> {
+            current.close();   // gone: its port shut, so its server.json no longer proves itself
+            current = null;
+            return new SharedServer.StopResult(SharedServer.StopResult.Outcome.STOPPED, 7, "stopped it");
+        };
+        return server;
+    }
+
+    private Map<String, Object> call(StudioServer server, String method, String path) throws Exception {
+        try (var http = java.net.http.HttpClient.newBuilder().proxy(java.net.http.HttpClient.Builder.NO_PROXY).build()) {
+            var r = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:" + server.port()
+                    + path)).timeout(Duration.ofSeconds(30)).method(method, java.net.http.HttpRequest.BodyPublishers.noBody())
+                    .build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, r.statusCode(), r.body());
+            return Json.object(r.body());
+        }
+    }
+
+    /**
+     * Stop server holds Studio off the shared server: a request that needs it doesn't start one (joins only, and
+     * fails, as none runs), and the status says stopped; Start server ends that, starting one, and the next request
+     * joins it; a second Start finds Studio on it already.
+     */
+    @Test void afterStopNothingOfStudiosStartsTheServerUntilStart() throws Exception {
+        var server = studioOnShared();
+        Placement p = sharedPlacement;
+        assertEquals("qwen3-0.6b", p.served().getFirst().id());
+        assertFalse(call(server, "GET", "/api/placement").containsKey("stopped"));
+
+        var stopped = call(server, "POST", "/api/server/stop");
+        assertEquals("stopped", stopped.get("outcome"), stopped.toString());
+        assertEquals(true, call(server, "GET", "/api/placement").get("stopped"));
+        starting.clear();
+        var e = assertThrows(Placement.ServerFailure.class, p::served);
+        assertTrue(e.getMessage().startsWith(Placement.NOT_JOINED), e.getMessage());
+        assertEquals(List.of(false), starting, "joined only: never a start");
+        assertNull(current, "no server was started");
+        assertEquals(0, startedOnes.get());
+
+        var started = call(server, "POST", "/api/server/start");
+        assertEquals("started", started.get("outcome"), started.toString());
+        assertEquals(1, startedOnes.get());
+        assertFalse(call(server, "GET", "/api/placement").containsKey("stopped"));
+        assertEquals("qwen3-0.6b", p.served().getFirst().id());
+        assertEquals("joined", call(server, "POST", "/api/server/start").get("outcome"));
+        assertEquals(1, startedOnes.get(), "nothing more started");
+    }
+
+    /** Stopped, while another app starts the server: a request joins that one, and Start says it found it. */
+    @Test void whileStoppedARunningServerIsJoinedAndStartFindsIt() throws Exception {
+        var server = studioOnShared();
+        Placement p = sharedPlacement;
+        call(server, "POST", "/api/server/stop");
+        current = stub("another-apps");
+        assertEquals("qwen3-0.6b", p.served().getFirst().id(), "joined, as it runs");
+        assertEquals(true, p.status().get("stopped"), "still not one to start it");
+        var found = call(server, "POST", "/api/server/start");
+        assertEquals("found", found.get("outcome"), found.toString());
+        assertEquals(0, startedOnes.get());
+        assertFalse(p.stopped());
+    }
+
+    /** A stop that fails leaves the server running: Studio stops holding off it, and joins it again at once. */
+    @Test void aStopThatFailsEndsTheHoldingOff() throws Exception {
+        var server = studioOnShared();
+        Placement p = sharedPlacement;
+        server.stopShared = () -> new SharedServer.StopResult(SharedServer.StopResult.Outcome.COULD_NOT_STOP, 7,
+                "it hadn't ended");
+        var r = call(server, "POST", "/api/server/stop");
+        assertEquals("could_not_stop", r.get("outcome"));
+        assertFalse(p.stopped());
+        assertFalse(call(server, "GET", "/api/placement").containsKey("stopped"));
+        assertEquals("qwen3-0.6b", p.served().getFirst().id());
+        // and one that throws, likewise
+        server.stopShared = () -> { throw new IllegalStateException("no"); };
+        assertThrows(IllegalStateException.class, server::stopServer);
+        assertFalse(p.stopped());
+    }
+
+    /** Start on an engine that isn't the shared server: it doesn't start that server, and says so. */
+    @Test void startOnAnotherEngineSaysItIsntOnTheSharedServer() {
+        try (var here = Placement.here()) {
+            var r = here.startShared();
+            assertEquals("could_not_start", r.get("outcome"));
+            assertTrue(((String) r.get("reason")).startsWith("Studio doesn't run its models on the shared"), r.toString());
+            here.holdOff();
+            assertFalse(here.stopped());
+        }
+    }
+
     // ---- the settings ----
 
     /** FORNAX_STUDIO_SERVER_COMMAND: a full path, or unset for none. */
