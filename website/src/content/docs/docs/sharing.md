@@ -583,8 +583,11 @@ none.
 - A shared server started by an app is detached: it keeps running after that app quits, so the next app joins it.
 - There is no idle exit. A model unused for 15 minutes is unloaded (`--idle-minutes`), unless it is pinned, so
   quitting every app doesn't leave models holding memory.
-- <a id="rule-9-1" href="#rule-9-1">**Rule 9.1**</a> It stops when someone stops it: Fornax4j Studio's Stop server,
-  `kill <pid>`, or `systemctl --user stop` for a unit. An app MUST NOT stop the shared server on its own exit.
+- <a id="rule-9-1" href="#rule-9-1">**Rule 9.1**</a> It stops when someone stops it: `fornax server stop`, an app's
+  own Stop server through fornax-api's `SharedServer.stop()`, `kill <pid>`, or `systemctl --user stop` for a unit.
+  An app MUST NOT stop the shared server on its own exit. Stop is `POST /v1/shutdown` with the discovery token, sent
+  once the server has proved it holds it ([Rule 2.6](#rule-2-6)'s steps); only that token stops the server. It then
+  exits 0, so a login service that restarts it only on failure leaves it stopped.
 - The login service (section 3) starts it at login, when installed; otherwise the first app that needs it starts it.
 
 ## 10. Platforms

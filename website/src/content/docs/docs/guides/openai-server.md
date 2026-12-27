@@ -71,6 +71,7 @@ its `close()` does nothing, and the server's `close` ends it.
 | `POST /v1/audio/songs` | a song from a style and lyrics, by ACE-Step or YuE2, as a base64 WAV ([below](#songs)) |
 | `POST /v1/videos`, `GET /v1/videos`, `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content`, `DELETE /v1/videos/{id}` | a clip with sound by LTX-2.5, as a job: asked for, polled, its mp4 fetched, deleted ([below](#video)) |
 | `POST /v1/detections` | boxes round the things in a PNG or JPEG: what labels name, by Grounding DINO, or with no labels what Florence-2 finds and names ([below](#detections)) |
+| `POST /v1/shutdown` | stops the server, for the token in its `server.json` alone ([below](#stop-it-post-v1shutdown)) |
 
 Each model in `GET /v1/models` has a `title` to show people: a language, embedding or reranking model's own name, as
 its GGUF's header gives it (`general.name`, "BGE M3"), read with the rest of the header below and kept until the file
@@ -1556,9 +1557,9 @@ fornax server [-m MODEL]... [options]
                        where the unit says), set aside as server.log.1 past 10 MiB. Linux and macOS;
                        not with --exit-on-stdin-eof or --no-discovery
   --wait N             how long --detach waits for the server to serve, in seconds (default 120)
-  --shutdown-seconds N how long stopping (Ctrl-C, a signal, --exit-on-stdin-eof) waits for a model's
-                       load or call under way before it exits anyway, naming the model in the log
-                       (default 10)
+  --shutdown-seconds N how long stopping (Ctrl-C, a signal, --exit-on-stdin-eof, fornax server stop)
+                       waits for a model's load or call under way before it exits anyway, naming the
+                       model in the log (default 10)
   --progress-file F    write how far startup has got to F, replaced whole at each step, for a program
                        that shows a bar: {"schema":1,"done":D,"next":N}, 0 <= D <= N <= 1; D = N = 1
                        just before the URL is printed
@@ -1673,7 +1674,19 @@ is renamed to `server.log.1`, in place of the one there, and a new one begun: on
 while a server still starting for the data directory holds its lock, as that server writes to it. A `server.log` that
 is a link, or isn't a file, is refused, as is this machine's folder of the data directory when others may write it, as
 the server refuses it for `server.json`: the refusal gives the `chmod` that fixes it. The server stops as any does, on
-every route: SIGTERM (`kill PID`) or Fornax4j Studio's Stop server.
+every route: SIGTERM (`kill PID`).
+
+`fornax server stop` stops it, whichever route started it: the server of the data directory `--data-dir` names, else
+`FORNAX_DATA_DIR`'s, else the shared server's. It finds the server by its `server.json`, as apps do, and once the
+server has proved it holds that file's token, asks it to stop itself with that token
+([`POST /v1/shutdown`](#stop-it-post-v1shutdown)). A `server.json` whose server doesn't prove itself (a crashed
+server's, its pid given to another process since) is said as not running, and nothing is sent. The server stops as at
+Ctrl-C and exits 0, so a login service sees a clean exit. The command waits, up to `--wait N` seconds (30 by default),
+until the server's `server.json` no longer names it and it no longer answers, and prints what it did. It exits 0 when
+the server stopped or none was running, 1 when it wasn't stopped (one too busy to prove itself, one from before this
+command, which answers 404 and is named with its version and pid to stop with `kill`, a refusal, or one still there
+when the wait ended), saying why, and 2 for a usage mistake. Apps from fornax-api do the same with
+`SharedServer.stop()`.
 
 On those two routes it is started through the same `fornax` launcher, from the same working directory, with the same
 options, so it picks its java, jars and JVM options (`FORNAX_JAVA`, `FORNAX_CLI_LIB`, `JAVA_OPTS`, `FORNAX_OPTS`) from
@@ -1906,6 +1919,35 @@ install.sh's install record names ([#1189](https://github.com/liberation-data/fo
 in the account's `~/.local/share/fornax`), else `unknown`, rather than a guess from where its jars are. Installers to
 come will add other values, so read one you don't know as `unknown`. The answer has no key, token or path in it. Like `/health`
 it takes `GET` and `HEAD`; another method is a `405`.
+
+### Stop it: `POST /v1/shutdown`
+
+A server that wrote `server.json` stops when asked with the token in it:
+
+```sh
+curl -X POST -H "Authorization: Bearer $(jq -r .token server.json)" http://127.0.0.1:54154/v1/shutdown
+```
+
+It answers `202` with `{"status": "stopping"}`, then stops as at Ctrl-C: `server.json` deleted first, requests in
+flight given a moment, plugins stopped, models unloaded (a load or call under way waited for up to
+`--shutdown-seconds`), and `fornax server` exits 0. A server embedded in an app (`FornaxServer`) closes, and the app
+goes on; `FornaxServer.Builder.shutdownTimeout` bounds its close as `--shutdown-seconds` does.
+
+Only that token stops it, compared in constant time. The route is answered before the API keys, an
+[identifier or access policy plugin](/docs/guides/server-plugins/) and the app's own routes, so none of them can let
+anyone else in:
+
+- an API key (`--api-key`) or a keys file's key (`--keys`) is refused, `403`, as it may be a caller on another
+  machine, or another app's;
+- on a server without keys, which takes every other request, every request without the token is refused: `401` with
+  none, `403` with another;
+- a server started with `--no-discovery` has no token, and refuses every request, `403`;
+- a request from a web page (one with an `Origin`, an allowed one's too) is refused, `403`, and the Host check is the
+  same as every route's. Another method than `POST` is a `405`.
+
+Its challenge is answered as on every route ([checking it's your server](#checking-its-your-server)). `fornax server
+stop` and fornax-api's `SharedServer.stop()` send it for you. A server from before this route answers `404`: stop that
+one with `kill PID`.
 
 ## Limits
 
