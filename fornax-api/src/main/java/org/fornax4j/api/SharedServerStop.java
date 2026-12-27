@@ -45,7 +45,8 @@ final class SharedServerStop {
         try {
             s = SharedServer.find(data, o.timeout(), deadline).orElse(null);
         } catch (ServerBusy e) {
-            return couldnt(e.pid(), "the Fornax4j server at " + e.url() + " (pid " + e.pid() + ") is running for " + data
+            // pid 0: it hasn't proved itself, so its pid is named only in the words, as StopResult#pid has it
+            return couldnt(0, "the Fornax4j server at " + e.url() + " (pid " + e.pid() + ") is running for " + data
                     + " but didn't prove itself within " + seconds(o.timeout()) + ", too busy to answer; it wasn't "
                     + "asked to stop, as its token goes only to a server that has proved it holds it: try again");
         } catch (StartTimedOut e) {
