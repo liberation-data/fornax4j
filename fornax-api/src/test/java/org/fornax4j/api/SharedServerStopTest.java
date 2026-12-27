@@ -131,6 +131,17 @@ class SharedServerStopTest {
         assertTrue(r.gone());
     }
 
+    /** No data directory named, and none to be found (no account home): not stopped, saying why, and nothing asked. */
+    @Test void noDataDirectoryIsSaid() {
+        var env = new Environment(Map.of(), "Linux", () -> { throw new IllegalStateException("no account home"); },
+                () -> tmp.resolve("etc"));
+        StopResult r = SharedServerStop.stop(Options.builder().timeout(Duration.ofSeconds(5)).build(), env);
+        assertEquals(new StopResult(Outcome.COULD_NOT_STOP, 0, "couldn't find the shared server's data directory: "
+                + "no account home"), r);
+        assertFalse(r.gone());
+        assertTrue(asked.isEmpty());
+    }
+
     /** A server.json whose server doesn't prove itself (a crash's, its port free): not running, and nothing sent. */
     @Test void aFileWhoseServerDoesntProveItselfIsNotRunning() throws Exception {
         int port;
