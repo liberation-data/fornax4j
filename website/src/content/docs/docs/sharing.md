@@ -277,7 +277,9 @@ Each release attaches a `manifest.json` and its `manifest.json.minisig`, signed 
 URL always gives the latest one, so an installer never reads release pages:
 `https://github.com/liberation-data/fornax4j/releases/latest/download/manifest.json` (and `manifest.json.minisig`
 beside it), which GitHub's own redirect sends to the latest release, never a pre-release. Releases after 0.4.9 have
-them.
+them. They are attached an hour or two after the release itself appears, after its upload to Maven Central, so for that
+while the URL may answer 404, or give the manifest before its `.minisig`: an installer takes either as no release to
+offer yet, and asks again later.
 
 Fornax4j's key, also in
 [`fornax4j-release.pub`](https://github.com/liberation-data/fornax4j/blob/main/fornax4j-release.pub) in the repository:
@@ -303,21 +305,21 @@ digests are made up):
   "version": "0.4.10",
   "line": "0.4",
   "released": "2027-01-08T10:00:00Z",
-  "minimumClient": "0.4.9",
+  "minimumClient": "0.4.10",
   "platforms": {
     "linux-x86_64-vulkan": {
-      "url": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-server-0.4.10-linux-x86_64-vulkan.tar.gz",
+      "url": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-cli-0.4.10-linux-x86_64-vulkan.zip",
       "size": 98500000,
       "installedSize": 214000000,
       "sha256": "9f2c...64 hex digits",
-      "signature": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-server-0.4.10-linux-x86_64-vulkan.tar.gz.minisig"
+      "signature": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-cli-0.4.10-linux-x86_64-vulkan.zip.minisig"
     },
     "macos-aarch64-metal": {
-      "url": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-server-0.4.10-macos-aarch64-metal.tar.gz",
+      "url": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-cli-0.4.10-macos-aarch64-metal.zip",
       "size": 83000000,
       "installedSize": 181000000,
       "sha256": "0b7e...64 hex digits",
-      "signature": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-server-0.4.10-macos-aarch64-metal.tar.gz.minisig"
+      "signature": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-cli-0.4.10-macos-aarch64-metal.zip.minisig"
     }
   }
 }

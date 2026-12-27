@@ -15,8 +15,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * {@link Minisign} on signatures minisign made (minisign/make-fixtures.sh, with a throwaway key whose secret half was
  * deleted): a good one passes and gives its trusted comment; one byte changed in the file, the signature, the trusted
  * comment or its signature, another key's signature, a prehashed one, and a truncated or garbled file each fail,
- * naming the check. A manifest's signature passes and gives the version its trusted comment names; one naming
- * another file or a malformed version is refused. And the key built in is the repository's {@code fornax4j-release.pub}.
+ * naming the check, as does a signature the JDK can't read. A manifest's signature passes and gives the version its
+ * trusted comment names; one naming another file or a malformed version is refused. And the key built in is the
+ * repository's {@code fornax4j-release.pub}.
  */
 class MinisignTest {
     private static final Minisign TEST_KEY = Minisign.of(publicKeyLine(text("test.pub")));
@@ -91,6 +92,15 @@ class MinisignTest {
         var f = assertThrows(Minisign.Failure.class,
                 () -> Minisign.FORNAX4J.verify(bytes("good.txt"), bytes("good.txt.minisig")));
         assertEquals(Minisign.Check.KEY_ID, f.check());
+    }
+
+    /** A signature the JDK won't read (its S past the group order, all 0xFF) is a mismatch, not an exception. */
+    @Test void aSignatureTheJdkCantReadIsNoMatch() {
+        List<String> good = text("good.txt.minisig").lines().toList();
+        byte[] raw = java.util.Base64.getDecoder().decode(good.get(1));
+        java.util.Arrays.fill(raw, 42, 74, (byte) 0xFF);   // "Ed", the key id, R (32 bytes), then S
+        byte[] sig = join(good.get(0), java.util.Base64.getEncoder().encodeToString(raw), good.get(2), good.get(3));
+        assertFails(Minisign.Check.SIGNATURE, "doesn't match the file", bytes("good.txt"), sig);
     }
 
     /** minisign's default, prehashed with BLAKE2b, is refused, saying releases sign in legacy mode. */
