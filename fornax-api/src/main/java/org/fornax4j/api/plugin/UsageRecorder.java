@@ -2,8 +2,9 @@ package org.fornax4j.api.plugin;
 
 /**
  * Where the server's records go ({@link Event}), supplied by a plugin ({@link ServerPlugin#usageRecorder}) that the
- * server's settings name for it. Called on a thread of the server's own, one record at a time in the order they end,
- * never on a request's: a record that throws or takes longer than the server's time limit is logged, and the request
+ * server's settings name for it. Called on a thread of the server's own, one record at a time in the order they end
+ * (one whose engine work its client left, once that work ends or the wait for it runs out:
+ * {@link Event#gpuTimeComplete}), never on a request's: a record that throws or takes longer than the server's time limit is logged, and the request
  * it is of is answered all the same. Records come in faster than it takes them are dropped past a queue of 10,000, and
  * counted ({@link #dropped}).
  *

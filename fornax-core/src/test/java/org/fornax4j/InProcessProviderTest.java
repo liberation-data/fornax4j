@@ -1806,6 +1806,135 @@ class InProcessProviderTest {
     }
 
     /**
+     * Each call adds the time it held its turn of the GPU to its request's tally: its work's span, less its parks; a call
+     * made inside its work shares its turn and adds none again; a call on the CPU adds none (#1143).
+     */
+    @Test
+    void aCallAddsTheTimeItHeldTheGpuLessItsParks() throws Exception {
+        String path = chatGguf("model.gguf").toString(), inner = chatGguf("inner.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            var busy = new org.fornax4j.internal.CallTally();
+            long[] span = new long[2];
+            org.fornax4j.internal.CallTally.call(busy, () -> p.call(path, Capability.CHAT, (Engine m) -> {
+                span[0] = System.nanoTime();
+                try { Thread.sleep(150); } catch (InterruptedException e) { throw new AssertionError(e); }
+                p.call(inner, Capability.CHAT, (Engine n) -> {   // shares its turn
+                    try { Thread.sleep(50); } catch (InterruptedException e) { throw new AssertionError(e); }
+                    return n;
+                });
+                span[1] = System.nanoTime();
+                return m;
+            }));
+            assertTrue(busy.held().toMillis() >= 200, "its work's span, the inner call's in it: " + busy.held());
+            assertTrue(busy.held().toNanos() < span[1] - span[0] + Duration.ofMillis(100).toNanos(),
+                    "counted once, not again for the inner call: " + busy.held());
+
+            var parked = new org.fornax4j.internal.CallTally();
+            long[] work = new long[2];
+            org.fornax4j.internal.CallTally.call(parked, () -> Priority.where(Priority.BACKGROUND,
+                    () -> p.call(path, Capability.CHAT, (Engine m) -> {
+                        work[0] = System.nanoTime();
+                        try { heldFor(WorkClass.INTERACTIVE, 100); }
+                        catch (Exception e) { throw new AssertionError(e); }
+                        m.turn.yieldPoint(() -> false);   // parks at its step
+                        work[1] = System.nanoTime();
+                        return m;
+                    })));
+            assertTrue(parked.parks() >= 1, parked.toString());   // at its step; at its start too, in a linger left
+            // its park at the step, 100 ms or more inside its work's span, isn't time it held the GPU
+            assertTrue(parked.held().toNanos() <= work[1] - work[0] - Duration.ofMillis(100).toNanos()
+                    + Duration.ofMillis(50).toNanos(), "less its park: held " + parked.held() + ", " + parked);
+
+            Engine e = p.call(path, Capability.CHAT, (Engine m) -> m);
+            e.onGpu = false;
+            var cpu = new org.fornax4j.internal.CallTally();
+            org.fornax4j.internal.CallTally.call(cpu, () -> p.call(path, Capability.CHAT, (Engine m) -> {
+                try { Thread.sleep(50); } catch (InterruptedException x) { throw new AssertionError(x); }
+                return m;
+            }));
+            assertEquals(1, cpu.calls());
+            assertEquals(Duration.ZERO, cpu.held(), "no turn on the CPU, so none held");
+            e.onGpu = true;
+        }
+    }
+
+    /**
+     * An async call adds the time it held the GPU to the tally bound where it was made, not to none on the pool's
+     * thread; and a call whose work throws adds the time it held it until then (#1143).
+     */
+    @Test
+    void anAsyncOrFailedCallAddsItsHeldTimeToItsRequestsTally() throws Exception {
+        String path = chatGguf("model.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            var async = new org.fornax4j.internal.CallTally();
+            CompletableFuture<Engine> f = org.fornax4j.internal.CallTally.call(async, () -> p.callAsync(path,
+                    Capability.CHAT, (Engine m, CompletableFuture<Engine> out) -> {
+                        try { Thread.sleep(100); } catch (InterruptedException x) { throw new AssertionError(x); }
+                        return m;
+                    }));
+            f.get(20, TimeUnit.SECONDS);
+            assertTrue(async.held().toMillis() >= 100, "added on the pool's thread, to its request's: " + async.held());
+
+            var failed = new org.fornax4j.internal.CallTally();
+            assertThrows(RuntimeException.class, () -> org.fornax4j.internal.CallTally.call(failed,
+                    () -> p.call(path, Capability.CHAT, (Engine m) -> {
+                        try { Thread.sleep(100); } catch (InterruptedException x) { throw new AssertionError(x); }
+                        throw new IllegalStateException("its work failed");
+                    })));
+            assertTrue(failed.held().toMillis() >= 100, "held until it failed: " + failed.held());
+        }
+    }
+
+    /**
+     * An async call its caller gave up on (a client that hung up mid-draw) is under way in its request's tally until its
+     * work ends: the tally isn't idle before, and by then its held time is added, all of it (#1143).
+     */
+    @Test
+    void aCancelledAsyncCallKeepsItsTallyBusyUntilItsWorkEnds() throws Exception {
+        String path = chatGguf("model.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            var tally = new org.fornax4j.internal.CallTally();
+            var working = new CountDownLatch(1);
+            var finish = new CountDownLatch(1);
+            CompletableFuture<Engine> f = org.fornax4j.internal.CallTally.call(tally, () -> p.callAsync(path,
+                    Capability.CHAT, (Engine m, CompletableFuture<Engine> out) -> {
+                        working.countDown();
+                        try { finish.await(); Thread.sleep(150); } catch (InterruptedException x) { throw new AssertionError(x); }
+                        return m;   // its last step, after its caller gave up
+                    }));
+            assertTrue(working.await(20, TimeUnit.SECONDS));
+            f.cancel(true);   // its caller gives up; its work runs on to its next step
+            CompletableFuture<Void> idle = tally.whenIdle();
+            assertFalse(idle.isDone(), "its work is still under way");
+            finish.countDown();
+            idle.get(20, TimeUnit.SECONDS);
+            assertTrue(tally.held().toMillis() >= 150, "idle once its held time is added, all of it: " + tally.held());
+            assertTrue(tally.whenIdle().isDone(), "idle at once when none is under way");
+        }
+    }
+
+    /**
+     * A tally with several async calls under way is idle only once the last of them ends, each wait told then; an end
+     * with none under way changes nothing, so it can't make a later call's wait end early (#1143).
+     */
+    @Test
+    void aTallyIsIdleOnceTheLastOfItsAsyncCallsEnds() {
+        var tally = new org.fornax4j.internal.CallTally();
+        tally.ended();   // none under way: ignored
+        tally.handedOff();
+        tally.handedOff();
+        CompletableFuture<Void> first = tally.whenIdle(), second = tally.whenIdle();
+        tally.ended();
+        assertFalse(first.isDone(), "one still under way");
+        tally.ended();
+        assertTrue(first.isDone() && second.isDone(), "each wait told as the last ends");
+        tally.handedOff();
+        assertFalse(tally.whenIdle().isDone(), "under way again");
+        tally.ended();
+        assertTrue(tally.whenIdle().isDone());
+    }
+
+    /**
      * A call tells its request's tally when its work starts, after its waits, and when it gives its first output, the
      * first of each kept: what a server's chat line and timings are made of. On the CPU too, where it has no turn (#1086).
      */

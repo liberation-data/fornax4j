@@ -4,9 +4,11 @@ import org.fornax4j.api.ServerDiscovery;
 import org.fornax4j.api.plugin.AccessPolicy;
 import org.fornax4j.api.plugin.Caller;
 import org.fornax4j.api.plugin.Decision;
+import org.fornax4j.api.plugin.Event;
 import org.fornax4j.api.plugin.Identifier;
 import org.fornax4j.api.plugin.PluginContext;
 import org.fornax4j.api.plugin.ServerPlugin;
+import org.fornax4j.api.plugin.UsageRecorder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -192,6 +194,23 @@ class ShutdownRouteTest {
         assertEquals(before, asked.get());
     }
 
+    /** No record of it for a usage recorder (#1143), refused or taken: a refused key elsewhere has one. */
+    @Test void aRecorderHasNoRecordOfIt() throws Exception {
+        var rules = new Rules(new AtomicInteger(), Decision.allow());
+        var s = start(planned().apiKey("sk-chosen")
+                .plugin(rules, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of()).recordFrom("rules"));
+        assertEquals(401, shutdown(s).statusCode());
+        assertEquals(403, shutdown(s, "Authorization", bearer("sk-wrong")).statusCode());
+        assertEquals(403, shutdown(s, "Authorization", bearer(token()), "Origin", "https://app.example").statusCode());
+        assertEquals(405, send(s, "GET", "Authorization", bearer(token())).statusCode());
+        var models = http.send(HttpRequest.newBuilder(URI.create(s.url() + "/models"))
+                .header("Authorization", bearer("sk-wrong")).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(401, models.statusCode());
+        assertEquals(202, shutdown(s, "Authorization", bearer(token())).statusCode());
+        closes(s);   // the records still queued are given to the recorder before it has closed
+        assertEquals(List.of(401), rules.records.stream().map(Event::status).toList(), "the models request's alone");
+    }
+
     @Test void anAppRouteCantTakeIt() {
         var e = assertThrows(IllegalArgumentException.class,
                 () -> FornaxServer.builder().route(FornaxServer.SHUTDOWN_PATH, ex -> {}));
@@ -224,6 +243,7 @@ class ShutdownRouteTest {
     static final class Rules implements ServerPlugin {
         final AtomicInteger asked;
         final Decision decision;
+        final List<Event> records = new CopyOnWriteArrayList<>();   // given where the server records from it
 
         Rules(AtomicInteger asked, Decision decision) {
             this.asked = asked;
@@ -242,6 +262,8 @@ class ShutdownRouteTest {
                 return Caller.of("admin");
             });
         }
+
+        @Override public Optional<UsageRecorder> usageRecorder() { return Optional.of(records::add); }
 
         @Override public Optional<AccessPolicy> accessPolicy() {
             return Optional.of((caller, action) -> {
