@@ -163,6 +163,53 @@ class DetachTest {
         assertEquals("", out.toString(StandardCharsets.UTF_8), "no URL: it isn't this command's server");
     }
 
+    /** fornax server stop (#1383): the detached server attested, sent SIGTERM, and waited for, its file gone. */
+    @Test
+    void serverStopStopsTheDetachedServer() throws Exception {
+        Run run = fornax("server", "--port", "0", "--detach");
+        assertEquals(0, run.code(), run::toString);
+        var s = ServerDiscovery.find(data()).orElseThrow(() -> new AssertionError(run));
+        var server = ProcessHandle.of(s.pid()).orElseThrow();
+        Run stop = fornax("server", "stop");
+        assertEquals(0, stop.code(), stop::toString);
+        // a session's server, in this test's own cgroup: no unit, so SIGTERM
+        assertEquals(List.of("stopped the Fornax4j server at " + s.url() + " (pid " + s.pid() + ") by SIGTERM"),
+                stop.out().lines().toList(), stop::toString);
+        assertFalse(server.isAlive(), "it has ended");
+        assertFalse(Files.exists(ServerDiscovery.file(data())), "its server.json has gone");
+        // none now: exit 0 all the same, for a script
+        Run again = fornax("server", "stop");
+        assertEquals(0, again.code(), again::toString);
+        assertEquals("no Fornax4j server is running for " + data().toAbsolutePath() + "\n", again.out());
+    }
+
+    /** A server.json naming a live process that isn't the server: refused, the process and the file left alone. */
+    @Test
+    void serverStopLeavesAPidThatIsntTheServerAlone() throws Exception {
+        Process other = new ProcessBuilder("sleep", "120").start();
+        try {
+            Path file = ServerDiscovery.file(data().toAbsolutePath());
+            Files.createDirectories(file.getParent(), PosixFilePermissions.asFileAttribute(
+                    PosixFilePermissions.fromString("rwx------")));
+            // a port nothing answers on with this token: the pid of a server that crashed, given to another process
+            try (var free = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
+                int port = free.getLocalPort();
+                Files.writeString(file, "{\"format\": 1, \"url\": \"http://127.0.0.1:" + port + "\", \"port\": " + port
+                        + ", \"pid\": " + other.pid() + ", \"version\": \"0.4.9\", \"token\": \"abc\", "
+                        + "\"started\": \"2026-12-18T05:12:09Z\"}");
+            }
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
+            Run stop = fornax("server", "stop", "--wait", "5");
+            assertEquals(0, stop.code(), stop::toString);
+            assertEquals("no Fornax4j server is running for " + data().toAbsolutePath() + "; its server.json names pid "
+                    + other.pid() + ", which didn't prove it is the server, so it was left alone\n", stop.out());
+            assertTrue(other.isAlive(), "never signalled");
+            assertTrue(Files.exists(file));
+        } finally {
+            other.destroyForcibly().waitFor();
+        }
+    }
+
     @Test
     void theLogIsOwnerOnlyAndAppendedTo() throws Exception {
         Path hostDir = ServerDiscovery.hostDir(data().toAbsolutePath());

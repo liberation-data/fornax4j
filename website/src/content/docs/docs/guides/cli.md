@@ -440,6 +440,7 @@ and `->` in place of the symbols. On Windows, colour is shown in Windows Termina
 fornax server -m qwen3-4b                                 # http://127.0.0.1:54154/v1
 fornax server -m qwen3-4b -m qwen3-embedding-0.6b --port 8080 --budget-gb 32
 fornax server keys add laptop --file ~/.config/fornax/keys  # prints a new key, once
+fornax server stop                                        # stops the shared server
 fornax server --host 0.0.0.0 --keys ~/.config/fornax/keys  # reachable from other machines, with keys
 ```
 
@@ -454,7 +455,10 @@ takes (or `--api-key K`, one key you choose). With `--exit-on-stdin-eof`, it sto
 that starts it as a child process with a pipe to its stdin ([run it as a child
 process](/docs/guides/openai-server/#run-it-as-a-child-process---exit-on-stdin-eof)). With `--detach`, it goes on after
 whatever started it ends, on Linux and macOS: the command waits until the server serves, prints its URL, then its
-pid, and exits ([keep it running on its own](/docs/guides/openai-server/#keep-it-running-on-its-own---detach)). And with
+pid, and exits ([keep it running on its own](/docs/guides/openai-server/#keep-it-running-on-its-own---detach)).
+`fornax server stop` stops the running server, the shared one unless `--data-dir` names another: through its user unit
+or launchd agent when it runs under one, else by SIGTERM, only once it has proved it is that server, and it exits 0
+when it stopped or none was running, 1 when it wasn't stopped. And with
 `--progress-file F` it writes how far its start has got to `F`, for that app's bar ([show its
 startup](/docs/guides/openai-server/#show-its-startup---progress-file)). With `--warm-up`, it runs one small request on
 each `-m` model before it serves, so the first client's doesn't pay the engine's first-run costs ([warm the models

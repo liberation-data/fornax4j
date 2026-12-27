@@ -185,6 +185,7 @@ import java.util.regex.Pattern;
  *                                  edges ([{from, to, label}], from the pipelines table in fornax-core, {@link org.fornax4j.hub.Pipelines}; no positions)}; 400 for no id or one that is
  *                                  no reference, 404 (code model_not_found, field id) for one that names nothing here, a fine-tune not pulled included
  * POST /api/models/notes {id, notes}  saves the person's notes on the model in the home's settings.json ("" or null removes them): the answer as GET about has it; 400 for no id, notes that aren't a string, or notes over 10,000 characters; 500, saving nothing, where settings.json is there but can't be read
+ * POST /api/server/stop          stops the Fornax4j Server this user's apps share on this computer (the one FORNAX_DATA_DIR names, when set), whichever engine Studio runs on: through its user unit or launchd agent when it runs under one, else by SIGTERM, only once it has proved it is that server, and waited for (fornax-api's {@code SharedServer.stop()}, fornax4j#1383): {outcome: "stopped" | "not_running" | "could_not_stop", pid (the server's, or null when none proved itself), reason (what was done, or why not, in words for a person)}, always a 200. Every app using it loses its models: Studio's confirmation says so ({@link #stopShared})
  * POST /api/placement/check {url, key?}  asks the server being saved in Settings for {url}/v1/models only: status, reachable, ok, models, message, warning ({@link Placement#check}); 409 (code server_provided) when provided
  * </pre>
  *
@@ -449,6 +450,10 @@ public final class StudioServer {
                 throw new IllegalArgumentException("notes is a string, or \"\" to remove them");
             json(ex, 200, about.saveNotes(Json.str(b, "id", null), (String) b.get("notes")));
         });
+        route("/api/server/stop", "POST", ex -> {
+            drained(ex);   // nothing in the body is read
+            json(ex, 200, stopped(stopShared.get()));
+        });
         route("/api/placement/check", "POST", ex -> {
             // A provided server isn't Settings' to change, so there is no server being saved to check: refused before
             // the body is read, and before anything is asked of any server.
@@ -462,6 +467,17 @@ public final class StudioServer {
     }
 
     int port() { return http.getAddress().getPort(); }
+
+    /**
+     * What {@code POST /api/server/stop} calls: fornax-api's {@link SharedServer#stop()}, the shared server of this
+     * user's apps; a test's stand-in, so that no test stops a real one.
+     */
+    Supplier<SharedServer.StopResult> stopShared = SharedServer::stop;
+
+    /** {@code POST /api/server/stop}'s reply for {@code r}. */
+    static Map<String, Object> stopped(SharedServer.StopResult r) {
+        return Json.obj("outcome", r.outcome().name().toLowerCase(java.util.Locale.ROOT), "pid", r.pid() > 0 ? r.pid() : null, "reason", r.reason());
+    }
 
     /**
      * Starts answering, with health's {@code gpuBackend} read in the background and no {@code devices}: listing them loads

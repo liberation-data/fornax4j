@@ -2,6 +2,7 @@ package org.fornax4j.cli;
 
 import org.fornax4j.api.CompatibilityLine;
 import org.fornax4j.api.ServerDiscovery;
+import org.fornax4j.api.internal.ServiceManager;
 import org.fornax4j.api.internal.StrictModes;
 
 import java.io.File;
@@ -80,9 +81,9 @@ final class DetachRoute {
 
     /** Where systemd's commands are, the paths systemd installs them at. */
     private static final List<Path> SYSTEMD_RUN = List.of(Path.of("/usr/bin/systemd-run"), Path.of("/bin/systemd-run"));
-    private static final List<Path> SYSTEMCTL = List.of(Path.of("/usr/bin/systemctl"), Path.of("/bin/systemctl"));
+    private static final List<Path> SYSTEMCTL = ServiceManager.SYSTEMCTL;
     private static final List<Path> JOURNALCTL = List.of(Path.of("/usr/bin/journalctl"), Path.of("/bin/journalctl"));
-    private static final Path LAUNCHCTL = Path.of("/bin/launchctl");
+    private static final Path LAUNCHCTL = ServiceManager.LAUNCHCTL;
 
     /**
      * What choosing and taking a route asks of the machine: the seam the tests put a fake in, as they can't count on
@@ -125,26 +126,8 @@ final class DetachRoute {
             }
 
             @Override public Done run(List<String> cmd) {
-                try {
-                    Process p = new ProcessBuilder(cmd).redirectErrorStream(true)
-                            .redirectInput(ProcessBuilder.Redirect.from(new File("/dev/null"))).start();
-                    // read beside the wait, so one that hangs (a bus that doesn't answer) is ended at the timeout
-                    var out = new java.util.concurrent.CompletableFuture<String>();
-                    Thread.ofVirtual().start(() -> {
-                        try { out.complete(new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8)); }
-                        catch (IOException e) { out.complete(""); }
-                    });
-                    if (!p.waitFor(COMMAND_TIMEOUT.toSeconds(), TimeUnit.SECONDS)) {
-                        p.destroyForcibly();
-                        return new Done(124, "timed out after " + COMMAND_TIMEOUT.toSeconds() + " s");
-                    }
-                    return new Done(p.exitValue(), out.get());
-                } catch (IOException | java.util.concurrent.ExecutionException e) {
-                    return new Done(127, e.getMessage());
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return new Done(130, "interrupted");
-                }
+                var d = ServiceManager.run(cmd, COMMAND_TIMEOUT);
+                return new Done(d.code(), d.out());
             }
 
             @Override public Process start(ProcessBuilder pb) throws IOException { return pb.start(); }
@@ -162,7 +145,7 @@ final class DetachRoute {
     record Done(int code, String out) {}
 
     /** How long a short command (systemctl show, launchctl print) may take before it counts as failed. */
-    static final Duration COMMAND_TIMEOUT = Duration.ofSeconds(30);
+    static final Duration COMMAND_TIMEOUT = ServiceManager.COMMAND_TIMEOUT;
 
     /** This build's compatibility line, or null for one built without a version, whose units nothing installs. */
     static String line() { return line(null); }
@@ -174,10 +157,10 @@ final class DetachRoute {
     }
 
     /** The installed user unit of {@code line} (#1190). */
-    static String userUnit(String line) { return "fornax4j-" + line + ".service"; }
+    static String userUnit(String line) { return ServiceManager.userUnit(line); }
 
     /** The installed launchd agent's label of {@code line} (#1190). */
-    static String agentLabel(String line) { return "org.fornax4j.server-" + line; }
+    static String agentLabel(String line) { return ServiceManager.agentLabel(line); }
 
     /**
      * The transient unit's name for the data directory {@code data}: {@code fornax4j-<line>-<8 hex digits of the
@@ -412,22 +395,10 @@ final class DetachRoute {
     }
 
     /** The top-level {@code key = value} lines of {@code launchctl print}, a tab in; a nested section's are deeper. */
-    static Map<String, String> launchdProperties(String out) {
-        Map<String, String> m = new HashMap<>();
-        for (String l : out.lines().toList()) {
-            if (!l.startsWith("\t") || l.startsWith("\t\t")) continue;
-            int eq = l.indexOf(" = ");
-            if (eq > 0) m.putIfAbsent(l.substring(1, eq).strip(), l.substring(eq + 3).strip());
-        }
-        return m;
-    }
+    static Map<String, String> launchdProperties(String out) { return ServiceManager.launchdProperties(out); }
 
     /** Whether {@code /proc/<pid>/cgroup}'s text {@code cgroup} puts the process in the unit {@code unit}. */
-    static boolean inUnit(String cgroup, String unit) {
-        for (String l : cgroup.lines().toList())
-            if (l.endsWith("/" + unit) || l.contains("/" + unit + "/")) return true;
-        return false;
-    }
+    static boolean inUnit(String cgroup, String unit) { return ServiceManager.inUnit(cgroup, unit); }
 
     /** How long between looks at the server's discovery file, and at a unit's state. */
     private static final Duration POLL = Duration.ofMillis(200);

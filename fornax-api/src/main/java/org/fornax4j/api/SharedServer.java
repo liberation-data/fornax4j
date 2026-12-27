@@ -79,8 +79,9 @@ import java.util.function.Supplier;
  *       taken from what the command printed, and its version checked.
  * </ol>
  * A server started here is detached: it keeps running after this app quits, so the next app joins it rather than
- * start another. It has no idle exit; its idle models unload as any server's do, and Fornax4j Studio's Stop server (or
- * {@code kill PID}) ends it. Two apps that start one at once end up on one: the second server exits as already
+ * start another. It has no idle exit; its idle models unload as any server's do, and {@link #stop()} ends it, as
+ * {@code fornax server stop} does, and fornax-studio-server's {@code POST /api/server/stop}, for Fornax4j Studio. Two
+ * apps that start one at once end up on one: the second server exits as already
  * running, and its app joins the first. So do two threads of one app: {@link #connect} may be called from any thread,
  * and calls at once each run a launcher, with no lock in this process, as the server's own lock on the data directory
  * already settles which one serves, across apps as within one; each such call costs a launcher's start.
@@ -140,6 +141,72 @@ public final class SharedServer {
 
     /** {@code fornax server --detach}'s exit codes, as {@code fornax server} documents them. */
     static final int SERVING = 0, FAILED = 1, USAGE = 2, ALREADY_RUNNING = 3, STILL_STARTING = 4;
+
+    /** {@link #stop(Options)} with the defaults: {@link Options#defaults()}, the shared server's data directory. */
+    public static StopResult stop() { return stop(Options.defaults()); }
+
+    /**
+     * Stops the server of {@code options}' data directory ({@link Options.Builder#dataDir}, else
+     * {@value ServerDiscovery#DATA_DIR_ENV}'s, else the shared server's, as {@link #connect} finds it), and waits for it
+     * to be gone, up to {@link Options.Builder#timeout} (at least 5 seconds for the wait itself); its other options
+     * aren't read. Every app joined to it loses its models, and {@link Fornax#shared()} joins again, starting a server,
+     * only at its next request. How it goes:
+     * <ol>
+     *   <li>The server is found as {@link #connect} finds it: its {@code server.json}, the user's alone, and its proof
+     *       that it holds the file's token ({@link ServerDiscovery#find(Path)}); one holding the data directory's lock
+     *       that hasn't proved itself yet (busy, or starting) is waited for, as connect waits. Nothing is ever done to a
+     *       process that hasn't proved it is the server: a {@code server.json} naming a pid that can't prove it (a
+     *       crashed server's, given to another process since) is left alone, and said as not running.
+     *   <li>It is then proved once more, by the process handle that is signalled, so a server that stopped meanwhile,
+     *       its pid given to another process, isn't taken for it.
+     *   <li>One that runs under the account's service manager is stopped through it, so that the manager doesn't start
+     *       it again at once: on Linux, a Fornax4j unit of the user's systemd that its cgroup puts it in (the user unit
+     *       {@code fornax4j-<line>.service}, or the transient unit {@code fornax server --detach} gave it), by
+     *       {@code systemctl --user stop <unit>}; on macOS, the launchd agent {@code org.fornax4j.server-<line>} of its
+     *       version line whose pid it is, by {@code launchctl kill SIGTERM gui/<uid>/<label>}. Any other is sent
+     *       SIGTERM ({@link ProcessHandle#destroy()}), and stops as at Ctrl-C: its models unloaded, its
+     *       {@code server.json} deleted. Nothing more forceful is ever sent.
+     *   <li>It waits for the process to end and its {@code server.json} to go.
+     * </ol>
+     * Stopping isn't available on Windows yet, where the JDK can end a process only forcibly, which would leave its
+     * {@code server.json} behind: there a running server is a {@link StopResult.Outcome#COULD_NOT_STOP}.
+     *
+     * @return what was done, never null: {@link StopResult.Outcome#STOPPED}, {@link StopResult.Outcome#NOT_RUNNING}, or
+     *         {@link StopResult.Outcome#COULD_NOT_STOP} with the reason (a server too busy to prove itself, a service
+     *         manager that refused, one still running at the end of the wait, a config that isn't taken), each with
+     *         words for a person
+     */
+    public static StopResult stop(Options options) {
+        return SharedServerStop.stop(Objects.requireNonNull(options, "options"), Environment.current(),
+                org.fornax4j.api.internal.ServiceManager.Host.REAL);
+    }
+
+    /**
+     * What {@link #stop} did.
+     *
+     * @param outcome stopped, not running, or couldn't stop it
+     * @param pid     the server's process id, as its {@code server.json} names it and it proved; 0 when none proved itself
+     * @param reason  what was done, or why not, in words for a person: never null, and never the token
+     */
+    public record StopResult(Outcome outcome, long pid, String reason) {
+        public StopResult {
+            Objects.requireNonNull(outcome, "outcome");
+            Objects.requireNonNull(reason, "reason");
+        }
+
+        /** What {@link SharedServer#stop} did. */
+        public enum Outcome {
+            /** It was running, and has stopped. */
+            STOPPED,
+            /** None was running for the data directory, so nothing was done. */
+            NOT_RUNNING,
+            /** It wasn't stopped, or hadn't ended by the end of the wait; {@link StopResult#reason()} says why. */
+            COULD_NOT_STOP
+        }
+
+        /** Whether no server runs now that {@link SharedServer#stop} has returned: stopped, or none running. */
+        public boolean gone() { return outcome != Outcome.COULD_NOT_STOP; }
+    }
 
     /** {@link #connect(Options)} with the defaults: {@link Options#defaults()}. */
     public static RunningServer connect() { return connect(Options.defaults()); }
@@ -240,7 +307,7 @@ public final class SharedServer {
      * The data directory {@code o} names, else {@value ServerDiscovery#DATA_DIR_ENV}, else the shared server's on the
      * machine {@code env} says ({@link SharedLocations}), made absolute: as {@link ServerDiscovery#dataDir()} has it.
      */
-    private static Path dataDir(Options o, Environment env) {
+    static Path dataDir(Options o, Environment env) {
         if (o.dataDir() != null) return o.dataDir().toAbsolutePath();
         String named = env.get(ServerDiscovery.DATA_DIR_ENV);
         return (named != null ? Path.of(named) : env.locations().dataDir()).toAbsolutePath();

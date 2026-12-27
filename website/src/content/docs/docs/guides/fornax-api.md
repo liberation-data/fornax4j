@@ -633,8 +633,21 @@ DIR` started by hand. `Fornax.open` with a config of its own runs no server at a
 the shared server's places, and where each came from, to an app that wants to show them.
 
 A server started this way keeps running after the app quits, so the next app joins it rather than start another.
-There is no idle exit: its idle models unload as any server's do (after 15 minutes, unless pinned), and Fornax4j
-Studio's Stop server, or `kill PID`, ends it. Closing the `Fornax` cuts off its calls and leaves the server running.
+There is no idle exit: its idle models unload as any server's do (after 15 minutes, unless pinned), and
+`SharedServer.stop()`, or `fornax server stop`, ends it. Closing the `Fornax` cuts off its calls and leaves the server
+running.
+
+**Stopping it.** `SharedServer.stop()` (or `stop(Options)`, for the server of a `dataDir` of its own) stops the
+server and waits for it to be gone, up to the options' `timeout`. It finds the server as `connect()` does, and stops it
+only once it has proved it holds its `server.json`'s token: a `server.json` naming a process that can't prove it (a
+crashed server's pid, given to another process since) is left alone. A server running under the login service is
+stopped through it, so the service doesn't start it again at once: `systemctl --user stop` for a Fornax4j unit of the
+user's systemd (the installed one, or the one `--detach` made), `launchctl kill SIGTERM` for the line's launchd agent.
+Any other is sent SIGTERM, and stops as at Ctrl-C. Nothing more forceful is ever sent. It returns a `StopResult`:
+`STOPPED`, `NOT_RUNNING`, or `COULD_NOT_STOP` (one too busy to prove itself, a service manager that refused, one
+still running when the wait ended), with a `reason` to show. Every app using the server loses its models, so ask the
+person first; a `Fornax` from `Fornax.shared()` joins or starts a server again at its next request. It isn't available
+on Windows yet: there a running server is `COULD_NOT_STOP`.
 
 **When the shared server restarts.** Any app may stop or restart the shared server, and a restarted server has a new
 token, and may have a new port. A `Fornax` from `Fornax.shared()` joins it again, with the same options, when a

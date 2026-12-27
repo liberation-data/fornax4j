@@ -3,6 +3,7 @@ package org.fornax4j.studio;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.fornax4j.api.SharedServer;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelFolders;
 import org.fornax4j.hub.ModelSet;
@@ -19,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -160,6 +162,54 @@ class CallerTest {
         // with the secret, an Origin is still refused
         assertTrue(send("GET", "/api/catalogue", null, host(), StudioServer.SECRET_HEADER + ": " + SECRET, "Origin: https://evil.example")
                 .startsWith("HTTP/1.1 403"));
+    }
+
+    /**
+     * POST /api/server/stop (fornax4j#1383) is behind the checks every route is: a web page's Origin, a rebound Host, no
+     * secret or a wrong one, and another method are each refused before the stop is called; the studio's own request
+     * gets the outcome as JSON. A stand-in stops nothing, so no test reaches a real server.
+     */
+    @Test void stoppingTheSharedServerIsGuardedAndSaysWhatWasDone() throws Exception {
+        start(SECRET);
+        var calls = new AtomicInteger();
+        var answer = new java.util.concurrent.atomic.AtomicReference<>(new SharedServer.StopResult(
+                SharedServer.StopResult.Outcome.STOPPED, 42, "stopped the Fornax4j server at http://127.0.0.1:54154 "
+                + "(pid 42) by SIGTERM"));
+        server.stopShared = () -> {
+            calls.incrementAndGet();
+            return answer.get();
+        };
+        String path = "/api/server/stop", secret = StudioServer.SECRET_HEADER + ": " + SECRET;
+        for (String[] headers : List.of(new String[]{host()}, new String[]{host(), StudioServer.SECRET_HEADER + ": x"},
+                new String[]{host(), secret, "Origin: https://evil.example"},
+                new String[]{host(), secret, "Origin: null"},
+                new String[]{"Host: attacker.example:" + server.port(), secret})) {
+            String reply = send("POST", path, null, headers);
+            assertTrue(reply.startsWith("HTTP/1.1 403"), String.join(", ", headers) + ": " + reply);
+        }
+        // a simple POST a page could send, text/plain, with the secret it can't have: refused all the same
+        assertTrue(send("POST", path, "{}", host(), "Content-Type: text/plain", "Origin: https://evil.example")
+                .startsWith("HTTP/1.1 403"));
+        assertTrue(send("GET", path, null, host(), secret).startsWith("HTTP/1.1 405"), "POST only");
+        assertEquals(0, calls.get(), "nothing refused reached the stop");
+
+        String ok = send("POST", path, null, host(), secret);
+        assertTrue(ok.startsWith("HTTP/1.1 200"), ok);
+        assertEquals(Map.of("outcome", "stopped", "pid", 42L, "reason", "stopped the Fornax4j server at "
+                + "http://127.0.0.1:54154 (pid 42) by SIGTERM"), Json.object(ok.split("\n", 2)[1]));
+        assertEquals(1, calls.get());
+
+        answer.set(new SharedServer.StopResult(SharedServer.StopResult.Outcome.NOT_RUNNING, 0, "no Fornax4j server is "
+                + "running for /d"));
+        var none = Json.object(send("POST", path, "{}", host(), secret).split("\n", 2)[1]);
+        assertEquals("not_running", none.get("outcome"));
+        assertTrue(none.containsKey("pid") && none.get("pid") == null, none.toString());
+
+        answer.set(new SharedServer.StopResult(SharedServer.StopResult.Outcome.COULD_NOT_STOP, 7, "it hadn't ended"));
+        String couldnt = send("POST", path, null, host(), secret);
+        assertTrue(couldnt.startsWith("HTTP/1.1 200"), couldnt);
+        assertEquals(Map.of("outcome", "could_not_stop", "pid", 7L, "reason", "it hadn't ended"),
+                Json.object(couldnt.split("\n", 2)[1]));
     }
 
     @Test void theTokenCanBeSetButNeverReadBack() throws Exception {
