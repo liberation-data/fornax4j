@@ -62,8 +62,8 @@ allow-user-config = true
 - `library-path`: folders the GPU runtime's libraries are found in, such as `/opt/rocm/lib`, separated as
   `model-dirs` is. The shared server is given them as `LD_LIBRARY_PATH` (`DYLD_LIBRARY_PATH` on macOS), and never an
   app's. macOS takes `DYLD_*` out of the environment of the launcher's `/bin/sh`, so there they come as
-  `FORNAX_DYLD_LIBRARY_PATH`, which the launcher exports as `DYLD_LIBRARY_PATH` for java; a launcher installed before
-  0.4.9 doesn't, so run install.sh again. It applies on Linux and macOS; on Windows it has no effect yet, as DLLs
+  `FORNAX_DYLD_LIBRARY_PATH`, which the launcher exports as `DYLD_LIBRARY_PATH` for java; a launcher installed
+  before 0.4.9 doesn't, so run install.sh again. It applies on Linux and macOS; on Windows it has no effect yet, as DLLs
   are found through `PATH`. By default none: the system's linker finds them. When a GPU backend fails to load in the shared server, the
   error names this key and the file to set it in.
 - `backend`: the natives the shared server runs, as `FORNAX_BACKEND` and `-Dfornax.backend` name them (`vulkan`,

@@ -10,7 +10,7 @@ export const sidebar = [
             { label: 'Introduction', link: '/docs/' },
             { slug: 'docs/getting-started' },
             { slug: 'docs/models' },
-            { slug: 'docs/compare', badge: 'Next' },
+            { slug: 'docs/compare' },
             'docs/platforms',
             'docs/gpu-drivers',
             'docs/maven-and-gradle'
@@ -50,5 +50,5 @@ export const sidebar = [
     },
     { label: 'Benchmarks', items: [{ slug: 'docs/benchmarks' }, 'docs/catalogue-benchmarks'] },
     { label: 'Troubleshooting', items: [{ slug: 'docs/troubleshooting' }] },
-    { label: 'Reference', items: [{ slug: 'docs/reference' }, { slug: 'docs/sharing', badge: 'Next' }] }
+    { label: 'Reference', items: [{ slug: 'docs/reference' }, { slug: 'docs/sharing' }] }
 ];
