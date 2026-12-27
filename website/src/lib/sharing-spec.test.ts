@@ -1,9 +1,9 @@
 /**
  * F4J-001, the Fornax4j Shared Runtime Specification (docs/sharing.md), states each rule once, numbered in its body,
  * and its conformance checklist only names and links those numbers, so the checklist can't say something the rules
- * don't. Each check on a small fixture
- * first, then on the real page: every MUST or SHOULD in the body is inside a numbered rule, each rule is numbered once
- * in its own section, and the checklist lists each rule once and restates none. Run with `npm test`.
+ * don't. Each check on a small fixture first, then on the real page: every MUST or SHOULD in the body is inside a
+ * numbered rule, each rule is numbered once in its own section, and the checklist lists each rule once and restates
+ * none. Run with `npm test`.
  *
  * The Markdown is read by the parser that renders the site, Sätteri, as Astro and Starlight set it up for docs pages,
  * so the test sees the same paragraphs, lists, quotes, tables, HTML and asides a reader does, and never splits blocks
