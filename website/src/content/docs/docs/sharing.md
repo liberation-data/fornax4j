@@ -1,6 +1,6 @@
 ---
 title: How every app shares Fornax4j
-description: The contract for apps that use Fornax4j on a desktop machine, format 1. Find and join the one shared server, offer to install it when there is none, update it, share its models and the GPU, and opt out.
+description: The contract for apps that use Fornax4j on a desktop machine, a draft until 1.0. Find and join the one shared server, offer to install it when there is none, update it, share its models and the GPU, and opt out.
 ---
 
 Fornax4j is a shared resource on each machine. Every app that uses it is a client of one Fornax4j Server per account,
@@ -8,17 +8,16 @@ not the owner of a private copy, so each model is downloaded once, loaded once a
 order. This page is the contract an app follows to take part, in any language. The words MUST, MUST NOT, SHOULD and
 MAY mean what [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) says they mean.
 
-Much of it is built, and the rest isn't yet. Each part not built yet is marked **Planned**, with its issue. Until it
-ships, the text describes the plan, and it may change before then.
+This page is a draft until Fornax4j 1.0. Until then it may change in any way, and its changes aren't tracked or
+versioned.
 
 ## 1. Spec version and status
 
-- **Spec format 1, draft.** It tracks [#1024](https://github.com/liberation-data/fornax4j/issues/1024).
+- **Draft until Fornax4j 1.0.** Before 1.0 any part of this spec may change, and changes aren't tracked or
+  versioned. From 1.0 the spec is versioned. Its design is discussed on
+  [#1024](https://github.com/liberation-data/fornax4j/issues/1024).
 - **Java 22 or newer for fornax-api.** fornax-api is compiled for Java 22 (class file version 66), so an app on Java 21
-  or older can't load it. A client in another language needs no Java: the server runs on the Java its install found
-  (section 3).
-- Within format 1, changes only add things: new fields, new steps an app MAY take, new parts moved from Planned to
-  built. A field's meaning never changes. Anything that would break an app that follows format 1 becomes format 2.
+  or older can't load it. A client in another language needs no Java: the server runs on its own Java (section 3).
 - <a id="rule-1-1" href="#rule-1-1">**Rule 1.1**</a> The discovery file (`server.json`) and the install record
   (`install.json`) carry their own `"format": 1`. A reader MUST treat a file of a format it doesn't know as missing, and
   MUST ignore fields it doesn't know.
@@ -144,15 +143,8 @@ anywhere:
 <a id="rule-2-7" href="#rule-2-7">**Rule 2.7**</a> A file that fails step 3, 4 or 5 is stale. The app MUST NOT delete
 it: the next server replaces it under its lock. The test vector for the proof is on the
 [`server.json`](/docs/guides/openai-server/#find-the-running-server-serverjson) page and in
-[#939](https://github.com/liberation-data/fornax4j/issues/939).
-
-**Planned ([#1024](https://github.com/liberation-data/fornax4j/issues/1024)):** a set of good and bad `server.json`
-folders that a client in any language can run its reader against. Until then, fornax-api's `ServerDiscoveryTest` holds
-the cases.
-
-**Planned ([#940](https://github.com/liberation-data/fornax4j/issues/940)):** a key per app, approved by the person
-through Fornax4j when the app first joins, so the person can see which app uses what and revoke one. Today every app
-uses the discovery file's token.
+[#939](https://github.com/liberation-data/fornax4j/issues/939). fornax-api's `ServerDiscoveryTest` holds good and bad
+cases that a reader in another language can be checked against.
 
 ### A busy or starting server: wait, never launch
 
@@ -198,7 +190,7 @@ browser adds the app's cookies to it.
 
 ## 3. Install when none is found
 
-### Today
+### Which launcher starts it
 
 When no server runs, `SharedServer.connect()` starts one with the first launcher it finds in a fixed list of places.
 It doesn't search `PATH`: a `fornax` there may be another program of that name. The list, in order:
@@ -219,7 +211,7 @@ could change it. It runs the launcher as `<launcher> server --detach --wait <sec
 ([Join the shared server](/docs/guides/fornax-api/#join-the-shared-server)).
 
 The install record is `~/.local/share/fornax/install.json` under the account's home, on Linux and macOS alike, whatever
-`HOME`, `XDG_DATA_HOME` or `FORNAX_HOME` say. install.sh writes it there, and `SharedServer` reads it there. An
+`HOME`, `XDG_DATA_HOME` or `FORNAX_HOME` say. Every installer writes it there, and `SharedServer` reads it there. An
 example (the path, version and time are made up):
 
 ```json
@@ -232,26 +224,20 @@ install. The server reports it as `installed` in
 `GET /v1/info`. An app's installer or updater MUST leave an install that a package manager owns to that manager, and
 name the manager in its prompts.
 
-[install.sh](/docs/guides/cli/#installing-it) installs on Linux x86_64 and macOS arm64 today. It checks the zip's
-SHA-256 against the release's `SHA256SUMS`, runs on a Java 22 or newer it finds, and keeps one version: it deletes
-the ones it installed before.
+`connect()` says whether it started the server, found it running, or joined one another app was starting, so an app
+can tell the person when it started Fornax4j.
 
-**Planned ([#1358](https://github.com/liberation-data/fornax4j/issues/1358)):** `connect()` says whether it started
-the server, found it running, or joined one another app was starting. Today it doesn't say.
-
-**Planned ([#1359](https://github.com/liberation-data/fornax4j/issues/1359)):** a way for an app to notice a server
-that starts after it looked and found none. Until then, an app that wants to know polls: it calls `connect()` with
-`start(false)` from time to time, which joins a server that runs and starts none.
+An app that found no server and went on without one joins one that starts later by calling `connect()` with
+`start(false)` from time to time: that joins a server that runs and starts none.
 
 ### The first-run offer
 
 When no server runs and none is installed, an app MAY offer to install Fornax4j.
 
-<a id="rule-3-2" href="#rule-3-2">**Rule 3.2**</a> **Planned
-([#1216](https://github.com/liberation-data/fornax4j/issues/1216)):** an app MAY then download and install the server
-itself, once it has verified the release manifest's minisign signature against the pinned key (below). Until signing
-ships, install.sh is the interim way: the app SHOULD send the person to [install.sh](/docs/guides/cli/#installing-it),
-and offer the rest of this section once it can make the checks.
+<a id="rule-3-2" href="#rule-3-2">**Rule 3.2**</a> An app MAY then download and install the server itself, once it
+has verified the release manifest's minisign signature against the pinned key (below). An app that doesn't install it
+itself SHOULD send the person to an installer that follows this section, such as
+[install.sh](/docs/guides/cli/#installing-it).
 
 <a id="rule-3-3" href="#rule-3-3">**Rule 3.3**</a> An app MUST NOT bundle the server in its own package, and MUST NOT
 download anything before the person says yes. If the person declines, the app SHOULD keep the offer in its settings, and
@@ -281,16 +267,11 @@ MUST NOT ask again at every start.
 <a id="rule-3-6" href="#rule-3-6">**Rule 3.6**</a> A `SHA256SUMS` from the same release page shows the bytes arrived
 whole, not who made them: an app MUST NOT take it in place of the signature.
 
-**Planned ([#1216](https://github.com/liberation-data/fornax4j/issues/1216)):** release signing with minisign, the
-public key published for pinning, and the signed manifest below. Until they ship, no app can make these checks, and
-[Rule 3.2](#rule-3-2) sends the person to install.sh instead.
-
 ### The release manifest
 
-**Planned ([#1216](https://github.com/liberation-data/fornax4j/issues/1216)).** Each release attaches a
-`manifest.json` and its `manifest.json.minisig`, and a stable URL always gives the latest one, so an installer never
-reads release pages. A proposal, with example values (the version, date, sizes and digests are made up; the asset
-names are examples, as release archives don't have these names yet):
+Each release attaches a `manifest.json` and its `manifest.json.minisig`, signed with Fornax4j's key, and a stable
+URL always gives the latest one, so an installer never reads release pages. An example (the version, date, sizes and
+digests are made up):
 
 ```json
 {
@@ -321,7 +302,7 @@ names are examples, as release archives don't have these names yet):
 ```json
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Fornax4j release manifest, format 1 (proposal)",
+  "title": "Fornax4j release manifest, format 1",
   "type": "object",
   "required": ["format", "version", "line", "minimumClient", "platforms"],
   "properties": {
@@ -358,9 +339,10 @@ Per user, in Fornax4j's own place, never inside an app's folder: `~/.local/share
 Linux and macOS alike. It is a fixed place, so every app finds it without anyone's environment: `HOME` and
 `XDG_DATA_HOME` don't move it.
 
-Today install.sh puts each version in its own folder there (`fornax-cli-0.4.9/`), points a `current` link at the one
-in use, and writes the install record (`install.json`, above) beside them, where `SharedServer` reads it. A person who
-installs with install.sh may set `FORNAX_HOME` to put the versions elsewhere, but the record always stays in
+Each version goes in its own folder there (`fornax-cli-0.4.9/`), a `current` link points at the one in use, and the
+install record (`install.json`, above) sits beside them, where `SharedServer` reads it. Earlier versions stay beside
+the new one, and `current` switches by an atomic rename, so an update or a rollback is a switch, not an overwrite. A
+person who installs with install.sh may set `FORNAX_HOME` to put the versions elsewhere, but the record always stays in
 `~/.local/share/fornax`.
 
 <a id="rule-3-8" href="#rule-3-8">**Rule 3.8**</a> An app's installer MUST put the server in `~/.local/share/fornax`,
@@ -369,27 +351,20 @@ install.sh. An installer MUST write the install record in `~/.local/share/fornax
 launcher by its real path, never through `current`, and MUST make the folders the user's own and written by no one else,
 as `SharedServer` refuses a launcher others could change.
 
-**Planned ([#1216](https://github.com/liberation-data/fornax4j/issues/1216)):** the new installer keeps earlier
-versions beside the new one in the same place, and switches `current` by an atomic rename, so an update or a rollback
-is a switch, not an overwrite.
-
 ### Its own Java
 
-**Planned ([#1216](https://github.com/liberation-data/fornax4j/issues/1216)):** each server archive carries its own
-Java runtime, made with jlink, so the server never runs on an app's Java, whose path changes with the app's updates
-and is gone when the app is removed. Today the launcher runs on a Java 22 or newer that install.sh found and wrote into
-it, or else `FORNAX_JAVA`, `JAVA_HOME` or `java` on `PATH`.
+Each server archive carries its own Java runtime, made with jlink, so the server never runs on an app's Java, whose
+path changes with the app's updates and is gone when the app is removed.
 
 ### The login service
 
-`fornax server --detach` already starts the server through a login service when one is installed for its line: the
+`fornax server --detach` starts the server through a login service when one is installed for its line: the
 systemd user unit `fornax4j-<line>.service` on Linux, the launchd agent `org.fornax4j.server-<line>` on macOS
 ([`--detach`](/docs/guides/openai-server/#keep-it-running-on-its-own---detach)). Otherwise it uses `systemd-run --user`,
 or a new process session.
 
-**Planned ([#1190](https://github.com/liberation-data/fornax4j/issues/1190)):** the installer offers to install that
-unit or agent, so the server is ready before the first request and isn't a child of whichever app started it. It is an
-offer, with its own yes.
+The installer offers to install that unit or agent, so the server is ready before the first request and isn't a child
+of whichever app started it. It is an offer, with its own yes.
 
 ### Uninstalling an app
 
@@ -410,13 +385,12 @@ only its own entry in the client registry (section 5), through Fornax4j.
   `versions("0.4")` or an interval says another. A bare version is refused, as it could mean "exactly" or "or later".
 - A server outside the range is `IncompatibleServer`, and is left running.
 - There are two checks, one each way. The app's own range, through `SharedServer.Options`' `versions(...)`, says the
-  lowest server version it works with; the manifest's `minimumClient` (planned, #1216) says the oldest client library
+  lowest server version it works with; the manifest's `minimumClient` says the oldest client library
   the server still serves.
 
 ### Who decides
 
-**Planned ([#1023](https://github.com/liberation-data/fornax4j/issues/1023)).** The person decides; an app informs,
-and never blocks.
+The person decides; an app informs, and never blocks.
 
 - **Not installed:** the first-run offer (section 3).
 - <a id="rule-4-2" href="#rule-4-2">**Rule 4.2**</a> **Installed, older than the app needs:** the app offers the newer
@@ -432,16 +406,14 @@ The manifest's `minimumClient` lets the prompt warn about apps too old for a new
 
 ### Updates wait for work in flight
 
-**Planned ([#1023](https://github.com/liberation-data/fornax4j/issues/1023)).** Fornax4j, not each app, applies an
-update. It waits until no client has work in flight (a chat, a download, a render), or asks the person, then switches
-`current` and restarts the server. Apps on `Fornax.shared()` join the restarted server on their own (section 2).
+Fornax4j, not each app, applies an update. It waits until no client has work in flight (a chat, a download, a
+render), or asks the person, then switches `current` and restarts the server. Apps on `Fornax.shared()` join the
+restarted server on their own (section 2).
 
 ### Rollback
 
-**Planned ([#1023](https://github.com/liberation-data/fornax4j/issues/1023),
-[#1216](https://github.com/liberation-data/fornax4j/issues/1216)).** The previous version stays beside the new one, so
-going back is switching `current` to it, with no download. Today install.sh deletes earlier versions, so rollback is a
-fresh install of the earlier version.
+The previous version stays beside the new one (section 3), so going back is switching `current` to it, with no
+download.
 
 <a id="rule-4-3" href="#rule-4-3">**Rule 4.3**</a> An app that bundles a launcher of its own MAY ask fornax-api to pass
 over an installed launcher older than its range (`SharedServer.Options`' `olderInstall(...)`), and MUST then offer to
@@ -449,14 +421,13 @@ update the install. A running server is never passed over.
 
 ## 5. The client registry
 
-<a id="rule-5-1" href="#rule-5-1">**Rule 5.1**</a> **Planned
-([#1023](https://github.com/liberation-data/fornax4j/issues/1023),
-[#1024](https://github.com/liberation-data/fornax4j/issues/1024)).** Each app registers its name and the range of
+<a id="rule-5-1" href="#rule-5-1">**Rule 5.1**</a> Each app registers its name and the range of
 Fornax4j versions it works with, so that update prompts can name the apps an update affects. Fornax4j owns the file and
 writes it. An app MUST NOT write the file itself, nor any other app's entry. How an app registers (a server route, or a
-`fornax` command for when no server runs) is settled with #1023.
+`fornax` command for when no server runs) is discussed on
+[#1023](https://github.com/liberation-data/fornax4j/issues/1023).
 
-A proposal for the file, in Fornax4j's install folder:
+The file, in Fornax4j's install folder:
 
 ```json
 {
@@ -477,7 +448,7 @@ A proposal for the file, in Fornax4j's install folder:
 ```json
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Fornax4j client registry, format 1 (proposal)",
+  "title": "Fornax4j client registry, format 1",
   "type": "object",
   "required": ["format", "clients"],
   "properties": {
@@ -514,14 +485,13 @@ A proposal for the file, in Fornax4j's install folder:
 - <a id="rule-6-3" href="#rule-6-3">**Rule 6.3**</a> **Load, unload and pin through the server**
   ([Load, unload and pin](/docs/guides/openai-server/#load-unload-and-pin)). An app SHOULD pin only what the person
   asked to keep loaded.
-- **Asking by role and size. Planned ([#941](https://github.com/liberation-data/fornax4j/issues/941)):** an app asks for
-  "a chat model for summaries, the largest that fits this machine" rather than a model's name, and Fornax4j picks from
-  a role catalogue by the GPU memory free. Until then, an app names models from the
-  [catalogue](/docs/models/).
+- **Asking by role and size.** An app can ask for "a chat model for summaries, the largest that fits this machine"
+  rather than a model's name, and Fornax4j picks from a role catalogue by the GPU memory free. Or it names a model from
+  the [catalogue](/docs/models/).
 
 ## 7. GPU priorities
 
-### Built
+### Classes
 
 Every call's GPU work has a class, most urgent first:
 
@@ -541,10 +511,17 @@ Every call's GPU work has a class, most urgent first:
   at once. A batch call parks at its next step while a higher class runs, with a bound so it still advances. A
   background call waits after every batch call and has no bound
   ([Sharing the GPU](/docs/guides/model-pool/#sharing-the-gpu)).
-- The gate is its own module ([#1008](https://github.com/liberation-data/fornax4j/issues/1008)), plain Java with
-  nothing of Fornax4j's in its API, so any Java program can use `GpuGate` to share a GPU inside its own process.
-- On Vulkan, each GPU submission keeps to a time budget (300 ms by default), well inside the driver's 2 s limit
-  ([#1014](https://github.com/liberation-data/fornax4j/issues/1014), [GPU backends](/docs/guides/gpu-backends/)).
+- Calls waiting for the same model get it by class too, then in arrival order, with a bound so a lower class still
+  advances. A call already running keeps its turn until it ends.
+- The gate is its own module, plain Java with nothing of Fornax4j's in its API, so any Java program can use `GpuGate`
+  to share a GPU inside its own process.
+- Each GPU submission keeps to a time budget (300 ms by default), well inside the driver's limit (2 s on Vulkan), and
+  live work gets in between two submissions of a batch step, not only between steps
+  ([GPU backends](/docs/guides/gpu-backends/)).
+- Background work steps aside for other programs. It runs in small batches, timed against an idle baseline, and backs
+  off when something else (a game, a video call, another app's renderer) slows it.
+- The arbiter orders work sent to Fornax4j. A program that does GPU work of its own isn't ordered by it, beyond
+  background work's back-off.
 
 ### What an app sees while it waits
 
@@ -552,23 +529,10 @@ Every call's GPU work has a class, most urgent first:
   meanwhile.
 - The server's log line for each request says the class it ran at and its time parked
   (`batch parked 318.0s/12 starved 4`), and `GET /health` says each gate's state (`gpu`).
+- Background work that has stepped aside for another program is shown to the person as "paused: GPU busy".
 - <a id="rule-7-2" href="#rule-7-2">**Rule 7.2**</a> An app SHOULD show work waiting at `batch` or `background` as
   waiting, not as failed, and SHOULD use timeouts long enough for it
   ([How long a server is waited for](/docs/guides/fornax-api/#how-long-a-server-is-waited-for)).
-
-### Planned
-
-- **The wait for a model goes by class too ([#1109](https://github.com/liberation-data/fornax4j/issues/1109)).** Today
-  calls waiting for the same model get it in arrival order, so an interactive chat can wait behind queued background
-  calls; the class orders only the GPU turn.
-- **Background work steps aside for other programs ([#975](https://github.com/liberation-data/fornax4j/issues/975)).**
-  Background work runs in small batches, timed against an idle baseline, and backs off when something else (a game, a
-  video call, another app's renderer) slows it, with "paused: GPU busy" shown to the person.
-- **Submission boundaries as yield points, and Metal ([#1014](https://github.com/liberation-data/fornax4j/issues/1014)).**
-  Live work gets in between two submissions of a batch step, not only between steps.
-- **Programs outside Fornax4j.** The arbiter orders work sent to Fornax4j. A program that does GPU work of its own
-  isn't ordered by it; whether such a program can book a turn is an open question on
-  [#1024](https://github.com/liberation-data/fornax4j/issues/1024).
 
 ## 8. Opting out
 
@@ -583,9 +547,9 @@ keys) MAY run one, and MUST keep it apart from the shared one:
 Such an app doesn't call `Fornax.shared()`. Its models are its own downloads, and it doesn't share the GPU's turns
 with the shared server.
 
-**Planned ([#1024](https://github.com/liberation-data/fornax4j/issues/1024)):** apps from the Mac App Store, Flatpak
-or Snap may not be able to read `server.json` or run an installer. They look for the shared server first, by whatever
-route the sandbox allows, and run a private one as above only when there is none.
+An app from the Mac App Store, Flatpak or Snap may not be able to read `server.json` or run an installer. It looks for
+the shared server first, by whatever route its sandbox allows, and runs a private one as above only when there is
+none.
 
 ## 9. Lifetime
 
@@ -598,16 +562,11 @@ route the sandbox allows, and run a private one as above only when there is none
 
 ## 10. Platforms
 
-| Platform | Join a running server | Start one | Install |
-|---|---|---|---|
-| Linux x86_64 | yes | yes | install.sh; first-run download planned (#1216) |
-| macOS arm64 | yes | yes | install.sh; first-run download planned (#1216) |
-| Windows x86_64 | yes | not yet | not yet ([#1347](https://github.com/liberation-data/fornax4j/issues/1347)) |
+The contract covers Linux x86_64, macOS arm64 and Windows x86_64. Intel Macs aren't supported.
 
-On Windows `SharedServer.connect()` joins a server that is already running, and with none it throws
-`UnsupportedOperationException`. There is no release archive for Windows yet. Machine-wide settings there are read
-from `%ProgramData%\fornax4j\shared-server.properties`; reading them from Group Policy is planned
-([#1324](https://github.com/liberation-data/fornax4j/issues/1324)). Intel Macs aren't supported.
+On Windows, machine-wide settings are read from `%ProgramData%\fornax4j\shared-server.properties` and from Group
+Policy, under `HKLM\SOFTWARE\Policies\Fornax4j\SharedServer`. A key set in the registry wins over the same key in the
+file, and a key set only in the file still applies.
 
 ## 11. Common issues
 
@@ -620,7 +579,7 @@ Start it only for a request that carries the app's own secret ([Rule 2.12](#rule
 
 **An app's tests start the real shared server.** Tests that start the real app, on a machine where Fornax4j is
 installed, start or join the real shared server, as the app does. A temporary `HOME` doesn't keep them apart:
-fornax-api takes the account's home from the OS ([Rule 2.1](#rule-2-1)). Today, to keep tests apart:
+fornax-api takes the account's home from the OS ([Rule 2.1](#rule-2-1)). To keep tests apart:
 
 - Give the tests a data directory of their own, a temporary folder, through `FORNAX_DATA_DIR` or
   `SharedServer.Options`' `dataDir(...)`. `connect()` then looks for a server of that folder, and starts one for it
@@ -639,13 +598,10 @@ fornax-api takes the account's home from the OS ([Rule 2.1](#rule-2-1)). Today, 
   unset `HF_HUB_CACHE`, which wins over it. It unpacks its native libraries into the account's cache as well
   (`$XDG_CACHE_HOME/fornax` or `~/.cache/fornax`, `~/Library/Caches/fornax` on macOS) unless `FORNAX_CACHE_DIR`
   names another, by its full path.
-- It reads and writes fine-tune sets in the account's `sets/` folder (in `~/.local/share/fornax`), which no variable
-  moves today. Keep the tests from pulling fine-tunes.
+- It reads and writes fine-tune sets in the account's `sets/` folder (in `~/.local/share/fornax`). Keep the tests from
+  pulling fine-tunes.
 - Without `FORNAX_SERVER_COMMAND`, the tests' server is started with the account's installed launcher, the one the
   install record names. `FORNAX_SERVER_COMMAND` names a stand-in, looked for before any installed one (section 3).
-
-**Planned ([#1360](https://github.com/liberation-data/fornax4j/issues/1360)):** one documented switch that keeps an
-app's tests apart from the shared server.
 
 **An app on Java 21 can't load fornax-api.** fornax-api needs Java 22 or newer: it is compiled with
 `options.release = 22`, class file version 66. An app on an older Java gets an `UnsupportedClassVersionError` when it
@@ -655,8 +611,8 @@ in another language does (section 2).
 ## 12. Conformance checklist
 
 Each rule an app follows is numbered once, where it is stated in sections 1–9, and only there. This list names each
-rule and links to it; the rule's own words are the requirement. An app conforms to format 1 when it meets every rule
-here, its MUSTs always and its SHOULDs as RFC 2119 says. Rules for planned parts apply once those parts ship.
+rule and links to it; the rule's own words are the requirement. An app conforms to this spec when it meets every rule
+here, its MUSTs always and its SHOULDs as RFC 2119 says.
 
 **Finding and joining**
 
@@ -677,7 +633,7 @@ here, its MUSTs always and its SHOULDs as RFC 2119 says. Rules for planned parts
 **Installing and updating**
 
 - [Rule 3.1](#rule-3-1): an install a package manager owns
-- [Rule 3.2](#rule-3-2): install.sh until signing ships
+- [Rule 3.2](#rule-3-2): installing it itself, or sending the person to an installer
 - [Rule 3.3](#rule-3-3): bundling, asking first, and a declined offer
 - [Rule 3.4](#rule-3-4): what the offer says
 - [Rule 3.5](#rule-3-5): the installer's checks
@@ -702,13 +658,11 @@ here, its MUSTs always and its SHOULDs as RFC 2119 says. Rules for planned parts
 
 ## 13. Worked example
 
-**Planned ([liberation-data/mail#402](https://github.com/liberation-data/mail/issues/402),
-[liberation-data/mail#31](https://github.com/liberation-data/mail/issues/31)).**
-[Liberation Mail](https://liberation-data.com/mail/), a Liberation Data app
-([code](https://github.com/liberation-data/mail)), is to be a client app written against this contract: from its next
-releases it joins the shared server with `Fornax.shared()` rather than running a copy of its own, and offers to
-install Fornax4j on first run.
+A client app written against this contract does this on first run:
 
-:::note
-Screenshots of its first-run wizard and of Settings › On-device AI will be added here.
-:::
+1. It calls `Fornax.shared()`, which looks for the shared server (section 2).
+2. When none is installed, it shows the first-run offer, with the version, sizes and place (section 3). If the person
+   declines, the offer stays in its settings.
+3. Once Fornax4j runs, it registers its name and version range (section 5), asks before each model download
+   (section 6), and sends `X-Fornax-Priority: background` for work nobody waits for (section 7).
+4. On quitting, it leaves the shared server running (section 9).

@@ -56,7 +56,7 @@ so each model is loaded once for all of them.
 | Several models loaded at once | Yes, within the memory budget | Yes, as many as fit in memory, up to a set number (3 a GPU by default) | Yes; with Auto-Evict on (the default), one model loaded on demand at a time, and models loaded by hand stay | Yes, with its own VRAM and RAM management and offloading |
 | Memory and unloading | A budget from the GPU's memory; idle models unloaded least recently used first; pins; an idle timeout; a free-memory floor | Idle models unloaded to make room; kept 5 minutes by default (`keep_alive`) | An idle TTL, 60 minutes by default for models loaded on demand; Auto-Evict | Offloading to RAM; `/free` unloads models |
 | Busy | One request per model at a time, or `--parallel` slots with continuous batching; speech and chat before image, video and song jobs on the GPU | Requests queued in order, up to 512 by default, then a 503; a setting for parallel requests per model | Up to 4 predictions at once by default (Max Concurrent Predictions), with continuous batching on llama.cpp | Workflows run from a queue |
-| GPU backends | Vulkan, HIP (ROCm) and Metal, each tested nightly; CUDA builds, not tested yet | CUDA, ROCm, Metal, Vulkan | llama.cpp runtimes; MLX on Apple silicon | NVIDIA, AMD ROCm, Intel Arc, Apple silicon, and others |
+| GPU backends | Vulkan, HIP (ROCm) and Metal, each tested nightly; CUDA tested weekly, built from source | CUDA, ROCm, Metal, Vulkan | llama.cpp runtimes; MLX on Apple silicon | NVIDIA, AMD ROCm, Intel Arc, Apple silicon, and others |
 | Operating systems | Linux, macOS on Apple silicon; Windows experimental, built from source | macOS, Windows, Linux, Docker | macOS on Apple silicon, Windows, Linux | Windows, Linux, macOS |
 | Licence | Apache 2.0 | MIT | Proprietary app; its `lms` CLI is MIT | GPL-3.0 |
 | UI | [Fornax4j Studio](/docs/guides/local-model-server/), a desktop app for macOS and Linux | A desktop app | A desktop app with chat, documents and model search | A node-graph editor |
@@ -66,7 +66,7 @@ Model licences are separate from these: check each model's own before you use wh
 ## Where the others are stronger
 
 - **Ollama** runs on Windows, where Fornax4j has only experimental builds from source, and comes as a Docker image,
-  which Fornax4j doesn't offer. It runs on CUDA, which Fornax4j hasn't tested yet.
+  which Fornax4j doesn't offer. It ships ready-built for CUDA, where Fornax4j builds its CUDA libraries from source for now.
 - **LM Studio** lets you chat with your own documents offline, and search the whole Hugging Face Hub from the app.
   It runs MLX models on Apple silicon, and has SDKs for Python and TypeScript.
 - **ComfyUI** lets you build a workflow by wiring nodes together, without code, and grows with custom nodes,
