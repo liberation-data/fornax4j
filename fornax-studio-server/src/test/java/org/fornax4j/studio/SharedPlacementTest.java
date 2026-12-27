@@ -528,6 +528,9 @@ class SharedPlacementTest {
         for (String[] route : new String[][] {
                 {"/api/models/load", "{\"id\": \"video:ltx-2.5-distilled\"}"},
                 {"/api/models/pin", "{\"id\": \"video:ltx-2.5-distilled\"}"},
+                {"/api/models/unpin", "{\"id\": \"video:ltx-2.5-distilled\"}"},
+                {"/api/models/unload", "{\"id\": \"video:ltx-2.5-distilled\"}"},
+                {"/api/models/estimate", "{\"id\": \"video:ltx-2.5-distilled\", \"contextLengths\": [4096]}"},
                 {"/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"a fox\"}"}}) {
             var r = post(server, route[0], route[1]);
             assertEquals(409, r.statusCode(), route[0] + ": " + r.body());
@@ -542,7 +545,7 @@ class SharedPlacementTest {
 
     /**
      * With the shared server stopped (Stop server), the list says why and still lists this computer's video models, whose
-     * files are here, as Studio's own server lists them (#1395). Loading or pinning one is still refused as video,
+     * files are here, as Studio's own server lists them (#1395). Every route that takes its id is still refused as video,
      * not as a server that can't be asked.
      */
     @SuppressWarnings("unchecked")
@@ -551,8 +554,9 @@ class SharedPlacementTest {
         call(server, "POST", "/api/server/stop");
         var status = call(server, "GET", "/api/models");
         assertNotNull(status.get("problem"), status.toString());
-        for (String route : List.of("/api/models/load", "/api/models/pin")) {
-            var r = post(server, route, "{\"id\": \"video:ltx-2.5-distilled\"}");
+        for (String route : List.of("/api/models/load", "/api/models/pin", "/api/models/unpin", "/api/models/unload",
+                "/api/models/estimate")) {
+            var r = post(server, route, "{\"id\": \"video:ltx-2.5-distilled\", \"contextLengths\": [4096]}");
             assertEquals(409, r.statusCode(), route + ": " + r.body());
             assertEquals(Features.VIDEO_NEEDS_OWN_SERVER, Json.object(r.body()).get("error"), route);
         }
