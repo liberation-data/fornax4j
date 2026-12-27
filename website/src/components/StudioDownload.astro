@@ -3,7 +3,7 @@
  * Fornax4j Studio's downloads, in the landing page's Studio section: the latest release's installers
  * (src/lib/github.ts, read at build time): a .dmg for Apple silicon, and for Linux a picker for which Linux, then the
  * command that adds the package repository and installs from it (src/lib/packages.ts), so the system's upgrades bring
- * each new version, and the release's own .deb or .rpm, just this once. Starting a download, or copying the command,
+ * each new version; the release's own .deb or .rpm is on its release page. Starting a download, or copying the command,
  * shows a thank-you note with a star link.
  * Without a release (the repository still private, no installers yet, or GitHub out of reach), it says the builds are
  * on their way. The docs have their own, plainer list (docs/StudioDownloads.astro).
@@ -62,13 +62,6 @@ const linuxInstalls = studioInstalls(studio);
                                     : <Fragment>apt trusts the key for this repository only. </Fragment>}
                                 The <a href={PACKAGES_README}>package repository's README</a> has the key, older versions, and how to remove it.
                             </p>
-                            <div class="once">
-                                <p class="pick-lead">Or, just this once, the release's own file. It doesn't update itself.</p>
-                                <a class="dl-button" href={it.url} data-thanks>
-                                    Download .{it.kind} <span class="dl-meta">· {it.size}</span>
-                                </a>
-                                <p class="pick-file">Install it with <code>{it.fileCommand}</code> in the folder it downloaded to: a software centre can't open a local package by double-click.</p>
-                            </div>
                         </div>
                     ))}
                     <p class="install-hint">It needs your GPU's Vulkan driver.</p>
@@ -137,7 +130,6 @@ const linuxInstalls = studioInstalls(studio);
     .pick-lead { margin: 0; max-width: 560px; font-size: 15px; line-height: 1.5; color: var(--ink); }
     .pick-file { margin: 0; max-width: 560px; font-size: 14px; line-height: 1.5; color: var(--muted); }
     .pick-lead code, .pick-file code { overflow-wrap: anywhere; }
-    .once { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; margin-top: 4px; padding-top: 16px; border-top: 1px solid var(--line); align-self: stretch; }
 </style>
 
 <script>
