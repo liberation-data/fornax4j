@@ -284,7 +284,10 @@ final class Access implements AutoCloseable {
         /** The rules it is a call under: what tells whether its caller may know of a model ({@link #knowing}). */
         final Access access;
         final Caller caller;
+        /** Its own id ({@link Action#call}, {@link Event#call}): a random UUID, never a counter. */
         final String id;
+        /** Its request's id ({@link Action#request}, {@link Event#request}): {@link #id}, for a request's own call. */
+        final String request;
         final Instant started;
         /** What it decided on, in order, each with whether the policy was asked about it ({@link Event#asked}). */
         final List<Decided> actions = new CopyOnWriteArrayList<>();
@@ -315,10 +318,11 @@ final class Access implements AutoCloseable {
                     && d.getValue().getNow(null) instanceof ApiError e && e.status == 503);
         }
 
-        Call(Access access, Caller caller, String id, Instant started) {
+        Call(Access access, Caller caller, String id, String request, Instant started) {
             this.access = access;
             this.caller = caller;
             this.id = id;
+            this.request = request;
             this.started = started;
         }
 
@@ -452,25 +456,30 @@ final class Access implements AutoCloseable {
     /** What every decision allowed is kept as. */
     private static final RuntimeException ALLOWED = new RuntimeException("allowed", null, false, false) {};
 
-    /** A call for {@code caller}, as of now, with a new id. */
-    Call call(Caller caller) { return new Call(this, caller, UUID.randomUUID().toString(), clock.instant()); }
+    /** A request's own call for {@code caller}, as of now, with a new id that is also its request's. */
+    Call call(Caller caller) {
+        String id = UUID.randomUUID().toString();
+        return new Call(this, caller, id, id, clock.instant());
+    }
 
     /** The call bound on this thread; null for none. */
     static Call current() { return CallScope.context() instanceof Call c ? c : null; }
 
     /**
      * Runs {@code work} as {@code caller}'s own call, which is recorded once it ends if it decided anything: the
-     * server's own work, a plugin's start, or a video job's clip, made after its request ended. Without the gate, as
-     * before: nothing bound. Each run is a call of its own, deciding afresh, so an {@code observe} its work needs
-     * ({@link #observes}) is asked again, under {@code request}'s id where that is the id of a call that asked it
-     * already (a clip's).
+     * server's own work, a plugin's start, or a video job's clip, made after its request ended. Its call has a new id
+     * of its own; its request's is {@code request}, or that new id for work with no request behind it. Without the gate,
+     * as before: nothing bound. Each run is a call of its own, deciding afresh, so an {@code observe} its work needs
+     * ({@link #observes}) is asked again, under {@code request}'s id where that is a request that asked it already (a
+     * clip's).
      */
     void runAs(Caller caller, String request, Runnable work) {
         if (!gates()) {
             work.run();
             return;
         }
-        Call c = new Call(this, caller, request != null ? request : UUID.randomUUID().toString(), clock.instant());
+        String id = UUID.randomUUID().toString();
+        Call c = new Call(this, caller, id, request != null ? request : id, clock.instant());
         Event.Outcome outcome = Event.Outcome.FAILED;
         try {
             CallScope.run(c.bound(), work);
@@ -555,12 +564,12 @@ final class Access implements AutoCloseable {
             decision.run();
             return true;
         }
-        try { runAs(SERVER, c.id, decision); }
+        try { runAs(SERVER, c.request, decision); }
         catch (org.fornax4j.GateRefusedException e) {
             ApiError a = refusal(e);
             if (a == null) throw e;
             if (pinsNotApplied.add(model))
-                log.accept("the saved pin of " + model + " wasn't applied for request " + c.id + ", which loads it "
+                log.accept("the saved pin of " + model + " wasn't applied for request " + c.request + ", which loads it "
                         + "without pinning it: " + HostedPlugin.Log.oneLine(a.getMessage()));
             return false;
         }
@@ -700,7 +709,7 @@ final class Access implements AutoCloseable {
         // the SHA-256 in it: a main file the Hub keeps in git has none until it is downloaded, so the policy is asked
         // again once it is on disk, as the runtime asks (Gate#check)
         return new Action(kind.name().toLowerCase(Locale.ROOT),
-                model.use().map(u -> u.name().toLowerCase(Locale.ROOT)).orElse(null), model.id(), sha, c.id);
+                model.use().map(u -> u.name().toLowerCase(Locale.ROOT)).orElse(null), model.id(), sha, c.request, c.id);
     }
 
     /**
@@ -758,7 +767,7 @@ final class Access implements AutoCloseable {
         if (c == null) return false;
         // claimed by its action, as a model's is (decided): one per call, whichever route or thread asks, a concurrent
         // claim waited for
-        RuntimeException outcome = decided(c, new Action("observe", null, SERVER.name(), null, c.id));
+        RuntimeException outcome = decided(c, new Action("observe", null, SERVER.name(), null, c.request, c.id));
         if (outcome == ALLOWED) return true;
         // a refusal is a view with less in it, not a refused call; a failure is kept, and its record reads it
         // (Call#undecided)
@@ -965,14 +974,14 @@ final class Access implements AutoCloseable {
         if (recorder == null) return;
         List<Decided> decided = List.copyOf(c.actions);
         Event event = new Event(c.caller, decided.stream().map(d -> d.action).toList(), outcome, status, c.started,
-                clock.instant(), c.id, decided.stream().map(d -> d.handOver.began()).toList());
+                clock.instant(), c.request, decided.stream().map(d -> d.handOver.began()).toList(), c.id);
         try {
             records.execute(() -> {
                 try { recorderReady.await(); }
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); }
                 if (!recorderStarted) {   // closed before its plugin started
                     log.accept("the server is stopping: plugin " + recorder.plugin() + " wasn't given the record of "
-                            + "request " + c.id + ", as it hadn't started");
+                            + "request " + c.request + ", as it hadn't started");
                     return;
                 }
                 long n = dropped.getAndSet(0);
@@ -992,7 +1001,7 @@ final class Access implements AutoCloseable {
         } catch (RejectedExecutionException e) {
             if (records.isShutdown()) {   // stopping: past close, each logged here
                 log.accept("the server is stopping: plugin " + recorder.plugin() + " wasn't given the record of request "
-                        + c.id);
+                        + c.request);
                 return;
             }
             if (dropped.getAndIncrement() == 0)

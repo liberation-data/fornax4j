@@ -50,6 +50,7 @@ public final class Main {
               see <model> <image>      ask a vision model about an image (qwen3-vl-4b, ...)
               server [-m model]...     serve models over an OpenAI-compatible HTTP API
               server keys add|revoke|list   the API keys a server takes with --keys
+              server stop              stop the running server (the shared one, by default)
               test <model>             load, generate a little, report speed
               info                     native libraries, Java and cache locations
 
@@ -103,6 +104,7 @@ public final class Main {
             out.add(a);
             if (cmd == null) { cmd = a; values = valueOptions(cmd); shorts = shortNames(cmd); continue; }
             if (cmd.equals("server") && out.size() == 2 && a.equals("keys")) { values = Keys.OPTIONS; shorts = Map.of(); continue; }
+            if (cmd.equals("server") && out.size() == 2 && a.equals("stop")) { values = ServerStop.OPTIONS; shorts = Map.of(); continue; }
             String name = a.startsWith("--") ? a.substring(2)
                     : a.length() == 2 && a.charAt(0) == '-' ? shorts.get(a.substring(1)) : null;
             value = name != null && values.contains(name);   // --name=value carries its own
@@ -135,7 +137,8 @@ public final class Main {
         String cmd = argv[0];
         List<String> rest = Arrays.asList(argv).subList(1, argv.length);
         if (cmd.equals("-h") || cmd.equals("--help") || cmd.equals("help")) {
-            String sub = rest.isEmpty() ? null : rest.equals(List.of("server", "keys")) ? Keys.USAGE : COMMAND_USAGE.get(rest.get(0));
+            String sub = rest.isEmpty() ? null : rest.equals(List.of("server", "keys")) ? Keys.USAGE
+                    : rest.equals(List.of("server", "stop")) ? ServerStop.USAGE : COMMAND_USAGE.get(rest.get(0));
             out.println(sub != null ? sub : usage());
             return 0;
         }
@@ -144,16 +147,20 @@ public final class Main {
             out.println("fornax " + (v == null ? "dev" : v));
             return 0;
         }
-        // fornax server keys ...: a command of its own under server's name, with its own options and help
+        // fornax server keys ... and fornax server stop: commands of their own under server's name, with their own
+        // options and help
         boolean keys = cmd.equals("server") && !rest.isEmpty() && rest.get(0).equals("keys");
-        if (keys) { cmd = "server keys"; rest = rest.subList(1, rest.size()); }
-        String help = keys ? Keys.USAGE : COMMAND_USAGE.get(cmd);
+        boolean stop = cmd.equals("server") && !rest.isEmpty() && rest.get(0).equals("stop");
+        if (keys || stop) { cmd = "server " + rest.get(0); rest = rest.subList(1, rest.size()); }
+        String help = keys ? Keys.USAGE : stop ? ServerStop.USAGE : COMMAND_USAGE.get(cmd);
         if (help == null) { err.println("fornax: unknown command " + cmd + "\n\n" + usage()); return 2; }
         try {
             Args a = keys ? Args.parse(rest, Keys.OPTIONS, Set.of())
+                    : stop ? Args.parse(rest, ServerStop.OPTIONS, Set.of())
                     : Args.parse(rest, valueOptions(cmd), flags(cmd), shortNames(cmd));
             if (a.has("help")) { out.println(help); return 0; }
             if (keys) return Keys.run(a, System.getenv(Keys.ENV), out, err);
+            if (stop) return ServerStop.run(a, out);
             // the cache: a test's hub as it is; fornax server's, its environment's (the shared one takes the
             // account's itself); every other command's, the shared server's, as it resolves it (#1261)
             CliCache cache = hubs != null || cmd.equals("server") ? null

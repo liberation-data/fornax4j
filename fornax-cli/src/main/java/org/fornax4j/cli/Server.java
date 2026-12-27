@@ -44,6 +44,7 @@ final class Server {
     static final String USAGE = """
             usage: fornax server [-m MODEL]... [options]
                    fornax server keys add|revoke|list ...   (API keys: fornax server keys --help)
+                   fornax server stop [--data-dir DIR] [--wait N]   (stops the running server: fornax server stop --help)
 
             Serves models over an OpenAI-compatible HTTP API, for any OpenAI client, agent framework or tool:
               POST /v1/chat/completions (streaming, tools, JSON schemas, images for a vision model)
@@ -146,11 +147,11 @@ final class Server {
                                    systemd-run --user (Linux), else in a session of its own, SIGHUP ignored. Its
                                    output is appended to server.log beside server.json (an installed unit's goes
                                    where the unit says), set aside as server.log.1 past 10 MiB. Linux and macOS;
-                                   not with --exit-on-stdin-eof or --no-discovery
+                                   not with --exit-on-stdin-eof or --no-discovery. fornax server stop stops it
               --wait N             how long --detach waits for the server to serve, in seconds (default 120)
-              --shutdown-seconds N how long stopping (Ctrl-C, a signal, --exit-on-stdin-eof) waits for a model's
-                                   load or call under way before it exits anyway, naming the model in the log
-                                   (default 10)
+              --shutdown-seconds N how long stopping (Ctrl-C, a signal, --exit-on-stdin-eof, fornax server stop)
+                                   waits for a model's load or call under way before it exits anyway, naming the
+                                   model in the log (default 10)
               --progress-file F    write how far startup has got to F, replaced whole at each step, for a program
                                    that shows a bar: {"schema":1,"done":D,"next":N}, 0 <= D <= N <= 1; D = N = 1
                                    just before the URL is printed
@@ -361,6 +362,8 @@ final class Server {
                 .languageEngine(engine)
                 .allowDownloads(a.has("allow-downloads")).warmUp(a.has("warm-up"))
                 .downloadRoute(!a.has("no-download-route")).discovery(!a.has("no-discovery"))
+                // POST /v1/shutdown closes it as the shutdown hook below does; await() then returns, and this exits 0
+                .shutdownTimeout(Duration.ofSeconds(shutdown))
                 .requireDiscovery(Detach.child())   // its starter waits for server.json; nobody else is told its URL
                 .installed(Detach.installedBy(System::getenv, System.getProperty("os.name"), AccountHome::home))
                 .pullListener(new PullLine(err, terminal)).log(s -> err.println("[fornax] " + Fmt.name(s)));

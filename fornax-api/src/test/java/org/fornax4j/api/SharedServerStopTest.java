@@ -1,0 +1,261 @@
+package org.fornax4j.api;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.fornax4j.api.SharedServer.Environment;
+import org.fornax4j.api.SharedServer.Options;
+import org.fornax4j.api.SharedServer.StopResult;
+import org.fornax4j.api.SharedServer.StopResult.Outcome;
+import org.fornax4j.api.internal.ServerLock;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * {@link SharedServer#stop} against stand-ins for the server, in this JVM, so no test can reach the user's own: each
+ * answers {@code /health}'s challenge for the file's token as a server does, and {@code POST /v1/shutdown} as the test
+ * says ({@link Shutdown}); its {@code server.json}, under tmp, names this process, which is alive. fornax-cli's
+ * DetachTest stops a real {@code fornax server --detach}, and fornax-server's tests the route itself.
+ */
+@DisabledOnOs(value = OS.WINDOWS, disabledReason = "the data directory is made the user's alone by POSIX modes")
+class SharedServerStopTest {
+    @TempDir Path tmp;
+    HttpServer stub;
+    /** Each stop request the stand-in was sent: its method and Authorization header. */
+    final List<String> asked = new CopyOnWriteArrayList<>();
+
+    @BeforeEach void dirs() throws IOException {
+        Files.createDirectories(ServerDiscovery.hostDir(data()),
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+    }
+
+    @AfterEach void stopStub() { if (stub != null) stub.stop(0); }
+
+    Path data() { return tmp.resolve("data"); }
+
+    Path file() { return ServerDiscovery.file(data()); }
+
+    /** How the stand-in answers {@code POST /v1/shutdown}. */
+    enum Shutdown {
+        /** As a server does: 202, then its server.json deleted and its listener stopped. */
+        STOPS,
+        /** As a server from before the route does: 404. */
+        PREDATES,
+        /** 202, then it goes on: its file stays, and it keeps proving itself. */
+        STAYS,
+        /** 403, as for a token it doesn't take. */
+        REFUSES,
+        /** 202 without the answer to the challenge, as another program on the port might. */
+        DOESNT_PROVE_ITSELF,
+        /** The connection closed with no reply at all. */
+        DROPS
+    }
+
+    /** The stand-in, listening, listed in {@code server.json} with this process's pid; its port. */
+    int serve(Shutdown how) throws IOException {
+        stub = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        stub.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        HttpServer self = stub;
+        stub.createContext("/", ex -> {
+            String path = ex.getRequestURI().getPath();
+            boolean stop = path.equals("/v1/shutdown");
+            if (stop) asked.add(ex.getRequestMethod() + " " + ex.getRequestHeaders().getFirst("Authorization"));
+            if (stop && how == Shutdown.DROPS) {   // out of the handler unanswered: the connection is closed
+                ex.close();
+                throw new IOException("dropped");
+            }
+            if (!(stop && how == Shutdown.DOESNT_PROVE_ITSELF)) attest(ex);
+            int status = !stop ? 200 : switch (how) {
+                case STOPS, STAYS, DOESNT_PROVE_ITSELF -> 202;
+                case PREDATES -> 404;
+                case REFUSES -> 403;
+                case DROPS -> throw new AssertionError();
+            };
+            ex.sendResponseHeaders(status, -1);
+            ex.close();
+            if (stop && how == Shutdown.STOPS)
+                Thread.ofVirtual().start(() -> {
+                    try { Files.deleteIfExists(file()); }
+                    catch (IOException e) { throw new java.io.UncheckedIOException(e); }
+                    self.stop(0);
+                });
+        });
+        stub.start();
+        int port = stub.getAddress().getPort();
+        ServerDiscoveryTest.ownerOnly(file(), ServerDiscoveryTest.file("http://127.0.0.1:" + port, port,
+                ProcessHandle.current().pid(), ""));
+        return port;
+    }
+
+    /** Answers the request's challenge for {@link ServerDiscoveryTest#TOKEN}, as a server does. */
+    static void attest(HttpExchange ex) {
+        String challenge = ex.getRequestHeaders().getFirst("X-Desk-Challenge");
+        if (challenge == null || challenge.length() <= 23) return;
+        String nonce = challenge.substring(0, 22);
+        if (ServerDiscoveryTest.mac(ServerDiscoveryTest.TOKEN, "fornax-challenge.v1.", nonce)
+                .equals(challenge.substring(23)))
+            ex.getResponseHeaders().set("X-Desk-Attestation",
+                    ServerDiscoveryTest.mac(ServerDiscoveryTest.TOKEN, "fornax-attest.v1.", nonce));
+    }
+
+    StopResult stop(Duration timeout) {
+        var env = new Environment(Map.of(), "Linux", tmp.resolve("home").toString(), tmp.resolve("etc"));
+        return SharedServerStop.stop(Options.builder().dataDir(data()).timeout(timeout).build(), env);
+    }
+
+    String who(int port) {
+        return "the Fornax4j server at http://127.0.0.1:" + port + " (pid " + ProcessHandle.current().pid() + ")";
+    }
+
+    @Test void noServerIsNotRunning() {
+        StopResult r = stop(Duration.ofSeconds(5));
+        assertEquals(new StopResult(Outcome.NOT_RUNNING, 0, "no Fornax4j server is running for "
+                + data().toAbsolutePath()), r);
+        assertTrue(r.gone());
+    }
+
+    /** No data directory named, and none to be found (no account home): not stopped, saying why, and nothing asked. */
+    @Test void noDataDirectoryIsSaid() {
+        var env = new Environment(Map.of(), "Linux", () -> { throw new IllegalStateException("no account home"); },
+                () -> tmp.resolve("etc"));
+        StopResult r = SharedServerStop.stop(Options.builder().timeout(Duration.ofSeconds(5)).build(), env);
+        assertEquals(new StopResult(Outcome.COULD_NOT_STOP, 0, "couldn't find the shared server's data directory: "
+                + "no account home"), r);
+        assertFalse(r.gone());
+        assertTrue(asked.isEmpty());
+    }
+
+    /** A server.json whose server doesn't prove itself (a crash's, its port free): not running, and nothing sent. */
+    @Test void aFileWhoseServerDoesntProveItselfIsNotRunning() throws Exception {
+        int port;
+        try (var free = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
+            port = free.getLocalPort();
+        }
+        ServerDiscoveryTest.ownerOnly(file(), ServerDiscoveryTest.file("http://127.0.0.1:" + port, port,
+                ProcessHandle.current().pid(), ""));
+        StopResult r = stop(Duration.ofSeconds(5));
+        assertEquals(Outcome.NOT_RUNNING, r.outcome(), r.reason());
+        assertTrue(Files.exists(file()), "left as it was");
+    }
+
+    /** The server asked with its token, then gone: its file deleted and its /health silent. */
+    @Test void aServerAskedToStopIsWaitedForAndStopped() throws Exception {
+        int port = serve(Shutdown.STOPS);
+        StopResult r = stop(Duration.ofSeconds(10));
+        assertEquals(new StopResult(Outcome.STOPPED, ProcessHandle.current().pid(), "stopped " + who(port)), r);
+        assertEquals(List.of("POST Bearer " + ServerDiscoveryTest.TOKEN), asked, "the token, once, by POST");
+        assertFalse(Files.exists(file()));
+    }
+
+    /** A server from before the route: a 404, named with its version and pid, to stop by kill or update. */
+    @Test void anOlderServerIsNamedWithKill() throws Exception {
+        serve(Shutdown.PREDATES);
+        long pid = ProcessHandle.current().pid();
+        StopResult r = stop(Duration.ofSeconds(10));
+        assertEquals(new StopResult(Outcome.COULD_NOT_STOP, pid, "this server (version 0.4.5, pid " + pid
+                + ") predates stop: stop it with kill " + pid + ", or update Fornax4j"), r);
+        assertFalse(r.gone());
+        assertTrue(Files.exists(file()));
+    }
+
+    /** One that agrees, then stays: said at the end of the wait, which is at least MIN_WAIT. */
+    @Test void aServerStillThereAtTheEndOfTheWaitIsSaid() throws Exception {
+        int port = serve(Shutdown.STAYS);
+        long t0 = System.nanoTime();
+        StopResult r = stop(Duration.ofMillis(500));
+        long took = System.nanoTime() - t0;
+        assertEquals(Outcome.COULD_NOT_STOP, r.outcome(), r.reason());
+        assertEquals(who(port) + " agreed to stop, but was still there after 5 s: it may still be finishing a model's "
+                + "load or call (its --shutdown-seconds bounds that), so look again soon", r.reason());
+        assertTrue(took >= SharedServerStop.MIN_WAIT.toNanos(), "waited " + took / 1e9);
+        assertTrue(took < TimeUnit.SECONDS.toNanos(20), "and not much past it: " + took / 1e9);
+    }
+
+    @Test void aRefusalIsSaid() throws Exception {
+        int port = serve(Shutdown.REFUSES);
+        StopResult r = stop(Duration.ofSeconds(10));
+        assertEquals(Outcome.COULD_NOT_STOP, r.outcome());
+        assertEquals(who(port) + " refused to stop: POST /v1/shutdown answered 403, as it takes only the token in its "
+                + "server.json, which it didn't take from here", r.reason());
+    }
+
+    /** A reply that doesn't prove the server: not taken for its answer, whatever its status. */
+    @Test void aReplyThatDoesntProveTheServerIsntTakenForIt() throws Exception {
+        int port = serve(Shutdown.DOESNT_PROVE_ITSELF);
+        StopResult r = stop(Duration.ofSeconds(10));
+        assertEquals(Outcome.COULD_NOT_STOP, r.outcome());
+        assertTrue(r.reason().startsWith(who(port) + " didn't prove itself on the stop request"), r.reason());
+    }
+
+    /** A stop request with no reply: not stopped, saying so, and the server left as it was. */
+    @Test void aStopRequestWithNoReplyIsSaid() throws Exception {
+        int port = serve(Shutdown.DROPS);
+        StopResult r = stop(Duration.ofSeconds(10));
+        assertEquals(Outcome.COULD_NOT_STOP, r.outcome(), r.reason());
+        assertTrue(r.reason().startsWith(who(port) + " was asked to stop (POST /v1/shutdown) but didn't answer: "),
+                r.reason());
+        assertTrue(r.reason().endsWith("; try again"), r.reason());
+        assertEquals(1, asked.size(), "asked once, never again");
+        assertTrue(Files.exists(file()));
+    }
+
+    java.nio.channels.FileChannel holdLock() throws IOException {
+        var ch = java.nio.channels.FileChannel.open(ServerLock.file(data()), java.nio.file.StandardOpenOption.CREATE,
+                java.nio.file.StandardOpenOption.WRITE);
+        ch.lock();
+        return ch;
+    }
+
+    /** One still starting, holding the lock with no server.json: not stopped, said as starting, and nothing sent. */
+    @SuppressWarnings("try")   // the lock is held for the block, not used in it
+    @Test void aServerStillStartingIsntStopped() throws Exception {
+        StopResult r;
+        try (var lock = holdLock()) {
+            r = stop(Duration.ofMillis(300));
+        }
+        assertEquals(Outcome.COULD_NOT_STOP, r.outcome(), r.reason());
+        assertEquals(0, r.pid());
+        assertTrue(r.reason().startsWith("a Fornax4j server is starting for " + data().toAbsolutePath()), r.reason());
+    }
+
+    /**
+     * One its server.json names, alive and holding the lock, that never proves itself: not stopped, named in the words
+     * only (pid 0, as StopResult#pid has it), nothing sent, and its server.json left as it was.
+     */
+    @SuppressWarnings("try")   // the lock is held for the block, not used in it
+    @Test void aServerTooBusyToProveItselfIsntStopped() throws Exception {
+        int port;
+        try (var free = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
+            port = free.getLocalPort();
+        }
+        ServerDiscoveryTest.ownerOnly(file(), ServerDiscoveryTest.file("http://127.0.0.1:" + port, port,
+                ProcessHandle.current().pid(), ""));
+        StopResult r;
+        try (var lock = holdLock()) {
+            r = stop(Duration.ofMillis(300));
+        }
+        assertEquals(Outcome.COULD_NOT_STOP, r.outcome(), r.reason());
+        assertEquals(0, r.pid());
+        assertTrue(r.reason().startsWith(who(port) + " is running for " + data().toAbsolutePath()
+                + " but didn't prove itself within 1 s"), r.reason());
+        assertTrue(asked.isEmpty());
+        assertTrue(Files.exists(file()), "left as it was");
+    }
+}

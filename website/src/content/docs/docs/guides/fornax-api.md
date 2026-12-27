@@ -633,8 +633,21 @@ DIR` started by hand. `Fornax.open` with a config of its own runs no server at a
 the shared server's places, and where each came from, to an app that wants to show them.
 
 A server started this way keeps running after the app quits, so the next app joins it rather than start another.
-There is no idle exit: its idle models unload as any server's do (after 15 minutes, unless pinned), and Fornax4j
-Studio's Stop server, or `kill PID`, ends it. Closing the `Fornax` cuts off its calls and leaves the server running.
+There is no idle exit: its idle models unload as any server's do (after 15 minutes, unless pinned), and
+`SharedServer.stop()`, or `fornax server stop`, ends it. Closing the `Fornax` cuts off its calls and leaves the server
+running.
+
+**Stopping it.** `SharedServer.stop()` (or `stop(Options)`, for the server of a `dataDir` of its own) stops the
+server and waits for it to be gone, up to the options' `timeout`. It finds the server as `connect()` does, and once the
+server has proved it holds its `server.json`'s token, asks it to stop itself with that token
+([`POST /v1/shutdown`](/docs/guides/openai-server/#stop-it-post-v1shutdown)), the one credential the server takes for
+that. The server stops as at Ctrl-C and exits 0; nothing is signalled, so a login service sees a clean exit, and it is
+the same on every platform. `stop()` waits until the `server.json` no longer names that server and it no longer
+answers. It returns a `StopResult`: `STOPPED`, `NOT_RUNNING` (a `server.json` whose server doesn't prove itself is
+left as it is, and nothing is sent), or `COULD_NOT_STOP` (one too busy to prove itself, one from before
+`POST /v1/shutdown`, named with its version and pid to stop with `kill`, a refusal, one still there when the wait
+ended), with a `reason` to show. Every app using the server loses its models, so ask the person first; a `Fornax`
+from `Fornax.shared()` joins or starts a server again at its next request.
 
 **When the shared server restarts.** Any app may stop or restart the shared server, and a restarted server has a new
 token, and may have a new port. A `Fornax` from `Fornax.shared()` joins it again, with the same options, when a
