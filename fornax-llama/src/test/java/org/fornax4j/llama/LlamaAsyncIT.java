@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -29,6 +30,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * The async API, streaming, cancel and safe callbacks against Qwen3 4B, when it's in the Hugging Face cache and the
  * native library is built; skipped otherwise.
  */
+@Models("qwen3-4b")
 class LlamaAsyncIT {
     static final String REPO = "unsloth/Qwen3-4B-Instruct-2507-GGUF", FILE = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf";
     static final List<Message> FORNAX = List.of(Message.user("Reply with exactly the word: fornax"));

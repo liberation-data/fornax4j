@@ -12,6 +12,7 @@ import org.fornax4j.api.FornaxConfig;
 import org.fornax4j.api.Image;
 import org.fornax4j.api.Message;
 import org.fornax4j.api.Reply;
+import org.fornax4j.api.ServerFailedException;
 import org.fornax4j.api.ServerRefusedException;
 import org.fornax4j.api.Tool;
 import org.fornax4j.api.TokenLogprob;
@@ -250,6 +251,32 @@ class ApiChatTest {
         assertEquals(said, assertThrows(ContextFullException.class, () -> chat.chat(ChatRequest.of(ASK), deltas::add)).getMessage(),
                 "after a piece: an error event");
         assertEquals(List.of(new ChatDelta("Hel", false)), deltas);
+    }
+
+    /**
+     * A reply the model wrote in a form the engine can't read (ProviderEngines.engineError's 500,
+     * model_reply_unreadable) is the server's failure, not the client's (#1059): a ServerFailedException with its status
+     * and code, never a ServerInvalidRequestException, as an error status, not streamed and streamed, and as an error
+     * event once the stream has begun.
+     */
+    @Test void aReplyTheEngineCantReadIsTheServersFailure() {
+        String said = "chat: the model's reply couldn't be read in its chat format (unparsed)";
+        engines.failure = ApiError.replyUnreadable(said);
+        engines.failAfter = 0;
+        Chat chat = fornax.chat("qwen3-4b");
+        var plain = assertThrows(ServerFailedException.class, () -> chat.chat(ASK));
+        assertEquals(500, plain.status());
+        assertEquals("model_reply_unreadable", plain.code());
+        assertEquals(said, plain.serverMessage());
+        var streamed = assertThrows(ServerFailedException.class, () -> chat.chat(ChatRequest.of(ASK), d -> {}));
+        assertEquals(500, streamed.status(), "refused before it began: a status");
+        assertEquals("model_reply_unreadable", streamed.code());
+
+        engines.failAfter = 1;
+        var event = assertThrows(ServerFailedException.class, () -> chat.chat(ChatRequest.of(ASK), d -> {}));
+        assertEquals(ServerFailedException.IN_STREAM, event.status(), "after a piece: an error event");
+        assertEquals("model_reply_unreadable", event.code());
+        assertEquals(said, event.serverMessage());
     }
 
     /**

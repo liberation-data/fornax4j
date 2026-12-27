@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -15,6 +16,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * Labels scored as a chat prompt's answer, in one pass rather than sampled (#769): against Qwen3 0.6B, when it's in the
  * Hugging Face cache and the native library is built; skipped otherwise.
  */
+@Models("qwen3-0.6b")
 class DecideIT {
     private static LlamaModel model;
 

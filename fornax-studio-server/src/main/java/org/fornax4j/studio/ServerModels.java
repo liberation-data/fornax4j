@@ -199,8 +199,8 @@ final class ServerModels implements ModelListing {
      * id, name, engine, defaults and licence, when it is one (a vision preset's settings are made for Inspect, an image
      * preset's say whether it takes reference images, a transcription preset's whether it times words); else the
      * catalogue set's title, engine and licence, or its name alone (an embedder's made readable: {@link ServedTitle}),
-     * with the kind's defaults (none but a chat or vision model's: nothing here generates with an embedder, and nothing
-     * has defaults for the rest). It has no parts: its files are the server's.
+     * with the kind's defaults and the set's own (MedGemma's frequency penalty) (none but a chat or vision model's:
+     * nothing here generates with an embedder, and nothing has defaults for the rest). It has no parts: its files are the server's.
      */
     private Catalog.Model model(String served, Catalog.Kind kind) {
         for (Catalog.Model p : presets(kind))
@@ -213,8 +213,8 @@ final class ServerModels implements ModelListing {
         String name = set != null ? set.title() : kind == Catalog.Kind.embedding ? ServedTitle.of(served) : served;
         return new Catalog.Model(id, kind, name, set != null ? set.engine() : engine(kind),
                 List.of(), switch (kind) {
-                    case chat -> Catalog.chatDefaults();
-                    case vision -> Catalog.visionDefaults();
+                    case chat -> Catalog.chatDefaults(set);
+                    case vision -> Catalog.visionDefaults(set);
                     default -> Json.obj();
                 }, set == null ? null : set.license());
     }
@@ -267,13 +267,18 @@ final class ServerModels implements ModelListing {
         int[] sizes = ModelListing.sizes(contextLengths);
         String name = serverName(id, Placement.Manage.LOAD, placement.served());
         List<Map<String, Object>> out = new ArrayList<>();
-        for (ContextEstimate e : placement.estimate(name, sizes))
-            out.add(Json.obj("contextLength", e.contextLength(), "memoryBytes", e.memoryBytes(), "fits", e.fits(),
+        for (ContextEstimate e : placement.estimate(name, sizes)) {
+            var o = Json.obj("contextLength", e.contextLength(), "memoryBytes", e.memoryBytes(), "fits", e.fits(),
                     "budgetBytes", e.budgetBytes(), "availableBytes", e.availableBytes(),
                     "reason", e.reason() == null ? null : e.reason().code(),
                     // a pin's own check, the server's pin cap with it, for the picker's Pin
                     "pinFits", e.pinFits(), "pinReason", e.pinReason() == null ? null : e.pinReason().code(),
-                    "pinCapBytes", e.pinCapBytes(), "pinnedBytes", e.pinnedBytes()));
+                    "pinCapBytes", e.pinCapBytes(), "pinnedBytes", e.pinnedBytes());
+            // a total the server left out (-1: a caller its access policy doesn't let observe it) isn't shown as one
+            for (String total : List.of("budgetBytes", "availableBytes", "pinCapBytes", "pinnedBytes"))
+                if (o.get(total) instanceof Long n && n < 0) o.remove(total);
+            out.add(o);
+        }
         return out;
     }
 

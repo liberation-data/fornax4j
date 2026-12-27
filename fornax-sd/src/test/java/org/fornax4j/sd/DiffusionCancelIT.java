@@ -1,5 +1,6 @@
 package org.fornax4j.sd;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -18,6 +19,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * Cancel and a throwing progress sink against FLUX.2 [klein] 4B at 512x512, when its files are in the Hugging Face
  * cache; skipped otherwise. No run is allowed to finish: each stops within its first steps.
  */
+@Models("flux2-klein")
 class DiffusionCancelIT {
     static final int STEPS = 8;
     static DiffusionModel model;

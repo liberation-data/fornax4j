@@ -3,6 +3,7 @@ package org.fornax4j.studio;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.fornax4j.api.internal.ChatAssembly;
+import org.fornax4j.http.TestHttpServers;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -17,6 +18,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * A Fornax4j Server's routes as fornax-api's client calls them, answered from what a test sets: {@code /health},
@@ -68,6 +70,8 @@ final class StubFornaxServer implements AutoCloseable {
     final AtomicInteger requests = new AtomicInteger();
     /** Every request's path, as sent (not decoded), in order. */
     final List<String> paths = new CopyOnWriteArrayList<>();
+    /** Every request's {@code Authorization}, or null for none, in the same order. */
+    final List<String> auths = new CopyOnWriteArrayList<>();
     /** {@code /health}'s body, or null for a server without one (a 404). */
     volatile String health = "{\"status\": \"ok\", \"load\": \"on-request\", \"downloads\": true, \"context_sizes\": true}";
     /** Downloads under way, by model: the bytes it has and needs. A test moves them on, or ends them ({@link #finish}). */
@@ -79,6 +83,18 @@ final class StubFornaxServer implements AutoCloseable {
     volatile String downloadBody;
     /** The ids of each download route's request, as decoded, in order: "POST id" or "DELETE id". */
     final List<String> downloads = new CopyOnWriteArrayList<>();
+    /**
+     * Held until counted down before the next download {@code POST} answers, when set, once the download has started
+     * here (or once it is refused, with {@link #downloadStatus}): a server that has acted on the request but whose
+     * answer is slow (#1217). Only that one {@code POST} waits.
+     */
+    final AtomicReference<CountDownLatch> downloadGate = new AtomicReference<>();
+    /** Held, as {@link #downloadGate} is, before the next download {@code DELETE} is acted on and answered. */
+    final AtomicReference<CountDownLatch> cancelGate = new AtomicReference<>();
+    /** The download route's refusal of a {@code DELETE} in place of stopping the download: its status; 0 for none. */
+    volatile int cancelStatus;
+    /** Counted down as each download route's request arrives, after it is recorded in {@link #downloads}. */
+    volatile CountDownLatch downloadAsked = new CountDownLatch(0);
     /** The models loaded, and those pinned, as the listing gives them; the model routes change them. */
     final java.util.Set<String> loaded = java.util.concurrent.ConcurrentHashMap.newKeySet();
     final java.util.Set<String> pinned = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -89,6 +105,8 @@ final class StubFornaxServer implements AutoCloseable {
     volatile String manageBody;
     /** Held until counted down before a model route answers, when set: a load that takes its time. */
     volatile CountDownLatch manageGate;
+    /** Whether the model routes hang up without an answer, once they have the request: a server lost mid-load. */
+    volatile boolean dropManage;
     /** Each model route's request, as decoded, in order: "load id", "unload id", "pin id" or "unpin id". */
     final List<String> manages = new CopyOnWriteArrayList<>();
     /** Each model route's {@code context_length}, in order, 0 where it gave none. */
@@ -130,20 +148,93 @@ final class StubFornaxServer implements AutoCloseable {
     static long memory(int n) { return (1L << 30) + 65536L * n; }
     private final HttpServer http;
 
-    StubFornaxServer() throws IOException {
+    StubFornaxServer() throws IOException { this(false); }
+
+    /**
+     * {@code concurrent}: each request answered on a thread of its own, so that one held doesn't hold the others; else one
+     * at a time. Either way off the server's dispatcher thread, which {@link #close} joins with no timeout (#1290).
+     */
+    StubFornaxServer(boolean concurrent) throws IOException {
         http = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         http.createContext("/", this::handle);   // every path, so that a request anywhere is counted
+        http.setExecutor(concurrent ? java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()
+                : java.util.concurrent.Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().factory()));
         http.start();
     }
 
     String url() { return "http://127.0.0.1:" + http.getAddress().getPort(); }
 
+    /**
+     * The token it proves it holds, as a run of the shared server does: each challenge made with it
+     * ({@code X-Desk-Challenge}, as discovery's stale check and fornax-api's follow-ups send) is answered on whatever
+     * reply ({@code X-Desk-Attestation}). Null for none, as a server not shared. {@link #shareAs} sets it.
+     */
+    volatile String attests;
+
+    /** How long discovery's challenge waits for its answer: a join that takes its time, as a start does. */
+    volatile Duration challengeDelay = Duration.ZERO;
+
+    /**
+     * This stub as the shared server of the data directory {@code data}, with {@code token}: its key, and the token it
+     * attests, written to the discovery file there as {@code fornax server} writes it, in folders only this user may
+     * read, so that {@code SharedServer.connect} finds it and its challenge passes.
+     */
+    StubFornaxServer shareAs(java.nio.file.Path data, String token) throws IOException {
+        key = token;
+        attests = token;
+        java.nio.file.Path file = org.fornax4j.api.ServerDiscovery.file(data);
+        var ownerOnly = java.nio.file.attribute.PosixFilePermissions.fromString("rwx------");
+        for (java.nio.file.Path d = file.getParent(); d != null && !d.equals(data.getParent()); d = d.getParent()) {
+            java.nio.file.Files.createDirectories(d);
+            java.nio.file.Files.setPosixFilePermissions(d, ownerOnly);
+        }
+        java.nio.file.Path tmp = file.resolveSibling("server.json.tmp");
+        java.nio.file.Files.writeString(tmp, "{\"format\": 1, \"url\": \"" + url() + "\", \"port\": "
+                + http.getAddress().getPort() + ", \"pid\": " + ProcessHandle.current().pid() + ", \"version\": "
+                + "\"0.4.9\", \"token\": \"" + token + "\", \"started\": \"2026-12-24T00:00:00Z\"}");
+        java.nio.file.Files.setPosixFilePermissions(tmp, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+        java.nio.file.Files.move(tmp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        return this;
+    }
+
+    /** {@code base64url(HMAC-SHA256(SHA-256(token), label + nonce))}, unpadded: discovery's challenge and answer. */
+    private static String mac(String token, String label, String nonce) {
+        try {
+            byte[] k = java.security.MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8));
+            var hmac = javax.crypto.Mac.getInstance("HmacSHA256");
+            hmac.init(new javax.crypto.spec.SecretKeySpec(k, "HmacSHA256"));
+            return java.util.Base64.getUrlEncoder().withoutPadding()
+                    .encodeToString(hmac.doFinal((label + nonce).getBytes(StandardCharsets.US_ASCII)));
+        } catch (java.security.GeneralSecurityException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    /** Answers a challenge made with {@link #attests} on this reply, as a shared server answers on every reply. */
+    private void attest(HttpExchange ex) {
+        String token = attests, challenge = ex.getRequestHeaders().getFirst("X-Desk-Challenge");
+        if (token == null || challenge == null) return;
+        int dot = challenge.indexOf('.');
+        if (dot < 0) return;
+        String nonce = challenge.substring(0, dot);
+        if (mac(token, "fornax-challenge.v1.", nonce).equals(challenge.substring(dot + 1)))
+            ex.getResponseHeaders().set("X-Desk-Attestation", mac(token, "fornax-attest.v1.", nonce));
+    }
+
     private void handle(HttpExchange ex) throws IOException {
         try (ex) {
             requests.incrementAndGet();
-            paths.add(ex.getRequestURI().getRawPath());
-            String path = ex.getRequestURI().getPath();
             String auth = ex.getRequestHeaders().getFirst("Authorization");
+            auths.add(auth);
+            paths.add(ex.getRequestURI().getRawPath());
+            if (auth == null && ex.getRequestHeaders().getFirst("X-Desk-Challenge") != null
+                    && !challengeDelay.isZero()) {
+                try { Thread.sleep(challengeDelay); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+            attest(ex);
+            String path = ex.getRequestURI().getPath();
             boolean chat = path.equals("/v1/chat/completions");
             if (key != null && !("Bearer " + key).equals(auth) || chat && refuseChats) {
                 send(ex, 401, "{\"error\": {\"message\": \"" + REFUSAL + "\", \"type\": \"invalid_request_error\"}}");
@@ -253,6 +344,10 @@ final class StubFornaxServer implements AutoCloseable {
             try { gate.await(30, TimeUnit.SECONDS); }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         }
+        if (dropManage) {
+            ex.close();
+            return;
+        }
         if (manageStatus != 0) {
             send(ex, manageStatus, manageBody);
             return;
@@ -332,18 +427,32 @@ final class StubFornaxServer implements AutoCloseable {
     private void download(HttpExchange ex, String id) throws IOException {
         String method = ex.getRequestMethod();
         downloads.add(method + " " + id);
-        if (method.equals("DELETE")) {
+        downloadAsked.countDown();
+        if (method.equals("DELETE")) held(cancelGate);
+        if (method.equals("DELETE") && cancelStatus != 0) {
+            send(ex, cancelStatus, "{\"error\": {\"message\": \"the disk is busy\", \"type\": \"server_error\"}}");
+        } else if (method.equals("DELETE")) {
             downloading.remove(id);
             send(ex, 200, Json.write(listed(id)));
         } else if (downloadStatus != 0) {
+            held(downloadGate);
             send(ex, downloadStatus, downloadBody);
         } else if (served.containsKey(id) && !downloading.containsKey(id)) {
             send(ex, 200, Json.write(listed(id)));   // on disk already
         } else {
             downloadErrors.remove(id);
             downloading.putIfAbsent(id, new long[] {0, 1000});
+            held(downloadGate);
             send(ex, 202, Json.write(listed(id)));
         }
+    }
+
+    /** Waits for {@code gate} ({@link #downloadGate} or {@link #cancelGate}), when set, and clears it. */
+    private static void held(AtomicReference<CountDownLatch> held) {
+        CountDownLatch gate = held.getAndSet(null);
+        if (gate == null) return;
+        try { gate.await(30, TimeUnit.SECONDS); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
     }
 
     /** Ends {@code id}'s download: done (served after), or failed with {@code code} and {@code message}. */
@@ -357,6 +466,9 @@ final class StubFornaxServer implements AutoCloseable {
         }
         downloading.remove(id);
     }
+
+    /** What an upsampled image's {@code revised_prompt} starts with, before the request's prompt. */
+    static final String REVISED = "(the server's upsampler) ";
 
     /** The routes {@link #work} answers. */
     private static final java.util.Set<String> WORK = java.util.Set.of("/v1/images/generations", "/v1/images/edits",
@@ -428,8 +540,13 @@ final class StubFornaxServer implements AutoCloseable {
                 var png = new java.io.ByteArrayOutputStream();
                 javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", png);
                 List<Object> data = new ArrayList<>();
-                for (long i = 0; i < Json.num(req, "n", 1); i++)
-                    data.add(Json.obj("b64_json", java.util.Base64.getEncoder().encodeToString(png.toByteArray())));
+                // an upsampled request's images carry the caption drawn from, as fornax-server's do: the stub's own
+                boolean upsampled = Boolean.TRUE.equals(req.get("upsample")) || "true".equals(req.get("upsample"));
+                for (long i = 0; i < Json.num(req, "n", 1); i++) {
+                    var image = Json.obj("b64_json", java.util.Base64.getEncoder().encodeToString(png.toByteArray()));
+                    if (upsampled) image.put("revised_prompt", REVISED + req.get("prompt"));
+                    data.add(image);
+                }
                 send(ex, 200, Json.write(Json.obj("created", 0L, "data", data, "output_format", "png", "size", w + "x" + h)));
             }
         }
@@ -524,6 +641,6 @@ final class StubFornaxServer implements AutoCloseable {
 
     @Override public void close() {
         closing.countDown();
-        http.stop(0);
+        TestHttpServers.stop(http);
     }
 }

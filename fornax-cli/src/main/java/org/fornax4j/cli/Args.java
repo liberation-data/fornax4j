@@ -80,6 +80,13 @@ record Args(List<String> positional, Map<String, String> options, Set<String> fl
         catch (NumberFormatException e) { throw new UsageException("--" + name + " must be a number, not " + v); }
     }
 
+    double doubleOption(String name, double fallback) {
+        String v = options.get(name);
+        if (v == null) return fallback;
+        try { return Double.parseDouble(v); }
+        catch (NumberFormatException e) { throw new UsageException("--" + name + " must be a number, not " + v); }
+    }
+
     String positional(int index) { return index < positional.size() ? positional.get(index) : null; }
 
     List<String> rest(int from) { return from < positional.size() ? positional.subList(from, positional.size()) : List.of(); }

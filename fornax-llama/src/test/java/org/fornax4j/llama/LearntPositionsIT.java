@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -14,8 +15,9 @@ import org.junit.jupiter.api.Test;
  * is its own 1024, so a longer prompt is refused as too long and a reply stops where the positions end. Needs
  * QuantFactory/gpt2-GGUF's gpt2.Q8_0.gguf in the Hugging Face cache, at the commit below; skipped without it.
  */
+@Models("QuantFactory/gpt2-GGUF/gpt2.Q8_0.gguf@7eae6f079f0164bff66b86eea5159f7a368f9381")
 class LearntPositionsIT {
-    static final Path GPT2 = Path.of(System.getProperty("user.home"), ".cache/huggingface/hub",
+    static final Path GPT2 = org.fornax4j.HfCache.root().resolve(
             "models--QuantFactory--gpt2-GGUF/snapshots/7eae6f079f0164bff66b86eea5159f7a368f9381/gpt2.Q8_0.gguf");
     static final LlamaModel.Options FOUR = new LlamaModel.Options(4, 0f, 1f, 0f, 1);
 

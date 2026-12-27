@@ -27,8 +27,8 @@ The version is `fornaxVersion` in `gradle.properties` and `fornax.version` in `p
 yourself, run `./gradlew publishToMavenLocal` in the Fornax repository, then:
 
 ```sh
-./gradlew run -PfornaxLocal=true -PfornaxVersion=0.4.8-SNAPSHOT  # -PfornaxLocal adds ~/.m2 to the repositories
-mvn -q compile exec:java -Dfornax.version=0.4.8-SNAPSHOT       # Maven always looks in ~/.m2 first
+./gradlew run -PfornaxLocal=true -PfornaxVersion=0.4.10-SNAPSHOT  # -PfornaxLocal adds ~/.m2 to the repositories
+mvn -q compile exec:java -Dfornax.version=0.4.10-SNAPSHOT       # Maven always looks in ~/.m2 first
 ```
 
 **Verify your dependencies.** Gradle can check the checksums of everything a build downloads. In your own project you

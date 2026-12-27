@@ -35,6 +35,8 @@ on:
       - native/ffmpeg/ffmpeg.properties
       - .github/scripts/release-deps.sh
       - .github/workflows/release-deps.yml
+      - .github/jdk-pins.txt
+      - .github/actions/setup-jdk/**
   # Daily, too: a natives release can change what resolves with no file changed (the on_central flags), and a new
   # ISO week makes a new key, which the first run of the week (Monday's, at the latest) builds from empty. A cache
   # unused for 7 days is deleted; the exact key's restore counts as a use.
@@ -98,12 +100,11 @@ jobs:
             echo "VERSION=${version%-SNAPSHOT}"
           } >> "$GITHUB_ENV"
 
-      - uses: actions/setup-java@v6
+      # 25 only, as gradle-deps: release.yml's publish restores what this saves, and no job it restores from has the
+      # Java 22 under test on disk.
+      - uses: ./.github/actions/setup-jdk
         with:
-          distribution: temurin
-          java-version: |
-            22
-            25
+          version: 25
 
       - name: The warm cache's key
         id: key

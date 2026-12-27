@@ -118,6 +118,17 @@ export const figureOf = (b: Benchmarks, id: string, group: GroupId): Figure | un
     };
 };
 
+/**
+ * The steps an image model was measured at, which are the catalogue's default for it: every run must have them and
+ * agree, else it throws, so a page that says them fails to build rather than saying a wrong number.
+ */
+export const imageSteps = (b: Benchmarks, id: string): number => {
+    const steps = new Set(Object.values(b.models[id]?.results ?? {}).flatMap((byBackend) => Object.values(byBackend).map((r) => r.image?.steps)));
+    const [only] = steps;
+    if (steps.size !== 1 || typeof only !== 'number') throw new Error(`no one image step count for "${id}" in catalogue-benchmarks.json`);
+    return only;
+};
+
 /** Every catalogue model, placed by its figure or listed as not measured, in the catalogue's order. */
 export const fits = (c: Catalog, b: Benchmarks): { placed: Placed[]; notMeasured: NotMeasured[] } => {
     const placed: Placed[] = [];

@@ -386,20 +386,41 @@ public final class ServerDiscovery {
      */
     static boolean answers(RunningServer s, Predicate<RunningServer> alive, Duration timeout) {
         if (!alive.test(s)) return false;
-        byte[] key = sha256(s.token().reveal());
-        byte[] raw = new byte[16];
-        RANDOM.nextBytes(raw);
-        String nonce = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
-        String challenge = nonce + "." + new String(mac(key, CHALLENGE_LABEL, nonce), StandardCharsets.US_ASCII);
+        Challenge challenge = Challenge.of(s.token());
         try (HttpClient http = HttpClient.newBuilder().connectTimeout(timeout).proxy(HttpClient.Builder.NO_PROXY).build()) {
             var request = HttpRequest.newBuilder(URI.create(s.url() + "/health")).timeout(timeout)
-                    .header(CHALLENGE_HEADER, challenge).GET().build();
+                    .header(CHALLENGE_HEADER, challenge.header()).GET().build();
             var reply = http.sendAsync(request, HttpResponse.BodyHandlers.discarding());
-            List<String> answer;
-            try { answer = reply.get(timeout.toNanos(), TimeUnit.NANOSECONDS).headers().allValues(ANSWER_HEADER); }
+            HttpResponse<Void> answered;
+            try { answered = reply.get(timeout.toNanos(), TimeUnit.NANOSECONDS); }
             catch (TimeoutException | ExecutionException e) { reply.cancel(true); return false; }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
-            // one answer, as the server sends: more could each name a different nonce
+            return challenge.answeredBy(answered);
+        }
+    }
+
+    /**
+     * A challenge to a server to prove it holds {@code token} ({@link #answers}), made afresh for each request: the
+     * token's SHA-256 ({@code key}), the nonce, and {@link #CHALLENGE_HEADER}'s value. fornax-api's shared
+     * {@link Fornax} sends one with each follow-up of work on a server too, as a server without keys takes any token,
+     * the old one included, so only the answer tells the server it was made on from one restarted on its port.
+     */
+    record Challenge(byte[] key, String nonce, String header) {
+        static Challenge of(Secret token) {
+            byte[] key = sha256(token.reveal());
+            byte[] raw = new byte[16];
+            RANDOM.nextBytes(raw);
+            String nonce = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
+            return new Challenge(key, nonce, nonce + "." + new String(mac(key, CHALLENGE_LABEL, nonce),
+                    StandardCharsets.US_ASCII));
+        }
+
+        /**
+         * Whether {@code reply}, of any status, carries one {@link #ANSWER_HEADER} equal to this nonce's MAC, compared
+         * in constant time: one answer, as the server sends, as more could each name a different nonce.
+         */
+        boolean answeredBy(HttpResponse<?> reply) {
+            List<String> answer = reply.headers().allValues(ANSWER_HEADER);
             return answer.size() == 1 && MessageDigest.isEqual(mac(key, ANSWER_LABEL, nonce),
                     answer.get(0).strip().getBytes(StandardCharsets.US_ASCII));
         }
@@ -427,9 +448,13 @@ public final class ServerDiscovery {
      * Whether the server's process is alive: a file whose pid no process has is stale, and nothing is asked. A live
      * pid may still be another process's, which {@link #answers} finds out.
      */
-    static boolean alive(RunningServer s) {
-        return ProcessHandle.of(s.pid()).filter(ProcessHandle::isAlive).isPresent();
-    }
+    static boolean alive(RunningServer s) { return alive(s.pid()); }
+
+    /**
+     * Whether a process {@code pid} is alive, as this process can see it: one in another pid namespace (a Flatpak or
+     * Snap client looking out) may be alive and unseen, which {@link #find} then takes for stale as it does a dead one.
+     */
+    static boolean alive(long pid) { return ProcessHandle.of(pid).filter(ProcessHandle::isAlive).isPresent(); }
 
     /**
      * The discovery file of the data directory {@code dataDir}, for this machine:
@@ -621,19 +646,39 @@ public final class ServerDiscovery {
 
     /**
      * The data directory a server uses unless told otherwise, and so where its discovery file is: {@value #DATA_DIR_ENV}
-     * if it is set and not blank, else the platform's place ({@link #defaultDataDir}).
+     * if it is set and not blank, for a server of an app's own; else the shared server's ({@link SharedLocations}: the
+     * machine's config, the user's, or the platform's place under the account's home), which no other variable of the
+     * caller's moves. The account's home is asked of the OS ({@link org.fornax4j.api.internal.AccountHome}) only in
+     * that last case.
+     *
+     * @throws IllegalStateException for a shared server's config that isn't taken ({@link SharedLocations#resolve()})
+     * @throws org.fornax4j.api.internal.AccountHome.Unknown when the OS can't give the account's home
      */
     public static Path dataDir() {
-        return dataDir(System::getenv, System.getProperty("os.name"), System.getProperty("user.home"));
+        return dataDir(System::getenv, System.getProperty("os.name"), org.fornax4j.api.internal.AccountHome::home);
     }
 
     /**
-     * {@link #dataDir()} with the environment, the OS's name and the home directory given: for {@code fornax server}'s
-     * default {@code --data-dir}, which has its own environment, and tests.
+     * {@link #dataDir()} with the environment, the OS's name and the account's home given: for {@code fornax server}'s
+     * default {@code --data-dir}, which has its own environment, and tests. {@code env} is read for
+     * {@value #DATA_DIR_ENV} alone; {@code home} is asked for only without it.
      */
-    public static Path dataDir(UnaryOperator<String> env, String osName, String home) {
+    public static Path dataDir(UnaryOperator<String> env, String osName, Supplier<String> home) {
         String dir = env.apply(DATA_DIR_ENV);
-        return dir != null && !dir.isBlank() ? Path.of(dir) : defaultDataDir(osName, env, home);
+        return dir != null && !dir.isBlank() ? Path.of(dir) : SharedLocations.resolve(osName, home.get()).dataDir();
+    }
+
+    /**
+     * {@link #dataDir(UnaryOperator, String, Supplier)} with the home {@code home} given as it is. As that, without
+     * {@value #DATA_DIR_ENV} this is the shared server's data directory (#1261), under {@code home} only where no
+     * {@code shared-server.properties} names one: it no longer reads {@code XDG_DATA_HOME} or {@code LOCALAPPDATA}.
+     *
+     * @deprecated use {@link #dataDir(UnaryOperator, String, Supplier)}, which asks for the account's home only when
+     *             it is needed
+     */
+    @Deprecated(since = "0.4.9", forRemoval = true)
+    public static Path dataDir(UnaryOperator<String> env, String osName, String home) {
+        return dataDir(env, osName, () -> home);
     }
 
     /**
@@ -642,11 +687,13 @@ public final class ServerDiscovery {
      * {@code %LOCALAPPDATA%} on Windows (beside the natives' {@code fornax\cache}; pins name models on this machine's
      * disk, so they don't roam), and in {@code $XDG_DATA_HOME} ({@code ~/.local/share} when it is unset or not a full
      * path) elsewhere, inside the {@code fornax} folder install.sh installs into, so deleting that folder to uninstall
-     * takes it too. Here, in the API, because a client finds the server by it as well as the server uses it.
+     * takes it too. Here, in the API, because a client finds the server by it as well as the server uses it. The
+     * shared server's default ({@link SharedLocations}) is this with no environment, {@code env} always null, so that
+     * neither {@code XDG_DATA_HOME} nor {@code LOCALAPPDATA} of whichever app starts it moves it.
      *
      * @param osName the {@code os.name} system property
      * @param env    the environment ({@code System::getenv})
-     * @param home   the {@code user.home} system property
+     * @param home   the account's home
      */
     public static Path defaultDataDir(String osName, UnaryOperator<String> env, String home) {
         String os = osName == null ? "" : osName.toLowerCase(Locale.ROOT);

@@ -83,7 +83,7 @@ bearer=$(printf user:secret-pass | base64 -w0)
 id=0123abcd-4567-89ef-0123-456789abcdef
 # what no line of output may hold: the token, the GitHub token, any body text, a Retry-After's raw value, an injected
 # workflow command
-secrets=(-e secret-pass -e "$bearer" -e ghs_SECRETgithubTOKEN -e BODY-MARKER -e INJECTED -e 'Wed, 21 Oct')
+secrets=(-e secret-pass -e "$bearer" -e ghs_SECRETgithubTOKEN -e SECRETstateless -e BODY-MARKER -e INJECTED -e 'Wed, 21 Oct')
 fail=0 failures=0
 bad() { echo "FAILED: $*"; fail=1; failures=$(( failures + 1 )); }
 
@@ -108,7 +108,7 @@ run() {
   fi
   [[ $out == *"$text"* ]] || bad "$name: no '$text' in: $out"
   ! grep -qF "${secrets[@]}" <<< "$out" || bad "$name: a token, a body or a header in the output: $out"
-  ! grep -qF -e secret-pass -e "$bearer" -e ghs_SECRET "$d/argv" || bad "$name: a token on curl's command line: $(cat "$d/argv")"
+  ! grep -qF -e secret-pass -e "$bearer" -e ghs_SECRET -e SECRETstateless "$d/argv" || bad "$name: a token on curl's command line: $(cat "$d/argv")"
   # the only workflow commands are central.sh's own, at the start of a line
   ! sed -E 's/^::(error|warning|notice):://' <<< "$out" | grep -qF -e '::' -e '##[' \
     || bad "$name: a workflow command in the output: $out"
@@ -250,6 +250,13 @@ answers "$(listing central-deployment-1.2.3)" "$(listing central-deployment-1.2.
 run "state-fetch: none, GitHub says so" 0 none "No run of org/repo kept" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
 [ -z "$(ls -A "$d/state")" ] || bad "state-fetch wrote into the state dir: $(ls "$d/state")"
 grep -q '^GET /repos/org/repo/actions/artifacts?name=central-deployment-1.2.3&per_page=100 Bearer ghs_SECRETgithubTOKEN ' "$d/log" || bad "the listing: $(cat "$d/log")"
+# GitHub's stateless installation token (#1247): ghs_<app id>_<a JWT>, some 520 characters, dots and underscores in it
+stateless="ghs_123456_eyJ$(printf 'SECRETstateless%.0s' {1..10})J9.eyJ$(printf 'stateless_SECRET-%.0s' {1..14})fQ.$(printf 'sig%.0s' {1..43})"
+rm -rf "$d/state"
+answers "$(listing central-deployment-1.2.3)" "$(listing central-deployment-1.2.3-id)"
+run "state-fetch: GitHub's stateless token (${#stateless} characters)" 0 none "No run of org/repo kept" GH_TOKEN="$stateless" \
+  -- state-fetch 1.2.3 "$d/state"
+grep -qF "Bearer $stateless " "$d/log" || bad "the stateless token didn't reach GitHub whole: $(cut -c1-200 "$d/log")"
 answers "$(listing central-deployment-1.2.3 5 true)" "$(listing central-deployment-1.2.3-id)"
 run "state-fetch: an expired artifact is none" 0 none "No run" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
 # a fork's pull request (no Portal token there) can keep an artifact of any name: left out; one from this repository isn't
@@ -274,11 +281,27 @@ answers '{"code": 200, "body": {"total_count": 150, "artifacts": []}}'
 run "state-fetch: more than a page" 2 - "didn't list" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
 answers "$(listing central-deployment-1.2.3 5 false 7 false)"
 run "state-fetch: two intents" 2 - "2 artifacts are named" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
-answers "$(listing central-deployment-1.2.3 5 false)" "$(zipped id "$id")"
+# a release from before #1126 kept its deployment id under the intent marker's name (#1251): a kept upload with that id
+rm -rf "$d/state"
+answers "$(listing central-deployment-1.2.3 5 false)" "$(zipped id "$id")" "$(listing central-deployment-1.2.3-id)"
+run "state-fetch: a pre-#1126 id under the intent's name" 0 found "Found central-deployment-1.2.3 " "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
+[[ $(cat "$d/state/id" 2> /dev/null) == "$id" && ! -e $d/state/intent ]] || bad "the pre-#1126 id: $(ls "$d/state")"
+run "prepare: a pre-#1126 id is an earlier deployment" 0 deployment "An earlier attempt uploaded deployment $id" "${creds[@]}" \
+  -- prepare 1.2.3 "$d/state"
+rm -rf "$d/state"
+answers "$(listing central-deployment-1.2.3 5 false)" "$(zipped id "$id")" "$(listing central-deployment-1.2.3-id 6 false)" "$(zipped id "$id")"
+run "state-fetch: a pre-#1126 id and an -id artifact" 2 - "Two artifacts of Fornax4j 1.2.3 name a deployment id" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
+answers "$(listing central-deployment-1.2.3 5 false)" "$(zipped deployment "$id")"
 run "state-fetch: an intent artifact holding something else" 2 - "something other than its intent file" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
+answers "$(listing central-deployment-1.2.3 5 false)" "$(zipped id 'BODY-MARKER')"
+run "state-fetch: a pre-#1126 id artifact without an id" 2 - "doesn't hold a deployment id" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
 answers "$(listing central-deployment-1.2.3)" "$(listing central-deployment-1.2.3-id 6 false)" "$(zipped id 'BODY-MARKER')"
 run "state-fetch: an id artifact without an id" 2 - "doesn't hold a deployment id" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
 run "state-fetch: no GitHub token" 2 - "GH_TOKEN must be set" -- state-fetch 1.2.3 "$d/state"
+run "state-fetch: a GitHub token over 4096 characters" 2 - "GH_TOKEN must be set" GH_TOKEN="ghs_$(printf 'a%.0s' {1..4093})" \
+  -- state-fetch 1.2.3 "$d/state"
+run "state-fetch: a GitHub token of a character it can't carry" 2 - "GH_TOKEN must be set" GH_TOKEN='ghs_a"b' \
+  -- state-fetch 1.2.3 "$d/state"
 answers "$(listing central-deployment-1.2.3 5 false)" '{"code": 200, "body": "BODY-MARKER"}'
 run "state-fetch: an artifact that isn't a zip" 2 - "isn't a zip" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
 answers "$(listing central-deployment-1.2.3 5 false)" "$(zipped intent 'run=70 attempt=2 BODY-MARKER')"

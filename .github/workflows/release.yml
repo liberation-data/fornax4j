@@ -8,13 +8,14 @@
 # and signs every jar as a release does (with a throwaway key, #1171), and stops before the upload; the signed
 # repository is left as an artifact to look through. A run by hand that isn't a dry run must be on a v* tag.
 # A release also gets, attached on GitHub, the fornax command's distribution for each platform and a SHA256SUMS of
-# them, which install.sh (fornax4j.org/install.sh) installs from; a dry run keeps them as an artifact.
+# them, which install.sh (fornax4j.org/install.sh) installs from, and the release manifest (manifest.json) that names
+# them for an app's installer, each signed with minisign (#1378); a dry run keeps them as an artifact.
 # It gets the docs as Markdown too, fornax4j-docs-<version>.zip (its format is in RELEASING.md) and every page in one
 # file, fornax4j-docs-<version>.md, built by the docs job
 # from the tagged tree, with its line in SHA256SUMS and its own .sha256.
 # After a release, verify-central waits for repo1.maven.org to serve it and builds samples/hello-fornax from there.
 # Only then does docs-assets attach the docs, and run the Website workflow, which serves the newest release that has
-# its docs zip: so the site's docs are always a release Maven Central has (#857).
+# its docs files: so the site's docs are always a release Maven Central has (#857).
 # The natives jars have versions of their own and are published only when Maven Central hasn't got them: the engines'
 # (fornax-natives-<platform>, #795), ONNX Runtime's (fornax-onnxruntime-<os>-<arch>) and ffmpeg's (fornax-ffmpeg-<os>-<arch>,
 # for fornax-av). See the natives-central, onnxruntime-central and ffmpeg-central jobs.
@@ -28,7 +29,9 @@
 # Portal or upload to it (.github/scripts/central.sh prepare and publish, #1126), which build, download and unpack
 # nothing. Every other job asks repo1.maven.org, which needs no token. portal-token-check.yml checks the environment's
 # token without uploading. The signing key (SIGNING_KEY and SIGNING_PASSWORD) is the environment's alone too (#1171): a
-# dry run signs with a throwaway key (.github/scripts/signing-key.sh).
+# dry run signs with a throwaway key (.github/scripts/signing-key.sh). The tests on Java 22 run in a job of their own,
+# java22, with no secrets and outside the environment, and publish needs it: a JDK under test never shares a runner with
+# the signing key or the publishing tokens.
 name: Release
 
 on:
@@ -296,10 +299,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-java@v6
+      - uses: ./.github/actions/setup-jdk
         with:
-          distribution: temurin
-          java-version: 25
+          version: 25
 
       - uses: actions/download-artifact@v8
         with:
@@ -447,11 +449,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Everything the publish job's Gradle and Maven steps download, fetched before the approval and cached for this run:
-  # Maven Central now and then refuses a runner, and when the publish job met that it failed after the approval (#737).
-  # Here a retry costs no approval, and publish restores the cache and builds offline. Runs only this repository's
-  # build, and gets no secrets. It starts from the warm cache release-deps.yml keeps on main, so a tag fetches only what
-  # changed since (#1165); .github/scripts/release-deps.sh says what is in its key, and why a release may use it.
+  # Everything the publish and java22 jobs' Gradle and Maven steps download, fetched before the approval and cached for
+  # this run: Maven Central now and then refuses a runner, and when the publish job met that it failed after the approval
+  # (#737). Here a retry costs no approval, and publish and java22 restore the cache and build offline. Runs only this
+  # repository's build, and gets no secrets. It starts from the warm cache release-deps.yml keeps on main, so a tag
+  # fetches only what changed since (#1165); .github/scripts/release-deps.sh says what is in its key, and why a release
+  # may use it.
   gradle-deps:
     name: Gradle and Maven dependencies
     needs: [version, natives-central, onnxruntime-central, ffmpeg-central]
@@ -474,13 +477,11 @@ jobs:
         with:
           persist-credentials: false
 
-      # As publish sets them up: Gradle's toolchains read both.
-      - uses: actions/setup-java@v6
+      # 25 only, as publish: no job whose output publish restores ever has the Java 22 under test on disk. The fetch
+      # never asks for 22 (only java22's test passes -Pfornax.testJdk=22), so the cache holds the same without it.
+      - uses: ./.github/actions/setup-jdk
         with:
-          distribution: temurin
-          java-version: |
-            22
-            25
+          version: 25
 
       # Keyed by the run and not the attempt, so a re-run of publish alone finds it. A re-run of this job finds it too
       # when it was saved, and skips the rest: a cache key can be saved only once.
@@ -588,17 +589,123 @@ jobs:
           lookup-only: true
           fail-on-cache-miss: true
 
+  # The Java modules' tests on Java 22, which the jars are compiled for (options.release in build.gradle), in a job of
+  # their own: a JDK under test never shares a runner with the signing key or the publishing tokens, so this job gets no
+  # secrets and isn't in the release environment. publish needs it, so a failure here stops the release, a dry run's
+  # too, before anything is signed and before a maintainer is asked to approve the upload. Its steps up to the test
+  # are publish's own, as publish runs them.
+  java22:
+    name: Test on Java 22
+    needs: [version, natives-central, natives, onnxruntime-central, onnxruntime, ffmpeg-central, ffmpeg, gradle-deps]
+    # As publish's: natives, onnxruntime and ffmpeg may be skipped, when Maven Central has their jars (and only then).
+    if: >-
+      ${{ !cancelled()
+      && needs.version.result == 'success' && needs.natives-central.result == 'success'
+      && (needs.natives.result == 'success'
+      || (needs.natives.result == 'skipped' && needs.natives-central.outputs.on_central == 'true'))
+      && needs.gradle-deps.result == 'success' && needs.onnxruntime-central.result == 'success'
+      && (needs.onnxruntime.result == 'success'
+      || (needs.onnxruntime.result == 'skipped' && needs.onnxruntime-central.outputs.on_central == 'true'))
+      && needs.ffmpeg-central.result == 'success'
+      && (needs.ffmpeg.result == 'success'
+      || (needs.ffmpeg.result == 'skipped' && needs.ffmpeg-central.outputs.on_central == 'true')) }}
+    runs-on: ubuntu-24.04
+    # the test's 60 minutes, with room for the checkout, Java, the cache and the artifacts
+    timeout-minutes: 80
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      NATIVES_ON_CENTRAL: ${{ needs.natives-central.outputs.on_central }}
+      NAT: -Pfornax.natives.central=${{ needs.natives-central.outputs.on_central }}
+      ORT_ON_CENTRAL: ${{ needs.onnxruntime-central.outputs.on_central }}
+      ORT: -Pfornax.onnxruntime.central=${{ needs.onnxruntime-central.outputs.on_central }}
+      FFMPEG_ON_CENTRAL: ${{ needs.ffmpeg-central.outputs.on_central }}
+      FF: -Pfornax.ffmpeg.central=${{ needs.ffmpeg-central.outputs.on_central }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # 22 for the tests; 25, the last, is JAVA_HOME and builds.
+      - uses: ./.github/actions/setup-jdk
+        with:
+          version: 22
+      - uses: ./.github/actions/setup-jdk
+        with:
+          version: 25
+
+      # What gradle-deps fetched, before the approval: every Gradle step below runs --offline, so it needs no network to
+      # configure or build, and a dependency missing from the cache fails at once and names itself. The paths are
+      # gradle-deps' own; the cache is found only under the same ones.
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+            ${{ runner.temp }}/m2
+          key: gradle-release-${{ github.run_id }}
+          fail-on-cache-miss: true
+
+      # Back into build/native/<dir>, where native/build.sh left them, when this release publishes them.
+      - uses: actions/download-artifact@v8
+        if: env.NATIVES_ON_CENTRAL == 'false'
+        with:
+          name: natives-linux-x86_64-vulkan
+          path: build/native/linux-x86_64-vulkan
+      - uses: actions/download-artifact@v8
+        if: env.NATIVES_ON_CENTRAL == 'false'
+        with:
+          name: natives-macos-aarch64-metal
+          path: build/native/macos-arm64-metal
+
+      # ONNX Runtime's libraries, built from source without telemetry, into build/onnxruntime/<os>-<arch>, when this
+      # release publishes them
+      - uses: actions/download-artifact@v8
+        if: env.ORT_ON_CENTRAL == 'false'
+        with:
+          pattern: onnxruntime-*
+          path: build/onnxruntime-artifacts
+      - name: ONNX Runtime's libraries into place
+        if: env.ORT_ON_CENTRAL == 'false'
+        run: |
+          for d in build/onnxruntime-artifacts/onnxruntime-*; do
+            p=${d##*/onnxruntime-}; mkdir -p "build/onnxruntime/$p"; cp "$d"/* "build/onnxruntime/$p/"
+          done
+
+      # ffmpeg's libraries and the shim, built and checked on each platform, into build/ffmpeg/<os>-<arch>, when this
+      # release publishes them
+      - uses: actions/download-artifact@v8
+        if: env.FFMPEG_ON_CENTRAL == 'false'
+        with:
+          pattern: ffmpeg-*
+          path: build/ffmpeg-artifacts
+      - name: ffmpeg's libraries into place
+        if: env.FFMPEG_ON_CENTRAL == 'false'
+        run: |
+          for d in build/ffmpeg-artifacts/ffmpeg-*; do
+            p=${d##*/ffmpeg-}; mkdir -p "build/ffmpeg/$p"; cp "$d"/* "build/ffmpeg/$p/"
+          done
+
+      # The same tests as publish's "Build and test", on Java 22: some 31 minutes, up from 11 in early December 2026, so
+      # its timeout leaves room to grow.
+      - name: Test on Java 22
+        timeout-minutes: 60
+        run: ./gradlew --no-daemon --offline test -Pversion="$VERSION" "$NAT" "$ORT" "$FF" -Pfornax.natives.require=true -Pfornax.testJdk=22 -Porg.gradle.java.installations.fromEnv=JAVA_HOME_22_X64
+
   publish:
     name: Publish ${{ needs.version.outputs.version }}${{ needs.version.outputs.dry_run == 'true' && ' (dry run)' || '' }}
-    needs: [version, natives-central, natives, metal-smoke, onnxruntime-central, onnxruntime, ffmpeg-central, ffmpeg, docs, gradle-deps]
-    # Every job before it passed, but natives (with metal-smoke), onnxruntime and ffmpeg may be skipped, when Maven
-    # Central has their jars (and only then): a skipped job would skip this one too without the condition.
+    needs: [version, natives-central, natives, metal-smoke, onnxruntime-central, onnxruntime, ffmpeg-central, ffmpeg, docs, gradle-deps, java22]
+    # Every job before it passed (java22 too: a failed or skipped Java 22 test means nothing is signed or published),
+    # but natives (with metal-smoke), onnxruntime and ffmpeg may be skipped, when Maven Central has their jars (and only
+    # then): a skipped job would skip this one too without the condition.
     if: >-
       ${{ !cancelled()
       && needs.version.result == 'success' && needs.natives-central.result == 'success'
       && ((needs.natives.result == 'success' && needs.metal-smoke.result == 'success')
       || (needs.natives.result == 'skipped' && needs.metal-smoke.result == 'skipped' && needs.natives-central.outputs.on_central == 'true'))
-      && needs.docs.result == 'success' && needs.gradle-deps.result == 'success' && needs.onnxruntime-central.result == 'success'
+      && needs.docs.result == 'success' && needs.gradle-deps.result == 'success' && needs.java22.result == 'success'
+      && needs.onnxruntime-central.result == 'success'
       && (needs.onnxruntime.result == 'success'
       || (needs.onnxruntime.result == 'skipped' && needs.onnxruntime-central.outputs.on_central == 'true'))
       && needs.ffmpeg-central.result == 'success'
@@ -634,13 +741,10 @@ jobs:
         with:
           persist-credentials: false
 
-      # 22 for the tests on the oldest Java Fornax supports; 25, the last, is JAVA_HOME and builds.
-      - uses: actions/setup-java@v6
+      # 25 builds; the tests on Java 22 ran in java22.
+      - uses: ./.github/actions/setup-jdk
         with:
-          distribution: temurin
-          java-version: |
-            22
-            25
+          version: 25
 
       # What gradle-deps fetched, before the approval: every Gradle step below runs --offline, so it needs no network to
       # configure or build, and a dependency missing from the cache fails at once and names itself. The paths are
@@ -697,13 +801,11 @@ jobs:
       # The Java modules' unit tests; the engine tests skip themselves without models. fornax-onnx's run on ONNX Runtime
       # from its natives jar (built here, or Central's), and fornax-av's on ffmpeg's, and fail rather than skip if it
       # isn't there. fornax-av's tests that need the shim's test copy skip here: they ran with it in the ffmpeg build
-      # jobs, when this release builds ffmpeg (#920).
+      # jobs, when this release builds ffmpeg (#920). It takes some 13 to 20 minutes; its timeout ends a hung test long
+      # before the job's 150 minutes would (#1290).
       - name: Build and test
+        timeout-minutes: 45
         run: ./gradlew --no-daemon --offline build -Pversion="$VERSION" "$NAT" "$ORT" "$FF" -Pfornax.natives.require=true -Pfornax.onnx.require=true -Pfornax.av.require=true
-
-      # The same tests on Java 22, which the jars are compiled for (options.release in build.gradle).
-      - name: Test on Java 22
-        run: ./gradlew --no-daemon --offline test -Pversion="$VERSION" "$NAT" "$ORT" "$FF" -Pfornax.natives.require=true -Pfornax.testJdk=22 -Porg.gradle.java.installations.fromEnv=JAVA_HOME_22_X64
 
       # Everything signed, into a local repository: what a release uploads, and what a dry run stops at. The signing
       # key is the release environment's (#1171): a real release signs with it or fails, and a dry run, which isn't in
@@ -931,14 +1033,49 @@ jobs:
           (cd "$out" && sha256sum fornax-cli-*.zip "${docs[@]}" > SHA256SUMS && for d in "${docs[@]}"; do sha256sum "$d" > "$d.sha256"; done && cat SHA256SUMS)
           ls -l "$out"
 
-      # The Linux download, installed the way a user installs it, into a throwaway home, and run.
+      # The Linux download, installed the way a user installs it, and run. install.sh installs under the account's home
+      # from the user database, never HOME (#1261), so the launcher is looked for there (#1305); the hosted runner is
+      # thrown away after the job, so the install in its home costs nothing.
       - name: Install it with install.sh
         run: |
           set -euo pipefail
-          home="$RUNNER_TEMP/install-home"
-          mkdir -p "$home"
-          HOME="$home" FORNAX_DIST_URL="file://$RUNNER_TEMP/cli-dist" FORNAX_VERSION="$VERSION" sh website/public/install.sh
-          "$home/.local/bin/fornax" --version | grep -Fx "fornax $VERSION"
+          FORNAX_DIST_URL="file://$RUNNER_TEMP/cli-dist" FORNAX_VERSION="$VERSION" sh website/public/install.sh
+          acct=$(getent passwd "$(id -un)" | cut -d: -f6)
+          "$acct/.local/bin/fornax" --version | grep -Fx "fornax $VERSION"
+
+      # The release manifest (#1378): manifest.json, as the sharing spec describes it, for the fornax-cli downloads
+      # above: an entry per platform with its URL, size, unzipped size, SHA-256 and signature's URL. release-assets
+      # attaches it, so releases/latest/download/manifest.json is always the latest release's.
+      - name: Write the release manifest
+        run: scripts/release-manifest.sh "$RUNNER_TEMP/cli-dist" "$VERSION"
+
+      # minisign from Ubuntu's own archive, logging its version. The runner's Microsoft apt source answers 403 at
+      # times, and nothing here comes from it, so it goes first (#910).
+      - name: Install minisign
+        run: |
+          set -euo pipefail
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          sudo apt-get update -qq && sudo apt-get install -y -qq minisign > /dev/null
+          minisign -v
+
+      # manifest.json, SHA256SUMS and each fornax-cli zip, signed with minisign in legacy mode (-l: Ed25519 over the
+      # file itself, which fornax-api's Minisign checks with the JDK alone), each with a .minisig beside it that
+      # release-assets attaches (.github/scripts/minisign-sign.sh, tested by minisign-sign-test.sh in CI). The same set
+      # release-assets verifies and uploads: a file added here is added there too. The key (MINISIGN_SECRET_KEY, the key
+      # file, and MINISIGN_PASSWORD) is the release environment's alone, as the Maven signing key is (#1171): a release
+      # signs with it or fails here, before anything is uploaded. The script gives minisign the key through a pipe and
+      # the password on its stdin, so neither is written to disk nor on a command line, and runs nothing else while it
+      # holds them. A dry run gets neither and signs with a throwaway key made here. Then every signature is checked
+      # against the key it must be: the repository's fornax4j-release.pub in a release, so one signed with any other key
+      # fails the release.
+      - name: Sign the downloads with minisign
+        env:
+          MINISIGN_SECRET_KEY: ${{ needs.version.outputs.dry_run != 'true' && secrets.MINISIGN_SECRET_KEY || '' }}
+          MINISIGN_PASSWORD: ${{ needs.version.outputs.dry_run != 'true' && secrets.MINISIGN_PASSWORD || '' }}
+        run: |
+          set -euo pipefail
+          zips=("$RUNNER_TEMP/cli-dist/fornax-cli-$VERSION-"*.zip)
+          .github/scripts/minisign-sign.sh "$RUNNER_TEMP/cli-dist" "$VERSION" manifest.json SHA256SUMS "${zips[@]##*/}"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -976,8 +1113,9 @@ jobs:
       # between the two) is can't tell, and only a person clears it (the step's error says how). The artifacts are looked
       # up across every run, not only this one's attempts, as a run started again by hand on the same tag shares none of
       # this run's artifacts, and asking repo1.maven.org instead would not help: a deployment in flight isn't on repo1.
+      # A dry run lists them too (it only reads, and finds a release's markers, or none, never writes one), so it meets
+      # this check as the release will: a GitHub token it can't use fails the dry run, not the release (#1248).
       - name: What any run kept of this version's upload
-        if: env.DRY_RUN != 'true'
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1035,9 +1173,10 @@ jobs:
             *) echo "::error::Couldn't tell whether Maven Central took Fornax4j $VERSION: see the steps above"; exit 1 ;;
           esac
 
-  # After the upload to Maven Central: the fornax-cli downloads and their SHA256SUMS, which install.sh fetches, onto the
-  # GitHub release. Not the docs: docs-assets attaches them once Central serves the release. One of the two jobs that
-  # write to the repository; neither runs a build.
+  # After the upload to Maven Central: the fornax-cli downloads and their SHA256SUMS, which install.sh fetches, and the
+  # release manifest, each with its minisign signature (#1378), onto the GitHub release. Not the docs: docs-assets
+  # attaches them once Central serves the release. One of the two jobs that write to the repository; neither runs a
+  # build.
   release-assets:
     name: Attach the fornax-cli downloads to v${{ needs.version.outputs.version }}
     needs: [version, publish]
@@ -1052,10 +1191,25 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      # fornax4j-release.pub alone, to check the signatures against
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: fornax4j-release.pub
+          sparse-checkout-cone-mode: false
+
       - uses: actions/download-artifact@v8
         with:
           name: fornax-cli-dist-${{ env.VERSION }}
           path: cli-dist
+
+      # minisign from Ubuntu's own archive, as the publish job installs it (the Microsoft apt source first, #910).
+      - name: Install minisign
+        run: |
+          set -euo pipefail
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          sudo apt-get update -qq && sudo apt-get install -y -qq minisign > /dev/null
+          minisign -v
 
       - name: Upload them
         run: |
@@ -1065,7 +1219,14 @@ jobs:
             echo "::notice::no GitHub release v$VERSION to attach the fornax-cli downloads to"; exit 0
           fi
           (cd cli-dist && sha256sum -c SHA256SUMS)
-          gh release upload "v$VERSION" cli-dist/fornax-cli-*.zip cli-dist/SHA256SUMS --clobber
+          # What is attached, each with its .minisig: the set the publish job's "Sign the downloads with minisign" signs
+          # (a file added there is added here). Each must verify with fornax4j-release.pub, or nothing is attached.
+          files=(cli-dist/fornax-cli-"$VERSION"-*.zip cli-dist/SHA256SUMS cli-dist/manifest.json)
+          for f in "${files[@]}"; do
+            minisign -V -q -p fornax4j-release.pub -m "$f" -x "$f.minisig" \
+              || { echo "::error::${f#cli-dist/} doesn't verify with fornax4j-release.pub"; exit 1; }
+          done
+          gh release upload "v$VERSION" "${files[@]}" "${files[@]/%/.minisig}" --clobber
 
   # After a release: wait until Maven Central serves every artifact, then build the sample from Central alone, the
   # way a user would (built, not run: runners have no GPU to run it on). No secrets: it asks repo1.maven.org alone, as
@@ -1099,25 +1260,8 @@ jobs:
           CENTRAL_BUDGET: 1800
         run: |
           set -euo pipefail
-          {
-            # the BOM first: what the sample resolves from
-            echo "org.fornax4j fornax-bom $VERSION pom"
-            for a in fornax fornax-api fornax-gpu-arbiter fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-onnx fornax-av fornax-server fornax-cli \
-                     fornax-natives-linux-x86_64-vulkan fornax-natives-macos-aarch64-metal; do
-              echo "org.fornax4j $a $VERSION pom"; echo "org.fornax4j $a $VERSION jar"
-            done
-            echo "org.fornax4j fornax-natives $VERSION pom"; echo "org.fornax4j fornax-onnxruntime $VERSION pom"; echo "org.fornax4j fornax-ffmpeg $VERSION pom"
-            # ffmpeg's jars at their own version, likewise
-            ff=$(sed -n 's/^artifact\.version=//p' native/ffmpeg/ffmpeg.properties)
-            for p in $(sed -n 's/^platforms=//p' native/ffmpeg/ffmpeg.properties | tr ',' ' '); do
-              echo "org.fornax4j fornax-ffmpeg-$p $ff pom"; echo "org.fornax4j fornax-ffmpeg-$p $ff jar"
-            done
-            # ONNX Runtime's jars at their own version, which the selector POM and the BOM name: this release's, or an earlier one's
-            ort=$(sed -n 's/^artifact\.version=//p' native/onnxruntime/onnxruntime.properties)
-            for p in $(sed -n 's/^platforms=//p' native/onnxruntime/onnxruntime.properties | tr ',' ' '); do
-              echo "org.fornax4j fornax-onnxruntime-$p $ort pom"; echo "org.fornax4j fornax-onnxruntime-$p $ort jar"
-            done
-          } > "$RUNNER_TEMP/files"
+          # each natives family at its own artifact.version, as the BOM names it (#1257)
+          /usr/bin/bash .github/scripts/central-files.sh "$VERSION" > "$RUNNER_TEMP/files"
           /usr/bin/bash .github/scripts/central.sh await-served < "$RUNNER_TEMP/files"
 
       # served. Anything else fails: a file still a 404 (missing), or repo1 unable to tell.
@@ -1134,10 +1278,9 @@ jobs:
             echo "::error::Couldn't tell whether Maven Central has Fornax4j $VERSION: repo1.maven.org couldn't say (throttled). Re-run the job"; exit 1
           fi
 
-      - uses: actions/setup-java@v6
+      - uses: ./.github/actions/setup-jdk
         with:
-          distribution: temurin
-          java-version: 25
+          version: 25
 
       # Gradle and Maven resolve from repo1.maven.org, which may still throttle, or not yet serve a file the Portal has
       # published. A build that failed on that (a 429, a 5xx, or an org.fornax4j file not found) is run again after
@@ -1166,7 +1309,7 @@ jobs:
             || { echo "::error::Maven took no natives jar from fornax-natives"; cat "$RUNNER_TEMP/maven-deps.txt"; exit 1; }
 
   # Once Maven Central serves the release (verify-central): the docs zip and single file with their .sha256 onto the
-  # GitHub release, then the Website workflow, which takes its docs from the newest release that has its docs zip
+  # GitHub release, then the Website workflow, which takes its docs from the newest release that has its docs files
   # (website/scripts/docs-from-release.sh). So a release's docs reach fornax4j.org only once it is on Central. A
   # verify-central that failed or timed out and is re-run ("Re-run failed jobs") re-runs this job with it, as GitHub
   # re-runs the jobs that need a failed one; the artifact it attaches is the first attempt's (publish isn't re-run).

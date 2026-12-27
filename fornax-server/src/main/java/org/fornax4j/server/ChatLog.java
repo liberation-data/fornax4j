@@ -108,7 +108,10 @@ final class ChatLog {
                     : tally.firstOutputAt() < 0 ? "reading" : "generating");
         // the reply made, but the client gone as it went out: a write that failed
         if (failure instanceof java.io.IOException) return "gone while sending";
-        int status = (failure instanceof ApiError a ? a : ApiError.server(failure)).status;
+        // the pool's refusal for want of memory, also wrapped, is ApiError.server's 409, said without its body, which
+        // would decide on each holder through the gate (Access#knowing) just for the line
+        int status = failure instanceof ApiError a ? a.status : ApiError.noRoom(failure) != null ? 409
+                : ApiError.server(failure).status;
         return (status < 500 ? "refused " : "failed ") + status;
     }
 

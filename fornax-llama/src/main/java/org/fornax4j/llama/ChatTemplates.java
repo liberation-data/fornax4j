@@ -3,6 +3,7 @@ package org.fornax4j.llama;
 import org.fornax4j.Isolation;
 import org.fornax4j.LocalModels;
 import org.fornax4j.NativeLibrary;
+import org.fornax4j.Once;
 import org.fornax4j.api.Capability;
 
 import java.lang.foreign.FunctionDescriptor;
@@ -48,11 +49,12 @@ final class ChatTemplates {
      */
     static final boolean GENERIC_TOOLS = true;
 
-    /** The engine's function, bound on first use, as {@link LlamaModel}'s are: loading the library starts no backend. */
-    private static final class N {
-        static final MethodHandle BACKEND_STARTED = NativeLibrary.load("fornax_llama").function(
-                "fornax_llama_backend_started", FunctionDescriptor.of(JAVA_INT));
-    }
+    /**
+     * The engine's function, bound on first use, as {@link LlamaModel}'s are: loading the library starts no backend. A
+     * failure isn't kept, so the next use tries again.
+     */
+    private static final Once<MethodHandle> BACKEND_STARTED = new Once<>(() -> NativeLibrary.load("fornax_llama").function(
+            "fornax_llama_backend_started", FunctionDescriptor.of(JAVA_INT)));
 
     /**
      * What was read from one file: the engine's bits, and why it couldn't when they are {@link #UNREADABLE}.
@@ -155,7 +157,7 @@ final class ChatTemplates {
     static Read classify(Supplier<GgufHeaders> headers, Path gguf) {
         try {
             return headers.get().chatTraits(gguf);
-        } catch (LinkageError e) {   // the library isn't there, or its GPU check refused it (ExceptionInInitializerError)
+        } catch (LinkageError e) {   // the library isn't there, or its GPU check refused it: the next read tries again
             return new Read(UNREADABLE, noLibrary(e), false);
         }
     }
@@ -171,7 +173,7 @@ final class ChatTemplates {
      * templates never does. It loads the engine library in this JVM, as reading one here does ({@link #classify(Path)}).
      */
     static boolean backendStarted() {
-        try { return (int) N.BACKEND_STARTED.invokeExact() != 0; }
-        catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+        try { return (int) BACKEND_STARTED.get().invokeExact() != 0; }
+        catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
     }
 }

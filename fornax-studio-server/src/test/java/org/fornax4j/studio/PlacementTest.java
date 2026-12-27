@@ -13,6 +13,7 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.io.UncheckedIOException;
 import java.net.ServerSocket;
+import java.net.URI;
 import java.net.http.HttpClient;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -368,6 +369,35 @@ class PlacementTest {
             assertEquals("the server refused the key (" + server.url() + ")", e.getMessage());
             assertFalse(e.getMessage().contains("SERVER-SAID"));
             assertEquals(1, server.requests.get(), "asked once");
+        }
+    }
+
+    /**
+     * The server's health is asked directly when the server is on this machine: the JVM's proxy selector, which a
+     * debugging proxy may be set in, is never asked, as fornax-api's client never asks it of such a server. The
+     * selector is set before the placement is made, as a client made then would otherwise take it as its own.
+     */
+    @Test void theHealthOfAServerOnThisMachineNeverAsksTheProxySelector() throws Exception {
+        var said = new Placement.Health[1];
+        var selector = RecordingProxySelector.during(() -> {
+            try (var p = new Placement(server.url(), null, true, true)) { return said[0] = p.health(); }
+        });
+        assertNotEquals(Placement.Health.UNKNOWN, said[0], "the stub answered");
+        assertFalse(selector.askedAbout(URI.create(server.url()).getPort()), selector.asked.toString());
+    }
+
+    /**
+     * The health of a server elsewhere goes through the JVM's proxy selector, as it may need one: the selector as it is
+     * when asked, not when the placement was made.
+     */
+    @Test void theHealthOfAServerElsewhereAsksTheProxySelector() throws Exception {
+        Duration before = Placement.askTimeout;
+        Placement.askTimeout = Duration.ofMillis(300);
+        try (var p = new Placement("http://192.0.2.1:9", null, true, true)) {   // TEST-NET: nothing answers
+            var selector = RecordingProxySelector.during(p::health);
+            assertTrue(selector.askedAbout(9), selector.asked.toString());
+        } finally {
+            Placement.askTimeout = before;
         }
     }
 

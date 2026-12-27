@@ -1,6 +1,7 @@
 # Builds the website (website/) and publishes it to GitHub Pages at fornax4j.org: the site from main, and the docs from
-# the newest Fornax4j release that has its docs zip (website/scripts/docs-from-release.sh, which lists what the docs
-# are), which release.yml attaches only once Maven Central serves the release, so the docs describe what is on Central
+# the newest Fornax4j release by version that has its docs zip, single file and .sha256 files, not a draft or
+# pre-release (website/scripts/docs-from-release.sh, which lists what the docs are),
+# which release.yml attaches only once Maven Central serves the release, so the docs describe what is on Central
 # (#857). With them, as Markdown: /docs.zip and /fornax4j-docs.md, that release's own (taken from its GitHub release,
 # checked against its sha256s; the build fails if it can't take them), and /llms-full.txt and /llms.txt, the same pages,
 # offered at /docs/download/. A pull request that touches the site builds its own head, docs included, and a release's
@@ -18,7 +19,7 @@ on:
     # default branch's copy of this file.
     schedule:
         - cron: '23 3 * * *'
-    # By hand, and by a release: release.yml's docs-assets runs it once it has attached the docs zip.
+    # By hand, and by a release: release.yml's docs-assets runs it once it has attached the docs files.
     workflow_dispatch:
 
 permissions:
@@ -45,11 +46,12 @@ jobs:
               run: |
                   shellcheck -S warning website/scripts/docs-from-release.sh website/scripts/docs-from-release-test.sh
                   website/scripts/docs-from-release-test.sh
-            # The docs from the newest release that has its docs zip, the rest from main; a pull request builds its own
+            # The docs from the newest release by version that has all its docs files, the rest from
+            # main; a pull request builds its own
             # head. It exports FORNAX_DOCS_TAG, the release the build takes /docs.zip from, and FORNAX_DOCS_RELEASE, which
             # each docs page names in its fornax4j:docs-release meta tag (src/components/docs/Head.astro). Node 24 runs
             # its check that the docs name the release (scripts/docs-markdown.ts), which only warns.
-            - name: The docs from the latest release
+            - name: The docs from the newest release that has them
               if: github.event_name != 'pull_request'
               run: website/scripts/docs-from-release.sh
               env:
@@ -74,7 +76,8 @@ jobs:
                   unzip -l "$RUNNER_TEMP/docs/fornax4j-docs-$version.zip"
                   ls -l "$RUNNER_TEMP/docs/fornax4j-docs-$version.md"
             # Writes the docs downloads into public/ first, and fails unless dist/ has them all, /docs.zip for the
-            # latest release (scripts/docs-markdown.ts). CI=true here, so it never falls back to the working tree's
+            # release it was taken from (scripts/docs-markdown.ts). CI=true here, so it never
+            # falls back to the working tree's
             # pages.
             - run: npm run build
               working-directory: website

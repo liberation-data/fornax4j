@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.HfCache;
@@ -17,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** close() against Qwen3 4B: each test loads its own instance (one at a time) and closes it under load. */
+@Models("qwen3-4b")
 class LlamaCloseIT {
     static final String REPO = "unsloth/Qwen3-4B-Instruct-2507-GGUF", FILE = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf";
     static final List<Message> COUNT = List.of(Message.user("Count from 1 to 300, one number per line, nothing else."));

@@ -134,6 +134,27 @@ final class VersionRange {
         return true;
     }
 
+    /**
+     * Whether {@code version} is older than every version in the range: below its lower bound, or on an earlier line
+     * than its line. False for {@link #ANY}, a version in the range, one above it, one with no lower bound to be
+     * below, and one that can't be read ({@code dev}), which may be anything. {@link SharedServer} asks it of an
+     * installed launcher's recorded version, to pass over an install too old for the app ({@link
+     * SharedServer.Options.Builder#olderInstall}) and never one that is newer.
+     */
+    boolean below(String version) {
+        if (!checks() || version == null || contains(version)) return false;
+        Optional<Version> parsed = Version.of(version.strip());
+        if (parsed.isEmpty()) return false;
+        Version x = parsed.get();
+        if (line != null) {   // 0.4 starts at 0.4.0, 1 at 1.0.0; a line's pre-releases are in it, so not here
+            Version start = Version.of(line).orElseThrow();
+            return x.compareTo(new Version(start.major(), start.minor(), 0, null)) < 0;
+        }
+        if (low == null) return false;
+        int c = x.compareTo(low);
+        return c < 0 || c == 0 && !lowIn;
+    }
+
     /** The range as given: what a message says was wanted. */
     @Override public String toString() { return text; }
 

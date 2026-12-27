@@ -181,7 +181,7 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
             PromptUpsampler.Loader checked = new PromptUpsampler.Loader() {
                 @Override public PromptUpsampler.Model load(Path gguf, Path mmproj) {
                     upsampler.check().run();
-                    return upsamplers.load(gguf, mmproj);
+                    return upsamplers.load(gguf, mmproj, workerOptions());   // its worker the runtime's (#1273)
                 }
 
                 @Override public long bytes(Path gguf, Path mmproj) { return upsamplers.bytes(gguf, mmproj); }

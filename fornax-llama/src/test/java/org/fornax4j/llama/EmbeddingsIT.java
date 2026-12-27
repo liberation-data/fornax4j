@@ -1,7 +1,9 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.ModelThread;
 import org.fornax4j.Scored;
@@ -30,6 +32,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * The reference embeddings are llama.cpp's own llama-embedding on the same model and texts
  * (scripts/embedding-reference.sh writes them).
  */
+@Models("qwen3-embedding-0.6b")
 class EmbeddingsIT {
     static final Weights W = Weights.QWEN3_EMBEDDING_0_6B;
     static final String TASK = "Given a web search query, retrieve relevant passages that answer the query";
@@ -122,6 +125,7 @@ class EmbeddingsIT {
     }
 
     @Test
+    @Tag("basic")
     void aQueryFindsItsDocument() {
         List<String> docs = List.of(
                 "Nashville is the capital of Tennessee and the home of country music.",

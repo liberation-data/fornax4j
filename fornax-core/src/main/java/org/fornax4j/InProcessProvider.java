@@ -893,6 +893,15 @@ public abstract class InProcessProvider implements LocalProvider {
     }
 
     /**
+     * The options a worker this provider's engine loads a model in starts with (where {@code fornax.isolation=process}
+     * asks for one): the defaults, with the runtime's environment as their {@link Worker.Options#environmentEdit}
+     * ({@link LocalRuntime#workerEnvironment}), as the shared server gives its workers its locations (#1273). A load
+     * hands them to its engine, as does a model a call makes beside the one it leases (a set's prompt upsampler). A
+     * worker the JVM shares among runtimes (the GGUF header reader's) takes the defaults instead.
+     */
+    protected final Worker.Options workerOptions() { return runtime.workerOptions(); }
+
+    /**
      * {@code bytes} of the pool's budget held for work on the model by this name until the hold is closed, admitted as
      * {@link #holding} admits it: for memory that outlives one call, as a live transcription's window does. Taken within
      * {@link #call}'s work, as {@code holding} is, so that the model isn't unloaded for it.

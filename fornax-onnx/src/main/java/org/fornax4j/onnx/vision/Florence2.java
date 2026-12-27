@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import org.fornax4j.Json;
+import org.fornax4j.Worker;
 import org.fornax4j.hub.ModelSet;
 import org.fornax4j.onnx.ByteLevelBpe;
 import org.fornax4j.onnx.ElementType;
@@ -165,13 +166,23 @@ public final class Florence2 implements AutoCloseable {
      * The vision encoder is opened with {@link #visionOptions}.
      */
     public static Florence2 open(ModelSet set, Function<String, Path> files, OrtSession.Options options) {
+        return open(set, files, options, Worker.Options.DEFAULT);
+    }
+
+    /**
+     * {@link #open(ModelSet, Function, OrtSession.Options)}, its sessions' workers, where {@code fornax.isolation} asks
+     * for them, started with {@code worker}: a runtime's, which gives them the runtime's environment (#1273).
+     */
+    public static Florence2 open(ModelSet set, Function<String, Path> files, OrtSession.Options options,
+            Worker.Options worker) {
         if (!isFlorence2(set)) throw new IllegalArgumentException(set.title() + " isn't Florence-2");
         var tokenizer = ByteLevelBpe.fromTokenizerJson(VisionWeights.text(set, "tokenizer", files));
         String preprocessor = VisionWeights.text(set, "preprocessor", files), generation = VisionWeights.text(set, "generation", files);
         var opened = new ArrayList<OnnxModel>();
         try {
-            opened.add(OnnxModel.open(VisionWeights.source(set, "vision", files), visionOptions(options)));
-            for (String role : List.of("embed", "encoder", "decoder")) opened.add(OnnxModel.open(VisionWeights.source(set, role, files), options));
+            opened.add(OnnxModel.open(VisionWeights.source(set, "vision", files), visionOptions(options), worker));
+            for (String role : List.of("embed", "encoder", "decoder"))
+                opened.add(OnnxModel.open(VisionWeights.source(set, role, files), options, worker));
             return new Florence2(opened.get(0), opened.get(1), opened.get(2), opened.get(3), tokenizer, preprocessor,
                     generation, set.title());
         } catch (RuntimeException | Error e) {

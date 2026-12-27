@@ -33,7 +33,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * command is given one no release has ({@link DetachRoute#LINE_PROPERTY}). A test finding that agent loaded already
  * skips rather than touch it, unless it is a run of this test's left behind ({@link #leftByThisTest}). A plain
  * {@code --detach} uses the default data directory, so the command's JVM is given a home of the test's
- * ({@code -Duser.home}, through {@code JAVA_OPTS}): the default is then under the test's folder, and
+ * ({@code -Duser.home} through {@code JAVA_OPTS}, a {@link TestAccountHome} file there, and its jar in
+ * {@code FORNAX_CLI_LIB}): the default is then under the test's folder, and
  * {@code FORNAX_DATA_DIR} names that same folder too, so that a home not taken would make the route a session's in the
  * test's folder, failing the test, rather than reach the user's data directory.
  */
@@ -127,8 +128,10 @@ class DetachLaunchdTest {
         xml.append("<key>ProgramArguments</key><array>");
         for (String a : program) xml.append(string(a));
         xml.append("</array>\n<key>EnvironmentVariables</key><dict>");
+        TestAccountHome.point(home(), home());
         Map<String, String> env = Map.of("JAVA_HOME", System.getProperty("java.home"),
                 "JAVA_OPTS", "-Duser.home=" + home(),
+                "FORNAX_CLI_LIB", TestAccountHome.lib(tmp, LauncherTest.install()).toString(),
                 "HF_HUB_CACHE", Files.createDirectories(tmp.resolve("hub")).toString(), "HF_HUB_OFFLINE", "1");
         for (var e : env.entrySet())
             xml.append("<key>").append(e.getKey()).append("</key>").append(string(e.getValue()));
@@ -154,8 +157,9 @@ class DetachLaunchdTest {
         var pb = ChildJvm.builder(tmp);
         pb.command().clear();
         pb.command().addAll(List.of(launcher().toString(), "server", "--detach"));
-        pb.environment().keySet().removeAll(List.of("FORNAX_JAVA", "FORNAX_CLI_LIB", "FORNAX_OPTS",
-                Detach.CHILD_ENV));
+        pb.environment().keySet().removeAll(List.of("FORNAX_JAVA", "FORNAX_OPTS", Detach.CHILD_ENV));
+        TestAccountHome.point(home(), home());
+        pb.environment().put("FORNAX_CLI_LIB", TestAccountHome.lib(tmp, LauncherTest.install()).toString());
         pb.environment().put("JAVA_HOME", System.getProperty("java.home"));
         pb.environment().put("JAVA_OPTS", "-Duser.home=" + home() + " -D" + DetachRoute.LINE_PROPERTY + "=" + LINE);
         pb.environment().put(ServerDiscovery.DATA_DIR_ENV, data().toString());

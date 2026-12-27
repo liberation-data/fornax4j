@@ -19,6 +19,8 @@ export interface Model {
     featured: boolean;
     gated: boolean;
     license: { name: string | null; note: string | null };
+    /** The model's own sampling where a chat sets none, for free text only (MedGemma's frequency penalty); absent for none. */
+    chatDefaults?: { frequencyPenalty?: number };
     hf: { repo: string; revision: string };
     files: { role: string; repo: string; file: string; revision: string; bytes: number }[];
     downloadBytes: number;
@@ -89,6 +91,13 @@ export const seeAll = (segment: string, label: string, matched: number, query: s
     if (q) to.set('q', q);
     const what = `${label ? `${label} ` : ''}${matched === 1 ? 'model' : 'models'}`;
     return { href: `/docs/models/${to.size ? `?${to}` : ''}`, text: q ? `See all ${matched} ${what} matching “${q}”` : `See all ${matched} ${what}` };
+};
+
+/** The catalogue model with this id; one that isn't there throws, so a page that names it fails to build. */
+export const modelById = (c: Catalog, id: string): Model => {
+    const m = c.models.find((x) => x.id === id);
+    if (!m) throw new Error(`no model "${id}" in catalog.json`);
+    return m;
 };
 
 /** Bytes as the Hub shows them (decimal): "640 MB", "2.5 GB", "63 GB". */

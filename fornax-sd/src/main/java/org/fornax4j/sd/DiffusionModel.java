@@ -325,40 +325,41 @@ public final class DiffusionModel implements FailableModel, GpuWork {
         Map<String, Object> options = reproducible(config.resolved());
         files = new FileAccess(options);
         try (Arena tmp = Arena.ofConfined()) {
-            MemorySegment opt = (MemorySegment) Sd.ctx_opt_create.invokeExact();
+            MemorySegment opt = (MemorySegment) Sd.n().ctx_opt_create.invokeExact();
             try {
                 applyAll(opt, options, tmp);
                 MemorySegment out = tmp.allocate(ADDRESS);
                 // refused on a library whose device was lost: it loads nothing more
-                Sd.checkShim((int) Sd.ctx_create.invokeExact(opt, out), "sd_ctx_create");
+                Sd.checkShim((int) Sd.n().ctx_create.invokeExact(opt, out), "sd_ctx_create");
                 MemorySegment made = out.get(ADDRESS, 0);
-                MemorySegment c = (MemorySegment) Sd.ctx_of.invokeExact(made);
+                MemorySegment c = (MemorySegment) Sd.n().ctx_of.invokeExact(made);
                 try {
-                    Sd.check((int) Sd.ctx_set_file_access_callback.invokeExact(c, files.stub(arena), MemorySegment.NULL),
+                    Sd.check((int) Sd.n().ctx_set_file_access_callback.invokeExact(c, files.stub(arena), MemorySegment.NULL),
                             "sd_ctx_set_file_access_callback");
                     Sd.watchProgress(c);
                 } catch (Throwable t) {   // never a model that may open anything
-                    int ignored = (int) Sd.ctx_free.invokeExact(made);
+                    int ignored = (int) Sd.n().ctx_free.invokeExact(made);
                     throw t;
                 }
                 handle = made;
                 ctx = c;
             } finally {
-                Sd.opt_free.invokeExact(opt);
+                Sd.n().opt_free.invokeExact(opt);
             }
         } catch (Throwable t) {
             arena.close();
             if (t instanceof RuntimeException e) throw e;
+            if (t instanceof Error e) throw e;   // the library's own UnsatisfiedLinkError, say, as it was thrown
             throw new RuntimeException(t);
         }
         var file = java.nio.file.Path.of(String.valueOf(options.getOrDefault("diffusion_model_path",
                 options.getOrDefault("model_path", "sd")))).getFileName();
         MemorySegment c = ctx, h = handle;
         thread = new ModelThread(file == null ? "sd" : file.toString(), () -> {
-            try { breaker.closed((int) Sd.ctx_free.invokeExact(h)); } catch (Throwable t) { throw new RuntimeException(t); }
+            try { breaker.closed((int) Sd.n().ctx_free.invokeExact(h)); } catch (Throwable t) { throw new RuntimeException(t); }
             arena.close();
         }, () -> {
-            try { Sd.cancel_generation.invokeExact(c, Sd.SD_CANCEL_ALL); } catch (Throwable t) { throw new RuntimeException(t); }
+            try { Sd.n().cancel_generation.invokeExact(c, Sd.SD_CANCEL_ALL); } catch (Throwable t) { throw new RuntimeException(t); }
         }, null);
     }
 
@@ -430,7 +431,7 @@ public final class DiffusionModel implements FailableModel, GpuWork {
     public String modelVersion() {
         return thread.run(c -> {
             try {
-                return ((MemorySegment) Sd.get_model_version_name.invokeExact(ctx)).reinterpret(Long.MAX_VALUE).getString(0);
+                return ((MemorySegment) Sd.n().get_model_version_name.invokeExact(ctx)).reinterpret(Long.MAX_VALUE).getString(0);
             } catch (Throwable t) { throw new RuntimeException(t); }
         });
     }
@@ -464,7 +465,7 @@ public final class DiffusionModel implements FailableModel, GpuWork {
         Sd.STEPS.set(onStep);
         try (Arena tmp = Arena.ofConfined()) {
             files.request(o, r.loras());
-            MemorySegment opt = (MemorySegment) Sd.img_gen_opt_create.invokeExact();
+            MemorySegment opt = (MemorySegment) Sd.n().img_gen_opt_create.invokeExact();
             List<MemorySegment> owned = new ArrayList<>();
             try {
                 applyAll(opt, o, tmp);
@@ -475,29 +476,29 @@ public final class DiffusionModel implements FailableModel, GpuWork {
                         owned.add(t);
                         arr.setAtIndex(ADDRESS, i, t);
                     }
-                    Sd.check((int) Sd.opt_set_tensors.invokeExact(opt, tmp.allocateFrom("ref_images"), arr, (long) r.refImages().size()), "set ref_images");
+                    Sd.check((int) Sd.n().opt_set_tensors.invokeExact(opt, tmp.allocateFrom("ref_images"), arr, (long) r.refImages().size()), "set ref_images");
                 }
                 if (r.initImage() != null) setTensor(opt, "init_image", owned, toTensor(r.initImage(), tmp), tmp);
                 if (r.maskImage() != null) setTensor(opt, "mask_image", owned, toMaskTensor(r.maskImage(), tmp), tmp);
                 if (r.controlImage() != null) setTensor(opt, "control_image", owned, toTensor(r.controlImage(), tmp), tmp);
                 if (!r.loras().isEmpty())
-                    Sd.check((int) Sd.opt_set_loras.invokeExact(opt, tmp.allocateFrom("loras"), loraArray(r.loras(), tmp), (long) r.loras().size()), "set loras");
+                    Sd.check((int) Sd.n().opt_set_loras.invokeExact(opt, tmp.allocateFrom("loras"), loraArray(r.loras(), tmp), (long) r.loras().size()), "set loras");
                 MemorySegment out = tmp.allocate(ADDRESS);
                 out.set(ADDRESS, 0, MemorySegment.NULL);
-                int status = (int) Sd.generate_image.invokeExact(handle, opt, out);
+                int status = (int) Sd.n().generate_image.invokeExact(handle, opt, out);
                 MemorySegment result = out.get(ADDRESS, 0);
                 try {
                     checkRun(call, status, "sd_generate_image", breaker);
-                    long n = (long) Sd.result_get_image_count.invokeExact(result);
+                    long n = (long) Sd.n().result_get_image_count.invokeExact(result);
                     var images = new ArrayList<BufferedImage>();
-                    for (long i = 0; i < n; i++) images.add(fromTensor((MemorySegment) Sd.result_get_image.invokeExact(result, i)));
+                    for (long i = 0; i < n; i++) images.add(fromTensor((MemorySegment) Sd.n().result_get_image.invokeExact(result, i)));
                     return images;
                 } finally {
-                    if (!result.equals(MemorySegment.NULL)) Sd.result_free.invokeExact(result);
+                    if (!result.equals(MemorySegment.NULL)) Sd.n().result_free.invokeExact(result);
                 }
             } finally {
-                for (MemorySegment t : owned) Sd.tensor_free.invokeExact(t);
-                Sd.opt_free.invokeExact(opt);
+                for (MemorySegment t : owned) Sd.n().tensor_free.invokeExact(t);
+                Sd.n().opt_free.invokeExact(opt);
             }
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         finally { files.requestDone(); Sd.CALL.remove(); Sd.STEPS.remove(); }
@@ -549,7 +550,7 @@ public final class DiffusionModel implements FailableModel, GpuWork {
         Sd.STEPS.set(onStep);
         try (Arena tmp = Arena.ofConfined()) {
             files.request(o, List.of());
-            MemorySegment opt = (MemorySegment) Sd.vid_gen_opt_create.invokeExact();
+            MemorySegment opt = (MemorySegment) Sd.n().vid_gen_opt_create.invokeExact();
             List<MemorySegment> owned = new ArrayList<>();
             try {
                 applyAll(opt, o, tmp);
@@ -561,25 +562,25 @@ public final class DiffusionModel implements FailableModel, GpuWork {
                     MemorySegment a = tmp.allocate(Sd.AUDIO);
                     a.set(JAVA_INT, 0, r.refAudio().sampleRate());
                     a.set(ADDRESS, Sd.AUDIO.byteOffset(MemoryLayout.PathElement.groupElement("data")), t);
-                    Sd.check((int) Sd.opt_set_audios.invokeExact(opt, tmp.allocateFrom("ref_audios"), a, 1L), "set ref_audios");
+                    Sd.check((int) Sd.n().opt_set_audios.invokeExact(opt, tmp.allocateFrom("ref_audios"), a, 1L), "set ref_audios");
                 }
                 MemorySegment out = tmp.allocate(ADDRESS);
                 out.set(ADDRESS, 0, MemorySegment.NULL);
-                int status = (int) Sd.generate_video.invokeExact(handle, opt, out);
+                int status = (int) Sd.n().generate_video.invokeExact(handle, opt, out);
                 MemorySegment result = out.get(ADDRESS, 0);
                 try {
                     checkRun(call, status, "sd_generate_video", breaker);
-                    long n = (long) Sd.result_get_image_count.invokeExact(result);
+                    long n = (long) Sd.n().result_get_image_count.invokeExact(result);
                     var frames = new ArrayList<BufferedImage>((int) n);
-                    for (long i = 0; i < n; i++) frames.add(fromTensor((MemorySegment) Sd.result_get_image.invokeExact(result, i)));
-                    int fps = (int) Sd.result_get_fps.invokeExact(result);
-                    return new Video(frames, fps, fromAudio((MemorySegment) Sd.result_get_audio.invokeExact(result)));
+                    for (long i = 0; i < n; i++) frames.add(fromTensor((MemorySegment) Sd.n().result_get_image.invokeExact(result, i)));
+                    int fps = (int) Sd.n().result_get_fps.invokeExact(result);
+                    return new Video(frames, fps, fromAudio((MemorySegment) Sd.n().result_get_audio.invokeExact(result)));
                 } finally {
-                    if (!result.equals(MemorySegment.NULL)) Sd.result_free.invokeExact(result);
+                    if (!result.equals(MemorySegment.NULL)) Sd.n().result_free.invokeExact(result);
                 }
             } finally {
-                for (MemorySegment t : owned) Sd.tensor_free.invokeExact(t);
-                Sd.opt_free.invokeExact(opt);
+                for (MemorySegment t : owned) Sd.n().tensor_free.invokeExact(t);
+                Sd.n().opt_free.invokeExact(opt);
             }
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         finally { files.requestDone(); Sd.CALL.remove(); Sd.STEPS.remove(); }
@@ -613,7 +614,7 @@ public final class DiffusionModel implements FailableModel, GpuWork {
 
     private static void setTensor(MemorySegment opt, String key, List<MemorySegment> owned, MemorySegment t, Arena a) throws Throwable {
         owned.add(t);
-        Sd.check((int) Sd.opt_set_tensor.invokeExact(opt, a.allocateFrom(key), t), "set " + key);
+        Sd.check((int) Sd.n().opt_set_tensor.invokeExact(opt, a.allocateFrom(key), t), "set " + key);
     }
 
     static MemorySegment audioTensor(Audio audio, Arena a) throws Throwable {
@@ -621,7 +622,7 @@ public final class DiffusionModel implements FailableModel, GpuWork {
         float[] interleaved = interleave(audio);
         MemorySegment shape = a.allocateFrom(JAVA_LONG, 2, n);
         MemorySegment data = a.allocateFrom(JAVA_FLOAT, interleaved);
-        MemorySegment t = (MemorySegment) Sd.tensor_create.invokeExact(Sd.SD_TENSOR_F32, 2L, shape, data, (long) interleaved.length * 4);
+        MemorySegment t = (MemorySegment) Sd.n().tensor_create.invokeExact(Sd.SD_TENSOR_F32, 2L, shape, data, (long) interleaved.length * 4);
         if (t.equals(MemorySegment.NULL)) throw new Sd.SdException("sd_tensor_create (audio): " + Sd.lastError());
         return t;
     }
@@ -632,9 +633,9 @@ public final class DiffusionModel implements FailableModel, GpuWork {
         int rate = audio.get(JAVA_INT, 0);
         MemorySegment t = audio.get(ADDRESS, Sd.AUDIO.byteOffset(MemoryLayout.PathElement.groupElement("data")));
         if (t.equals(MemorySegment.NULL) || rate == 0) return null;
-        long channels = (long) Sd.tensor_dim.invokeExact(t, 0L), n = (long) Sd.tensor_dim.invokeExact(t, 1L);
-        long size = (long) Sd.tensor_byte_size.invokeExact(t);
-        float[] s = ((MemorySegment) Sd.tensor_data.invokeExact(t)).reinterpret(size).toArray(JAVA_FLOAT);
+        long channels = (long) Sd.n().tensor_dim.invokeExact(t, 0L), n = (long) Sd.n().tensor_dim.invokeExact(t, 1L);
+        long size = (long) Sd.n().tensor_byte_size.invokeExact(t);
+        float[] s = ((MemorySegment) Sd.n().tensor_data.invokeExact(t)).reinterpret(size).toArray(JAVA_FLOAT);
         float[] l = new float[(int) n], rr = new float[(int) n];
         for (int i = 0; i < n; i++) {
             l[i] = s[(int) (i * channels)];
@@ -710,12 +711,12 @@ public final class DiffusionModel implements FailableModel, GpuWork {
             MemorySegment key = a.allocateFrom(e.getKey());
             Object v = e.getValue();
             int st = switch (v) {
-                case Boolean b -> (int) Sd.opt_set_bool.invokeExact(opt, key, (boolean) b);
-                case Integer i -> (int) Sd.opt_set_int.invokeExact(opt, key, (long) i);
-                case Long l -> (int) Sd.opt_set_int.invokeExact(opt, key, (long) l);
-                case Number n -> (int) Sd.opt_set_float.invokeExact(opt, key, n.doubleValue());
-                case String s -> (int) Sd.opt_set_string.invokeExact(opt, key, NativeLibrary.cString(a, s));
-                case float[] f -> (int) Sd.opt_set_floats.invokeExact(opt, key, a.allocateFrom(JAVA_FLOAT, f), (long) f.length);
+                case Boolean b -> (int) Sd.n().opt_set_bool.invokeExact(opt, key, (boolean) b);
+                case Integer i -> (int) Sd.n().opt_set_int.invokeExact(opt, key, (long) i);
+                case Long l -> (int) Sd.n().opt_set_int.invokeExact(opt, key, (long) l);
+                case Number n -> (int) Sd.n().opt_set_float.invokeExact(opt, key, n.doubleValue());
+                case String s -> (int) Sd.n().opt_set_string.invokeExact(opt, key, NativeLibrary.cString(a, s));
+                case float[] f -> (int) Sd.n().opt_set_floats.invokeExact(opt, key, a.allocateFrom(JAVA_FLOAT, f), (long) f.length);
                 default -> throw new IllegalArgumentException("unsupported option type for " + e.getKey());
             };
             Sd.check(st, "set option '" + e.getKey() + "'");
@@ -724,9 +725,9 @@ public final class DiffusionModel implements FailableModel, GpuWork {
 
     /** sd tensors are U8 [C,W,H], contiguous (channel) dimension first — i.e. interleaved RGB rows. */
     static BufferedImage fromTensor(MemorySegment t) throws Throwable {
-        long c = (long) Sd.tensor_dim.invokeExact(t, 0L), w = (long) Sd.tensor_dim.invokeExact(t, 1L), h = (long) Sd.tensor_dim.invokeExact(t, 2L);
-        long size = (long) Sd.tensor_byte_size.invokeExact(t);
-        MemorySegment data = ((MemorySegment) Sd.tensor_data.invokeExact(t)).reinterpret(size);
+        long c = (long) Sd.n().tensor_dim.invokeExact(t, 0L), w = (long) Sd.n().tensor_dim.invokeExact(t, 1L), h = (long) Sd.n().tensor_dim.invokeExact(t, 2L);
+        long size = (long) Sd.n().tensor_byte_size.invokeExact(t);
+        MemorySegment data = ((MemorySegment) Sd.n().tensor_data.invokeExact(t)).reinterpret(size);
         byte[] px = data.toArray(JAVA_BYTE);
         var img = new BufferedImage((int) w, (int) h, BufferedImage.TYPE_INT_RGB);
         for (int y = 0; y < h; y++)
@@ -764,7 +765,7 @@ public final class DiffusionModel implements FailableModel, GpuWork {
     static MemorySegment u8Tensor(byte[] px, int channels, int w, int h, Arena a) throws Throwable {
         MemorySegment shape = a.allocateFrom(JAVA_LONG, channels, w, h);
         MemorySegment data = a.allocateFrom(JAVA_BYTE, px);
-        MemorySegment t = (MemorySegment) Sd.tensor_create.invokeExact(Sd.SD_TENSOR_U8, 3L, shape, data, (long) px.length);
+        MemorySegment t = (MemorySegment) Sd.n().tensor_create.invokeExact(Sd.SD_TENSOR_U8, 3L, shape, data, (long) px.length);
         if (t.equals(MemorySegment.NULL)) throw new Sd.SdException("sd_tensor_create: " + Sd.lastError());
         return t;
     }

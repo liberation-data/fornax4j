@@ -17,6 +17,8 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -35,6 +37,8 @@ class RemoteDecideTest {
     @BeforeEach
     void start() throws IOException {
         http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        // its handlers off the dispatcher thread, which stop joins with no timeout (#1290)
+        http.setExecutor(Executors.newCachedThreadPool(Thread.ofPlatform().daemon().factory()));
         http.createContext("/", this::handle);
         http.start();
         url = URI.create("http://127.0.0.1:" + http.getAddress().getPort());
@@ -45,6 +49,7 @@ class RemoteDecideTest {
     void stop() {
         server.close();
         http.stop(0);
+        ((ExecutorService) http.getExecutor()).shutdownNow();
     }
 
     /**

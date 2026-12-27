@@ -149,7 +149,7 @@ that builds (Maven activates its profiles by OS and arch):
         <dependency>
             <groupId>org.fornax4j</groupId>
             <artifactId>fornax-bom</artifactId>
-            <version>0.4.7</version>
+            <version>0.4.9</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -177,7 +177,7 @@ val fornaxNatives =
     if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64-metal" else "linux-x86_64-vulkan"
 
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.4.7"))
+    implementation(platform("org.fornax4j:fornax-bom:0.4.9"))
     implementation("org.fornax4j:fornax-llama")
     runtimeOnly("org.fornax4j:fornax-natives-$fornaxNatives")
 }
@@ -393,8 +393,9 @@ page](https://fornax4j.org/docs/models/): `qwen3-0.6b`, `qwen3-4b`, `gpt-oss-20b
 <!-- /catalogue:aliases -->
 `fornax pull` also takes a repo (`fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M`, or file names and globs).
 
-Files go to the Hugging Face cache (`HF_HUB_CACHE`, `HF_HOME/hub` or `~/.cache/huggingface/hub`), in the layout
-`hf download` uses. There is one cache: `fornax`, `hf`, Fornax4j Studio and your own app all see the same files, and nothing
+Files go to the shared server's Hugging Face cache (the `model-cache` a `shared-server.properties` names, else
+`~/.cache/huggingface/hub`; `HF_HOME` and `HF_HUB_CACHE` don't move it, and `fornax` warns when they name another), in
+the layout `hf download` uses. There is one cache: `fornax`, `hf`, Fornax4j Studio and your own app all see the same files, and nothing
 is downloaded twice. Fornax also finds weights in a ComfyUI models folder (`FORNAX_MODEL_DIRS`).
 
 From Java, the same thing is `FornaxHub`, in `fornax-core`: `FornaxHub.standard().pull(ModelCatalog.require("flux2-klein"),
@@ -458,13 +459,13 @@ Or build it from source: it needs JDK 25 to build and Java 22 or newer to run (`
 `PATH`).
 
 ```sh
-native/build.sh vulkan                          # the engines (or -Pfornax.cli.nativesVersion=0.4.7, below)
+native/build.sh vulkan                          # the engines (or -Pfornax.cli.nativesVersion=0.4.9, below)
 ./gradlew :fornax-cli:installDist                 # -> fornax-cli/build/install/fornax-cli/{bin,lib}
 export PATH="$PWD/fornax-cli/build/install/fornax-cli/bin:$PATH"
 ```
 
 The distribution's `lib/` holds the natives jar of each platform built in `build/native/`; with
-`-Pfornax.cli.nativesVersion=0.4.7` it takes this platform's from Maven Central instead. `FORNAX_LIBRARY_PATH` points it
+`-Pfornax.cli.nativesVersion=0.4.9` it takes this platform's from Maven Central instead. `FORNAX_LIBRARY_PATH` points it
 at other native libraries. The launcher, `bin/fornax`, takes its Java, its jars and its natives from `FORNAX_JAVA`,
 `FORNAX_CLI_LIB` and `FORNAX_LIBRARY_PATH`, or from placeholders an installer fills in; see
 [The fornax command](https://fornax4j.org/docs/guides/cli/).
@@ -635,10 +636,11 @@ model is listed with `takesContext`, `contextLength` (what it has, or a load wit
 `maxContextLength` (its trained window), `/api/models/load` and `/pin` take an optional `contextLength`, and `POST
 /api/models/estimate` (`{"id", "contextLengths": [...]}`, up to 16) says what each size would take and whether it
 fits now; with a server, also whether a pin would (`pinFits`, `pinReason` such as `pin_cap_exceeded`, `pinCapBytes`
-and `pinnedBytes`). A size past the window is a `400 context_too_large` with `maxContextLength`, one for a model that takes
+and `pinnedBytes`), each of the server's totals left out where it didn't say it. A size past the window is a `400 context_too_large` with `maxContextLength`, one for a model that takes
 none (or for a server older than context sizes, before anything is sent) a `400 context_length_unsupported`, one
 other than the model has a `409 context_mismatch` with its `contextLength`; with a server, its `insufficient_memory`
-409 carries its figures, `pinCapBytes` among them for a pin refused for the server's pin cap. A prompt longer than the model's context ends a chat's stream with an `error` event whose
+409 carries its figures, `pinCapBytes` among them for a pin refused for the server's pin cap, and `limit` (`budget` or
+`pin_cap`), which tells the two apart when the server leaves its totals out; a figure it didn't say is left out. A prompt longer than the model's context ends a chat's stream with an `error` event whose
 `code` is `context_length_exceeded`, here or on a server, for the page to offer a larger context. A model downloading there is listed with `"download": {"state": "downloading", "progress"}` (the progress while Studio follows the download, else
 null), one whose last download failed with `{"state": "failed", "code", "message"}`, the server's, and neither is
 `available`; chat and Inspect refuse them (`409`, `model_not_served`, saying which). A model the server has and this
@@ -745,7 +747,10 @@ unread for a repo whose card gives a model's architecture), and a tag that match
 Under `HF_HUB_OFFLINE` it asks the Hub nothing and answers `503` (`reason` `OFFLINE`), as `/api/models/plan` does for a
 model not on disk ([#682](https://github.com/liberation-data/fornax4j/issues/682)). The card
 is read without the token. `/api/models/plan` and `/api/models/pull` take the same reference, here or on a server, and
-`/api/catalogue`'s `following` lists the references being downloaded, so a page that opens again watches them.
+`/api/catalogue`'s `following` lists the references being downloaded, so a page that opens again watches them. On this
+computer they also take `with`, a catalogue set's optional groups to get with it, as `fornax pull <set> --with` does
+(`{"id": "flux3-klein", "with": ["pup"]}`, its prompt upsampler, which `/api/image` uses with `"upsample": true`): a
+group the set hasn't, an id that is no set, or a server is a 400.
 
 On Linux, as with every Fornax engine, a GPU build refuses to load a model on a machine with no usable GPU (the request's
 error says what to install) unless `FORNAX_ALLOW_CPU=true` is set in the server's environment.

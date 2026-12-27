@@ -1,5 +1,6 @@
 package org.fornax4j.studio;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -59,6 +60,7 @@ class InspectPresetsIT {
     }
 
     @Test
+    @Models("qwen3-vl-4b")
     void invoiceReadsTheTotal() throws Exception {
         String schema = """
                 {"type": "object", "properties": {
@@ -78,6 +80,7 @@ class InspectPresetsIT {
     }
 
     @Test
+    @Models("qwen3-vl-4b")
     void defectsBoxTheDentedPart() throws Exception {
         String schema = """
                 {"type": "object", "properties": {"defects": {"type": "array", "items": {"type": "object", "properties": {
@@ -98,6 +101,7 @@ class InspectPresetsIT {
     }
 
     @Test
+    @Models("medgemma-4b")
     void reviewDescribesEachPartAndStops() throws Exception {
         var done = inspect("vision:medgemma-4b", "chest-xray.jpg",
                 "Describe this chest X-ray for a clinician’s review: the projection and technique, then the lungs, "

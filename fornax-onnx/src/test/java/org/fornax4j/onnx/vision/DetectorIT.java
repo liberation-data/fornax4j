@@ -11,6 +11,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import javax.imageio.ImageIO;
+import org.fornax4j.Models;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.api.DetectRequest;
 import org.fornax4j.onnx.OrtAvailable;
@@ -29,6 +31,8 @@ import org.fornax4j.onnx.OrtSession;
 class DetectorIT {
 
     @Test
+    @Models("grounding-dino-tiny")
+    @Tag("basic")
     void findsThePoolAndTheRoofThroughTheApi() throws Exception {
         OrtAvailable.assume();
         var weights = VisionWeights.GROUNDING_DINO_TINY;
@@ -53,6 +57,7 @@ class DetectorIT {
     }
 
     @Test
+    @Models("florence-2-base")
     void florenceFindsWithoutLabelsThroughTheApi() throws Exception {
         OrtAvailable.assume();
         var weights = VisionWeights.FLORENCE_2_BASE;

@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { formatBytes, formatMemory, guideFor, licenseLabel, traitLabel, type Catalog } from './catalog.ts';
 import { BACKENDS, GROUPS, TIERS, fits, overLabel, tierLabel, usable, type Benchmarks } from './fits.ts';
 import { studioUrl } from './github.ts';
+import { PACKAGES_README, STUDIO_PACKAGE } from './packages.ts';
 import { FlattenError, SITE, type Renderer } from './docs-markdown.ts';
 
 const read = (file: string): any => JSON.parse(readFileSync(new URL(`../data/${file}`, import.meta.url), 'utf8'));
@@ -162,10 +163,11 @@ const modelList: Renderer = () => {
 
 /**
  * StudioDownloads: the page reads Studio's latest release from GitHub when the site is built. The Markdown is made from
- * a tagged tree with no network, so it points at the release page instead.
+ * a tagged tree with no network, so it points at the release page instead, and at the package repository's lines for Linux.
  */
 const studioDownloads: Renderer = () =>
-    `Fornax4j Studio's builds for macOS (Apple silicon) and Linux are on its latest release: ${studioUrl}/releases/latest`;
+    `Fornax4j Studio's builds for macOS (Apple silicon) and Linux are on its latest release: ${studioUrl}/releases/latest`
+    + `. On Linux, install the \`${STUDIO_PACKAGE}\` package from the Liberation Data package repository instead, so the system's upgrades bring each new version: ${PACKAGES_README}`;
 
 export const COMPONENTS: Record<string, Renderer> = {
     BenchTable: benchTable,

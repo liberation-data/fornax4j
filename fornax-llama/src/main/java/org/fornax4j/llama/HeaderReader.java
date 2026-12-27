@@ -27,7 +27,11 @@ import java.util.concurrent.locks.ReentrantLock;
  * unreadable, and kept: the same bytes would do it again.
  */
 final class HeaderReader implements AutoCloseable {
-    /** The one every provider shares. */
+    /**
+     * The one every provider shares, of every runtime in the JVM: so its worker starts with the defaults, no runtime's
+     * environment edit ({@link Worker.Options#environmentEdit}, #1273), whichever runtime's read starts it. It reads
+     * the files it is given, wherever they are, and loads no model.
+     */
     static final HeaderReader SHARED = new HeaderReader(HeaderService.class.getName(), Duration.ofSeconds(30),
             Duration.ofSeconds(20), Worker.Options.DEFAULT);
 
@@ -59,6 +63,9 @@ final class HeaderReader implements AutoCloseable {
         this.timeout = timeout;
         this.options = options;
     }
+
+    /** The options its worker starts with. */
+    Worker.Options options() { return options; }
 
     /** What the file's chat template can do, read in the helper. Never throws for the file: it is unreadable instead. */
     ChatTemplates.Read chatTraits(Path gguf) {

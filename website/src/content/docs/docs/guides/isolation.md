@@ -163,7 +163,10 @@ Measured on a Ryzen AI Max+ 395 (Radeon 8060S, Vulkan), with the GPU shared with
   outlives its parent.
 
 `Worker.Options` sets the JVM options, class path, environment, heartbeat, start timeout, shared-memory threshold and backoff, and
-whether the worker's output (the engines' logs) is copied to your standard error. It is on by default. The heartbeat must be
+whether the worker's output (the engines' logs) is copied to your standard error. It is on by default. `withEnvironmentEdit`
+gives it code that edits each start's environment, removing variables as well as setting them, before `withEnvironment`'s
+are added: how a runtime gives the workers its loads start its own locations (`LocalRuntime.workerEnvironment`; a shared
+server's model cache and folders). The heartbeat must be
 shorter than its timeout, or a healthy worker could be killed between two pings.
 
 Your JVM bounds what it accepts from a worker. A single payload (a result, an event, an error) may be up to

@@ -1,7 +1,9 @@
 package org.fornax4j.cli;
 
 import org.fornax4j.api.ServerDiscovery;
+import org.fornax4j.api.SharedLocations;
 import org.fornax4j.api.internal.InstallRecord;
+import org.fornax4j.api.internal.ServerLock;
 import org.fornax4j.api.internal.StrictModes;
 import org.fornax4j.cli.Args.UsageException;
 
@@ -12,12 +14,9 @@ import java.io.RandomAccessFile;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.ValueLayout;
-import java.nio.channels.FileChannel;
-import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -83,9 +82,6 @@ final class Detach {
     /** The server's log, in this machine's folder of the data directory, beside {@value ServerDiscovery#FILE_NAME}. */
     static final String LOG_NAME = "server.log";
 
-    /** The server's lock of the data directory, in the same folder (fornax-server's {@code Discovery}). */
-    private static final String LOCK_NAME = "server.lock";
-
     /** The option that sets how long the command waits for the child to serve, in seconds ({@link #WAIT}). */
     static final String WAIT_OPTION = "wait";
 
@@ -142,6 +138,9 @@ final class Detach {
 
     /** {@link DetachRoute#LINE_PROPERTY}'s value, read at {@link #init}; null when unset. */
     private static volatile String line;
+
+    /** How often a busy server is looked for again ({@link #awaitBusy}). */
+    private static final Duration POLL = Duration.ofMillis(100);
 
     /** How many of the log's last lines a failure shows. */
     static final int TAIL_LINES = 20;
@@ -226,7 +225,10 @@ final class Detach {
 
     /**
      * Starts the detached server: {@code a} without {@code --detach}, for the data directory {@code dataDir}, which the
-     * child is given as {@value ServerDiscovery#DATA_DIR_ENV}. Called once {@code a} has passed every check a server
+     * child is given as {@value ServerDiscovery#DATA_DIR_ENV}; with {@code shared}'s model cache when {@code dataDir}
+     * is the shared server's ({@link SharedLocations}), else null and the cache this command's environment says; and
+     * {@code note}, a line {@code fornax server} said at start (an older data directory left behind), in its log too,
+     * as the child, which finds the new one made, can't tell it; null for none. Called once {@code a} has passed every check a server
      * makes before it binds its port that this process can make, so a mistake is said here, not in the log; what only
      * the server decides (that it can be found, say) the child says, and its log's last lines are shown.
      *
@@ -236,30 +238,40 @@ final class Detach {
      * @param err  where the rest is said, for people
      * @return 0 once the child serves
      * @throws Main.Failure with {@link Server#ALREADY_RUNNING} when a server is running for {@code dataDir} already,
-     *                      naming it, or the child exits with it; with 1 and the log's last lines when it exits
-     *                      otherwise before serving, its code in the message; or with {@link #STILL_STARTING} when it
-     *                      is still starting after {@code wait}
+     *                      naming it (one holding the data directory's lock, too busy to answer at once or still
+     *                      starting, is waited for, up to {@code wait}, and said as busy or starting if it doesn't
+     *                      answer: {@link #awaitBusy}), or the child exits with it; with 1 and the
+     *                      log's last lines when it exits otherwise before serving, its code in the message; or with
+     *                      {@link #STILL_STARTING} when it is still starting after {@code wait}: one wait, a lock
+     *                      holder's included, so a child started once the holder lets go has only what is left of it
      */
-    static int start(Args a, Path dataDir, Duration wait, PrintStream out, PrintStream err) throws IOException {
-        return start(a, dataDir, wait, out, err, DetachRoute.Host.REAL);
+    static int start(Args a, Path dataDir, SharedLocations shared, String note, Duration wait, PrintStream out,
+            PrintStream err) throws IOException {
+        return start(a, dataDir, shared, note, wait, out, err, DetachRoute.Host.REAL);
     }
 
     /** {@link #start} on the machine {@code h} says. */
-    static int start(Args a, Path dataDir, Duration wait, PrintStream out, PrintStream err, DetachRoute.Host h)
-            throws IOException {
+    static int start(Args a, Path dataDir, SharedLocations shared, String note, Duration wait, PrintStream out,
+            PrintStream err, DetachRoute.Host h) throws IOException {
         Path data = dataDir.toAbsolutePath();
         var running = ServerDiscovery.find(data);
         if (running.isPresent()) throw alreadyRunning(running.get());
+        // one wait for both: a busy server's, then the child's
+        long deadline = System.nanoTime() + wait.toNanos();
+        awaitBusy(data, wait, deadline);
         Path log = log(ServerDiscovery.hostDir(data));
 
         Path through = launcher(launcher);
         Map<String, String> env = new HashMap<>(System.getenv());
-        environment(env, through != null, data, a.option("api-key", null));
-        boolean plain = DetachRoute.plain(a, data, DetachRoute.defaultDataDir(), System::getenv);
+        environment(env, through, data, a.option("api-key", null), shared);
+        // the shared server's data directory, which an installed unit serves; unknown (no unit) for a named data
+        // directory whose config isn't taken, which this command has said already
+        Path sharedData = shared != null ? shared.dataDir() : DetachRoute.defaultDataDirOrNull();
+        boolean plain = sharedData != null && DetachRoute.plain(a, data, sharedData, System::getenv);
         var r = DetachRoute.choose(System.getProperty("os.name"), DetachRoute.line(line), plain, route, data, h);
         Files.writeString(log, "[fornax] " + Instant.now().truncatedTo(ChronoUnit.SECONDS) + " fornax server --detach"
-                + (r.name() == null ? "" : ", as " + r.name()) + "\n", StandardCharsets.UTF_8,
-                StandardOpenOption.APPEND, LinkOption.NOFOLLOW_LINKS);
+                + (r.name() == null ? "" : ", as " + r.name()) + "\n" + (note == null ? "" : "[fornax] " + note + "\n"),
+                StandardCharsets.UTF_8, StandardOpenOption.APPEND, LinkOption.NOFOLLOW_LINKS);
         long from = Files.size(log);
 
         DetachRoute.Started started;
@@ -273,7 +285,7 @@ final class Detach {
         } else {
             started = DetachRoute.start(r, serverCommand(a, through), env, data, log, from, h);
         }
-        return await(started, data, wait, out, err);
+        return await(started, data, wait, deadline, out, err);
     }
 
     /**
@@ -281,7 +293,12 @@ final class Detach {
      * {@code wait} passes, failing as {@link #start} says: the one wait every route ends in.
      */
     static int await(DetachRoute.Started s, Path data, Duration wait, PrintStream out, PrintStream err) {
-        long deadline = System.nanoTime() + wait.toNanos();
+        return await(s, data, wait, System.nanoTime() + wait.toNanos(), out, err);
+    }
+
+    /** {@link #await} until {@code deadline}, a {@link System#nanoTime} that {@code wait} began from. */
+    static int await(DetachRoute.Started s, Path data, Duration wait, long deadline, PrintStream out,
+            PrintStream err) {
         try {
             while (true) {
                 var found = ServerDiscovery.find(data);
@@ -325,6 +342,38 @@ final class Detach {
         }
     }
 
+    /**
+     * Waits, until {@code deadline} ({@link System#nanoTime}; {@code wait} is how long it is from the start), while
+     * the data directory's lock is held ({@link ServerLock#locked}) by a server that hasn't proved itself:
+     * one running too busy to answer in time ({@link ServerLock#busy}: its {@code server.json} names a live process),
+     * or one still starting, named by no {@code server.json} yet. A child started then would only wait on the lock and
+     * exit 3, having started nothing (#1215). Returns, for a server to be started, once the lock is let go.
+     *
+     * @throws Main.Failure with {@link Server#ALREADY_RUNNING}, naming it, once it answers; or, saying it is busy or
+     *                      starting, when {@code deadline} passes first
+     */
+    static void awaitBusy(Path data, Duration wait, long deadline) {
+        while (true) {
+            if (!ServerLock.locked(data)) return;
+            var found = ServerDiscovery.find(data);
+            if (found.isPresent()) throw alreadyRunning(found.get());
+            if (System.nanoTime() - deadline >= 0) {
+                var busy = ServerLock.busy(data);
+                throw new Main.Failure(busy.isPresent()
+                        ? "a Fornax4j server is already running at " + busy.get().url() + " (pid " + busy.get().pid()
+                                + "), but is busy: it didn't answer within " + wait.toSeconds() + " s; nothing is "
+                                + "started"
+                        : "a Fornax4j server is starting: one holds " + ServerLock.file(data) + " but hasn't served "
+                                + "within " + wait.toSeconds() + " s; nothing is started", Server.ALREADY_RUNNING);
+            }
+            try { Thread.sleep(POLL); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new Main.Failure("interrupted waiting for the Fornax4j server holding " + ServerLock.file(data));
+            }
+        }
+    }
+
     /** The failure for a server running for the data directory already: as the server's own refusal says it. */
     private static Main.Failure alreadyRunning(ServerDiscovery.RunningServer s) {
         return new Main.Failure("a Fornax4j server is already running at " + s.url() + " (pid " + s.pid() + ")",
@@ -344,24 +393,28 @@ final class Detach {
 
     /**
      * How this {@code fornax} was installed, for the server's {@code GET /v1/info}: the install record's
-     * {@code installedBy} ({@code install.sh}) when the record in the install home ({@link InstallRecord#home}, from
-     * {@code env}) is taken ({@link InstallRecord#read}) and names this launcher ({@link #LAUNCHER_PROPERTY}, the
+     * {@code installedBy} ({@code install.sh}) when the record ({@link InstallRecord#recordHomes}, from
+     * {@code env} and the account's home, asked of the OS only for a launcher of this run) is taken ({@link InstallRecord#read}) and names this launcher ({@link #LAUNCHER_PROPERTY}, the
      * same file, links followed); else null, said as {@code unknown}. A server run some other way (an app's own
      * launcher, a build from source, an app that runs a server itself) is no more the install's for its jars being
      * alike, and a record that names another launcher says nothing about this one.
      */
-    static String installedBy(Function<String, String> env, String osName, String userHome) {
-        return installedBy(launcher, env, osName, userHome);
+    static String installedBy(Function<String, String> env, String osName, java.util.function.Supplier<String> userHome) {
+        if (launcher(launcher) == null) return null;   // run some other way: the account's home isn't asked for
+        try { return installedBy(launcher, env, osName, userHome.get()); }
+        catch (org.fornax4j.api.internal.AccountHome.Unknown e) { return null; }   // unknown, as no record can be read
     }
 
     /** {@link #installedBy(Function, String, String)} for the launcher at {@code self}, which may be null. */
     static String installedBy(String self, Function<String, String> env, String osName, String userHome) {
         Path me = launcher(self);
         if (me == null) return null;
-        Optional<Path> home = InstallRecord.home(env, osName, userHome);
-        if (home.isEmpty()) return null;
+        // the first record there, as SharedServer reads it to start this launcher
+        Path home = InstallRecord.recordHomes(env, osName, userHome).stream()
+                .filter(h -> Files.exists(h.resolve(InstallRecord.FILE), LinkOption.NOFOLLOW_LINKS)).findFirst().orElse(null);
+        if (home == null) return null;
         try {
-            Optional<InstallRecord> r = InstallRecord.read(home.get().resolve(InstallRecord.FILE));
+            Optional<InstallRecord> r = InstallRecord.read(home.resolve(InstallRecord.FILE));
             if (r.isEmpty() || r.get().installedBy() == null) return null;
             return Files.isSameFile(me, r.get().launcher()) ? r.get().installedBy() : null;
         } catch (IOException | IllegalArgumentException | UnsupportedOperationException | SecurityException e) {
@@ -372,16 +425,29 @@ final class Detach {
     /**
      * The child's environment, from this command's {@code env}: {@code data} as {@value ServerDiscovery#DATA_DIR_ENV},
      * {@code key} as {@code FORNAX_API_KEY} (in the environment, never on a command line others can read), and,
-     * started {@code throughLauncher}, {@link #CHILD_ENV}; the rest as it is, so the launcher reads the same
-     * {@code FORNAX_JAVA}, {@code FORNAX_CLI_LIB}, {@code JAVA_OPTS} and {@code FORNAX_OPTS} this command's did, but
-     * {@link #CLEARED}.
+     * started through the launcher {@code throughLauncher} (null for none), {@link #CHILD_ENV}. For a server of its
+     * own data directory ({@code shared} null), the rest as it is, so the launcher reads the same {@code FORNAX_JAVA}, {@code FORNAX_CLI_LIB},
+     * {@code JAVA_OPTS} and {@code FORNAX_OPTS} this command's did, but {@link #CLEARED}. For the shared server, only
+     * the allowlist passes, with its model cache and model folders, and on Linux and macOS the account's home as
+     * {@code HOME} ({@link SharedLocations#serverEnvironment}), as an
+     * app's start gives it, so it runs and keeps its data as the
+     * account's install says, whoever starts it; but for this command's own {@code FORNAX_API_KEY} and
+     * {@code FORNAX_KEYS_FILE}, which are this server's options, given here, and which the server would otherwise
+     * start without.
      */
-    static void environment(Map<String, String> env, boolean throughLauncher, Path data, String key) {
+    static void environment(Map<String, String> env, Path throughLauncher, Path data, String key,
+            SharedLocations shared) {
         env.keySet().removeAll(CLEARED);
+        if (shared != null) {
+            String apiKey = env.get("FORNAX_API_KEY"), keys = env.get(Keys.ENV);
+            shared.serverEnvironment(env, throughLauncher);
+            if (apiKey != null) env.put("FORNAX_API_KEY", apiKey);
+            if (keys != null) env.put(Keys.ENV, keys);
+        }
         env.remove(CHILD_ENV);
         env.put(ServerDiscovery.DATA_DIR_ENV, data.toString());
         if (key != null) env.put("FORNAX_API_KEY", key);
-        if (throughLauncher) env.put(CHILD_ENV, "1");
+        if (throughLauncher != null) env.put(CHILD_ENV, "1");
     }
 
     /**
@@ -457,8 +523,8 @@ final class Detach {
      * requests. One there already is kept, appended to, and made 0600 if it wasn't; but one over {@link #LOG_CAP} is
      * renamed to {@value #LOG_NAME}.1 first, in place of the one there (a rename, which moves the name, never what a
      * link points to), made 0600 too, and a new one begun; unless a server holds the data directory's lock
-     * ({@link #locked}): one still starting, with no discovery file yet, writes to it, and would write on into the
-     * renamed file, which the next rename deletes. A link, or anything but a file, is refused, as a link could
+     * ({@link ServerLock#held}): one still starting, with no discovery file yet, writes to it, and would write on into
+     * the renamed file, which the next rename deletes. A link, or anything but a file, is refused, as a link could
      * point the log anywhere. A folder anyone else could change is refused first, as the server refuses it for its
      * discovery file ({@link StrictModes#ownFolder}): the child opens the log by its name, so whoever else could write
      * the folder could swap a link in after this check, to have the server's output appended to any file of this
@@ -477,7 +543,7 @@ final class Detach {
         if (Files.isRegularFile(log, LinkOption.NOFOLLOW_LINKS)
                 && Files.readAttributes(log, BasicFileAttributes.class,
                         LinkOption.NOFOLLOW_LINKS).size() > LOG_CAP
-                && !locked(hostDir.resolve(LOCK_NAME))) {
+                && !ServerLock.held(hostDir.resolve(ServerLock.NAME))) {
             Path old = hostDir.resolve(LOG_NAME + ".1");
             try {
                 Files.move(log, old, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
@@ -495,20 +561,6 @@ final class Detach {
             ownerOnly(log);
         }
         return log;
-    }
-
-    /**
-     * Whether a process holds {@code lock}, the server's lock of the data directory: tried and let go at once. A server
-     * that starts meanwhile and finds it taken tries again a moment later, as it waits for any holder.
-     */
-    static boolean locked(Path lock) throws IOException {
-        try (var ch = FileChannel.open(lock, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
-            return ch.tryLock() == null;
-        } catch (NoSuchFileException e) {
-            return false;
-        } catch (OverlappingFileLockException e) {   // held in this JVM
-            return true;
-        }
     }
 
     /** Makes the file {@code f} 0600 if it isn't, without following a link. */

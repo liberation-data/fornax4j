@@ -86,7 +86,11 @@ public final class AudioDecoder implements AutoCloseable {
         this.options = hardened(Objects.requireNonNull(options));
     }
 
-    /** A decoder with Fornax's default worker options and {@link Confinement#DEFAULT}. Its worker starts on first use. */
+    /**
+     * A decoder with Fornax's default worker options and {@link Confinement#DEFAULT}. Its worker starts on first use.
+     * It belongs to no runtime, so its worker takes no runtime's environment edit
+     * ({@link Worker.Options#environmentEdit}, #1273): it decodes audio, and finds no model.
+     */
     public static AudioDecoder open() { return open(Worker.Options.DEFAULT); }
 
     /** A decoder whose worker is launched with {@code options} (its JVM arguments, heartbeat, environment...). */

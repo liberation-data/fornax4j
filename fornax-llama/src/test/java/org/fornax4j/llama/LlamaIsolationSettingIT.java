@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.Worker;
 
@@ -12,6 +13,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  */
 class LlamaIsolationSettingIT {
     @Test
+    @Models("qwen3-0.6b")
     void theSettingIsolatesTheConstructor() {
         var path = LlamaIsolatedIT.gguf();
         assumeTrue(path.isPresent(), "model not downloaded");
@@ -33,6 +35,7 @@ class LlamaIsolationSettingIT {
 
     /** The slots constructor too: the worker batches, rather than the setting being refused. */
     @Test
+    @Models("qwen3-0.6b")
     void theSettingIsolatesAModelWithSlotsToo() {
         var path = LlamaIsolatedIT.gguf();
         assumeTrue(path.isPresent(), "model not downloaded");
@@ -48,6 +51,7 @@ class LlamaIsolationSettingIT {
     }
 
     @Test
+    @Models("qwen3-embedding-0.6b")
     void theSettingIsolatesAnEmbeddingModelToo() {
         var w = LlamaModel.Weights.QWEN3_EMBEDDING_0_6B;
         assumeTrue(w.downloaded(), "model not downloaded: " + w.downloadCommand());

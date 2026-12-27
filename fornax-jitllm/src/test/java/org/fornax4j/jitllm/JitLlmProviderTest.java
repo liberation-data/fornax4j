@@ -96,6 +96,28 @@ class JitLlmProviderTest {
     }
 
     /**
+     * A catalogue model's own frequency penalty (MedGemma's, #835) never meets jitllm, which refuses any but 0: this
+     * provider applies no catalogue default (only llama.cpp's does), and every set that has one is a model it refuses
+     * to run. That matters because Studio works a model's default out itself and sends it to a server as an explicit
+     * number, which a server whose language engine is jitllm can't tell from one a user typed and refuses. Should a
+     * model jitllm runs get a default, this fails: Studio would first need to know the server's engine.
+     */
+    @Test void noModelWithItsOwnFrequencyPenaltyRunsHere() {
+        try (var p = provider(1)) {
+            var models = LocalRuntime.in(shared).models();
+            var withDefaults = org.fornax4j.hub.ModelCatalog.all().stream().filter(s -> !s.chatDefaults().isEmpty()).toList();
+            assertFalse(withDefaults.isEmpty(), "MedGemma has one");
+            for (var set : withDefaults)
+                assertThrows(ModelRefusedException.class, () -> p.check(models.find(set.id(), Capability.CHAT, false), false), set.id());
+            // and what a user asks for is still refused, not dropped: 0 alone is taken
+            Chat chat = p.open("qwen3-4b").as(Chat.class);
+            var hi = ChatRequest.of(List.of(Message.user("hi")));
+            assertEquals("frequency_penalty isn't supported by the jitllm engine", assertThrows(IllegalArgumentException.class,
+                    () -> chat.chatAsync(hi.withFrequencyPenalty(0.3), d -> {})).getMessage());
+        }
+    }
+
+    /**
      * An embedding model whose GGUF says BERT is refused for itself, by its header and not its name: by path, and
      * known by name (bge-m3) once its file is here, and by a reference whose file is in the cache. Another embedding
      * model, or one whose file isn't here, isn't.
@@ -286,6 +308,11 @@ class JitLlmProviderTest {
         assertEquals(notALanguageModel.getMessage(), engine.getMessage());
         var memory = new IllegalStateException("jitllm ran out of GPU memory");
         assertSame(memory, JitLlmProvider.loadError(f, memory));
+        // only the code jitllm writes at its message's start counts, as a server reads it: not an (rc=7) further on
+        var named = new IllegalStateException("jitllm ran out of GPU memory loading /m/q (rc=7): x.gguf");
+        assertSame(named, JitLlmProvider.loadError(f, named));
+        var built = ChatJson.badRequest("unsupported architecture qwen3vl");
+        assertEquals(IllegalArgumentException.class, JitLlmProvider.loadError(f, built).getClass());
     }
 
     /** A use it loads nothing for is its own fault, not the request's. */
@@ -306,5 +333,44 @@ class JitLlmProviderTest {
         assertSame(tooLong, e.getCause());
         var memory = new IllegalStateException("jitllm ran out of GPU memory");
         assertSame(memory, JitLlmProvider.embedError(memory));
+    }
+
+    /**
+     * A model it loads in a TornadoVM worker, as it does in a JVM without TornadoVM, chat or embeddings, has the worker
+     * started with the options the provider hands it, which carry the runtime's environment
+     * ({@code LocalRuntime.workerEnvironment}, #1273). A stand-in SDK, and the runtime's edit stops the start there,
+     * after its environment is made and before any process.
+     */
+    @Test void itsWorkersAreGivenTheRuntimesEnvironment() throws Exception {
+        Path sdk = Files.createDirectories(dir.resolve("sdk"));
+        Files.writeString(sdk.resolve("tornado-argfile"), "-server\n");
+        String home = System.setProperty("fornax.tornadovm.home", sdk.toString());
+        String cache = System.setProperty("fornax.cache.dir", dir.resolve("cache").toString());
+        try (var p = provider(1)) {
+            var given = new java.util.concurrent.CopyOnWriteArrayList<String>();
+            LocalRuntime.in(shared).workerEnvironment(env -> {
+                given.add("the runtime's");
+                throw new IllegalStateException(STOPPED);
+            });
+            Path gguf = Files.write(dir.resolve("chat.gguf"), GgufHeaderTest.gguf("general.architecture", "qwen3"));
+            for (Capability use : List.of(Capability.CHAT, Capability.EMBEDDING)) {
+                Found f = new Found(use + ":" + gguf, gguf.toString(), use, Map.of("gguf", gguf), null);
+                Throwable t = assertThrows(Throwable.class, () -> p.load(f, new LocalRuntime.Context(512)));
+                boolean stopped = false;
+                for (Throwable c = t; c != null; c = c.getCause()) stopped |= STOPPED.equals(c.getMessage());
+                assertTrue(stopped, () -> t.toString());
+            }
+            assertEquals(List.of("the runtime's", "the runtime's"), given);
+        } finally {
+            restore("fornax.tornadovm.home", home);
+            restore("fornax.cache.dir", cache);
+        }
+    }
+
+    static final String STOPPED = "stopped as the worker starts (#1273)";
+
+    private static void restore(String key, String value) {
+        if (value == null) System.clearProperty(key);
+        else System.setProperty(key, value);
     }
 }

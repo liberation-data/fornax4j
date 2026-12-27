@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.EngineFailure;
 import org.fornax4j.api.internal.Json;
 
 import java.nio.file.Path;
@@ -288,14 +289,16 @@ final class GenericTools {
     /**
      * The engine's reply to a {@link #request} as the caller asked for it: a {@code tool_call} as one entry of
      * {@code tool_calls} (finish reason {@code tool_calls}), an {@code answer} as the content, given to {@code onContent}
-     * whole. A reply that isn't that JSON, cut off by {@code max_tokens} (finish reason {@code length}) or otherwise, is a
-     * failure the request caused rather than JSON passed off as an answer: there is no call or answer to give. One that
-     * was stopped (cancelled, or a client that has gone) is a cancellation instead, as the request didn't cause it.
+     * whole. A reply that isn't that JSON is a failure rather than JSON passed off as an answer: there is no call or
+     * answer to give. Cut off by {@code max_tokens} (finish reason {@code length}) the request caused it; ended otherwise,
+     * the model did ({@link #incomplete}). One that was stopped (cancelled, or a client that has gone) is a cancellation
+     * instead, as the request didn't cause it.
      *
      * @param onContent the content's stream, or null
      * @param stopped   whether the call was asked to stop
-     * @throws IllegalStateException with the engine's code for a request's failure (a server's 400, in-process an
-     *                               {@code IllegalArgumentException}), saying the call or answer was cut off
+     * @throws IllegalStateException with the engine's code: for a reply cut off by {@code max_tokens} the request's
+     *                               (a server's 400, in-process an {@code IllegalArgumentException}), for one that ended
+     *                               otherwise the model's ({@link EngineFailure#REPLY_UNREADABLE}, a server's 500)
      * @throws CancellationException for a reply that isn't complete because the call was stopped
      */
     static String reply(String responseJson, Consumer<String> onContent, boolean stopped) {
@@ -316,7 +319,7 @@ final class GenericTools {
         } else if (stopped) {
             throw new CancellationException("stopped before its tool call or answer was complete");
         } else {
-            throw cutOff(res.get("finish_reason"));
+            throw incomplete(res.get("finish_reason"));
         }
         res.put("message", msg);
         if (onContent != null && msg.get("content") instanceof String c && !c.isEmpty()) onContent.accept(c);
@@ -326,11 +329,17 @@ final class GenericTools {
     /** The engine's code for bad input, which a caller reads as the request's fault ({@code EngineFailure}). */
     static final int BAD_INPUT = 7;
 
-    /** A reply that ended, with this finish reason, before its tool call or answer was complete. */
-    static IllegalStateException cutOff(Object finishReason) {
-        String why = "length".equals(finishReason) ? " at max_tokens" : "";
-        return LlamaModel.failure("chat", BAD_INPUT, "the reply was cut off" + why + " (finish_reason \"" + finishReason
-                + "\") before its tool call or answer was complete" + ("length".equals(finishReason)
-                ? ": raise max_tokens" : ""));
+    /**
+     * A reply that ended, with this finish reason, before its tool call or answer was complete. Cut off by
+     * {@code max_tokens} (finish reason {@code length}), the request's fault, which a larger {@code max_tokens} mends;
+     * ended otherwise (the model ended its turn, or wrote what isn't the JSON asked for), the model's: its code is
+     * {@link EngineFailure#REPLY_UNREADABLE}, a server's 500, as the same request may succeed when sent again (#1059).
+     */
+    static IllegalStateException incomplete(Object finishReason) {
+        if ("length".equals(finishReason))
+            return LlamaModel.failure("chat", BAD_INPUT, "the reply was cut off at max_tokens (finish_reason \"length\") "
+                    + "before its tool call or answer was complete: raise max_tokens");
+        return LlamaModel.failure("chat", EngineFailure.REPLY_UNREADABLE, "the model's reply ended (finish_reason \""
+                + finishReason + "\") before its tool call or answer was complete; the request may succeed if sent again");
     }
 }

@@ -37,6 +37,30 @@ public final class HubToken {
         return () -> f;
     }
 
+    /**
+     * The token in {@code file} alone (none when it is missing, empty or unreadable), read once: as the shared server
+     * reads its own, from its model cache's {@code token} file, never {@code HF_TOKEN} or the caller's
+     * {@code HF_HOME} (#1261).
+     */
+    static java.util.function.Supplier<Found> file(Path file) {
+        return new FileToken(file, fromFile(file).map(t -> new Found(t, "'" + file + "'")).orElse(null));
+    }
+
+    /** The token of one file alone ({@link #file}), and that file, so a refusal can say where a token goes. */
+    record FileToken(Path file, Found found) implements java.util.function.Supplier<Found> {
+        @Override public Found get() { return found; }
+    }
+
+    /**
+     * What to do to send a token, as a refusal with none says it: for a hub that reads one file alone (the shared
+     * server's, and {@code fornax}'s commands', #1261), put it in that file; else set {@code HF_TOKEN}, or log in.
+     */
+    static String advice(java.util.function.Supplier<Found> token) {
+        if (token instanceof FileToken f)
+            return "put a token in " + f.file() + " (or run HF_HOME=" + f.file().getParent() + " hf auth login)";
+        return "set HF_TOKEN (or run `hf auth login`)";
+    }
+
     /** {@link #find()}, with where it was. */
     static Optional<Found> found() {
         for (String name : new String[] {"HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"}) {

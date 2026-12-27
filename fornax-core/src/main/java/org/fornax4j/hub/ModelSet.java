@@ -7,8 +7,10 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -41,10 +43,14 @@ import java.util.Set;
  * @param fineTune what a community fine-tune of a catalogue set was assembled from ({@link FineTunes}): its base set,
  *                its repo and commit, its variant and the roles kept from the base; null for any other set. A fine-tune
  *                behaves as its base wherever the catalogue keys behaviour on a set ({@link ModelCatalog#base}).
+ * @param chatDefaults what a chat with the model is asked with where the request sets none ({@link ChatDefaults}): a
+ *                catalogue model's own sampling, such as MedGemma's frequency penalty; {@link ChatDefaults#NONE} (never
+ *                null) for one that has none, as most have. Read through {@link ModelCatalog#chatDefaults}, which gives
+ *                a fine-tune its base's.
  */
 public record ModelSet(String id, Kind kind, String title, String engine, List<Part> parts, String license,
                        boolean gated, List<String> aliases, Set<Capability> capabilities, List<OptionalGroup> optional,
-                       FineTune fineTune) {
+                       FineTune fineTune, ChatDefaults chatDefaults) {
 
     /**
      * What a model makes. {@link #noun()} names a kind in words, the same way wherever Fornax names one (the CLI, the
@@ -242,6 +248,69 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
         public String pullArgs() { return reference() + (kept.isEmpty() ? "" : " --keep " + String.join(",", kept)); }
     }
 
+    /**
+     * The sampling a chat with a catalogue model is asked with where its request sets none: the model's own default,
+     * where greedy or plain sampling is known to go wrong with it. MedGemma 1.5 4B's is a frequency penalty of 0.3, as
+     * greedy it can list "Cannot assess for ..." lines until the token cap (#832). Applied by the runtime that runs the
+     * model: a chat in-process and a server's {@code /v1/chat/completions} through {@link #applyTo}, while
+     * {@code fornax chat} and {@code fornax see}, which call the engine itself, put
+     * {@link #frequencyPenalty(Double, boolean)} in its options. A model's default applies only when the request sets
+     * none, and only to free text; an explicit value always wins, and an explicit 0 means off.
+     *
+     * @param frequencyPenalty OpenAI's {@code frequency_penalty}, from -2 to 2, for a request that sets none and
+     *                         constrains its output by nothing ({@link #constrained}); null for none
+     */
+    public record ChatDefaults(Double frequencyPenalty) {
+        /** No defaults: every request as it is sent. */
+        public static final ChatDefaults NONE = new ChatDefaults(null);
+
+        public ChatDefaults {
+            if (frequencyPenalty != null && !(Math.abs(frequencyPenalty) <= org.fornax4j.api.internal.Requests.MAX_PENALTY))
+                throw new IllegalArgumentException("frequencyPenalty is from -2 to 2, not " + frequencyPenalty);
+        }
+
+        /** Whether there are none: {@link #applyTo} gives every request as it is. */
+        public boolean isEmpty() { return frequencyPenalty == null; }
+
+        /**
+         * The frequency penalty a request is run with: its own ({@code asked}) where it sets one, 0 included; else this
+         * default, for free text; else none (null). A constrained request ({@code constrained}: a JSON schema, a
+         * grammar, a JSON response format, tools it may call) never takes the default, as a count-based penalty on
+         * JSON would shift the keys and digits the constraint makes it repeat.
+         */
+        public Double frequencyPenalty(Double asked, boolean constrained) {
+            return asked != null || constrained ? asked : frequencyPenalty;
+        }
+
+        /**
+         * {@code request} (an engine's {@code chatJson} request, or an OpenAI chat completions body: the keys read are
+         * the same) with these defaults where it sets none ({@link #frequencyPenalty(Double, boolean)}): a new map when
+         * one is added, else {@code request} itself.
+         */
+        public Map<String, Object> applyTo(Map<String, Object> request) {
+            if (isEmpty() || request.get("frequency_penalty") != null) return request;
+            Double penalty = frequencyPenalty(null, constrained(request));
+            if (penalty == null) return request;
+            Map<String, Object> out = new LinkedHashMap<>(request);
+            out.put("frequency_penalty", penalty);
+            return out;
+        }
+
+        /**
+         * Whether a request constrains its output, so that a model's default sampling is not for it: by a JSON schema
+         * ({@code json_schema}: fornax-api's {@code responseSchema}, and a server's {@code response_format} of
+         * {@code json_schema} or {@code json_object}, as the engine is sent them), a {@code grammar}, a
+         * {@code response_format} other than {@code text} (an OpenAI body not yet turned into the engine's), or tools
+         * it may call ({@code tools} with a {@code tool_choice} other than {@code none}), whose calls are JSON a grammar
+         * writes.
+         */
+        public static boolean constrained(Map<String, ?> request) {
+            if (request.get("json_schema") != null || request.get("grammar") != null) return true;
+            if (request.get("response_format") instanceof Map<?, ?> format && !"text".equals(format.get("type"))) return true;
+            return request.get("tools") instanceof List<?> tools && !tools.isEmpty() && !"none".equals(request.get("tool_choice"));
+        }
+    }
+
     public ModelSet {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(title, "title");
@@ -251,6 +320,7 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
         capabilities = Collections.unmodifiableSet(capabilities.isEmpty() ? EnumSet.noneOf(Capability.class)
                 : EnumSet.copyOf(capabilities));
         optional = optional == null ? List.of() : List.copyOf(optional);
+        chatDefaults = chatDefaults == null ? ChatDefaults.NONE : chatDefaults;
         if (parts.isEmpty()) throw new IllegalArgumentException(id + " has no parts");
         List<String> roles = new ArrayList<>(parts.stream().map(Part::role).toList());
         for (OptionalGroup g : optional) roles.addAll(g.parts().stream().map(Part::role).toList());
@@ -258,6 +328,12 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
             throw new IllegalArgumentException(id + " has two parts in the same role");
         if (optional.stream().map(OptionalGroup::name).distinct().count() != optional.size())
             throw new IllegalArgumentException(id + " has two optional groups of the same name");
+    }
+
+    /** A set with no {@link #chatDefaults}, as every set was before there were any. */
+    public ModelSet(String id, Kind kind, String title, String engine, List<Part> parts, String license, boolean gated,
+                    List<String> aliases, Set<Capability> capabilities, List<OptionalGroup> optional, FineTune fineTune) {
+        this(id, kind, title, engine, parts, license, gated, aliases, capabilities, optional, fineTune, ChatDefaults.NONE);
     }
 
     /** A set that is no fine-tune ({@link #fineTune}), as every set was before there were any. */
@@ -279,8 +355,8 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
     }
 
     /**
-     * A set with no license note, not gated, no aliases and no capabilities; see {@link #withLicense},
-     * {@link #withGated}, {@link #withAliases} and {@link #withCapabilities}.
+     * A set with no license note, not gated, no aliases, no capabilities and no chat defaults; see {@link #withLicense},
+     * {@link #withGated}, {@link #withAliases}, {@link #withCapabilities} and {@link #withChatDefaults}.
      */
     public static ModelSet of(String id, Kind kind, String title, String engine, Part... parts) {
         return new ModelSet(id, kind, title, engine, List.of(parts), null, false, List.of(), Set.of());
@@ -304,17 +380,22 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
         };
     }
 
-    public ModelSet withLicense(String license) { return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, capabilities, optional, fineTune); }
+    public ModelSet withLicense(String license) { return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, capabilities, optional, fineTune, chatDefaults); }
 
-    public ModelSet withGated(boolean gated) { return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, capabilities, optional, fineTune); }
+    public ModelSet withGated(boolean gated) { return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, capabilities, optional, fineTune, chatDefaults); }
 
-    public ModelSet withAliases(String... aliases) { return new ModelSet(id, kind, title, engine, parts, license, gated, List.of(aliases), capabilities, optional, fineTune); }
+    public ModelSet withAliases(String... aliases) { return new ModelSet(id, kind, title, engine, parts, license, gated, List.of(aliases), capabilities, optional, fineTune, chatDefaults); }
+
+    /** This set with these {@link #chatDefaults} in place of its own ({@link ChatDefaults#NONE} for none). */
+    public ModelSet withChatDefaults(ChatDefaults chatDefaults) {
+        return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, capabilities, optional, fineTune, chatDefaults);
+    }
 
     /** This set with one more {@link #optional} group. */
     public ModelSet withOptional(OptionalGroup group) {
         List<OptionalGroup> groups = new ArrayList<>(optional);
         groups.add(group);
-        return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, capabilities, groups, fineTune);
+        return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, capabilities, groups, fineTune, chatDefaults);
     }
 
     /** The optional group of this name. */
@@ -352,7 +433,7 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
         }
         if (!wanted.isEmpty()) throw new IllegalArgumentException(id + " has no optional " + String.join(", ", wanted)
                 + (optional.isEmpty() ? "; it has no optional parts" : "; it has " + groupNames()));
-        return new ModelSet(id, kind, title, engine, all, license, gated, aliases, capabilities, rest, fineTune);
+        return new ModelSet(id, kind, title, engine, all, license, gated, aliases, capabilities, rest, fineTune, chatDefaults);
     }
 
     /**
@@ -382,7 +463,7 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
     public ModelSet withCapabilities(Capability... capabilities) {
         Set<Capability> declared = EnumSet.noneOf(Capability.class);
         Collections.addAll(declared, capabilities);
-        return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, declared, optional, fineTune);
+        return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, declared, optional, fineTune, chatDefaults);
     }
 
     /** The part in {@code role}. */
@@ -400,7 +481,7 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
         List<Part> rest = new ArrayList<>(parts);
         rest.removeIf(p -> p.role().equals(role));
         return new ModelSet(id + idSuffix, kind, title + titleSuffix, engine, rest, license, gated, List.of(), capabilities,
-                optional, fineTune);
+                optional, fineTune, chatDefaults);
     }
 
     /** Whether {@code name} is this set's id or one of its aliases, ignoring case. */

@@ -36,6 +36,11 @@ const { url = '', text = '', label = 'Share', tone = 'light', icons = false, cla
 
 <style>
     .share { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    /* The labelled rows (under and over the videos): a 44 px target round each 34 px circle, the rows spaced so
+       the targets don't overlap. */
+    .share:not(.share-icons) { gap: 12px; }
+    .share:not(.share-icons) a, .share:not(.share-icons) button { position: relative; }
+    .share:not(.share-icons) a::before, .share:not(.share-icons) button::before { content: ''; position: absolute; inset: -6px; border-radius: 999px; }
     .share-label { margin-right: 4px; font-size: 14px; }
     .share a, .share button { display: inline-grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 999px; border: 1px solid; background: transparent; cursor: pointer; transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease; }
     .share svg { width: 15px; height: 15px; }

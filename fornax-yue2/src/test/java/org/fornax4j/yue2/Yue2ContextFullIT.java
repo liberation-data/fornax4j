@@ -1,5 +1,6 @@
 package org.fornax4j.yue2;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.ContextFullException;
 import org.fornax4j.hub.FornaxHub;
@@ -13,6 +14,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * refused as too long for the LM's context, as one the LM finds as it runs is (#586, Fornax's patch 0030), and the model
  * draws the next request as it was.
  */
+@Models("yue2")
 class Yue2ContextFullIT {
     @Test
     void aPromptWithNoRoomForItsBudgetIsContextFull() {

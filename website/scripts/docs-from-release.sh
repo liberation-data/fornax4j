@@ -5,8 +5,10 @@
 #
 #   website/scripts/docs-from-release.sh [<tag>]
 #
-# Without a tag it takes the newest release (not a draft or a pre-release) that has its docs zip,
-# fornax4j-docs-<version>.zip. release.yml attaches that only once Maven Central serves the release (docs-assets, after
+# Without a tag it takes the newest release by version (not a draft or a pre-release) that has its docs:
+# fornax4j-docs-<version>.zip, its .md and their .sha256 files, picked by scripts/docs-markdown.ts docs-tag
+# (newestWithDocs in src/lib/docs-release.ts, which a pull request's build picks with too), which says when it passes
+# over the newest release. release.yml attaches them only once Maven Central serves the release (docs-assets, after
 # verify-central), so the release it picks is on Central. It fetches the tag if the checkout hasn't got it (a shallow
 # one), and warns unless the tag's docs name its version in their org.fornax4j coordinates (scripts/docs-markdown.ts
 # coordinates): the release workflow's freeze check is what holds a release to that. Test: docs-from-release-test.sh.
@@ -51,14 +53,10 @@ tag=${1:-}
 if [ -z "$tag" ]; then
     # One page of 100, newest first: the release with the docs zip is among the last few.
     releases=$(gh api "repos/${GITHUB_REPOSITORY:-liberation-data/fornax4j}/releases?per_page=100")
-    tag=$(printf '%s' "$releases" | jq -r '
-        [.[] | select(.draft == false and .prerelease == false)
-             | select(.tag_name as $t | any(.assets[]; .name == "fornax4j-docs-\($t | ltrimstr("v")).zip"))]
-        | sort_by(.published_at) | last | .tag_name // empty')
-    if [ -z "$tag" ]; then
-        echo "docs-from-release: no published release has its docs zip" >&2
+    tag=$(printf '%s' "$releases" | (cd website && node scripts/docs-markdown.ts docs-tag)) || {
+        echo "docs-from-release: no release to take the docs from" >&2
         exit 1
-    fi
+    }
 fi
 case $tag in
     v[0-9]*.[0-9]*.[0-9]*) ;;

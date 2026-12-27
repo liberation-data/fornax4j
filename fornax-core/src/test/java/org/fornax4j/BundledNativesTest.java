@@ -261,6 +261,289 @@ class BundledNativesTest {
         assertFalse(expected.version().isBlank());
     }
 
+    /**
+     * The natives are fornax-core's own, so they are found through its class loader whatever loader the thread has as
+     * its context one: one that sees no natives jar (a server plugin's, which sees only the plugin API: #1259), one that
+     * sees another, or none. A library fornax-core's loader hasn't got is still looked for through the context loader
+     * (an app server's webapp loader), and every resource of a lookup comes from the one loader that has it.
+     */
+    @Test
+    void findsTheNativesThroughItsOwnLoaderWhateverTheContextLoader() throws Exception {
+        Path cache = tmp.resolve("cache");
+        try (var core = coreSeeing(FakeNatives.jar(tmp.resolve("own.jar"), "fornax_test", "fornax-core's"));
+             var blind = loader();
+             var other = loader(FakeNatives.jar(tmp.resolve("other.jar"), "fornax_test", "another loader's"));
+             var context = loader(FakeNatives.jar(tmp.resolve("context.jar"), "fornax_context", "the context loader's"))) {
+            for (ClassLoader l : new ClassLoader[] {blind, other, null})
+                assertEquals("fornax-core's", Files.readString(withCache(cache, l, () -> find(core, "fornax_test")).orElseThrow()),
+                        "with " + l + " as the context loader");
+            assertEquals("the context loader's", Files.readString(withCache(cache, context, () -> find(core, "fornax_context")).orElseThrow()));
+            assertTrue(withCache(cache, blind, () -> find(core, "fornax_context")).isEmpty());
+        }
+    }
+
+    @Test
+    void looksInItsOwnLoaderThenTheContextOneThenTheSystemOne() throws IOException {
+        ClassLoader system = ClassLoader.getSystemClassLoader();
+        try (var own = loader(); var context = loader()) {
+            assertEquals(List.of(own, context, system), BundledNatives.loaders(own, context));
+            assertEquals(List.of(own, system), BundledNatives.loaders(own, null));
+            assertEquals(List.of(system, context), BundledNatives.loaders(system, context));
+            assertEquals(List.of(system), BundledNatives.loaders(null, system));
+            assertEquals(context, BundledNatives.first(List.of(own, context, system), l -> l == context));
+            assertNull(BundledNatives.first(List.of(own, context), l -> false));
+        }
+    }
+
+    /**
+     * A set of libraries is taken from the first loader that has its list, here the context loader as fornax-core's own
+     * hasn't got it (an app server's webapp loader), each library from that loader too; with none that has it, none.
+     */
+    @Test
+    void findsASetThroughTheContextLoaderWhenItsOwnHasntGotIt() throws Exception {
+        String platform = BundledNatives.platform(System.getProperty("os.name"), System.getProperty("os.arch"));
+        String lib = System.mapLibraryName("fornax_set_test"), content = "the context loader's";
+        String sha = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(content.getBytes(StandardCharsets.UTF_8)));
+        String dir = BundledNatives.ROOT + platform + "/";
+        Path cache = tmp.resolve("cache");
+        try (var context = loader(unstampedJar("set.jar", Map.of(dir + "set.sha256", sha + " " + content.length() + " " + lib + "\n", dir + lib, content)));
+             var blind = loader()) {
+            Path folder = withCache(cache, context, () -> BundledNatives.set("set.sha256")).orElseThrow();
+            assertEquals(content, Files.readString(folder.resolve(lib)));
+            assertTrue(withCache(cache, blind, () -> BundledNatives.set("set.sha256")).isEmpty());
+        }
+    }
+
+    /**
+     * A loader whose natives can't be used, as they're from other sources or only of another backend than the one asked
+     * for, is passed over for a later one's that can (an app server whose shared loader, fornax-core's own, sees a stale
+     * natives jar, and whose webapp loader the right one); with none that can, the first's refusal is what is thrown.
+     */
+    @Test
+    void passesOverALoaderWhoseNativesCantBeUsed() throws IOException {
+        String platform = "linux-x86_64", file = "libfornax_llama.so";
+        String cpu = BundledNatives.ROOT + platform + "-cpu/", vulkan = BundledNatives.ROOT + platform + "-vulkan/";
+        var expected = BundledNatives.expected();
+        try (var stale = loader(unstampedJar("stale.jar", Map.of(cpu + file, "stale", cpu + BundledNatives.STAMP, NativesStamps.stamp("0.4.9", platform + "-cpu", "0ther"))));
+             var vulkanOnly = loader(jar("vulkan.jar", Map.of(vulkan + file, "vulkan")));
+             var right = loader(jar("right.jar", Map.of(cpu + file, "cpu")));
+             var none = loader()) {
+            var n = BundledNatives.natives(List.of(none, stale, right), platform, file, null, expected);
+            assertEquals(right, n.loader());
+            assertEquals(platform + "-cpu", n.dir());
+            assertEquals(right, BundledNatives.natives(List.of(vulkanOnly, right), platform, file, "cpu", expected).loader());
+            assertEquals(vulkanOnly, BundledNatives.natives(List.of(vulkanOnly, right), platform, file, null, expected).loader());
+            var e = assertThrows(UnsatisfiedLinkError.class, () -> BundledNatives.natives(List.of(stale, none), platform, file, null, expected));
+            assertTrue(e.getMessage().contains("in stale.jar (fornax-natives 0.4.9) were built from other native sources"), e.getMessage());
+            e = assertThrows(UnsatisfiedLinkError.class, () -> BundledNatives.natives(List.of(vulkanOnly, stale), platform, file, "hip", expected));
+            assertTrue(e.getMessage().contains("only for [vulkan]"), e.getMessage());
+            assertNull(BundledNatives.natives(List.of(none), platform, file, null, expected));
+        }
+    }
+
+    /**
+     * A JVM's natives keep the backend they first loaded with (#1273): a library loaded or found after
+     * {@code fornax.backend} changed comes from the first one's backend, never beside it from another; a later require
+     * of another backend is refused, naming what asks and both backends, and one of the same is not. Each in a JVM of
+     * its own, as the latch is for the JVM's life.
+     */
+    @Test
+    void aJvmsNativesKeepTheBackendTheyFirstLoadedWith() throws Exception {
+        List<String> out = latched(realJar(), "load-first");
+        assertEquals("loaded", out.get(0));
+        assertEquals("loaded", out.get(1), "the first library's backend, whose fornax_b is a library, not the one now");
+        assertEquals(backendDir("cpu"), Path.of(out.get(2)).getParent().getFileName().toString());
+        assertEquals("This JVM already runs cpu natives; the config asks for vulkan natives. Natives load once per JVM: "
+                + "start the server in its own JVM, or set the same backend.", out.get(3));
+        assertEquals("not refused", out.get(4), "the same");
+    }
+
+    /**
+     * A require that matches what a JVM already loaded with is not refused, and still records its advice and marks the
+     * JVM the shared server's, as one before any load does (#1273): a shared server started after an app loaded its
+     * natives gives its config's advice, and its workers know whose they are.
+     */
+    @Test
+    void aMatchingRequireAfterALoadRecordsItsAdviceAndMarksTheJvm() throws Exception {
+        List<String> out = latched(realJar(), "load-first");
+        assertEquals("not refused", out.get(4));
+        assertEquals("true", out.get(5), "marked the shared server's");
+        assertEquals("the config's library-path", out.get(6), "its advice recorded");
+    }
+
+    /**
+     * A require before any library sets the properties and marks the JVM, and the libraries and their failures' advice
+     * follow it; another backend after it is refused (#1273).
+     */
+    @Test
+    void aRequireBeforeAnyLibraryIsWhatTheyFollow() throws Exception {
+        List<String> out = latched(realJar(), "require-first");
+        assertEquals("cpu true true", out.get(0));
+        assertEquals(backendDir("cpu"), Path.of(out.get(1)).getParent().getFileName().toString(),
+                "cpu, though vulkan comes first by preference");
+        assertEquals("the config's library-path", out.get(2), "the advice recorded, not the config read again");
+        assertTrue(out.get(3).startsWith("This JVM already runs cpu natives; another asks for vulkan"), out.get(3));
+    }
+
+    /**
+     * A library no backend has (ONNX Runtime's jar puts its library beside the backends' folders), and one looked for and
+     * not found, settle nothing: a config's require after them, of any backend and CPU opt-in, is the first (#1273).
+     */
+    @Test
+    void aBackendNeutralLibraryOrAMissingOneSettlesNothing() throws Exception {
+        String n = System.mapLibraryName("fornax_n");
+        Path neutral = unstampedJar("neutral.jar", Map.of(BundledNatives.ROOT + platform() + "/" + n, "neutral n"));
+
+        List<String> out = latched(junkJar() + java.io.File.pathSeparator + neutral, "neutral-first");
+        assertEquals("neutral n", Files.readString(Path.of(out.get(0))));
+        assertEquals("not found", out.get(1));
+        assertEquals("not refused", out.get(2));
+        assertEquals("vulkan a", Files.readString(Path.of(out.get(3))), "the backend the config asked for");
+    }
+
+    /** Finding a library is a lookup, not a load: it settles nothing, and the next find follows a require (#1273). */
+    @Test
+    void findingALibrarySettlesNothing() throws Exception {
+        List<String> out = latched(junkJar(), "find-alone");
+        assertEquals("cpu a", Files.readString(Path.of(out.get(0))));
+        assertEquals("not refused", out.get(1));
+        assertEquals("vulkan a", Files.readString(Path.of(out.get(2))), "the backend the config asked for");
+    }
+
+    /**
+     * Reading whether the library a worker will load is a GPU build, as fornax-llama's {@code LlamaModel.WORKER_GPU}
+     * does in the parent of process-isolated models, which never loads it, settles nothing (#1273).
+     */
+    @Test
+    void readingTheFileAWorkerWillLoadSettlesNothing() throws Exception {
+        List<String> out = latched(junkJar(), "worker-gpu");
+        assertEquals("false", out.get(0));
+        assertEquals("not refused", out.get(1));
+    }
+
+    /**
+     * A library found by {@code fornax.library.path} and opened some other way than {@link NativeLibrary#load}, as ONNX
+     * Runtime's loader opens its library, settles nothing (#1273).
+     */
+    @Test
+    void aLibraryOpenedOutsideLoadSettlesNothing() throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("libs"));
+        Files.writeString(dir.resolve(System.mapLibraryName("fornax_ort")), "ort");
+        List<String> out = latched(junkJar(), "library-path", "-Dfornax.library.path=" + dir);
+        assertEquals(dir.resolve(System.mapLibraryName("fornax_ort")).toString(), out.get(0));
+        assertEquals("not refused", out.get(1));
+    }
+
+    /** A library that fails to open loaded nothing, so it settles nothing (#1273). */
+    @Test
+    void aLibraryThatFailsToOpenSettlesNothing() throws Exception {
+        List<String> out = latched(junkJar(), "failed-open");
+        assertEquals("failed", out.get(0));
+        assertEquals("not refused", out.get(1));
+    }
+
+    /**
+     * {@code allow-cpu=false} is refused only once a GPU build ran on the CPU (NativesLatchTest): a JVM whose CPU build
+     * loaded with {@code fornax.allowCpu=true} takes it, and it is set (#1273).
+     */
+    @Test
+    void allowCpuFalseIsTakenAfterACpuBuildLoaded() throws Exception {
+        List<String> out = latched(junkJar(), "allow-cpu", "-Dfornax.fornax_real.lib=" + realLibrary());
+        assertEquals("loaded", out.get(0));
+        assertEquals("not refused", out.get(1));
+        assertEquals("false", out.get(2));
+    }
+
+    /**
+     * {@link ForkedMains.LatchedNatives} in {@code mode}, over {@code jars}, with no library path unless
+     * {@code jvmArgs} give one: its lines, without the JVM's own warnings (one about a library that fails to open).
+     */
+    private List<String> latched(Object jars, String mode, String... jvmArgs) throws Exception {
+        String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        String cp = System.getProperty("java.class.path") + java.io.File.pathSeparator + jars;
+        List<String> command = new java.util.ArrayList<>(List.of(javaBin, "--enable-native-access=ALL-UNNAMED",
+                "-XX:+DisplayVMOutputToStderr", "-Dfornax.cache.dir=" + tmp.resolve("cache")));
+        command.addAll(List.of(jvmArgs));
+        command.addAll(List.of("-cp", cp, ForkedMains.LatchedNatives.class.getName(), mode));
+        var pb = new ProcessBuilder(command).redirectError(tmp.resolve(mode + ".err").toFile());
+        for (String v : List.of("FORNAX_LIBRARY_PATH", "FORNAX_BACKEND", "FORNAX_ALLOW_CPU")) pb.environment().remove(v);
+        Process p = pb.start();
+        String text = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, p.waitFor(), text + Files.readString(tmp.resolve(mode + ".err")));
+        return text.lines().toList();
+    }
+
+    private static String platform() {
+        return BundledNatives.platform(System.getProperty("os.name"), System.getProperty("os.arch"));
+    }
+
+    private static String backendDir(String backend) { return platform() + "-" + backend; }
+
+    /** fornax_a and fornax_b for cpu and vulkan, none of them a library: for finds, and loads that fail. */
+    private Path junkJar() throws IOException {
+        Map<String, String> entries = new java.util.LinkedHashMap<>();
+        for (String backend : List.of("cpu", "vulkan"))
+            for (String lib : List.of("a", "b"))
+                entries.put(BundledNatives.ROOT + backendDir(backend) + "/" + System.mapLibraryName("fornax_" + lib),
+                        backend + " " + lib);
+        return jar("junk.jar", entries);
+    }
+
+    /** fornax_a and fornax_b for cpu, each a real library (the JDK's libsyslookup), and for vulkan, not libraries. */
+    private Path realJar() throws IOException {
+        byte[] real = Files.readAllBytes(realLibrary());
+        Map<String, Object> entries = new java.util.LinkedHashMap<>();
+        for (String lib : List.of("a", "b")) {
+            entries.put(BundledNatives.ROOT + backendDir("cpu") + "/" + System.mapLibraryName("fornax_" + lib), real);
+            entries.put(BundledNatives.ROOT + backendDir("vulkan") + "/" + System.mapLibraryName("fornax_" + lib),
+                    "vulkan " + lib);
+        }
+        Map<String, String> names = new java.util.LinkedHashMap<>();
+        entries.keySet().forEach(k -> names.put(k, ""));
+        NativesStamps.stamped(names).forEach(entries::putIfAbsent);
+        return unstampedJar("real.jar", entries);
+    }
+
+    /**
+     * A library any JVM can open, and that links no GPU runtime: the JDK's own libsyslookup, which the FFM API opens
+     * itself.
+     */
+    private static Path realLibrary() {
+        boolean windows = System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT).startsWith("windows");
+        Path lib = Path.of(System.getProperty("java.home"), windows ? "bin" : "lib", System.mapLibraryName("syslookup"));
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.isRegularFile(lib), "no " + lib);
+        return lib;
+    }
+
+    /**
+     * A class loader of fornax-core's classes (this test's class path, so BundledNatives is loaded anew in it) that also
+     * sees {@code natives}: one whose own loader has a natives jar, as an app's class path does.
+     */
+    private static URLClassLoader coreSeeing(Path natives) throws IOException {
+        List<URL> urls = new java.util.ArrayList<>();
+        for (String p : System.getProperty("java.class.path").split(java.io.File.pathSeparator)) urls.add(Path.of(p).toUri().toURL());
+        urls.add(natives.toUri().toURL());
+        return new URLClassLoader(urls.toArray(URL[]::new), ClassLoader.getPlatformClassLoader());
+    }
+
+    /** {@link BundledNatives#find} as {@code core}'s copy of BundledNatives runs it. */
+    @SuppressWarnings("unchecked")
+    private static java.util.Optional<Path> find(ClassLoader core, String name) {
+        try {
+            Class<?> c = Class.forName(BundledNatives.class.getName(), true, core);
+            assertTrue(c != BundledNatives.class && c.getClassLoader() == core, "not loaded anew");
+            var m = c.getDeclaredMethod("find", String.class);
+            m.setAccessible(true);
+            return (java.util.Optional<Path>) m.invoke(null, name);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            if (e.getCause() instanceof RuntimeException r) throw r;
+            if (e.getCause() instanceof Error r) throw r;
+            throw new IllegalStateException(e.getCause());
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** Runs find with this cache directory and this loader as the context class loader. */
     private static <T> T withCache(Path cache, ClassLoader loader, java.util.function.Supplier<T> find) {
         String before = System.getProperty("fornax.cache.dir");
@@ -278,14 +561,14 @@ class BundledNativesTest {
     /** A jar of {@code entries}, with this build's stamp beside each engines' natives folder's ({@link NativesStamps#stamped}). */
     private Path jar(String name, Map<String, String> entries) throws IOException { return unstampedJar(name, NativesStamps.stamped(entries)); }
 
-    private Path unstampedJar(String name, Map<String, String> entries) throws IOException {
+    private Path unstampedJar(String name, Map<String, ?> entries) throws IOException {
         Path jar = tmp.resolve(name);
         try (OutputStream out = Files.newOutputStream(jar); JarOutputStream j = new JarOutputStream(out)) {
             for (var e : entries.entrySet()) {
                 JarEntry entry = new JarEntry(e.getKey());
                 entry.setTime(1_700_000_000_000L);
                 j.putNextEntry(entry);
-                j.write(e.getValue().getBytes(StandardCharsets.UTF_8));
+                j.write(e.getValue() instanceof byte[] b ? b : e.getValue().toString().getBytes(StandardCharsets.UTF_8));
                 j.closeEntry();
             }
         }

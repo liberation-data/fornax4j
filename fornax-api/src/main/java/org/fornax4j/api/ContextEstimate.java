@@ -14,9 +14,11 @@ package org.fornax4j.api;
  * @param fits          whether such a load would be let in now: within the size the model was trained for, and
  *                      {@code memoryBytes} within {@code availableBytes}, with the machine's free-memory floor kept. A
  *                      model loaded now counts as unloaded: its own memory is free for the size asked about
- * @param budgetBytes   the whole memory budget, as an {@code insufficient_memory} refusal's {@code budget_bytes} is
+ * @param budgetBytes   the whole memory budget, as an {@code insufficient_memory} refusal's {@code budget_bytes} is; -1
+ *                      from a server that didn't say
  * @param availableBytes the budget free for it now, which {@code memoryBytes} is measured against (as a refusal's
- *                      {@code available_bytes} is), a model loaded now counted as unloaded
+ *                      {@code available_bytes} is), a model loaded now counted as unloaded; -1 from a server that
+ *                      didn't say
  * @param reason        why it wouldn't fit; null where it would, or where a server gave a reason this client doesn't know
  * @param pinFits       whether a pin with that size would be let in now, by the pin's own check: as a load that fits,
  *                      and with {@code memoryBytes} beside {@code pinnedBytes} within {@code pinCapBytes}. A model
@@ -26,8 +28,13 @@ package org.fornax4j.api;
  *                      the memory ({@link Reason#INSUFFICIENT_MEMORY}); null where it would, or where a server gave a
  *                      reason this client doesn't know
  * @param pinCapBytes   the most the pinned models may take together; a pin refused by it has it as
- *                      {@link NoRoomException#pinCapBytes}
- * @param pinnedBytes   what the other pinned models hold of the pin cap now, the model asked about not counted
+ *                      {@link NoRoomException#pinCapBytes}; -1 from a server that didn't say
+ * @param pinnedBytes   what the other pinned models hold of the pin cap now, the model asked about not counted; -1
+ *                      from a server that didn't say
+ *
+ * <p>A server leaves out {@code budgetBytes}, {@code availableBytes}, {@code pinCapBytes} and {@code pinnedBytes} for a
+ * caller its access policy doesn't let see the server's memory ({@code observe}); they read as -1 then, not known,
+ * never 0, which would say nothing is free. The other figures are always given.
  */
 public record ContextEstimate(int contextLength, long memoryBytes, boolean fits, long budgetBytes, long availableBytes,
         Reason reason, boolean pinFits, Reason pinReason, long pinCapBytes, long pinnedBytes) {
@@ -43,7 +50,8 @@ public record ContextEstimate(int contextLength, long memoryBytes, boolean fits,
         INSUFFICIENT_MEMORY,
         /**
          * A pin only: the pinned models with it would be over the pin cap ({@code pin_cap_exceeded}). Its refusal is an
-         * {@code insufficient_memory} 409 whose {@link NoRoomException#pinCapBytes} says the cap.
+         * {@code insufficient_memory} 409 whose {@link NoRoomException#limit} is {@code pin_cap}, and whose
+         * {@link NoRoomException#pinCapBytes} says the cap where the server says it.
          */
         PIN_CAP_EXCEEDED;
 

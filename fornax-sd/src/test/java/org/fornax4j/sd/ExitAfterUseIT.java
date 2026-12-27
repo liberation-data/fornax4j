@@ -1,5 +1,6 @@
 package org.fornax4j.sd;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.HfCache;
 
@@ -22,6 +23,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * sets one.
  * RealESRGAN_x4plus, when in the Hugging Face cache; skipped otherwise.
  */
+@Models("Comfy-Org/Real-ESRGAN/RealESRGAN_x4plus.safetensors")
 class ExitAfterUseIT {
 
     /** Loads the upscaler (which logs), upscales once over several tiles, closes it and exits, as Gradle's test worker does. */

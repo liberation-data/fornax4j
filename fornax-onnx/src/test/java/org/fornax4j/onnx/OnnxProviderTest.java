@@ -325,4 +325,60 @@ class OnnxProviderTest {
         Rgb asStored = Rgb.decode(turned.toByteArray(), OnnxProvider.LIMITS);
         assertEquals(Map.of("w", 40, "h", 30), Map.of("w", asStored.width(), "h", asStored.height()));
     }
+
+    /**
+     * Each detection set it loads, either family, is opened with the options the provider hands it for its sessions'
+     * workers, which carry the runtime's environment ({@code LocalRuntime.workerEnvironment}, #1273): seen by a stand-in
+     * for the family's load, as no model loads here.
+     */
+    @Test
+    void itsWorkersAreGivenTheRuntimesEnvironment() throws Exception {
+        try (var p = provider()) {
+            var runtime = LocalRuntime.in(shared);
+            runtime.workerEnvironment(env -> env.put("HF_HOME", "/srv/models"));
+            var given = new java.util.concurrent.CopyOnWriteArrayList<String>();
+            p.opener = (family, f, worker) -> {
+                var env = new java.util.HashMap<String, String>();
+                worker.environmentEdit().accept(env);
+                given.add(family + " " + env);
+                return () -> {};
+            };
+            for (String id : List.of("grounding-dino-tiny", "florence-2-base")) {
+                downloaded(id);
+                p.load(runtime.models().find(id, Capability.DETECTION, false)).close();
+            }
+            assertEquals(List.of("GROUNDING_DINO {HF_HOME=/srv/models}", "FLORENCE_2 {HF_HOME=/srv/models}"), given);
+        }
+    }
+
+    /**
+     * An ONNX model opened in a worker ({@code fornax.isolation=process}) has the worker started with the options it is
+     * given: stopped by their edit as the worker starts, after its environment is made and before any process.
+     */
+    @Test
+    void aModelsWorkerIsStartedWithTheOptionsGiven() throws Exception {
+        String isolation = System.setProperty("fornax.isolation", "process");
+        String check = System.setProperty(org.fornax4j.MemoryCheck.PROPERTY, "off");
+        try {
+            var source = new OnnxModel.Source(new OnnxModel.Pinned(Files.writeString(dir.resolve("model.onnx"), "x"),
+                    "0".repeat(64)));
+            var given = new java.util.concurrent.CopyOnWriteArrayList<String>();
+            var worker = org.fornax4j.Worker.Options.DEFAULT.withEnvironmentEdit(env -> {
+                given.add("the runtime's");
+                throw new IllegalStateException("stopped as the worker starts");
+            });
+            var e = assertThrows(IllegalStateException.class,
+                    () -> OnnxModel.open(source, OrtSession.Options.defaults(), worker));
+            assertEquals("stopped as the worker starts", e.getMessage());
+            assertEquals(List.of("the runtime's"), given);
+        } finally {
+            restore("fornax.isolation", isolation);
+            restore(org.fornax4j.MemoryCheck.PROPERTY, check);
+        }
+    }
+
+    private static void restore(String key, String value) {
+        if (value == null) System.clearProperty(key);
+        else System.setProperty(key, value);
+    }
 }

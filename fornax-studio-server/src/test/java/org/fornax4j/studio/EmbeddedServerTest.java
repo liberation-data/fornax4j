@@ -156,15 +156,20 @@ class EmbeddedServerTest {
         assertThrows(IllegalArgumentException.class, () -> Placement.hosted(URI.create("https://127.0.0.1:8080"), "k", inside.fornax()));
     }
 
-    @Test void theEngineSettingIsStudioOrServerAndNotBesideAServerElsewhere() {
-        assertFalse(StudioServer.embedsServer(null, null));
-        assertFalse(StudioServer.embedsServer(" ", null));
-        assertFalse(StudioServer.embedsServer("studio", "http://example.org"));
-        assertTrue(StudioServer.embedsServer(" Server ", ""));
-        var odd = assertThrows(IllegalArgumentException.class, () -> StudioServer.embedsServer("gpu", null));
-        assertTrue(odd.getMessage().contains("studio or server"), odd.getMessage());
-        var both = assertThrows(IllegalArgumentException.class, () -> StudioServer.embedsServer("server", "http://example.org"));
-        assertFalse(both.getMessage().contains("example.org"), "the URL may hold a password: " + both.getMessage());
+    @Test void theEngineSettingIsStudioServerOrSharedAndNotBesideAServerElsewhere() {
+        assertEquals(StudioServer.Engine.STUDIO, StudioServer.engine(null, null));
+        assertEquals(StudioServer.Engine.STUDIO, StudioServer.engine(" ", null));
+        assertEquals(StudioServer.Engine.STUDIO, StudioServer.engine("studio", "http://example.org"));
+        assertEquals(StudioServer.Engine.SERVER, StudioServer.engine(" Server ", ""));
+        assertEquals(StudioServer.Engine.SHARED, StudioServer.engine("SHARED", null));
+        var odd = assertThrows(IllegalArgumentException.class, () -> StudioServer.engine("gpu", null));
+        assertTrue(odd.getMessage().contains("studio, server or shared"), odd.getMessage());
+        for (String engine : List.of("server", "shared")) {
+            var both = assertThrows(IllegalArgumentException.class,
+                    () -> StudioServer.engine(engine, "http://me:pw@example.org"));
+            assertFalse(both.getMessage().contains("example.org"), "the URL may hold a password: " + both.getMessage());
+            assertTrue(both.getMessage().contains("set one or the other"), both.getMessage());
+        }
     }
 
     @Test void theKeyIsTheAppsSecretElseOneMadeHere() {

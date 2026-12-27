@@ -31,11 +31,12 @@ add `-Pfornax.backend=hip` (or `cuda`, `metal`, `cpu`) to a Gradle command, or c
 |---|---|---|
 | [Vulkan](#vulkan) | AMD, Intel, NVIDIA | the backend Fornax4j is developed on; passes the test suite nightly on the Radeon 8060S; Intel and NVIDIA not tested yet |
 | [HIP (ROCm)](#hip-rocm) | AMD | passes the test suite nightly on the Radeon 8060S; makes images and LTX video faster than Vulkan ([Benchmarks](/docs/benchmarks/#across-backends)) |
-| [CUDA](#cuda) | NVIDIA | builds from the same script; not tested yet |
+| [CUDA](#cuda) | NVIDIA | passes the quick test set each week on a 16 GB Tesla T4; no natives jar yet, built from the same script |
 | [Metal](#metal) | Macs | passes the test suite nightly on an M2 Max; chat, images and songs [benchmarked](/docs/benchmarks/#across-backends); LTX video doesn't fit 32 GB |
 | [CPU](#cpu) | none | for checking a setup; slow |
 
-Start with Vulkan unless you have a reason not to. Reports and fixes for the untested backends are welcome.
+Start with Vulkan unless you have a reason not to; on NVIDIA, CUDA is the tested one.
+Reports and fixes for the untested backends are welcome.
 
 ## Vulkan
 
@@ -111,14 +112,54 @@ What Fornax4j has learned on HIP so far, with LTX-2.5 video on the 8060S:
 
 ## CUDA
 
-For NVIDIA GPUs. Building needs the CUDA toolkit (with cuBLAS) at `CUDA_PATH`:
+For NVIDIA GPUs. Building needs the CUDA toolkit (with cuBLAS) at `CUDA_PATH`, with `nvcc` on the `PATH`:
 
 ```sh
 native/build.sh cuda
 ```
 
+`scripts/gpu-tests.sh basic cuda` runs each week on a 16 GB Tesla T4: chat, batched chat, embeddings, rerank, image
+generation, upscaling, music (ACE-Step), stem separation (Demucs), speech and transcription (Whisper). Its detection
+test skips itself there for now ([#1370](https://github.com/liberation-data/fornax4j/issues/1370)).
+
 `-Dfornax.gpu.graphs` applies to CUDA too: Fornax4j turns ggml's CUDA graphs off by default, as on HIP. Whether CUDA
 needs that hasn't been tested; `-Dfornax.gpu.graphs=true` turns them back on.
+
+### Testing on a 16 GB GPU
+
+The full test suite assumes a machine with room for every model it tests (it runs nightly on 128 GB). On a smaller
+GPU, such as a rented T4 or L4 or a 16 GB desktop card, `-Pfornax.gpuMemory` runs only the integration tests (`*IT`)
+whose models fit:
+
+```sh
+./gradlew test --tests '*IT' -Pfornax.backend=cuda -Pfornax.gpuMemory=16
+```
+
+Each integration test declares the models it loads with `@Models`, never which GPUs it runs on, so the same switch
+serves any size: `=24`, `=32`, `=96`. A test fits when the largest of its models needs at most 80% of the GPU's memory
+(12.8 GB of 16), the rest being the driver's and the display's. What a model needs is the catalogue's figure, the peak
+measured where it was [measured](/docs/catalogue-benchmarks/), else 1.2 times its files. The others are skipped, each
+with what it needs, and listed at the end. A file a test reads without loading it onto the GPU, such as a tokenizer
+or a header, is declared apart (`@Models(reads = ...)`): it is downloaded for the test, and counts for nothing here.
+`-Pfornax.gpuMemory.plan=true` lists the decisions and runs nothing, with no GPU, natives or models needed. On 16 GB,
+every engine is covered, among them chat and vision models up to Gemma 4 E4B and DeepSeek-R1 14B, embeddings,
+reranking, Whisper, Kokoro, FLUX 3 Image Klein images with its prompt upsampler, ACE-Step turbo, YuE2, Demucs and the
+Real-ESRGAN upscaler; FLUX.2 [klein], ACE-Step with its language model, gpt-oss-20b and LTX video are over it.
+
+`-Pfornax.gpuTests=basic` runs a quick set instead: the tests tagged `basic`, one or two for each engine on a small
+model (chat, embeddings, reranking, speech to text, speech, a FLUX 3 Image Klein image, upscaling, songs, stems and
+detection), about 16 GB of downloads. It goes with the memory switch:
+
+```sh
+./gradlew test --tests '*IT' -Pfornax.backend=cuda -Pfornax.gpuTests=basic -Pfornax.gpuMemory=16
+```
+
+On a fresh Linux machine, `scripts/gpu-tests.sh` does it all: it builds the CUDA natives for the GPU it finds
+(`vulkan` as an argument for Vulkan's), downloads the models the selected tests declare, runs them, and writes
+`build/gpu-tests/summary.md`. A model the catalogue hasn't got is sized by asking the Hub before anything is
+downloaded, so a test it makes too big is skipped rather than fetched for (`-Pfornax.gpuMemory.sizes` takes those
+sizes). It runs the basic set; `scripts/gpu-tests.sh full` runs every test that fits (about 90 GB of downloads on
+16 GB). The top of the script lists what the machine needs.
 
 ## Metal
 

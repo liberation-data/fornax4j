@@ -1,5 +1,6 @@
 package org.fornax4j.cli;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -21,6 +22,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * alone is nothing. Skipped unless whisper-base.en and silero-vad are in the Hugging Face cache, with ffmpeg on the
  * PATH and the native library built.
  */
+@Models({"whisper-base.en", "silero-vad"})
 class TranscribeVadIT {
     @BeforeAll
     static void models() {
@@ -34,7 +36,10 @@ class TranscribeVadIT {
     int run(String... argv) {
         out.reset();
         err.reset();
-        int code = Main.run(argv, new PrintStream(out, true, StandardCharsets.UTF_8), new PrintStream(err, true, StandardCharsets.UTF_8));
+        // the cache the skip check reads, not the command's own, which in this JVM is the tests' stand-in account's
+        // (org.fornax4j.hub.TestAccountHome): empty, so the model would be downloaded into it (#1281)
+        int code = Main.run(argv, org.fornax4j.hub.FornaxHub::standard, new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(err, true, StandardCharsets.UTF_8));
         System.out.print(err);
         return code;
     }

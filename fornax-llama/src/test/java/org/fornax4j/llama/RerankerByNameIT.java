@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.api.Fornax;
 import org.fornax4j.api.FornaxConfig;
@@ -30,6 +31,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * recipe takes, P(yes). The scores are compared as probabilities, and, for the decided documents (near 0 or 1, where a
  * probability hides how sure the model is), as log-odds, ln(p / (1 - p)), the yes - no logit difference itself.
  */
+@Models("qwen3-reranker-0.6b")
 class RerankerByNameIT {
 
     static final Weights W = Weights.QWEN3_RERANKER_0_6B;

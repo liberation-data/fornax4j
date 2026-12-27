@@ -23,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * FLUX 3 Image Klein's prompt upsampler (#773): Black Forest Labs' {@code flux-3-image-klein-pup}, a vision-language
@@ -88,6 +89,13 @@ public final class PromptUpsampler {
         Model load(Path gguf, Path mmproj);
 
         /**
+         * {@link #load(Path, Path)}, its worker, where {@code fornax.isolation} asks for one, started with
+         * {@code worker}: a runtime's, which gives it the runtime's environment
+         * ({@link org.fornax4j.Worker.Options#environmentEdit}, #1273). By default, {@code load(gguf, mmproj)}.
+         */
+        default Model load(Path gguf, Path mmproj, org.fornax4j.Worker.Options worker) { return load(gguf, mmproj); }
+
+        /**
          * About how much memory the model takes loaded, for a pool to hold while it is: its files' bytes, by default.
          */
         default long bytes(Path gguf, Path mmproj) { return ModelPool.sizeOf(gguf, mmproj); }
@@ -99,8 +107,11 @@ public final class PromptUpsampler {
      * Its memory is its files' and its KV cache's, read from its header as fornax-llama's provider reads it.
      */
     public static final Loader LLAMA = new Loader() {
-        @Override public Model load(Path gguf, Path mmproj) {
-            LlamaModel model = new LlamaModel(gguf.toString(), mmproj.toString(), -1, CONTEXT);
+        @Override public Model load(Path gguf, Path mmproj) { return load(gguf, mmproj, org.fornax4j.Worker.Options.DEFAULT); }
+
+        @Override public Model load(Path gguf, Path mmproj, org.fornax4j.Worker.Options worker) {
+            LlamaModel model = LlamaModel.load(gguf.toString(), mmproj.toString(), LlamaModel.Mode.CHAT, -1, CONTEXT, 1,
+                    true, worker);
             return new Model() {
                 @Override public String chatJson(String requestJson, List<BufferedImage> images) {
                     return model.chatJson(requestJson, images.stream().map(LlamaModel.Image::of).toList(), null);
@@ -151,14 +162,28 @@ public final class PromptUpsampler {
      *                                  downloaded"), for the caller to say what else to do
      */
     public static Map<String, Path> files(String name, FornaxHub hub) {
-        var set = ModelCatalog.byName(name).filter(m -> m.optionalGroup(ModelCatalog.UPSAMPLER).isPresent());
+        var set = set(name);
         if (set.isEmpty())
             throw new IllegalArgumentException(name + " has no prompt upsampler; " + sets() + " has one");
         ModelStatus s = hub.status(set.get().group(ModelCatalog.UPSAMPLER));
         if (!s.available()) throw new UnknownModelException(set.get().id() + "'s prompt upsampler is "
                 + (s.state() == ModelStatus.State.PARTIAL ? "only partly downloaded" : "not downloaded")
-                + ": pull it with fornax pull " + set.get().id() + " --with " + ModelCatalog.UPSAMPLER);
+                + ": pull it with " + pullCommand(set.get()));
         return s.paths();
+    }
+
+    /**
+     * The catalogue set {@code name} names (its id or alias, {@link ModelSet#isNamed}) if it has a prompt upsampler:
+     * the set whose upsampler {@link #files} finds by that name. A kept fine-tune has none, so its manifests aren't
+     * read: a listing asks this of each image model it shows.
+     */
+    public static Optional<ModelSet> set(String name) {
+        return ModelCatalog.withGroup(ModelCatalog.UPSAMPLER).stream().filter(m -> m.isNamed(name)).findFirst();
+    }
+
+    /** The command that pulls {@code set}'s prompt upsampler: {@code fornax pull flux3-klein --with pup}. */
+    public static String pullCommand(ModelSet set) {
+        return ModelCatalog.pullCommand(set.id(), List.of(ModelCatalog.UPSAMPLER));
     }
 
     /**

@@ -1,12 +1,10 @@
 package org.fornax4j.hub;
 
-import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.fornax4j.HfCache;
+import org.fornax4j.http.TestHttpServers;
 
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -53,6 +51,33 @@ class HfHomeTest {
             catch (IllegalArgumentException e) { System.out.println("plan=/" + e.getMessage()); }
             try { hub.fetch("o/n:Q8_0", PullListener.NONE); } catch (IllegalArgumentException e) { System.out.println("fetch=/" + e.getMessage()); }
         }
+    }
+
+    /** The standard hub, and the shared server's ({@link FornaxHub#forShared}): their Hub, offline and folders. */
+    static final class Shared {
+        public static void main(String[] args) {
+            var hub = FornaxHub.builder().catalogue(List.of()).build();
+            var shared = hub.forShared(Path.of("/account/hub"), Path.of("/account/token"), Path.of("/account/sets"),
+                    new ModelFolders(List.of(Path.of("/account/comfy"))));
+            System.out.println("own=/" + hub + " offline " + hub.offline());
+            System.out.println("shared=/" + shared + " offline " + shared.offline());
+        }
+    }
+
+    /**
+     * The shared server's hub reads no HF_ENDPOINT, HF_HUB_OFFLINE or FORNAX_MODEL_DIRS of its environment (#1261): the
+     * default Hub, online, and the config's folders. A hub of an app's own keeps all three.
+     */
+    @Test void theSharedHubReadsNoHubSettingsOrFoldersOfItsEnvironment() throws Exception {
+        var m = run(Shared.class, Map.of("HF_HUB_OFFLINE", "1", ModelFolders.ENV, dir.resolve("env-models").toString()),
+                "http://mirror.example");
+        // read back as paths, so each // is one /
+        String own = m.get("own").toString(), shared = m.get("shared").toString();
+        assertTrue(own.contains("folders " + dir.resolve("env-models")) && own.contains("mirror.example")
+                && own.endsWith("offline true"), m.toString());
+        assertTrue(shared.contains("folders /account/comfy, https:/huggingface.co") && shared.endsWith("offline false"),
+                m.toString());
+        assertFalse(shared.contains("env-models") || shared.contains("mirror"), m.toString());
     }
 
     Map<String, Path> run(Map<String, String> env, String... args) throws Exception { return run(Print.class, env, args); }
@@ -107,7 +132,7 @@ class HfHomeTest {
 
     /** Which token was refused, so that the user knows which to replace; never the token. */
     @Test void aRefusalSaysWhereTheTokenCameFrom() throws Exception {
-        var hub = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        var hub = TestHttpServers.loopback();
         hub.createContext("/", ex -> { ex.sendResponseHeaders(403, -1); ex.close(); });
         hub.start();
         try {
@@ -136,7 +161,7 @@ class HfHomeTest {
                     assertFalse(bad.get(at).toString().contains("hf_"), bad.toString());
                 }
             }
-        } finally { hub.stop(0); }
+        } finally { TestHttpServers.stop(hub); }
     }
 
     /** An HF_ENDPOINT that can't be used doesn't stop the standard hub: the cache is served, and the Hub refused unrepeated. */

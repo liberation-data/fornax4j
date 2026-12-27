@@ -212,6 +212,13 @@ public final class FornaxServer implements AutoCloseable {
      * {@link #EMBEDDING_MODEL} is for embeddings: one it knows by name ({@link LocalRuntime#RERANKERS}).
      */
     public static final String RERANK_MODEL = ProviderEngines.RERANK;
+    /**
+     * How long {@link #start} waits, at most, for its first listing of the devices before it announces the server
+     * (writes its discovery file and returns): once listed, {@code /health} answers at once, within a client's time to
+     * find the server. A GPU driver that hangs mustn't keep the server from being found, so past this it is announced
+     * without them (#1280).
+     */
+    static final Duration ANNOUNCE_WAIT = Duration.ofSeconds(10);
 
     private final HttpServer http;
     private final ExecutorService executor;
@@ -241,6 +248,13 @@ public final class FornaxServer implements AutoCloseable {
     private final Map<String, AppRoute> appRoutes;
     /** Whether models run on a GPU here, for the voice routes: read in the background from {@link #start}; null before. */
     private volatile java.util.concurrent.CompletableFuture<Boolean> gpu;
+    /**
+     * {@code /health}'s devices, listed in the background: first as {@link #start} begins, then after each
+     * {@code /health}, and each model's load and unload ({@link Engines#onLoadsChanged}).
+     */
+    private final DeviceListing listing;
+    /** How long {@link #start} waits for the first listing before it announces the server ({@link #ANNOUNCE_WAIT}). */
+    private final Duration announceWait;
     /** Whether it serves the voice routes ({@link Builder#voicePlugin}). */
     private final boolean voice;
     /** {@link #fornax()}: over the engines' providers, ended as it closes. */
@@ -250,6 +264,13 @@ public final class FornaxServer implements AutoCloseable {
     private final Consumer<String> log;
     /** The discovery file's lock, token and file ({@link Builder#discovery}); null without one. */
     private final Discovery discovery;
+    /**
+     * The shared server's locations and hub when this is the shared server ({@link Builder#effectiveHub}), whose start
+     * makes this JVM's natives the backend its config names ({@link Shared#requireNatives}); null for a server of its own.
+     */
+    private final Shared shared;
+    /** How {@link #start} asks the shared server's natives of this JVM: {@link org.fornax4j.NativeLibrary#require}. */
+    private final NativesRequirement natives;
     /** Whether a discovery file that can't be written stops the start ({@link Builder#requireDiscovery}). */
     private final boolean discoveryRequired;
     /** How it was installed, as {@code GET /v1/info} says it ({@link Builder#installed}). */
@@ -293,10 +314,12 @@ public final class FornaxServer implements AutoCloseable {
     private final Object closing = new Object();
     private boolean closed, unloaded;   // guarded by closing
 
-    private FornaxServer(Builder b, Discovery discovery) throws IOException {
+    private FornaxServer(Builder b, Discovery discovery, Shared shared) throws IOException {
         InetAddress address = InetAddress.getByName(b.host);
         this.log = b.log;
         this.discovery = discovery;
+        this.shared = shared;
+        this.natives = b.natives;
         this.discoveryRequired = b.requireDiscovery;
         this.installed = b.installed;
         this.clock = b.clock;
@@ -311,9 +334,10 @@ public final class FornaxServer implements AutoCloseable {
         this.keys = discovery == null ? given : discovery.admitting(given);
         this.origins = Set.copyOf(b.cors);
         // a keyless server answers a challenge with the token too, so a client can prove it before joining; it still
-        // lets every request in (with keys, the token is one of them, which answers as the others do)
+        // lets every request in (with keys, the token is one of them, which answers as the others do, and answers
+        // alone while the keys file can't be read, so a client's work here isn't taken for another server's)
         this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys,
-                discovery != null && given == null ? discovery.attesting() : null);
+                discovery != null ? discovery.attesting() : null);
         this.pluginStopTimeout = b.pluginStopTimeout;
         Map<String, AppRoute> routes = new LinkedHashMap<>(b.appRoutes);
         this.voice = b.voicePlugin != null;
@@ -360,13 +384,24 @@ public final class FornaxServer implements AutoCloseable {
             // stand-ins: no engine at all, so nothing native loads; the routes serve no model, the plugins the stand-ins
             this.engines = b.engines != null ? b.engines : (made = b.standInProvider != null ? new NoEngines(List.of(b.standInProvider))
                     : new ProviderEngines(b.settings(), b.languageEngine));
+            // the shared server's workers given its locations by its runtime, not the environment's (#1273): a test's
+            // own engines' too
+            if (shared != null && engines instanceof ProviderEngines provided)
+                provided.runtime().workerEnvironment(shared::workerEnvironment);
+            // listed first as the start begins, then again after each /health, load and unload, never on a request
+            this.listing = new DeviceListing(engines::devices, b.clock);
+            this.announceWait = b.announceWait;
+            engines.onLoadsChanged(listing::refresh);
             // the gate, before the runtime's first model loads (LocalRuntime#gate): what decides on every model it runs
             if (access.gates()) {
                 if (!(engines instanceof ProviderEngines provided))
                     throw new IllegalArgumentException("an allowed-models file, or a plugin's rules or records, needs the "
                             + "server's own engines" + (b.standInProvider == null ? "" : ", not stand-ins: a plugin's test can "
                             + "run them on TestEngines, from fornax-server's test fixtures"));
-                provided.gate(access::check);
+                // a listing's models decided on at once where the policy decides them together (a BatchAccessPolicy):
+                // one call to it, not one per model; else each its own call, as ever
+                provided.gate(access::check, access.decidesTogether() ? access::decideAll : null);
+                access.knows(provided::mayKnow);   // a call's errors name only the models its caller may know of
             }
             // the pool's own, which a test's engines set apart from the builder's
             this.idleTimeout = own != null ? own.idleTimeout() : b.idleTimeout;
@@ -480,19 +515,32 @@ public final class FornaxServer implements AutoCloseable {
      * one that fails failing the start. Then it starts its plugins ({@link Builder#plugins}, {@link Builder#plugin}), in
      * the order of their names; but those that supply an identifier, a decision or a record start before all of this,
      * the decision's first, then the record's, then the identifier's, so that the server's own work is decided on and
-     * recorded by plugins that have started. Returns this.
+     * recorded by plugins that have started. It lists the devices models run on in the background from its outset, and
+     * once it answers, writes its discovery file and returns when that listing has returned, so that {@code /health}
+     * answers at once: or after {@link #ANNOUNCE_WAIT} (10 seconds) without it, for a listing stuck in a GPU driver,
+     * saying so in the log. Returns this.
      *
      * @throws RuntimeException as the engines throw, when a model won't download or load (the server is closed then)
      * @throws IllegalStateException naming the plugin, for one whose {@code start} throws (the server is closed then,
      *                               the plugins started before it stopped); and, with
      *                               {@link Builder#requireDiscovery}, for a discovery file it couldn't write (the
-     *                               server is closed then too)
+     *                               server is closed then too); and for the shared server, first, where this JVM's
+     *                               natives already load with another backend than its config sets, or its config
+     *                               sets {@code allow-cpu=false} where a GPU build already ran on the CPU
+     *                               ({@link org.fornax4j.NativeLibrary#require}; closed then too)
      */
     public FornaxServer start() {
         try {
+            // before anything here touches the natives, which load once a JVM: the shared server's backend and CPU
+            // opt-in, from its config, for good, or refused where the JVM's natives already have another backend, or
+            // a GPU build already ran on the CPU and the config says allow-cpu=false (#1273). Here, not in build(), so
+            // that a build that fails changes nothing
+            if (shared != null) shared.requireNatives(natives);
+            // first: listing the devices loads the engine library, which takes a while, so alongside the models' loads,
+            // and never on a request's time: /health and the voice routes answer from this listing
+            listing.start();
+            if (voice && gpu == null) gpu = listing.first().thenApply(FornaxServer::anyGpu);
             videos.start();   // the clips of earlier servers no longer running: their jobs went with them
-            // what the voice routes look for: listing the devices loads the engine library, so not on a request's time
-            if (voice && gpu == null) gpu = java.util.concurrent.CompletableFuture.supplyAsync(() -> anyGpu(engines.devices()));
             // each plugin's start runs as its own caller, (plugin NAME); one that fails stops the start. Those that
             // supply an extension point first, ready for the server's own work, which they decide on and record; the
             // rest once the models it starts with are loaded, before requests come
@@ -517,6 +565,13 @@ public final class FornaxServer implements AutoCloseable {
             http.start();
             started = running = true;
         }
+        // announced once /health answers at once: a client gives it 2 s (ServerDiscovery.find), and the first listing
+        // takes longer when it loads the engine library on a request's time (#1280). Not for ever: a stuck GPU driver
+        // mustn't keep the server from being found, or from answering /health, with no devices until they are listed
+        if (!listing.awaitFirst(announceWait))
+            log.accept("warning: the device list isn't ready after " + seconds(announceWait) + " s (a GPU driver may "
+                    + "be stuck): this server is announced without it, and /health lists the devices once the listing "
+                    + "returns");
         // under the close's lock: a close on another thread either comes after, and deletes the file, or came before,
         // and let the lock go, when the file isn't this server's to write (the next server's may be there)
         String unwritten = null;
@@ -528,6 +583,11 @@ public final class FornaxServer implements AutoCloseable {
                     + "looks");
         }
         return this;
+    }
+
+    /** {@code d} in seconds, as the log says it: 10, or 0.3. */
+    static String seconds(Duration d) {
+        return java.math.BigDecimal.valueOf(d.toMillis(), 3).stripTrailingZeros().toPlainString();
     }
 
     /**
@@ -643,6 +703,7 @@ public final class FornaxServer implements AutoCloseable {
     private boolean stopOnce(Duration timeout) {
         long t0 = System.nanoTime();
         if (discovery != null) discovery.withdraw(log);   // first: no client is sent to a server on its way out
+        listing.close();   // no listing starts from now on; one under way, perhaps stuck in a driver, isn't waited for
         if (pins != null) pins.close();   // first: nothing is saved of what the engines refuse as they close
         // the listening socket is only released by the server's dispatcher, so one never started (a model that
         // wouldn't load) is started to be stopped, or its port stays taken
@@ -701,17 +762,25 @@ public final class FornaxServer implements AutoCloseable {
      * {@code /health}'s {@code devices}: each device models run on ({@link Devices#list}), with its name, description,
      * backend, type ({@code gpu}, {@code integrated_gpu}, {@code cpu}, {@code accelerator}, {@code other}), driver
      * ({@code {"name", "info"}}, or null where the backend can't say), memory in bytes ({@code memory_total},
-     * {@code memory_free}, read again on each request) and a one-line {@code label}. Empty when they can't be listed
-     * (the engine library can't be loaded, or under {@code fornax.isolation=process} the helper failed): ggml always
-     * lists the CPU otherwise.
+     * {@code memory_free}) and a one-line {@code label}. {@code devices} are those of the last listing
+     * ({@link DeviceListing}), which {@code /health} starts again in the background after each request, as each model's
+     * load and unload does: so {@code memory_free} is as it was then, at {@code memory_checked_at}. Not
+     * {@code observes} ({@link #health}), each without {@code memory_free}, which says how much the models loaded for
+     * other callers hold, and without its total, from which the budget is worked out: no {@code memory_total}, and a
+     * {@code label} without the memory. What a device is stays.
      */
-    static List<Map<String, Object>> deviceList(Engines engines) {
-        List<Devices.Device> devices;
-        try { devices = engines.devices(); } catch (RuntimeException e) { return List.of(); }
-        return devices.stream().map(d -> Json.obj("name", d.name(), "description", d.description(), "backend", d.backend(),
-                "type", d.type().name().toLowerCase(Locale.ROOT),
-                "driver", d.driver().map(v -> (Object) Json.obj("name", v.name(), "info", v.info())).orElse(null),
-                "memory_total", d.totalBytes(), "memory_free", d.freeBytes(), "label", d.label())).toList();
+    static List<Map<String, Object>> deviceList(List<Devices.Device> devices, boolean observes) {
+        return devices.stream().map(d -> {
+            if (observes) return Json.obj("name", d.name(), "description", d.description(), "backend", d.backend(),
+                    "type", d.type().name().toLowerCase(Locale.ROOT), "driver", driver(d),
+                    "memory_total", d.totalBytes(), "memory_free", d.freeBytes(), "label", d.label());
+            return Json.obj("name", d.name(), "description", d.description(), "backend", d.backend(),
+                    "type", d.type().name().toLowerCase(Locale.ROOT), "driver", driver(d), "label", d.label(false));
+        }).toList();
+    }
+
+    private static Object driver(Devices.Device d) {
+        return d.driver().map(v -> (Object) Json.obj("name", v.name(), "info", v.info())).orElse(null);
     }
 
     /** What the log says of a model a bounded close left: its id and use, and whether it was loading or in use. */
@@ -748,19 +817,15 @@ public final class FornaxServer implements AutoCloseable {
         // context_sizes: a load or pin takes a context size, and the estimate route answers; a server from before them
         // doesn't say it, and drops a size it is sent, so a client asks here first (fornax-api's takesContextSizes).
         // idle_minutes: how long a model stays loaded unused, null for never (fornax-api's idleTimeout)
-        // devices: what models run on (deviceList)
+        // devices: what models run on (deviceList), as last listed, and memory_checked_at: when that was
         // video: whether a clip can be made here, which takes ffmpeg as well as the route (POST /v1/videos)
         // detection: whether a detection can run here, which takes ONNX Runtime's library (POST /v1/detections)
         // budget: the model pool's, and where it came from (set, worked out from the machine, or the default)
         // plugins: each one's name, version and the URL of its own listener (null for none)
         // gpu: each device's GPU gate (GpuGate): what runs now, how often and how long batch and background work parked
         // for live work, and the last such call's yields
-        if (path.equals("/health"))
-            return get ? ex -> json(ex, 200, Json.obj("status", "ok", "load", loadWord(loading),
-                    "downloads", downloadRoute, "context_sizes", true, "idle_minutes", idleMinutes(idleTimeout),
-                    "devices", deviceList(engines), "video", engines.makesVideo(), "detection", engines.detects(),
-                    "budget", budget.json(),
-                    "plugins", plugins.list(), "gpu", gpuGates())) : null;
+        // a caller the access policy doesn't let observe the server gets less of them (health)
+        if (path.equals("/health")) return get ? this::health : null;
         if (path.equals("/v1/info"))
             return get ? ex -> json(ex, 200, info(version(), plugins.list(), installed)) : null;
         if (path.equals("/v1/models")) return get ? this::models : null;
@@ -812,6 +877,7 @@ public final class FornaxServer implements AutoCloseable {
         String key = null;
         Base64Json.Cut cut = null;
         Access.Call call = null, refusedCall = null;   // with access rules: who it is for, and what it decided
+        CallScope.Bound[] bound = {null};   // what binds its work: bound again to tell a failure that escaped it
         Priority asked = null;
         CallTally tally = new CallTally();   // its engine calls' class and GPU parks, for its line
         try {
@@ -861,9 +927,9 @@ public final class FornaxServer implements AutoCloseable {
             // rules' call, named after the key's name, as its context; else the rules' caller, the one a plugin
             // identifies; without either, none: every request is one caller. What an engine keeps for a caller (a
             // chat's kept prompt start, #1130) is kept for that one alone, so a name given a new key is a new caller
-            CallScope.Bound bound = verdict.caller() != null ? new CallScope.Bound(verdict.caller(), call)
+            bound[0] = verdict.caller() != null ? new CallScope.Bound(verdict.caller(), call)
                     : call != null ? call.bound() : null;
-            CallScope.call(bound, () -> CallTally.call(tally, () -> {
+            CallScope.call(bound[0], () -> CallTally.call(tally, () -> {
                 try {
                     if (classAsked == null) r.handle(ex);
                     else Priority.where(classAsked, () -> {
@@ -884,12 +950,15 @@ public final class FornaxServer implements AutoCloseable {
             // a 500's body has its paths cut (ApiError.body): the log keeps them for whoever runs the server. Logged
             // before the reply goes out, so that a client that has its error finds the detail in the log already.
             if (e.status == 500) log.accept("error in " + method + " " + path + ": " + e.getMessage());
-            status[0] = error(ex, e);
+            status[0] = error(ex, access.toldTo(call, e));
         } catch (CancellationException e) {
             status[0] = 499;   // the client went away mid-stream: there is no one to tell
         } catch (RuntimeException | IOException | Error e) {
             if (!(e instanceof IOException)) log.accept("error in " + method + " " + path + ": " + e);   // before the reply, as above
-            status[0] = error(ex, ApiError.server(e));
+            // told as its call, which hasn't ended yet: a 409 names only the models its caller may know of
+            // (Access#knowing), as it does when its route tells it, and leaves out the totals for one that may not
+            // observe the server (Access#toldTo)
+            status[0] = error(ex, access.toldTo(call, CallScope.call(bound[0], () -> ApiError.server(e))));
         } finally {
             release(ex);
             // ended first, recorded or not: work it left running (a client that went) decides no more on it
@@ -898,7 +967,8 @@ public final class FornaxServer implements AutoCloseable {
             // one answered in full is completed, though it left out a model refused (a listing)
             if (call != null && (call.refused || !call.actions.isEmpty()))
                 access.record(call, status[0] == 499 ? Event.Outcome.CANCELLED
-                        : status[0] > 0 && status[0] < 400 && !call.failedMidReply ? Event.Outcome.COMPLETED
+                        : status[0] > 0 && status[0] < 400 && !call.failedMidReply && !call.undecided()
+                        ? Event.Outcome.COMPLETED
                         : call.refused ? Event.Outcome.REFUSED : Event.Outcome.FAILED, status[0]);
             else if (refusedCall != null) access.record(refusedCall, status[0] == 401 || status[0] == 403
                     ? Event.Outcome.REFUSED : Event.Outcome.FAILED, status[0]);
@@ -1143,7 +1213,9 @@ public final class FornaxServer implements AutoCloseable {
         if (e instanceof CancellationException) throw e;
         Access.Call call = Access.current();
         if (call != null) call.failedMidReply = true;   // its 200 is gone already: recorded as failed, not completed
-        ApiError a = e instanceof ApiError x ? x : ApiError.server(e);
+        // a SpeechSink's error event may run with no call bound (call null): toldTo then fails closed
+        // (Access#observes), so an insufficient_memory there is the reduced one, even for a caller allowed observe
+        ApiError a = access.toldTo(call, e instanceof ApiError x ? x : ApiError.server(e));
         try { sse.data(a.body()); } catch (CancellationException gone) { /* nobody to tell */ }
         log.accept("error mid-stream: " + e);
     }
@@ -1217,10 +1289,45 @@ public final class FornaxServer implements AutoCloseable {
      * token, and no path, which would name the user's home folder.
      */
     static Map<String, Object> info(String version, List<Map<String, Object>> plugins, String installed) {
-        List<Map<String, Object>> named = plugins.stream()
-                .map(p -> Json.obj("name", p.get("name"), "version", p.get("version"))).toList();
-        return Json.obj("version", version, "line", CompatibilityLine.of(version).orElse(null), "plugins", named,
-                "installed", installed);
+        return Json.obj("version", version, "line", CompatibilityLine.of(version).orElse(null), "plugins",
+                named(plugins), "installed", installed);
+    }
+
+    /** The plugins as {@code /health} lists them, each with its {@code name} and {@code version} alone: no URL. */
+    static List<Map<String, Object>> named(List<Map<String, Object>> plugins) {
+        return plugins.stream().map(p -> Json.obj("name", p.get("name"), "version", p.get("version"))).toList();
+    }
+
+    /**
+     * {@code GET /health}: whether the server is up and how it is set, and what it is doing now. A caller the access
+     * policy lets {@code observe} the server ({@link Access#observes}; every caller, with no policy) gets all of it, as
+     * the fields' notes in {@link #route} say. Any other gets the same 200 without what tells of the server's other
+     * callers: {@code gpu} (what runs and waits, and the last job, which names its model), the devices' free and total
+     * memory ({@link #deviceList}) and when it was read ({@code memory_checked_at}), the {@code budget} and the
+     * plugins' URLs ({@link #named}). The budget and the totals are fixed, but beside what an estimate's {@code fits}
+     * says is free for a size, and the caller's own models as {@code GET /v1/models} lists them, they would tell what
+     * the models hidden from it hold. It is a view, not an error, so a liveness check works for every caller the keys
+     * let in, and keeps being answered where the policy fails: for one that hangs, after its time limit (5 s), longer
+     * than a 1 s probe timeout such as Kubernetes'. The devices are never listed on its time: they are the last
+     * listing's ({@link DeviceListing}), none before the first returns (or where none can be listed), and each request
+     * starts the next in the background (or, while one runs, one more once it ends), for the next to say.
+     */
+    private void health(HttpExchange ex) throws IOException {
+        boolean observes = access.observes();
+        List<Map<String, Object>> listed = plugins.list();
+        DeviceListing.Listed devices = listing.last();
+        Map<String, Object> body = Json.obj("status", "ok", "load", loadWord(loading),
+                "downloads", downloadRoute, "context_sizes", true, "idle_minutes", idleMinutes(idleTimeout),
+                "devices", devices == null ? List.of() : deviceList(devices.devices(), observes));
+        // when the devices' free memory was read: null until they are first listed
+        if (observes) body.put("memory_checked_at", devices == null ? null : devices.at().toString());
+        body.put("video", engines.makesVideo());
+        body.put("detection", engines.detects());
+        listing.refresh();
+        if (observes) body.put("budget", budget.json());
+        body.put("plugins", observes ? listed : named(listed));
+        if (observes) body.put("gpu", gpuGates());
+        json(ex, 200, body);
     }
 
     // ---- /v1/models ----
@@ -1335,15 +1442,26 @@ public final class FornaxServer implements AutoCloseable {
      * {@link Requests#MAX_CONTEXT_ESTIMATES} times, each a whole number of 1 or more; other parameters are left alone. A
      * model not on disk is a 404; one that takes no context size a 400 on {@code context_length}, as a load with a size
      * is.
+     *
+     * <p>The model's own estimate is decided on first, as the runtime's gate decides it. Then, for a caller the policy
+     * doesn't let {@code observe} the server ({@link Access#observes}), each size is said without the server-wide totals
+     * ({@code budget_bytes}, {@code available_bytes}, {@code pin_cap_bytes}, {@code pinned_bytes}): beside
+     * {@code /health}'s budget, they would tell how much other callers' models hold. What the size takes and whether it
+     * fits, as a load and as a pin, with why not, stay: they are the caller's answer.
      */
     private void estimate(HttpExchange ex, String id) throws IOException {
         List<Integer> sizes = ProviderEngines.checkedField("context_length",
                 () -> Requests.contextLengths(queryNumbers(ex.getRequestURI().getRawQuery(), "context_length")));
         List<Object> out = new ArrayList<>();
-        for (var e : engines.estimate(id, sizes)) {
-            Map<String, Object> o = Json.obj("context_length", e.contextLength(), "memory_bytes", e.memoryBytes(),
-                    "fits", e.fits(), "budget_bytes", e.budgetBytes(), "available_bytes", e.availableBytes(),
-                    "pin_fits", e.pinFits(), "pin_cap_bytes", e.pinCapBytes(), "pinned_bytes", e.pinnedBytes());
+        var estimates = engines.estimate(id, sizes);
+        boolean observes = access.observes();
+        for (var e : estimates) {
+            Map<String, Object> o = observes
+                    ? Json.obj("context_length", e.contextLength(), "memory_bytes", e.memoryBytes(),
+                            "fits", e.fits(), "budget_bytes", e.budgetBytes(), "available_bytes", e.availableBytes(),
+                            "pin_fits", e.pinFits(), "pin_cap_bytes", e.pinCapBytes(), "pinned_bytes", e.pinnedBytes())
+                    : Json.obj("context_length", e.contextLength(), "memory_bytes", e.memoryBytes(),
+                            "fits", e.fits(), "pin_fits", e.pinFits());
             if (e.reason() != null) o.put("reason", e.reason().code());
             if (e.pinReason() != null) o.put("pin_reason", e.pinReason().code());
             out.add(o);
@@ -2696,6 +2814,101 @@ public final class FornaxServer implements AutoCloseable {
         }
     }
 
+    /** {@link org.fornax4j.NativeLibrary#require}'s shape: a test's stand-in records what a start asks of the natives. */
+    @FunctionalInterface
+    interface NativesRequirement {
+        void require(String backend, Boolean allowCpu, String source, String libraryAdvice, String allowCpuAdvice);
+    }
+
+    /**
+     * The shared server's locations ({@link org.fornax4j.api.SharedLocations}) and the hub made of them
+     * ({@link Builder#effectiveHub}), for a server built for the shared server's data directory (#1273).
+     */
+    record Shared(org.fornax4j.api.SharedLocations locations, FornaxHub hub) {
+        /**
+         * Says to {@code log} what the shared server says of its locations at start, before its data directory is
+         * made: an older one left behind ({@link org.fornax4j.api.SharedLocations#formerDataDir}), and
+         * {@link org.fornax4j.api.SharedLocations#startNotes}; with a cache its builder was given, only what is said
+         * of the machine's config and a user's config passed over, as the rest is said of the config's cache. Then, either way,
+         * the GPU drivers' loading variables of this process's that aren't its {@code driver-environment}'s, and those
+         * of that it lacks ({@link org.fornax4j.api.SharedLocations#ignoredDriverVariables}, #1276): its model workers
+         * aren't given them, but what it loads in this process is, as no JVM can change its own environment, and so is
+         * what the helper worker that lists the GPUs loads, which every runtime in the JVM shares.
+         */
+        void notes(Consumer<String> log) { notes(log, System::getenv); }
+
+        /** {@link #notes(Consumer)}, with the process's environment {@code env}. */
+        void notes(Consumer<String> log, java.util.function.UnaryOperator<String> env) {
+            String os = System.getProperty("os.name");
+            String former = locations.formerDataDir(env, os, org.fornax4j.api.internal.AccountHome.home());
+            if (former != null) log.accept(former);
+            if (cacheIsTheConfigs()) locations.startNotes(env, org.fornax4j.hub.FornaxHome.sharedSets()).forEach(log);
+            else {
+                if (locations.machineConfigNote() != null) log.accept(locations.machineConfigNote());
+                if (locations.userConfigSkipped() != null) log.accept(locations.userConfigSkipped());
+            }
+            String drivers = locations.ignoredDriverVariables(env, true);
+            if (drivers != null) log.accept("warning: " + drivers);
+        }
+
+        /**
+         * Makes this JVM's natives load with the backend and CPU opt-in the shared server's config sets, through
+         * {@code natives} ({@link org.fornax4j.NativeLibrary#require}), over the environment's, as the system properties
+         * Fornax reads first, which its workers are given too: natives load once a JVM, so set once and never undone,
+         * and refused, naming the config, where the JVM's natives already load with another backend, or a GPU build
+         * already ran on the CPU and the config says {@code allow-cpu=false}. Nothing for a key the
+         * config doesn't set. With them, the advice its natives' failures give, from these locations, and the JVM
+         * marked the shared server's ({@link org.fornax4j.api.SharedLocations#SERVER_PROPERTY}) for its workers'.
+         */
+        void requireNatives(NativesRequirement natives) {
+            natives.require(locations.backend(), locations.allowCpu(),
+                    String.valueOf(locations.configFile() != null ? locations.configFile()
+                            : org.fornax4j.api.SharedLocations.FILE),
+                    locations.libraryPathAdvice(), locations.allowCpuAdvice());
+        }
+
+        private boolean cacheIsTheConfigs() {
+            return org.fornax4j.api.SharedLocations.same(hub.cacheRoot(), locations.hubCache());
+        }
+
+        /**
+         * Makes {@code env}, the environment of a worker the shared server's runtime starts, the shared server's, as the
+         * launcher makes a detached one's ({@link org.fornax4j.api.SharedLocations#cacheEnvironment}): its model cache
+         * as {@code HF_HOME}, its model folders as {@code FORNAX_MODEL_DIRS}, and none of the cache, token, Hub or
+         * folder variables of the environment it was started with; a cache or folders its builder was given in their
+         * place ({@code HF_HUB_CACHE}, which wins over {@code HF_HOME}). And its {@code driver-environment}, in place of
+         * any GPU driver's loading variable of that environment's
+         * ({@link org.fornax4j.api.SharedLocations#driverEnvironmentTo}, #1276). The hub's Hub and offline setting, the
+         * builder's or the file's ({@link Builder#effectiveHub}), as {@code HF_ENDPOINT} unless it is
+         * {@value FornaxHub#DEFAULT_ENDPOINT}, and {@code HF_HUB_OFFLINE=1} when offline (#1274): so a worker asks the
+         * Hub its server does, or none. One the hub can't use is given as offline, as the worker couldn't use it
+         * either, and the default Hub would be another.
+         */
+        void workerEnvironment(Map<String, String> env) {
+            locations.cacheEnvironment(env);
+            locations.driverEnvironmentTo(env);
+            String endpointVariable = org.fornax4j.api.SharedLocations.HUB_VARIABLES.getFirst(),
+                    offlineVariable = org.fornax4j.api.SharedLocations.HUB_VARIABLES.get(1);
+            env.remove(endpointVariable);
+            env.remove(offlineVariable);
+            java.net.URI endpoint;
+            try { endpoint = hub.endpoint(); }
+            catch (IllegalArgumentException unusable) { endpoint = null; }
+            if (endpoint != null && !endpoint.toString().equals(FornaxHub.DEFAULT_ENDPOINT))
+                env.put(endpointVariable, endpoint.toString());
+            if (endpoint == null || hub.offline()) env.put(offlineVariable, "1");
+            if (!cacheIsTheConfigs()) env.put(org.fornax4j.api.SharedLocations.HF_CACHE_VARIABLES.getFirst(),
+                    hub.cacheRoot().toString());
+            List<java.nio.file.Path> dirs = hub.modelFolders().dirs();
+            if (!dirs.equals(locations.modelDirs())) {
+                String name = org.fornax4j.api.SharedLocations.MODEL_DIRS_VARIABLES.getFirst();
+                env.remove(name);
+                if (!dirs.isEmpty()) env.put(name, String.join(java.io.File.pathSeparator,
+                        dirs.stream().map(java.nio.file.Path::toString).toList()));
+            }
+        }
+    }
+
     /** How the server is set up. Every setting has a default: {@code FornaxServer.builder().build().start()} serves on 127.0.0.1:54154. */
     public static final class Builder {
         private String host = "127.0.0.1";
@@ -2747,9 +2960,15 @@ public final class FornaxServer implements AutoCloseable {
         private boolean discovery;
         private boolean requireDiscovery;
         private Duration discoveryWait = Discovery.WAIT;
+        private Duration announceWait = ANNOUNCE_WAIT;
         /** The machine's name for the discovery folder; null for {@link org.fornax4j.api.ServerDiscovery#hostName()}. */
         private String discoveryHost;
         private String installed = UNKNOWN_INSTALL;
+        /** What {@link #shared()} found, null for a server of its own, and the settings it was found for. */
+        private Shared shared;
+        private List<Object> sharedFor;
+        /** How the shared server's start asks its natives of this JVM: {@link org.fornax4j.NativeLibrary#require}; a test's. */
+        NativesRequirement natives = org.fornax4j.NativeLibrary::require;
 
         private Builder() {}
 
@@ -2824,6 +3043,14 @@ public final class FornaxServer implements AutoCloseable {
          * user's can, when the folder or one on the way could be changed by another user, as clients take the file
          * only from a path no one else could change.
          *
+         * <p>With it, a server whose {@link #dataDir} is the shared server's
+         * ({@link org.fornax4j.api.SharedLocations}: {@code data-dir} in {@code shared-server.properties}, else the
+         * account's default) is the shared server, and {@link #build} applies its locations (#1273), whoever builds it:
+         * see {@link #effectiveHub}. Its config's {@code backend} and {@code allow-cpu} are applied to the JVM by
+         * {@link FornaxServer#start}, for good, as natives load once a JVM: a JVM whose natives already load with
+         * another backend refuses the start, rather than mix backends, and so does one where a GPU build already ran
+         * on the CPU, for {@code allow-cpu=false}.
+         *
          * @throws IllegalArgumentException at {@link #build}, when there is no {@link #dataDir}
          */
         public Builder discovery(boolean on) { this.discovery = on; return this; }
@@ -2860,6 +3087,9 @@ public final class FornaxServer implements AutoCloseable {
 
         /** How long {@link #build} waits for the server holding the lock to write its file ({@link #discovery}): tests. */
         Builder discoveryWait(Duration wait) { this.discoveryWait = Objects.requireNonNull(wait, "wait"); return this; }
+
+        /** How long {@link #start} waits for the first listing of the devices ({@link #ANNOUNCE_WAIT}): tests. */
+        Builder announceWait(Duration wait) { this.announceWait = Objects.requireNonNull(wait, "wait"); return this; }
 
         /** The machine's name its discovery folder is named by, in place of this one's ({@link #discovery}): tests. */
         Builder discoveryHost(String host) { this.discoveryHost = Objects.requireNonNull(host, "host"); return this; }
@@ -3179,7 +3409,11 @@ public final class FornaxServer implements AutoCloseable {
          */
         public Builder fullWindowCache(boolean full) { this.fullWindowCache = full; return this; }
 
-        /** Where models are found and downloaded (default {@link FornaxHub#standard()}). */
+        /**
+         * Where models are found and downloaded (default {@link FornaxHub#standard()}). For the shared server
+         * ({@link #discovery}), what this hub's builder was given wins, and the shared server's locations take the
+         * place of the rest ({@link #effectiveHub}).
+         */
         public Builder hub(FornaxHub hub) { this.hub = hub; return this; }
 
         /** Download progress, for a model downloaded at start or on a request's first use (default: logged). */
@@ -3280,7 +3514,7 @@ public final class FornaxServer implements AutoCloseable {
          */
         LocalRuntime.Settings settings() {
             long budgetBytes = budget().bytes();
-            return new LocalRuntime.Settings(hub != null ? hub : FornaxHub.standard(), budgetBytes,
+            return new LocalRuntime.Settings(effectiveHub(), budgetBytes,
                     pinCapBytes < 0 ? budgetBytes / 2 : pinCapBytes, idleTimeout, contextSize, parallel, fullWindowCache, models,
                     allowDownloads, loading, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256,
                     ProviderEngines.wording(loading), pulls, log);
@@ -3325,12 +3559,53 @@ public final class FornaxServer implements AutoCloseable {
             // jitllm's TornadoVM SDK is checked before any model is downloaded
             if (engines == null && standInProvider == null && languageEngine == LanguageEngine.JITLLM)
                 org.fornax4j.jitllm.JitLlmModel.checkRuntime();
+            Shared shared = shared();
+            // said before the lock makes the data directory, so an older one is told apart from it; as fornax server did
+            if (shared != null) shared.notes(log);
             Discovery found = discovery();
-            try { return new FornaxServer(this, found); }
+            try { return new FornaxServer(this, found, shared); }
             catch (IOException | RuntimeException | Error e) {
                 if (found != null) found.release();
                 throw e;
             }
+        }
+
+        /**
+         * The hub the server finds and downloads models with: {@link #hub}'s, else {@link FornaxHub#standard()}; and for
+         * the shared server ({@link #discovery} on, and the {@link #dataDir} the shared server's, #1273), that hub
+         * with each of the cache, token, fine-tune sets and model folders its builder wasn't given taken from the shared
+         * server's locations ({@link FornaxHub#forSharedUnlessGiven}): {@code model-cache} (its {@code hub} folder) and
+         * its {@code token} file, the account's sets ({@link org.fornax4j.hub.FornaxHome#sharedSets}, whatever its
+         * {@code data-dir}), and {@code model-dirs}, from {@code shared-server.properties}, else
+         * the account's defaults, never the environment's ({@code HF_HOME}, {@code HF_TOKEN},
+         * {@code FORNAX_MODEL_DIRS}, ...); and unless the hub's builder was given them, the Hub and offline setting
+         * of the file's {@code hub-endpoint} and {@code offline}, else {@value FornaxHub#DEFAULT_ENDPOINT}, online, never
+         * {@code HF_ENDPOINT} or {@code HF_HUB_OFFLINE} (#1274). So what is set here wins, then the file, then the
+         * default; and the data directory
+         * named here, which is what makes the server the shared one or not. For an app that downloads a server's models
+         * before it builds it ({@code fornax server -m}). Reads the shared server's config, once for these settings; a
+         * config that isn't taken, or an account whose home the OS can't give, is said in the {@link #log} as a warning,
+         * and the server is one of its own.
+         */
+        public FornaxHub effectiveHub() {
+            Shared shared = shared();
+            return shared != null ? shared.hub() : hub != null ? hub : FornaxHub.standard();
+        }
+
+        /**
+         * The shared server's locations and hub when this is the shared server, else null; worked out once for the
+         * settings it depends on ({@link #discovery}, {@link #dataDir}, {@link #hub}), so that a config that isn't taken
+         * is said once.
+         */
+        private Shared shared() {
+            List<Object> key = java.util.Arrays.asList(discovery, dataDir, hub);
+            if (key.equals(sharedFor)) return shared;
+            org.fornax4j.api.SharedLocations l = discovery && dataDir != null
+                    ? org.fornax4j.api.SharedLocations.forServer(dataDir, org.fornax4j.api.SharedLocations::resolve, log) : null;
+            shared = l == null ? null : new Shared(l, (hub != null ? hub : FornaxHub.standard()).forSharedUnlessGiven(
+                    l, org.fornax4j.hub.FornaxHome.sharedSets()));
+            sharedFor = key;
+            return shared;
         }
 
         /**

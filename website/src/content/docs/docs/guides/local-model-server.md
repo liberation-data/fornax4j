@@ -252,3 +252,26 @@ The setting has an environment variable that wins over it, for a launcher script
 `FORNAX_STUDIO_ENGINE=server` turns Studio's server on, and `FORNAX_STUDIO_ENGINE=studio` turns it off, whatever
 Settings says. While it's set, Settings shows the switch greyed out and says why. With `FORNAX_SERVER` set, Studio
 runs its models on that server instead and has none of its own to share.
+
+`FORNAX_STUDIO_ENGINE=shared` runs Studio's models on the
+[shared server](/docs/guides/fornax-api/#join-the-shared-server), the one `fornax server --detach` starts for every app of yours on this computer. Studio's backend finds it, or starts it
+when none runs, and it goes on running after Studio quits. Studio uses the installed `fornax` when there is one, and its
+own launcher when there isn't, named by `FORNAX_STUDIO_SERVER_COMMAND` (a full path). If the installed one is too old
+for this Studio, Studio uses its own instead and logs one line saying which one it passed over and why. If the server
+restarts, Studio joins it again through fornax-api, by the same rule as
+[any app on it](/docs/guides/fornax-api/#join-the-shared-server). A request the old token was refused for, or one that
+never reached a server, is sent again, once. A request lost after it was sent, such as a load or a chat cut off when
+the server stopped, fails with "can't reach the server" and is never sent again, so nothing runs twice. Studio's log
+has one line for each server it joins again, and its status shows the new one. A request that has to start the
+server again waits for the start as well, up to 30 seconds more, rather than fail while the server comes up. If no
+server can be joined when Studio starts, Studio starts anyway and says why in its status, and each request tries to
+join again first.
+The setting for this is on its way to Settings.
+
+With the shared server:
+
+- **Video** says it needs Studio's own server.
+- **Plugins** stay with Studio's own server. `FORNAX_STUDIO_PLUGINS`, `FORNAX_STUDIO_VOICE_PLUGIN` and
+  `FORNAX_STUDIO_CORS_ORIGINS` aren't given to the shared server, and Studio's log says so when they're set.
+- **Hugging Face token.** Studio doesn't send the shared server its token. The server reads `HF_TOKEN`, then the file
+  `hf auth login` writes, when it starts, as any Hugging Face tool on this computer does.

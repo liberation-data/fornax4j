@@ -64,10 +64,12 @@ final class Pull {
                                                                     the same, keeping the set's own text encoder
               fornax pull some/fine-tune --as fox                   named fox, to run as fornax video fox ...
 
-            Files go to the Hugging Face cache (HF_HUB_CACHE, HF_HOME/hub or ~/.cache/huggingface/hub), the one
-            `hf download` uses, so each sees the other's files. Files already there (or in FORNAX_MODEL_DIRS) are
-            used as they are; an interrupted download resumes. Gated repos need their terms accepted on
-            huggingface.co and HF_TOKEN (or `hf auth login`).
+            Files go to the shared server's Hugging Face cache, so it serves what you pull: the model-cache a
+            shared-server.properties names, else ~/.cache/huggingface/hub, the one `hf download` uses by default, so
+            each sees the other's files. It says which, and warns when HF_HUB_CACHE, HF_HOME, HF_TOKEN or FORNAX_HOME
+            say otherwise: they don't move it. Files already there (or in the shared server's model-dirs) are used as
+            they are; an interrupted download resumes. Gated repos need their terms accepted on huggingface.co and
+            the token in the cache's folder (HF_HOME=<that folder> hf auth login).
 
             What a repo's model is for is told from its files: the catalogue set that uses the file, else the
             GGUF's header, else the repo's config. It is never needed, but --kind KIND (one of %s)
@@ -96,8 +98,16 @@ final class Pull {
     private final PrintStream out, err;
     private final BufferedReader in;
     private final boolean interactive;
+    /** Where the cache came from ({@link CliCache#why}), said once a pull starts; null unsaid. */
+    private final String cacheWhy;
 
     Pull(FornaxHub hub, RepoIndex index, PrintStream out, PrintStream err, BufferedReader in, boolean interactive) {
+        this(hub, null, index, out, err, in, interactive);
+    }
+
+    Pull(FornaxHub hub, String cacheWhy, RepoIndex index, PrintStream out, PrintStream err, BufferedReader in,
+            boolean interactive) {
+        this.cacheWhy = cacheWhy;
         this.hub = hub;
         this.index = index;
         this.out = out;
@@ -450,6 +460,8 @@ final class Pull {
     }
 
     private Map<String, Path> pull(ModelSet set) throws IOException {
+        // which cache, once a pull has got as far as using it (a mistake in the arguments says only the mistake)
+        if (cacheWhy != null) err.println("[fornax] cache: " + hub.cacheRoot() + " (" + cacheWhy + ")");
         return hub.pull(set, new PullLine(err, interactive));
     }
 
@@ -465,7 +477,7 @@ final class Pull {
     /** For a gated set, what to do before its pull. */
     static void gated(ModelSet m, PrintStream out) {
         if (m.gated()) out.println("  Gated: accept the terms on huggingface.co/" + ModelCatalog.base(m).parts().get(0).primary().repo()
-                + " and set HF_TOKEN (or run `hf auth login`) first.");
+                + " and put a token in the cache's token file (fornax info names it) first.");
     }
 
     /**

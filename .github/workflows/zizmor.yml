@@ -1,0 +1,90 @@
+# Audits the workflows and local actions with zizmor (#1304): risky triggers, template injection, credentials left after
+# checkout, cache poisoning, writes to $GITHUB_ENV and $GITHUB_PATH, actions not pinned to a commit, and more.
+#
+# REPORT-ONLY until its first findings are triaged: findings show in the log and the job summary but never fail the job
+# (--no-exit-codes). The job still fails when the download, the SHA-256 check, the pin's form or zizmor itself fails
+# (exit 1 an error, 2 bad arguments, 3 nothing collected), or when a file can't be parsed (--strict-collection).
+#
+# zizmor is the release binary pinned in .github/tool-pins.txt, its SHA-256 checked before it is unpacked or run. It
+# runs offline (no token): the audits that query GitHub are skipped.
+name: Workflow audit
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zizmor-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  zizmor:
+    name: zizmor (report-only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download zizmor and check its SHA-256
+        id: pin
+        run: |
+          set -euo pipefail
+          fail() { echo "::error title=Pinned zizmor::$*"; exit 1; }
+          pins=.github/tool-pins.txt platform=linux-x64
+          [ -f "$pins" ] || fail "no pins file at $pins"
+          lines=$(awk -v p="$platform" '{ sub(/\r$/, "") } $1 == "zizmor" && $3 == p' "$pins")
+          n=$(printf '%s' "$lines" | grep -c . || true)
+          [ "$n" = 1 ] || fail "zizmor for $platform: $pins has $n lines for it, not 1. Pin it there (see the file's header)."
+          read -r _ version _ sha url extra <<< "$lines"
+          [ -z "$extra" ] && [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ $sha =~ ^[0-9a-f]{64}$ ]] \
+              && [[ $url =~ ^https://github\.com/zizmorcore/zizmor/releases/download/v"$version"/[^/[:space:]]+\.tar\.gz$ ]] \
+              || fail "zizmor for $platform: malformed pin: $lines"
+          dir=$RUNNER_TEMP/zizmor
+          file=$dir/${url##*/}
+          rm -rf "$dir" && mkdir -p "$dir/bin"
+          echo "zizmor $version for $platform from $url"
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 \
+              --max-time 300 -o "$file" "$url" || fail "zizmor: download failed: $url"
+          got=$(sha256sum "$file")
+          got=${got%% *}
+          if [ "$got" != "$sha" ]; then
+            rm -rf "$dir"
+            fail "zizmor: SHA-256 mismatch for $url: expected $sha ($pins), got $got. Deleted, not run."
+          fi
+          echo "SHA-256 $got matches the pin"
+          tar -xzf "$file" --no-same-owner -C "$dir/bin" zizmor
+          [ -f "$dir/bin/zizmor" ] && [ ! -L "$dir/bin/zizmor" ] || fail "zizmor: the tarball's zizmor isn't a regular file"
+          got=$("$dir/bin/zizmor" --version)
+          [ "$got" = "zizmor $version" ] || fail "zizmor: --version says '$got', not 'zizmor $version'"
+          echo "bin=$dir/bin/zizmor" >> "$GITHUB_OUTPUT"
+
+      - name: Audit the workflows and actions (report-only)
+        env:
+          ZIZMOR: ${{ steps.pin.outputs.bin }}
+          NO_COLOR: 1
+        run: |
+          set -uo pipefail
+          out=$RUNNER_TEMP/zizmor.txt
+          "$ZIZMOR" --offline --no-exit-codes --strict-collection --format=plain .github/workflows/ .github/actions/ \
+              2>&1 | tee "$out"
+          status=${PIPESTATUS[0]}
+          {
+            echo "## zizmor (report-only)"
+            echo
+            echo "Findings don't fail this job until they are triaged (#1304). Exit status: $status."
+            echo
+            echo '```'
+            head -c 900000 "$out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" != 0 ]; then
+            echo "::error title=zizmor::zizmor failed (exit $status), not a finding: see the log above"
+            exit "$status"
+          fi

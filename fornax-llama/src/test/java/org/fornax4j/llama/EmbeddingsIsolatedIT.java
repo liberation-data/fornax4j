@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.WorkerCrashedException;
@@ -16,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** Every EmbeddingsIT test again, with the model in a worker process: the same results through the isolated path. */
+@Models("qwen3-embedding-0.6b")
 class EmbeddingsIsolatedIT extends EmbeddingsIT {
     /** Hides EmbeddingsIT's, so the model loads isolated instead (JUnit runs only this one). */
     @BeforeAll

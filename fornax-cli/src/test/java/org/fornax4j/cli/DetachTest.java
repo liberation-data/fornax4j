@@ -332,30 +332,201 @@ class DetachTest {
         assertEquals(List.of("server"), Detach.serverArgs(a));   // the wait is this command's, not the server's
     }
 
-    @Test
-    void aChildStillStartingWhenTheWaitEndsExits4AndGoesOn() throws Exception {
-        // a lock held without a server.json keeps the child waiting (10 s) for it: longer than a 1 s wait
-        Path hostDir = Detach.log(ServerDiscovery.hostDir(data().toAbsolutePath())).getParent();
-        try (var ch = java.nio.channels.FileChannel.open(hostDir.toRealPath().resolve("server.lock"),
-                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE)) {
-            ch.lock();
-            Run run = fornax("server", "--port", "0", "--detach", "--wait", "1");
-            assertEquals(Detach.STILL_STARTING, run.code(), run::toString);
-            assertTrue(run.err().contains("is still starting after 1 s, and goes on"), run::toString);
-            assertEquals("", run.out());
-        }
+    /** {@code fornax args} with the child started through {@code launcher}, a stand-in ({@link Detach#LAUNCHER_PROPERTY}). */
+    Run fornaxThrough(Path launcher, String... args) throws Exception {
+        Files.setPosixFilePermissions(launcher, PosixFilePermissions.fromString("rwx------"));
+        var pb = ChildJvm.builder(tmp, SESSION, "-D" + Detach.LAUNCHER_PROPERTY + "=" + launcher.toAbsolutePath(),
+                Main.class.getName());
+        pb.command().addAll(List.of(args));
+        return finish(pb);
     }
 
     @Test
-    void aChildThatFindsTheDataDirectoryLockedSaysSoWithItsCode() throws Exception {
-        // a server holding the lock, still starting so no server.json yet: the child waits for it, then exits 3
+    void aChildStillStartingWhenTheWaitEndsExits4AndGoesOn() throws Exception {
+        // a child that doesn't serve within a 1 s wait
+        Path slow = Files.writeString(tmp.resolve("slow-fornax"), "#!/bin/sh\nexec sleep 60\n");
+        Run run = fornaxThrough(slow, "server", "--port", "0", "--detach", "--wait", "1");
+        assertEquals(Detach.STILL_STARTING, run.code(), run::toString);
+        assertTrue(run.err().contains("is still starting after 1 s, and goes on"), run::toString);
+        assertEquals("", run.out());
+    }
+
+    @Test
+    void aChildThatExits3SaysSoWithItsCode() throws Exception {
+        // a child that lost the race for the lock to another start's server, and exits 3 as the server does
+        Path lost = Files.writeString(tmp.resolve("lost-fornax"),
+                "#!/bin/sh\necho 'fornax server: a Fornax4j server is starting'\nexit 3\n");
+        Run run = fornaxThrough(lost, "server", "--port", "0", "--detach");
+        assertEquals(Server.ALREADY_RUNNING, run.code(), run::toString);
+        assertTrue(run.err().contains("exited with code 3 before serving; the end of its log"), run::toString);
+    }
+
+    @Test
+    void aServerStartingWithTheLockHeldIsWaitedForAndNoChildStarted() throws Exception {
+        // a server holding the lock, still starting so no server.json yet: a child would only wait for it, then exit 3
         Path hostDir = Detach.log(ServerDiscovery.hostDir(data().toAbsolutePath())).getParent();
-        try (var ch = java.nio.channels.FileChannel.open(hostDir.toRealPath().resolve("server.lock"),
-                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE)) {
+        Path lock = hostDir.toRealPath().resolve("server.lock");
+        try (var ch = java.nio.channels.FileChannel.open(lock, java.nio.file.StandardOpenOption.CREATE,
+                java.nio.file.StandardOpenOption.WRITE)) {
             ch.lock();   // released as the channel closes
-            Run run = fornax("server", "--port", "0", "--detach");
+            // looking at the lock in this JVM never lets it go: a channel closed to look would free it for the
+            // command below, which would then start a server that serves (#1215)
+            assertTrue(org.fornax4j.api.internal.ServerLock.held(lock));
+            Run run = fornax("server", "--port", "0", "--detach", "--wait", "1");
             assertEquals(Server.ALREADY_RUNNING, run.code(), run::toString);
-            assertTrue(run.err().contains("exited with code 3 before serving; the end of its log"), run::toString);
+            assertTrue(run.err().contains("a Fornax4j server is starting: one holds "), run::toString);
+            assertTrue(run.err().contains("server.lock but hasn't served within 1 s; nothing is started"),
+                    run::toString);
+            assertEquals("", run.out());
+            assertFalse(Files.readString(hostDir.resolve(Detach.LOG_NAME)).contains("fornax server --detach"),
+                    "no child started");
+        }
+    }
+
+    /**
+     * A server holding the lock that lets it go without serving, late in the wait: the child then started has what is
+     * left of {@code --wait}, not a whole one more, so the command still ends within its wait (#1215). Timed from
+     * events rather than from the command's start, so a slow JVM start on a loaded machine doesn't change it: the lock
+     * is let go 4 s after the command first looks again at the busy server inside its wait (its second request, the
+     * first being its look before the wait began), and the child's start is the stand-in's own mark. Of an 8 s wait,
+     * the child then has 4 s at most; a whole wait of its own would be 8 s at least.
+     */
+    @Test
+    void aLockLetGoLateInTheWaitLeavesTheChildOnlyWhatIsLeftOfIt() throws Exception {
+        Path begun = tmp.resolve("child-begun");
+        Path slow = Files.writeString(tmp.resolve("slow-fornax"), "#!/bin/sh\n: > '" + begun + "'\nexec sleep 60\n");
+        try (var busy = new BusyServer(Integer.MAX_VALUE)) {
+            var letGo = Thread.ofVirtual().start(() -> {
+                try {
+                    while (busy.requests.get() < 2) Thread.sleep(10);
+                    Thread.sleep(4000);
+                    busy.lock.close();   // let go without serving: as a server that failed to start
+                    Files.deleteIfExists(busy.file);
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+            Run run = fornaxThrough(slow, "server", "--port", "0", "--detach", "--wait", "8");
+            long ended = System.currentTimeMillis();
+            letGo.interrupt();   // still waiting only if the command ended without looking again: it fails, not hangs
+            letGo.join();
+            assertEquals(Detach.STILL_STARTING, run.code(), run::toString);
+            long childHad = ended - Files.getLastModifiedTime(begun).toMillis();
+            assertTrue(childHad < 7000, () -> "the child had " + childHad + " ms\n" + run);
+        }
+    }
+
+    /**
+     * A stand-in for a server running for the data directory, as another process sees it: this JVM holds the data
+     * directory's lock and is the pid its server.json names, and an HTTP server on loopback answers discovery's
+     * challenge for the file's token, the first {@code slow} times past discovery's 2 seconds (3 s), as a server busy
+     * loading a model does, then at once. Records how many requests came, and whether any carried a token.
+     */
+    final class BusyServer implements AutoCloseable {
+        static final String TOKEN = "kM3vQ7zT1pXbN4wR8sYcD2fH6jL0aE5gU9iO3kP7mVw";
+        final com.sun.net.httpserver.HttpServer http;
+        final java.util.concurrent.atomic.AtomicBoolean tokenSent = new java.util.concurrent.atomic.AtomicBoolean();
+        final java.util.concurrent.atomic.AtomicInteger requests = new java.util.concurrent.atomic.AtomicInteger();
+        final java.nio.channels.FileChannel lock;
+        final Path file = ServerDiscovery.file(data().toAbsolutePath());
+        final String json;
+
+        BusyServer(int slow) throws Exception {
+            var slowLeft = new java.util.concurrent.atomic.AtomicInteger(slow);
+            http = com.sun.net.httpserver.HttpServer.create(
+                    new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+            http.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
+            http.createContext("/", ex -> {
+                try (ex) {
+                    requests.incrementAndGet();
+                    if (ex.getRequestHeaders().containsKey("Authorization")) tokenSent.set(true);
+                    if (slowLeft.getAndUpdate(n -> Math.max(0, n - 1)) > 0) Thread.sleep(3000);
+                    String challenge = ex.getRequestHeaders().getFirst("X-Desk-Challenge");
+                    if (challenge != null && challenge.length() > 23)
+                        ex.getResponseHeaders().set("X-Desk-Attestation", mac(TOKEN, "fornax-attest.v1.",
+                                challenge.substring(0, 22)));
+                    ex.sendResponseHeaders(200, -1);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            http.start();
+            Path hostDir = Detach.log(ServerDiscovery.hostDir(data().toAbsolutePath())).getParent();
+            int port = http.getAddress().getPort();
+            json = "{\"format\": 1, \"url\": \"http://127.0.0.1:" + port + "\", \"port\": " + port + ", \"pid\": "
+                    + ProcessHandle.current().pid() + ", \"version\": \"0.4.5\", \"token\": \"" + TOKEN
+                    + "\", \"started\": \"2026-12-18T05:12:09Z\"}";
+            lock = java.nio.channels.FileChannel.open(hostDir.toRealPath().resolve("server.lock"),
+                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE);
+            lock.lock();
+            Files.writeString(file, json);
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
+        }
+
+        String url() { return "http://127.0.0.1:" + http.getAddress().getPort(); }
+
+        /** Whether a {@code fornax server --detach} began a start: its line in the server's log. */
+        boolean startBegun() throws java.io.IOException {
+            Path log = ServerDiscovery.hostDir(data().toAbsolutePath()).resolve(Detach.LOG_NAME);
+            return Files.readString(log).contains("fornax server --detach");
+        }
+
+        @Override public void close() throws java.io.IOException {
+            try {
+                lock.close();
+                Files.deleteIfExists(file);   // it names this JVM, which stopServers mustn't stop
+            } finally {
+                started.removeIf(pid -> pid == ProcessHandle.current().pid());
+                http.stop(0);
+            }
+        }
+    }
+
+    /**
+     * A server running for the data directory, holding its lock, its server.json in place, that stays too busy to
+     * prove its token within discovery's 2 seconds (#1215): this command doesn't take it for none, so starts no child
+     * (which would only wait on the lock, then exit 3), and when its wait passes exits 3 saying it is running but busy.
+     * Its server.json is left as it is, and it is never sent the token.
+     */
+    @Test
+    void aServerTooBusyToProveItselfIsWaitedForAndNoChildStarted() throws Exception {
+        try (var busy = new BusyServer(Integer.MAX_VALUE)) {
+            Run run = fornax("server", "--port", "0", "--detach", "--wait", "1");
+            assertEquals(Server.ALREADY_RUNNING, run.code(), run::toString);
+            assertTrue(run.err().contains("a Fornax4j server is already running at " + busy.url() + " (pid "
+                    + ProcessHandle.current().pid() + "), but is busy: it didn't answer within 1 s"), run::toString);
+            assertEquals("", run.out(), "no server named as serving");
+            assertFalse(busy.startBegun(), "no child started");
+            assertEquals(busy.json, Files.readString(busy.file), "the running server's server.json is left as it was");
+            assertFalse(busy.tokenSent.get(), "the token never goes to a server that hasn't proved it holds it");
+        }
+    }
+
+    /** The same server, answering in time once more: named as the one running, exit 3, and still no child started. */
+    @Test
+    void aBusyServerThatAnswersAgainIsNamedAsRunning() throws Exception {
+        try (var busy = new BusyServer(1)) {
+            Run run = fornax("server", "--port", "0", "--detach", "--wait", "60");
+            assertEquals(Server.ALREADY_RUNNING, run.code(), run::toString);
+            assertTrue(run.err().contains("a Fornax4j server is already running at " + busy.url() + " (pid "
+                    + ProcessHandle.current().pid() + ")"), run::toString);
+            assertFalse(run.err().contains("busy"), run::toString);
+            assertFalse(busy.startBegun(), "no child started");
+            assertFalse(busy.tokenSent.get());
+        }
+    }
+
+    /** base64url(HMAC-SHA256(SHA-256(token), label + nonce)), unpadded: the attestation, as a server makes it. */
+    static String mac(String token, String label, String nonce) throws java.io.IOException {
+        try {
+            byte[] key = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(token.getBytes(StandardCharsets.UTF_8));
+            var hmac = javax.crypto.Mac.getInstance("HmacSHA256");
+            hmac.init(new javax.crypto.spec.SecretKeySpec(key, "HmacSHA256"));
+            return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+                    hmac.doFinal((label + nonce).getBytes(StandardCharsets.US_ASCII)));
+        } catch (java.security.GeneralSecurityException e) {
+            throw new java.io.IOException(e);
         }
     }
 
@@ -396,14 +567,78 @@ class DetachTest {
         var env = new java.util.HashMap<>(java.util.Map.of("JAVA_OPTS", "-Xmx2g", "FORNAX_OPTS", "-Dx=1",
                 "FORNAX_JAVA", "/j/bin/java", "FORNAX_CLI_LIB", "/lib", "JAVA_TOOL_OPTIONS", "-agentlib:jdwp",
                 "_JAVA_OPTIONS", "-Dy", "JDK_JAVA_OPTIONS", "-Dz", Detach.CHILD_ENV, "1"));
-        Detach.environment(env, true, Path.of("/d"), "sk-k");
+        Detach.environment(env, Path.of("/l/fornax"), Path.of("/d"), "sk-k", null);
         assertEquals(java.util.Map.of("JAVA_OPTS", "-Xmx2g", "FORNAX_OPTS", "-Dx=1", "FORNAX_JAVA", "/j/bin/java",
                 "FORNAX_CLI_LIB", "/lib", Detach.CHILD_ENV, "1", ServerDiscovery.DATA_DIR_ENV, "/d",
                 "FORNAX_API_KEY", "sk-k"), env);
         // not through a launcher, the property on the command line says it, and a stray variable is dropped
         env.put(Detach.CHILD_ENV, "1");
-        Detach.environment(env, false, Path.of("/d"), null);
+        Detach.environment(env, null, Path.of("/d"), null, null);
         assertFalse(env.containsKey(Detach.CHILD_ENV));
+    }
+
+    /**
+     * The shared server's child is given the account's model cache (#1261), as HF_HOME, in place of this command's
+     * HF_HOME and HF_HUB_CACHE, and none of its token, HF_ENDPOINT, HF_HUB_OFFLINE or FORNAX_MODEL_DIRS; a server of a
+     * data directory of its own keeps this command's.
+     */
+    @Test
+    void theSharedServersChildIsGivenTheAccountsCache() {   // and no token of the caller's (#1261)
+        var shared = new org.fornax4j.api.SharedLocations(Path.of("/home/jb/.local/share/fornax/server"), "the default",
+                Path.of("/home/jb/.cache/huggingface"), "the default", java.util.List.of(), "the default");
+        var callers = java.util.Map.of("HF_HOME", "/sandbox/hf", "HF_HUB_CACHE", "/sandbox/hub", "HF_TOKEN", "hf_app",
+                "HF_ENDPOINT", "https://mirror.example", "HF_HUB_OFFLINE", "1", "FORNAX_MODEL_DIRS", "/sandbox/comfy",
+                "VK_ICD_FILENAMES", "/sandbox/icd.json");   // driver-environment's alone (#1276)
+        var env = new java.util.HashMap<>(callers);
+        env.put("HOME", "/sandbox");
+        Detach.environment(env, null, shared.dataDir(), null, shared);
+        // HOME the account's, never this command's (#1276), but on Windows
+        boolean windows = System.getProperty("os.name").startsWith("Windows");
+        String home = windows ? "/sandbox" : org.fornax4j.api.internal.AccountHome.home();
+        assertEquals(java.util.Map.of("HF_HOME", "/home/jb/.cache/huggingface", "HOME", home,
+                ServerDiscovery.DATA_DIR_ENV, shared.dataDir().toString()), env);
+        // only what the allowlist passes (#1261): nothing that picks what the launcher runs or moves the server's places;
+        // but this command's own key and keys file, its options, which the server would otherwise start without
+        var picks = java.util.Map.of("FORNAX_JAVA", "/j/bin/java", "FORNAX_CLI_LIB", "/lib", "JAVA_OPTS", "-Xmx2g",
+                "FORNAX_OPTS", "-Dx=1", "XDG_DATA_HOME", "/sandbox/data", "FORNAX_HOME", "/sandbox/fornax",
+                "FORNAX_API_KEY", "sk-env", Keys.ENV, "/keys", "PATH", "/usr/bin");
+        var allowed = new java.util.HashMap<>(picks);
+        Detach.environment(allowed, Path.of("/l/fornax"), shared.dataDir(), null, shared);
+        var want = new java.util.HashMap<>(java.util.Map.of("HF_HOME", "/home/jb/.cache/huggingface", "PATH",
+                "/usr/bin", "FORNAX_API_KEY", "sk-env", Keys.ENV, "/keys", Detach.CHILD_ENV, "1",
+                ServerDiscovery.DATA_DIR_ENV, shared.dataDir().toString()));
+        if (!windows) want.put("HOME", home);   // given though this command had none
+        assertEquals(want, allowed);
+        var own = new java.util.HashMap<>(callers);
+        Detach.environment(own, null, Path.of("/d"), null, null);
+        var kept = new java.util.HashMap<>(callers);
+        kept.put(ServerDiscovery.DATA_DIR_ENV, "/d");
+        assertEquals(kept, own, "a server of its own keeps the caller's token, Hub and model folders");
+        var ownHome = new java.util.HashMap<>(java.util.Map.of("HOME", "/sandbox"));
+        Detach.environment(ownHome, null, Path.of("/d"), null, null);
+        assertEquals("/sandbox", ownHome.get("HOME"), "and its HOME");
+    }
+
+    /**
+     * Through the shipped launcher, whose Java no installer wrote in (as install.sh before 0.4.9 left it), the shared
+     * server's child keeps this command's JAVA_HOME, where that launcher finds Java; through one with its Java written
+     * in, or none, it doesn't (#1261).
+     */
+    @Test
+    void theSharedServersChildKeepsJavaHomeOnlyForALauncherWithNoJavaWrittenIn() throws Exception {
+        var shared = new org.fornax4j.api.SharedLocations(Path.of("/home/jb/.local/share/fornax/server"), "the default",
+                Path.of("/home/jb/.cache/huggingface"), "the default", java.util.List.of(), "the default");
+        Path shipped = LauncherTest.install().resolve("bin/fornax").toAbsolutePath();
+        Path rendered = Files.writeString(tmp.resolve("fornax"), Files.readString(shipped)
+                .replace("'@FORNAX_JAVA@'", "'/opt/jdk/bin/java'"));
+        var env = new java.util.HashMap<>(java.util.Map.of("JAVA_HOME", "/jdk", "PATH", "/usr/bin"));
+        Detach.environment(env, shipped, shared.dataDir(), null, shared);
+        assertEquals("/jdk", env.get("JAVA_HOME"), env.toString());
+        for (Path through : java.util.Arrays.asList(rendered, null)) {
+            var other = new java.util.HashMap<>(java.util.Map.of("JAVA_HOME", "/jdk", "PATH", "/usr/bin"));
+            Detach.environment(other, through, shared.dataDir(), null, shared);
+            assertFalse(other.containsKey("JAVA_HOME"), through + " " + other);
+        }
     }
 
     @Test
@@ -520,7 +755,10 @@ class DetachTest {
         assertNull(Detach.installedBy(other.toString(), noVars, os, home.toString()), "another launcher, though alike");
         assertEquals("install.sh", Detach.installedBy(self.toString(),
                 name -> name.equals("FORNAX_HOME") ? versions.toString() : null, os, tmp.toString()),
-                "FORNAX_HOME moves the record");
+                "a record in FORNAX_HOME, where install.sh up to 0.4.8 wrote it, with none in the account's home");
+        assertEquals("install.sh", Detach.installedBy(self.toString(),
+                name -> name.equals("FORNAX_HOME") ? tmp.resolve("elsewhere").toString() : null, os, home.toString()),
+                "the account's record, whatever FORNAX_HOME says (#1261)");
 
         Files.setPosixFilePermissions(record, PosixFilePermissions.fromString("rw-rw-rw-"));
         assertNull(Detach.installedBy(self.toString(), noVars, os, home.toString()), "others could change it");

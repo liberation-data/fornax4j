@@ -1,5 +1,7 @@
 package org.fornax4j.api;
 
+import org.fornax4j.api.internal.DirectHere;
+
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.time.Duration;
@@ -215,10 +217,8 @@ public final class FornaxConfig {
                 + "(localhost, 127.0.0.1, ::1)");
     }
 
-    private static boolean loopback(String host) {
-        String h = host.toLowerCase(Locale.ROOT);
-        return h.equals("localhost") || h.matches("127(\\.\\d{1,3}){3}") || h.equals("[::1]");   // not 127.0.0.1.evil.com
-    }
+    /** Whether {@code host}, as a URL spells it, is this machine ({@link DirectHere#loopback}: asked directly). */
+    private static boolean loopback(String host) { return DirectHere.loopback(host); }
 
     private static boolean sameServer(URI a, URI b) {
         return a != null && b != null && a.toString().replaceAll("/+$", "").equalsIgnoreCase(b.toString().replaceAll("/+$", ""));
@@ -342,7 +342,9 @@ public final class FornaxConfig {
 
         /**
          * Every model on this server, unless {@link #model} says otherwise, giving it {@code apiKey} (what its
-         * {@code --api-key} asks for; null or blank for none) and no other server.
+         * {@code --api-key} asks for; null or blank for none) and no other server. A server on this machine
+         * ({@code localhost}, {@code 127.x.y.z} or {@code [::1]}) is talked to directly, never through the JVM's proxy
+         * selector; one elsewhere goes through it, as it may need a proxy.
          *
          * @throws IllegalArgumentException for a key that would go in the clear (plain http to another machine)
          */

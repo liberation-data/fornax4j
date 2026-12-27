@@ -57,5 +57,7 @@ class GateRefusedExceptionTest {
     @Test void aRefusalIsNoEnginesFailure() {
         var e = new GateRefusedException(null, Gate.Kind.RUN, "llama chat failed (rc=2): no");
         assertSame(e, EngineFailure.typed(e));
+        // nor a model's reply that couldn't be read (#1059), which a server would answer with a 500, not the 403
+        assertFalse(EngineFailure.replyUnreadable(new GateRefusedException(null, Gate.Kind.RUN, "llama chat failed (rc=18): no")));
     }
 }
