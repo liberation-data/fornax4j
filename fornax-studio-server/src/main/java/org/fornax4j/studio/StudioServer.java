@@ -1813,7 +1813,9 @@ public final class StudioServer {
      * is. The request is the same, the model one the server serves ({@link ServerModels}: {@code video:ltx-2.5-distilled}
      * is the server's {@code ltx-2.5-distilled}), with what differs: the server makes each set's clip by its own recipe
      * (the distilled set's two-stage, dev's one pass), so a {@code twoStage} other than the model's own, or a
-     * {@code strength} other than its default, is a 400 rather than ignored; the steps are sent for one pass alone, and
+     * {@code strength} other than its default, is a 400 rather than ignored (a model with no preset here, such as a
+     * fine-tune the server has and this computer hasn't, takes the request's {@code twoStage}, the server's check
+     * refusing a wrong one); the steps are sent for one pass alone, and
      * with {@code cfg} only where the request or the preset gives them, else the server's own (each null in done). The
      * first and end frames go as PNGs, as they are: the server crops and scales them to the clip as this computer would.
      * Everything is checked as the server checks it before anything is sent, a 400 here rather than the stream's error.
@@ -1836,7 +1838,9 @@ public final class StudioServer {
         int fps = (int) Json.num(req, "fps", Json.num(d, "fps", VideoRequest.FPS));
         boolean canTwoStage = Json.bool(d, "twoStage", true);
         boolean twoStage = Json.bool(req, "twoStage", canTwoStage), audio = Json.bool(req, "audio", true);
-        if (twoStage != canTwoStage)
+        // a model with no preset here (a fine-tune the server has and this computer hasn't) has a recipe only the server
+        // knows: its own check then refuses a wrong one
+        if (d.containsKey("twoStage") && twoStage != canTwoStage)
             throw new IllegalArgumentException("a server makes " + m.name() + "'s clips by its own recipe, "
                     + (canTwoStage ? "two-stage" : "one pass") + ": leave twoStage out");
         if (req.containsKey("strength") && Json.dbl(req, "strength", 0) != Json.dbl(d, "strength", Double.NaN))

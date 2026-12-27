@@ -514,6 +514,22 @@ class ServerRunsTest {
         assertEquals(List.of(), remote.work, "nothing sent");
     }
 
+    /**
+     * A video model the server has that this computer has no preset for (a fine-tune of dev pulled there alone) has no
+     * recipe Studio knows: a one-pass clip of it goes to the server with its steps, which checks it by its own set,
+     * rather than being refused here as if it were two-stage.
+     */
+    @Test void aServerVideoModelWithNoPresetHereIsLeftToTheServersRecipe() throws Exception {
+        String tune = "ltx-2.5-dev+someone/ltx-tune-1206:q8_0";
+        remote.served = Map.of(tune, List.of("video"));
+        remote.videoPolls.add("\"status\":\"completed\",\"progress\":100");
+        var r = post("/api/video", clip("model", "video:" + tune, "twoStage", false, "steps", 12, "cfg", 3.0));
+        assertEquals(200, r.statusCode(), r.body());
+        event(r.body(), "done");
+        assertEquals(tune, remote.work.getFirst().get("model"));
+        assertEquals(12L, remote.work.getFirst().get("steps"), "one pass: its steps");
+    }
+
     /** A video model the server doesn't serve is refused naming it, before the stream, and nothing is made here. */
     @Test void aVideoModelTheServerDoesntServeIsRefusedNamingIt() throws Exception {
         var r = post("/api/video", clip("model", "video:ltx-2.5-dev", "twoStage", false));
