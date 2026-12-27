@@ -198,4 +198,29 @@ class SpeechRecognitionProviderTest {
             assertEquals(1, kvAsked.size(), "read once for the file");
         }
     }
+
+    /**
+     * A transcription model it loads in a worker ({@code fornax.isolation=process}) has the worker started with the
+     * options the provider hands it, which carry the runtime's environment (#1273); stopped there by the runtime's edit.
+     */
+    @Test
+    void itsWorkerIsGivenTheRuntimesEnvironment() throws Exception {
+        String isolation = System.setProperty("fornax.isolation", "process");
+        try (var p = provider()) {
+            var given = new CopyOnWriteArrayList<String>();
+            runtime.workerEnvironment(env -> {
+                given.add("the runtime's");
+                throw new IllegalStateException(LlamaProviderTest.STOPPED);
+            });
+            Path gguf = Files.write(dir.resolve("asr.gguf"), new byte[100]), mmproj = Files.write(dir.resolve("mmproj.gguf"),
+                    new byte[100]);
+            Found f = new Found("TRANSCRIPTION:qwen3-asr-0.6b", "qwen3-asr-0.6b", Capability.TRANSCRIPTION,
+                    java.util.Map.of("gguf", gguf, "mmproj", mmproj), ModelCatalog.require("qwen3-asr-0.6b"));
+            LlamaProviderTest.stoppedAtTheWorker(() -> p.load(f));
+            assertEquals(List.of("the runtime's"), given);
+        } finally {
+            if (isolation == null) System.clearProperty("fornax.isolation");
+            else System.setProperty("fornax.isolation", isolation);
+        }
+    }
 }

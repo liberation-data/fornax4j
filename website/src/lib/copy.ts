@@ -1,7 +1,8 @@
 /**
- * The Models page's and the landing section's copy buttons. Each `[data-copy]` button is rendered `hidden`, after a
- * `[data-copy-fallback]` element showing the same command, since without script a button would be announced and do
- * nothing; this swaps them, and copies on a click, calling `say` with what was copied.
+ * The site's copy buttons: the Models page's, and the landing page's (hero, command line, model cards, Studio
+ * downloads). Copies a `[data-copy]` button's command on a click, calling `say` with what was copied. A button rendered
+ * `hidden` after a `[data-copy-fallback]` element showing the same command (as without script it would be announced
+ * and do nothing) is swapped in for it.
  */
 export const enableCopy = (root: ParentNode, say: (copied: string) => void): void => {
     for (const button of root.querySelectorAll<HTMLButtonElement>('button[data-copy]')) {

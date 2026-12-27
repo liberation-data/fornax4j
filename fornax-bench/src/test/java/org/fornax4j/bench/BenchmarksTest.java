@@ -72,6 +72,8 @@ class BenchmarksTest {
     /** A server answering every chat with {@code status} and these SSE lines; its base URL, until closed. */
     static com.sun.net.httpserver.HttpServer sse(int status, String... lines) throws Exception {
         var s = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        // its handlers off the dispatcher thread, which stop joins with no timeout (#1290)
+        s.setExecutor(java.util.concurrent.Executors.newCachedThreadPool(Thread.ofPlatform().daemon().factory()));
         s.createContext("/", ex -> {
             byte[] b = String.join("\n\n", lines).getBytes(java.nio.charset.StandardCharsets.UTF_8);
             ex.getRequestBody().readAllBytes();
@@ -80,6 +82,12 @@ class BenchmarksTest {
         });
         s.start();
         return s;
+    }
+
+    /** Stops it at once, then its handlers' threads. */
+    static void stop(com.sun.net.httpserver.HttpServer s) {
+        s.stop(0);
+        ((java.util.concurrent.ExecutorService) s.getExecutor()).shutdownNow();
     }
 
     static String base(com.sun.net.httpserver.HttpServer s) { return "http://127.0.0.1:" + s.getAddress().getPort(); }
@@ -103,7 +111,7 @@ class BenchmarksTest {
                         .contains("streamed no content or no usage"));
             assertTrue(assertThrows(IllegalStateException.class, () -> Benchmarks.request(http, base(busy), 3)).getMessage()
                     .contains("answered 503"));
-        } finally { for (var s : List.of(ok, noUsage, noContent, busy)) s.stop(0); }
+        } finally { for (var s : List.of(ok, noUsage, noContent, busy)) stop(s); }
     }
 
     @Test
@@ -115,7 +123,7 @@ class BenchmarksTest {
         var healthy = sse(200, "ok");
         Process alive = new ProcessBuilder("sleep", "30").start();
         try { Benchmarks.awaitHealthy(base(healthy), alive, dir.resolve("log")); }
-        finally { healthy.stop(0); alive.destroy(); }
+        finally { stop(healthy); alive.destroy(); }
     }
 
     @Test

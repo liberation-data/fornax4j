@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -18,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * free then). The times are printed; the bound held is loose (2 s), as a GPU shared with other work (an image job, run
  * beside it to measure that) is slower.
  */
+@Models({"gpt-oss-20b", "qwen3-4b", "qwen3-0.6b"})
 class PromptStopLatencyIT {
     static final String[][] MODELS = {{"ggml-org/gpt-oss-20b-GGUF", "gpt-oss-20b-MXFP4.gguf", "1500"},
             {LlamaCloseIT.REPO, LlamaCloseIT.FILE, "2000"}, {BatchedLlamaIT.REPO, BatchedLlamaIT.FILE, "800"}};

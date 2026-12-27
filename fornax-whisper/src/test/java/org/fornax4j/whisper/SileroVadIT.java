@@ -1,5 +1,6 @@
 package org.fornax4j.whisper;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -14,6 +15,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * reset takes it back to the start. Runs when the catalogue's silero-vad is in the Hugging Face cache and the native
  * library is built; skipped otherwise. No GPU: whisper.cpp runs its VAD on the CPU.
  */
+@Models("silero-vad")
 class SileroVadIT {
     static final int FRAMES = 37;
     static float[] audio;

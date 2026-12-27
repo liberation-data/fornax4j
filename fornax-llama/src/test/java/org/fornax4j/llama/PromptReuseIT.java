@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.HfCache;
 import org.fornax4j.llama.LlamaModel.Image;
@@ -20,6 +21,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * hybrid and sliding-window cases with the models named there. Each is skipped when its model isn't in the Hugging Face
  * cache or the native library isn't built.
  */
+@Models("qwen3-0.6b")
 class PromptReuseIT {
     static final String REPO = BatchedLlamaIT.REPO, FILE = BatchedLlamaIT.FILE;
     static final int CONTEXT = 4096, UBATCH = 512;
@@ -332,6 +334,7 @@ class PromptReuseIT {
 
     /** A chat with an image is read whole, and the text chat after it keeps nothing of it. Qwen3-VL 4B. */
     @Test
+    @Models("qwen3-vl-4b")
     void aPromptWithMediaIsReadWhole() {
         Weights w = Weights.QWEN3_VL_4B;
         assumeTrue(w.downloaded(), "model not downloaded: " + w.downloadCommand());
@@ -365,6 +368,7 @@ class PromptReuseIT {
 
     /** A memory that can't take tokens off its end, Qwen3.5's hybrid of attention and recurrent layers, reads whole. */
     @Test
+    @Models("qwen3.5-4b")
     void aHybridModelReadsEveryPromptWhole() {
         String path = cached("unsloth/Qwen3.5-4B-GGUF", "Qwen3.5-4B-Q4_K_M.gguf");
         assumeTrue(path != null, "Qwen3.5 4B not downloaded");
@@ -383,6 +387,7 @@ class PromptReuseIT {
      * position in order: Gemma 2, Gemma 4 E4B (whose later layers share an earlier layer's cache) and gpt-oss-20b.
      */
     @Test
+    @Models({"bartowski/gemma-2-2b-it-GGUF/gemma-2-2b-it-Q4_K_M.gguf", "gemma4-e4b", "gpt-oss-20b"})
     void slidingWindowModelsKeepAStartToo() {
         int ran = 0;
         for (String[] m : List.of(new String[] {GenericToolsIT.REPO, GenericToolsIT.FILE},
@@ -414,6 +419,7 @@ class PromptReuseIT {
      * a whole read's to the last bit, every one of its tokens.
      */
     @Test
+    @Models({"bartowski/gemma-2-2b-it-GGUF/gemma-2-2b-it-Q4_K_M.gguf", "gemma4-e4b", "gpt-oss-20b"})
     void theSamePromptAgainAfterALongReplyGivesTheSameReply() {
         int ran = 0;
         for (String[] m : List.of(new String[] {GenericToolsIT.REPO, GenericToolsIT.FILE},
@@ -460,6 +466,7 @@ class PromptReuseIT {
      * but its last token is kept.
      */
     @Test
+    @Models("gpt-oss-20b")
     void aKeptPromptAfterFreedCellsGivesTheSameReplyOnGptOss() {
         String path = cached("ggml-org/gpt-oss-20b-GGUF", "gpt-oss-20b-MXFP4.gguf");
         assumeTrue(path != null, "gpt-oss-20b not downloaded");
@@ -501,6 +508,7 @@ class PromptReuseIT {
      * layers' attention, so their last bits may differ, though a whole read is a whole read either way.
      */
     @Test
+    @Models({"bartowski/gemma-2-2b-it-GGUF/gemma-2-2b-it-Q4_K_M.gguf", "gemma4-e4b", "gpt-oss-20b"})
     void withoutAFullWindowCacheASlidingWindowModelReadsEveryPromptWhole() {
         int ran = 0;
         for (String[] m : List.of(new String[] {GenericToolsIT.REPO, GenericToolsIT.FILE},

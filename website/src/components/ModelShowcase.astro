@@ -92,7 +92,8 @@ const first = ALL;
 </section>
 
 <style>
-    .showcase { padding: 96px 32px; background: var(--paper); border-top: 1px solid var(--line); }
+    /* Short at the bottom: the engines, under it, carry on from the models. */
+    .showcase { padding: 96px 32px 24px; background: var(--paper); border-top: 1px solid var(--line); }
     .showcase header { max-width: 760px; margin-bottom: 28px; }
     .showcase header > p:not(.eyebrow) { margin: 16px 0 0; font-size: 18px; line-height: 1.6; color: var(--muted); }
     .showcase h2 { margin-top: 12px; }
@@ -150,7 +151,7 @@ const first = ALL;
     }
     /* Narrow: a strip to swipe, the next card peeking in at the edge. */
     @media (max-width: 760px) {
-        .showcase { padding: 64px 0; }
+        .showcase { padding: 64px 0 16px; }
         .showcase header, .tools, .all, .any, .empty { padding: 0 16px; }
         .strip {
             display: flex; gap: 12px; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory;

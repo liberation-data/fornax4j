@@ -3,10 +3,10 @@ name: Skills plugin
 
 on:
   pull_request:
-    paths: ['plugins/**', '.claude-plugin/**', '.github/workflows/plugin.yml']
+    paths: ['plugins/**', '.claude-plugin/**', '.github/workflows/plugin.yml', '.github/jdk-pins.txt', '.github/actions/setup-jdk/**']
   push:
     branches: [main]
-    paths: ['plugins/**', '.claude-plugin/**', '.github/workflows/plugin.yml']
+    paths: ['plugins/**', '.claude-plugin/**', '.github/workflows/plugin.yml', '.github/jdk-pins.txt', '.github/actions/setup-jdk/**']
   workflow_dispatch:
 
 permissions:
@@ -29,10 +29,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - uses: actions/setup-java@v6
+      - uses: ./.github/actions/setup-jdk
         with:
-          distribution: temurin
-          java-version: 22
+          version: 22
       - name: Check the scripts
         run: shellcheck -S warning plugins/fornax4j/scripts/*
       - name: Test

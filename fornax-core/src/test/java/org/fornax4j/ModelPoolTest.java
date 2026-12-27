@@ -38,6 +38,58 @@ class ModelPoolTest {
         assertEquals(List.of("load a", "close a"), log);
     }
 
+    /**
+     * Its listener is told after each load and each unload, an eviction's included, for a host to read the devices'
+     * free memory again (#1280); not of a lease of a model already loaded, nor as the pool closes.
+     */
+    @Test
+    void tellsItsListenerOfEachLoadAndUnload() {
+        List<String> log = new ArrayList<>();
+        var told = new AtomicInteger();
+        var pool = new ModelPool(100, null);
+        pool.onChange(told::incrementAndGet);
+        pool.acquire("a", 60, () -> new Fake("a", log)).close();
+        assertEquals(1, told.get(), "a's load");
+        pool.acquire("a", 60, () -> new Fake("a", log)).close();
+        assertEquals(1, told.get(), "loaded already");
+        pool.acquire("b", 60, () -> new Fake("b", log)).close();
+        assertEquals(3, told.get(), "a evicted, then b's load");
+        assertTrue(pool.unload("b"));
+        assertEquals(4, told.get(), "b's unload");
+        pool.acquire("c", 10, () -> new Fake("c", log)).close();
+        assertEquals(5, told.get());
+        pool.close();
+        assertEquals(List.of("load a", "close a", "load b", "close b", "load c", "close c"), log);
+        assertEquals(5, told.get(), "not as it closes");
+    }
+
+    /**
+     * Each listener added is told, in order, one that throws doesn't keep the rest from being told, and closing a
+     * registration removes it alone, the same listener added twice being two registrations; closing one twice is
+     * closing it once.
+     */
+    @Test
+    void eachListenerIsToldUntilItsRegistrationIsClosed() {
+        List<String> log = new ArrayList<>();
+        List<String> told = new ArrayList<>();
+        Runnable twice = () -> told.add("twice");
+        try (var pool = new ModelPool(100, null)) {
+            var a = pool.onChange(() -> told.add("first"));
+            pool.onChange(() -> { throw new IllegalStateException("a listener's failure, on purpose"); });
+            var b1 = pool.onChange(twice);
+            pool.onChange(twice);
+            pool.acquire("a", 10, () -> new Fake("a", log)).close();
+            assertEquals(List.of("first", "twice", "twice"), told,
+                    "in the order added; added twice, told twice; the failing one before them kept nothing from them");
+            a.close();
+            b1.close();
+            b1.close();
+            pool.acquire("b", 10, () -> new Fake("b", log)).close();
+            assertEquals(List.of("first", "twice", "twice", "twice"), told,
+                    "closed: not told; its other registration is still told");
+        }
+    }
+
     @Test
     void evictsLeastRecentlyUsedIdleModelToFitBudget() {
         List<String> log = new ArrayList<>();

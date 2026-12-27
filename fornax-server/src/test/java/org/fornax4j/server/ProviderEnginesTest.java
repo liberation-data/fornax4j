@@ -1,5 +1,6 @@
 package org.fornax4j.server;
 
+import org.fornax4j.http.TestHttpServers;
 import org.fornax4j.hub.ModelFacts;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -214,7 +215,7 @@ class ProviderEnginesTest {
         byte[] header = GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L);
         Files.write(snapshot.resolve("bge-m3-Q8_0.gguf"), header);
         // the Hub names main's commit, whose file is already here
-        var api = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var api = TestHttpServers.loopback();
         api.createContext("/", x -> {
             byte[] body = ("{\"sha\":\"" + commit + "\",\"siblings\":[{\"rfilename\":\"bge-m3-Q8_0.gguf\",\"size\":" + header.length + "}]}")
                     .getBytes(java.nio.charset.StandardCharsets.UTF_8);
@@ -231,7 +232,7 @@ class ProviderEnginesTest {
             assertTrue(logged.contains("loading " + ref + " for embeddings"), logged.toString());
             assertEquals(Capability.EMBEDDING, e.use(ref));
             assertEquals("embedding", listedKind(e, ref));
-        } finally { api.stop(0); }
+        } finally { TestHttpServers.stop(api); }
     }
 
     /** Neither a token nor where it is kept reaches whoever asks for a model, however the token is malformed. */
@@ -332,7 +333,7 @@ class ProviderEnginesTest {
     /** HF_ENDPOINT's user and password, which a Hub's failure named, aren't sent to a caller: a 404, and a 500. */
     @Test void aFailureOfTheHubDoesntSendTheEndpointsPassword() throws Exception {
         var answer = new java.util.concurrent.atomic.AtomicInteger(404);
-        var fake = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var fake = TestHttpServers.loopback();
         fake.createContext("/", x -> { x.getResponseHeaders().set("X-Error-Code", "RepoNotFound"); x.sendResponseHeaders(answer.get(), -1); x.close(); });
         fake.start();
         String password = "pa55-in-the-endpoint";
@@ -347,7 +348,7 @@ class ProviderEnginesTest {
                 assertFalse(a.getMessage().contains(password) || a.body().toString().contains(password), a.getMessage());
             }
         } finally {
-            fake.stop(0);
+            TestHttpServers.stop(fake);
         }
     }
 
@@ -382,9 +383,9 @@ class ProviderEnginesTest {
             // and it is downloaded: here the offline hub says it can't be
             ApiError a = assertThrows(ApiError.class, () -> e.chat("qwen3-4b", "{}", false, false, null, new Stopper(), LoadListener.NONE));
             assertEquals(500, a.status);
-            assertTrue(a.getMessage().contains("HF_HUB_OFFLINE"), a.getMessage());
+            assertTrue(a.getMessage().contains("offline(true)"), a.getMessage());
             ApiError b = assertThrows(ApiError.class, () -> e.embed(REF, List.of("a")));
-            assertTrue(b.getMessage().contains("HF_HUB_OFFLINE"), b.getMessage());
+            assertTrue(b.getMessage().contains("offline(true)"), b.getMessage());
         }
     }
 
@@ -393,7 +394,7 @@ class ProviderEnginesTest {
         var server = b.build();
         int port = server.port();
         var e = assertThrows(IllegalStateException.class, server::start);
-        assertTrue(e.getMessage().contains("HF_HUB_OFFLINE"), e.getMessage());
+        assertTrue(e.getMessage().contains("offline(true)"), e.getMessage());
         FornaxServer.builder().port(port).hub(hub()).log(s -> {}).build().close();   // the port is free again
     }
 
@@ -413,10 +414,20 @@ class ProviderEnginesTest {
         assertNull(input.code);
         assertNull(input.param);
         assertEquals("bad input", input.getMessage());
+        // the model's reply the parser couldn't read: the server's failure, not the client's (#1059)
+        var unread = (ApiError) ProviderEngines.engineError(new IllegalStateException(
+                "llama chat failed (rc=18): chat: the model's reply couldn't be read in its chat format (unparsed)"));
+        assertEquals(500, unread.status);
+        assertEquals("server_error", unread.type);
+        assertEquals("model_reply_unreadable", unread.code);
+        assertNull(unread.param);
+        assertEquals("chat: the model's reply couldn't be read in its chat format (unparsed)", unread.getMessage());
         for (var other : List.of(new IllegalStateException("llama chat failed (rc=3): llama_process failed: 1"),
                 new IllegalStateException("llama chat failed (rc=0): ok"), new IllegalStateException("llama chat failed (rc=99): ?"),
                 new IllegalStateException("this Fornax is closed"), new IllegalStateException(),
-                new ModelFailedException("llama chat failed (rc=-3): the GPU device was lost")))
+                new ModelFailedException("llama chat failed (rc=-3): the GPU device was lost"),
+                // a gate's refusal, whatever its reason says: its 403, never a reply that couldn't be read (#1059)
+                new org.fornax4j.GateRefusedException(null, org.fornax4j.Gate.Kind.RUN, "llama chat failed (rc=18): no")))
             assertSame(other, ProviderEngines.engineError(other), String.valueOf(other.getMessage()));
     }
 
@@ -909,6 +920,141 @@ class ProviderEnginesTest {
             assertEquals(List.of("flux2-klein"), ((List<?>) x.body().get("holders")).stream()
                     .map(h -> ((Map<?, ?>) h).get("id")).toList());
             assertFalse(x.getMessage().contains("/models/x"), x.getMessage());
+        }
+    }
+
+    /** The figures of an {@code insufficient_memory} 409 that are the server's as a whole, not the model's. */
+    static final List<String> TOTALS = List.of("budget_bytes", "available_bytes", "pin_cap_bytes", "pinned_bytes");
+
+    /**
+     * A 409's {@code limit} says what refused it, always and last: {@code budget} for a load the budget hasn't room
+     * for, {@code pin_cap} for a pin past the pin cap. A client tells the two apart by it, as the totals may be left out
+     * (#1222).
+     */
+    @Test void aRefusalSaysItsLimit() {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            pool.pin("CHAT:a", 40, () -> (AutoCloseable) () -> {});
+            var budget = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
+                    () -> pool.acquire("CHAT:b", 70, 1, org.fornax4j.ModelPool.Admission.STRICT,
+                            () -> (AutoCloseable) () -> {})));
+            assertEquals(List.of("error", "needed_bytes", "available_bytes", "budget_bytes", "holders", "limit"),
+                    List.copyOf(budget.body().keySet()), "as before, and limit last");
+            assertEquals("budget", budget.body().get("limit"));
+            var pinCap = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
+                    () -> pool.pin("CHAT:c", 20, () -> (AutoCloseable) () -> {})));
+            assertEquals("pin_cap", pinCap.body().get("limit"));
+            assertEquals(50L, pinCap.body().get("pin_cap_bytes"));
+            var keys = List.copyOf(pinCap.body().keySet());
+            assertEquals("limit", keys.getLast());
+        }
+    }
+
+    /**
+     * Told to a caller that may not observe the server, a 409 has no server-wide totals, in its body or its message;
+     * it keeps what the model needs, the holders listed and the limit, and says what the holders listed would free:
+     * all of them for the budget, the pinned ones for the pin cap (#1222). Any other error is as it is.
+     */
+    @Test void aRefusalWithoutTotalsSaysWhatTheHoldersListedWouldFree() {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            pool.pin("CHAT:a", 40, () -> (AutoCloseable) () -> {});
+            pool.acquire("CHAT:b", 30, () -> (AutoCloseable) () -> {}).close();
+            var budget = ApiError.withoutTotals(ApiError.insufficientMemory(assertThrows(
+                    org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:c", 70, 1,
+                            org.fornax4j.ModelPool.Admission.STRICT, () -> (AutoCloseable) () -> {}))));
+            assertEquals(409, budget.status);
+            assertEquals("insufficient_memory", budget.code);
+            Map<String, Object> body = budget.body();
+            for (String total : TOTALS) assertFalse(body.containsKey(total), total + ": " + body);
+            assertEquals(70L, body.get("needed_bytes"));
+            assertEquals(2, ((List<?>) body.get("holders")).size(), body.toString());
+            assertEquals("budget", body.get("limit"));
+            assertEquals(70L, body.get("visible_holders_bytes"), "both holders listed");
+            String message = budget.getMessage();
+            assertFalse(message.contains("budget is free") || message.contains("of the"), message);
+            assertTrue(message.startsWith("the model needs "), message);
+
+            var pinCap = ApiError.withoutTotals(ApiError.insufficientMemory(assertThrows(
+                    org.fornax4j.NoRoomException.class, () -> pool.pin("CHAT:d", 20, () -> (AutoCloseable) () -> {}))));
+            body = pinCap.body();
+            for (String total : TOTALS) assertFalse(body.containsKey(total), total + ": " + body);
+            assertEquals("pin_cap", body.get("limit"));
+            assertEquals(40L, body.get("visible_holders_bytes"), "the pinned one alone: " + body);
+            assertFalse(pinCap.getMessage().contains("pin cap is free"), pinCap.getMessage());
+            assertTrue(pinCap.getMessage().contains("Unpin a model first"), pinCap.getMessage());
+        }
+        var other = ApiError.badRequest("no", "model");
+        assertSame(other, ApiError.withoutTotals(other));
+    }
+
+    /**
+     * The keys of an {@code insufficient_memory} 409, whole and told without the totals, each holder's too, for the
+     * budget's refusal and the pin cap's: a field added to the whole body fails it, so whoever adds one decides
+     * whether a caller that may not observe the server sees it ({@link ApiError#KEPT_WITHOUT_TOTALS}).
+     */
+    @Test void aRefusalsKeysArePinned() {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            pool.pin("CHAT:a", 40, () -> (AutoCloseable) () -> {});
+            var budget = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
+                    () -> pool.acquire("CHAT:b", 70, 1, org.fornax4j.ModelPool.Admission.STRICT,
+                            () -> (AutoCloseable) () -> {}))).about("b", false);
+            var pinCap = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
+                    () -> pool.pin("CHAT:c", 20, () -> (AutoCloseable) () -> {}))).about("c", false);
+            assertEquals(List.of("error", "id", "pinned", "needed_bytes", "available_bytes", "budget_bytes", "holders",
+                    "limit"), List.copyOf(budget.body().keySet()));
+            assertEquals(List.of("error", "id", "pinned", "needed_bytes", "available_bytes", "budget_bytes", "holders",
+                    "pin_cap_bytes", "limit"), List.copyOf(pinCap.body().keySet()));
+            for (var whole : List.of(budget, pinCap)) {
+                List<?> holders = (List<?>) whole.body().get("holders");
+                assertFalse(holders.isEmpty(), whole.body().toString());
+                for (Object h : holders)
+                    assertEquals(List.of("id", "resident_bytes", "pinned", "in_use"), List.copyOf(((Map<?, ?>) h).keySet()));
+                var told = ApiError.withoutTotals(whole);
+                assertEquals(List.of("error", "id", "pinned", "needed_bytes", "holders", "limit",
+                        "visible_holders_bytes"), List.copyOf(told.body().keySet()), told.body().toString());
+                assertEquals(List.of("message", "type", "param", "code"),
+                        List.copyOf(((Map<?, ?>) told.body().get("error")).keySet()));
+                for (Object h : (List<?>) told.body().get("holders"))
+                    assertEquals(List.of("id", "resident_bytes", "pinned", "in_use"), List.copyOf(((Map<?, ?>) h).keySet()));
+            }
+        }
+    }
+
+    /**
+     * A refusal for want of memory wrapped in another exception, as work run on another thread throws it, is the 409
+     * it is, not a 500 whose message would quote the totals; told without them, it has none.
+     */
+    @Test void aWrappedRefusalIsA409() {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            var refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:a", 170, 1,
+                    org.fornax4j.ModelPool.Admission.STRICT, () -> (AutoCloseable) () -> {}));
+            for (Throwable wrapped : List.of(new RuntimeException(refused),
+                    new java.util.concurrent.CompletionException(new IllegalStateException("load failed", refused)))) {
+                var e = ApiError.server(wrapped);
+                assertEquals(409, e.status, wrapped.toString());
+                assertEquals("insufficient_memory", e.code);
+                assertEquals(ApiError.insufficientMemory(refused).body(), e.body());
+                var told = ApiError.withoutTotals(e).body();
+                for (String total : TOTALS) assertFalse(told.containsKey(total), total + ": " + told);
+            }
+        }
+    }
+
+    /** A field a later change adds to a 409, or to a holder in it, is left out of it told without the totals. */
+    @Test void aRefusalWithoutTotalsLeavesOutAFieldItDoesntList() {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            pool.acquire("CHAT:a", 30, () -> (AutoCloseable) () -> {}).close();
+            var whole = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
+                    () -> pool.acquire("CHAT:b", 90, 1, org.fornax4j.ModelPool.Admission.STRICT,
+                            () -> (AutoCloseable) () -> {})));
+            // as a later change might add them: one to the body, one to a holder
+            whole.extra.put("free_on_device_bytes", 12L);
+            @SuppressWarnings("unchecked")
+            var holder = (Map<String, Object>) ((List<?>) whole.extra.get("holders")).getFirst();
+            holder.put("loaded_for", "bob");
+            var told = ApiError.withoutTotals(whole).body();
+            assertFalse(told.containsKey("free_on_device_bytes"), told.toString());
+            assertEquals(List.of("id", "resident_bytes", "pinned", "in_use"),
+                    List.copyOf(((Map<?, ?>) ((List<?>) told.get("holders")).getFirst()).keySet()));
         }
     }
 
@@ -1832,7 +1978,8 @@ class ProviderEnginesTest {
 
     /**
      * The engine's chat failures reach the server with their code: a prompt longer than the context is OpenAI's
-     * context_length_exceeded, a bad schema a plain 400, any other the engine's own exception (a 500, or a 503 for a
+     * context_length_exceeded, a bad schema a plain 400, a reply the parser couldn't read a 500 with the code
+     * model_reply_unreadable, any other the engine's own exception (a 500, or a 503 for a
      * model that failed), and a client that went away the CancellationException the route answers with 499.
      */
     @Test void theEnginesChatFailuresAreTheServersErrors() throws Exception {
@@ -1849,6 +1996,10 @@ class ProviderEnginesTest {
             assertNull(schema.code);
             assertNull(schema.param);
             assertEquals("bad schema", schema.getMessage());
+            fake.failure = new IllegalStateException("llama chat failed (rc=18): chat: the model's reply couldn't be read");
+            ApiError unread = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", false, false, null, new Stopper(), LoadListener.NONE));
+            assertEquals(500, unread.status, "the model's failure, not the client's (#1059)");
+            assertEquals("model_reply_unreadable", unread.code);
             var other = new IllegalStateException("llama chat failed (rc=3): llama_process failed: 1");
             fake.failure = other;
             assertSame(other, assertThrows(IllegalStateException.class, () -> e.chat("qwen3-0.6b", "{}", false, false, null, new Stopper(), LoadListener.NONE)));
@@ -2456,7 +2607,7 @@ class ProviderEnginesTest {
         try (var e = faked(List.of("qwen3-4b"), s -> {})) {   // started with it, and offline: it can't be downloaded
             ApiError x = assertThrows(ApiError.class, e::warm);
             assertEquals(500, x.status);
-            assertTrue(x.getMessage().contains("HF_HUB_OFFLINE"), x.getMessage());
+            assertTrue(x.getMessage().contains("offline(true)"), x.getMessage());
         }
         try (var e = faked(List.of(dir.resolve("no-such.bin").toString()), s -> {})) {
             assertThrows(ApiError.class, e::warm);

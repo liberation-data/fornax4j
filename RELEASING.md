@@ -13,13 +13,13 @@ messages until the release that has them is on Maven Central and its advisory is
 | 2 | **Test** it: the full suites on Vulkan, HIP and Metal, and the model-free build | the raw logs are read, the skips counted against the last release's, and the libraries' hashes are of this commit. Every test task ran: a run that rebuilt the natives passes `--rerun` to its test tasks (`./gradlew :fornax-llama:test --rerun --tests ...`) or runs `cleanTest` first, and no test task in the log says UP-TO-DATE or FROM-CACHE. Until [#880](https://github.com/liberation-data/fornax4j/issues/880) a test task's inputs name the natives' folder but not the libraries in it, so after `native/build.sh` rebuilds one, Gradle can call the task up to date and show the old results, saying nothing (a stale Metal pass, #875) | |
 | 3 | **Dry run:** `gh workflow run release.yml --ref <branch> -f dry_run=true` (add `-f version=<version>` if `gradle.properties` doesn't say `<version>-SNAPSHOT`) | it passes, every job. Before tagging, every time: it runs tests without a GPU, which the suites don't, and checks `jbang-catalog.json`, the changelog's top heading and the docs against the version | |
 | 4 | **Tag and publish** `v<version>` on GitHub, from that commit | the release workflow waits for approval | maintainer |
-| 5 | **Upload** to maven.liberation-data.com, then Maven Central ([below](#our-own-repository)) | `release-assets`: install.sh's downloads and `SHA256SUMS` are on the release; `verify-central` passes: the sample builds from repo1.maven.org; and then `docs-assets`: the docs zip and the docs' single file are on the release, and it has started the Website workflow, which serves the tag's docs pages with them at `/docs.zip` and `/fornax4j-docs.md` (the site serves the newest release that has its docs zip, so until then it keeps the last release's docs). If `verify-central` fails or times out, re-run it (Re-run failed jobs): `docs-assets` runs again with it. If only the Website run didn't start (a warning in `docs-assets`), run the Website workflow by hand. If it published the engines', ONNX Runtime's or ffmpeg's jars, their `artifact.sha256` lines it printed are pinned in a pull request of their own, checked against the jars it uploaded and Maven Central's ([the engines'](#the-engines-natives-jars), [ONNX Runtime's](#onnx-runtimes-jars), [ffmpeg's](#ffmpegs-jars)): the next release fails until they are. That pull request also runs `scripts/update-verification-metadata.sh`, which then lists the new jars' checksums from Central, where the next release resolves them (`gradle/verification-metadata.xml`, #1166) | maintainer, in `release` |
+| 5 | **Upload** to maven.liberation-data.com, then Maven Central ([below](#our-own-repository)) | `release-assets`: install.sh's downloads, `SHA256SUMS` and the release manifest `manifest.json`, each with its `.minisig`, are on the release; `verify-central` passes: the sample builds from repo1.maven.org; and then `docs-assets`: the docs zip and the docs' single file are on the release, and it has started the Website workflow, which serves the tag's docs pages with them at `/docs.zip` and `/fornax4j-docs.md` (the site serves the newest release by version, not a draft or pre-release, that has its docs zip, single file and their `.sha256` files, so until then it keeps the last release's docs, and each build says, in one line, which release it passed over). If `verify-central` fails or times out, re-run it (Re-run failed jobs): `docs-assets` runs again with it. If only the Website run didn't start (a warning in `docs-assets`), run the Website workflow by hand. If it published the engines', ONNX Runtime's or ffmpeg's jars, their `artifact.sha256` lines it printed are pinned in a pull request of their own, checked against the jars it uploaded and Maven Central's ([the engines'](#the-engines-natives-jars), [ONNX Runtime's](#onnx-runtimes-jars), [ffmpeg's](#ffmpegs-jars)): the next release fails until they are. That pull request also runs `scripts/update-verification-metadata.sh`, which then lists the new jars' checksums from Central, where the next release resolves them (`gradle/verification-metadata.xml`, #1166) | maintainer, in `release` |
 | 6 | **JBang catalog:** pull `fornax4j/jbang-catalog`, then copy the tag's `jbang-catalog.json` | its `check-drift.sh` passes, and `jbang fornax@fornax4j --version` says the version (GitHub caches the file for 5 minutes) | |
 | 7 | **Studio:** `fornax.ref` is the tag's commit, `package.json` has its version, `npm test`, and the install checks for rpm and deb | the packaging jobs pass on the pull request and, by hand, the signed Mac build on main | maintainer, to merge |
 | 8 | **Studio's release:** publish `v<version>` as a pre-release, so that it isn't the latest before its downloads are there | the .deb, .rpm, .dmg and .zip are attached | maintainer, in `release`, once per workflow |
 | 9 | **Check what was attached:** each file's hash is that of the file in the release run's own artifacts, which that run tested (step 7's are another build) | then mark it the latest | |
 | 10 | **README, samples and the landing page:** what can't name the version until it is on Maven Central. The pull request that names it in the README, the samples and the landing page (`website/src/pages/`), `fornax.version` in `.github/metal-smoke/pom.xml`, and `VERSION` in `plugins/fornax4j/scripts/fornax` (with a new `version` in its `plugin.json`). The docs pages need nothing: the freeze made them the release's, and the site took them from the tag at step 5; it serves main's copy of them only from the next release | the live Studio links give the files whose hashes were checked, the docs pages name the version on fornax4j.org, and the pull request's Skills plugin workflow passed | maintainer, to merge |
-| 11 | **Main** goes to the next `-SNAPSHOT` (with step 10) | `gradle.properties` says it | |
+| 11 | **Main** goes to the next `-SNAPSHOT` (with step 10). That moves `./gradlew apiCompat`'s baseline, the newest release on Maven Central older than that version, to this release (CONTRIBUTING.md, "Binary compatibility"); the same pull request empties `api-changes.txt` of the entries for the last baseline, which the check now ignores | `gradle.properties` says it, and CI's "Check binary compatibility" step names this release as the baseline | |
 | 12 | **The train check:** `scripts/release-train.sh` | it says Studio, the catalog and the skills plugin are on the version (it doesn't look at the site or the docs; GitHub caches the plugin's and the catalog's files for 5 minutes). It also runs daily, and fails if one of them is behind for more than a day | |
 
 The Metal smoke test has two callers: the release compiles `MetalSmoke.java` against the jars it builds, and
@@ -39,13 +39,17 @@ can't be replaced. A run that failed on a download (Maven Central answers 429 to
 run again on the same tag.
 
 **Before the approval,** the release workflow's `gradle-deps` job fetches every plugin and dependency the upload job
-builds with and caches them for the run; the upload job builds from that cache offline. When `gradle-deps` fails, a
+builds with and caches them for the run; the upload job builds from that cache offline. So does `java22`, which runs
+the tests on Java 22 in a job of its own, with no secrets and outside the `release` environment, so that a JDK under
+test never shares a runner with the signing key or the publishing tokens; nor do the jobs whose caches the upload job
+restores (`gradle-deps`, and `release-deps.yml` below) install Java 22, only 25. The upload job needs `java22`: a failed Java 22
+test stops a dry run or a release before anything is signed, and before a maintainer is asked to approve. When `gradle-deps` fails, a
 repository (Maven Central and its mirror, the Gradle Plugin Portal, or Gradle's own downloads) refused or stalled the
 runner on every try (as many as fit in 40 minutes: seven when each fails at once, fewer when they stall; each
 stopped after 8 minutes, with waits of 60, 120, 240 and then 480 s between them), or the cache couldn't be saved; its
 log shows which. Re-run it, which costs no approval. GitHub deletes the cache after 7 days unused, or sooner when the
-repository's caches pass 10 GB (the least recently used go first). When the upload job then fails at once on a missing cache, "Re-run failed jobs" fails the same
-way: re-run `gradle-deps` instead, which runs the upload job again after it.
+repository's caches pass 10 GB (the least recently used go first). When `java22` or the upload job then fails at once on a missing cache, "Re-run failed jobs" fails the same
+way: re-run `gradle-deps` instead, which runs `java22` and the upload job again after it.
 
 **The warm dependency cache** (#1165). `gradle-deps` doesn't start empty: it first restores a cache that the
 `Release dependencies` workflow (`release-deps.yml`) saved on main, so a release fetches only what changed since, and a
@@ -168,6 +172,36 @@ deletes after. Then every signature must be that key's: in a release, the releas
 (`D69F0A52E1FB250B`), so a release signed by any other key put into the environment stops before anything is uploaded;
 in a dry run, never that id. A new release key changes the pin in the pull request that says so.
 
+**The minisign key** (`MINISIGN_SECRET_KEY`, the key file `minisign -G -E` wrote, and `MINISIGN_PASSWORD`) is the
+`release` environment's alone too, read on the same condition ([#1378](https://github.com/liberation-data/fornax4j/issues/1378)).
+After building the `fornax-cli` downloads, the publish job writes the release manifest (`scripts/release-manifest.sh`,
+tested by `scripts/release-manifest-test.sh` in CI), then "Sign the downloads with minisign"
+(`.github/scripts/minisign-sign.sh`, tested by `minisign-sign-test.sh` in CI) signs `manifest.json`, `SHA256SUMS` and
+each `fornax-cli` zip in legacy mode (`minisign -S -l`, so fornax-api's `Minisign` checks them with the JDK's Ed25519),
+with minisign from Ubuntu's archive (the step logs its version). The key goes to minisign through a pipe
+(`-s /dev/fd/3`) and the password on its stdin, so neither is written to disk or put on a command line, and the script
+runs nothing but minisign while it holds them. Then each signature is checked with `minisign -V` against
+`fornax4j-release.pub` at the repository's root, whose key `Minisign.FORNAX4J_KEY` builds in (MinisignTest checks they
+are the same). A dry run gets no key and signs with a throwaway one made in the step. `release-assets` checks each of
+those files' signature against `fornax4j-release.pub` again, then attaches exactly those files and their `.minisig`.
+
+`portal-token-check.yml` checks the key before a release does: in the `release` environment, with minisign from
+Ubuntu's archive (it logs the version), it signs a throwaway file with the environment's key and password, handled as
+the release handles them (the same script), and checks the signature's key id and the signature against
+`fornax4j-release.pub`. Run it after putting a new minisign key or password into the environment, as for any secret.
+
+If the step fails, nothing has been uploaded yet: fix it and run the job again (Re-run failed jobs, which asks for the
+approval again).
+- "isn't set in the release environment": put the secret in (`gh secret set MINISIGN_SECRET_KEY --env release <
+  key-file`, and the same for `MINISIGN_PASSWORD`), and run `portal-token-check.yml` (above).
+- "Wrong password": `MINISIGN_PASSWORD` isn't the key file's password.
+- "doesn't verify with fornax4j-release.pub": the environment's key isn't the one whose public key is in the repository.
+  Put the right key in. A new key is a change of its own: the new `fornax4j-release.pub`, `Minisign.FORNAX4J_KEY`,
+  and the key in the CLI guide and the sharing spec, in one pull request, since apps that pinned the old key refuse
+  releases signed with the new one.
+- minisign itself failed to install or run: Ubuntu 24.04 has 0.11, which reads keys made by 2.0.1 with `-E`. A later
+  runner image with a minisign that can't is fixed in the step, never by downloading minisign from elsewhere.
+
 **One signed bundle, both places.** The publish job signs into a local repository and checks it, as before, then zips
 what it holds of `org.fornax4j` with each file's checksums: the bundle, kept as the run's artifact
 `maven-bundle-<version>`. `.github/scripts/maven-mirror.sh` pushes the bundle's files to liberation-data/maven, then
@@ -207,7 +241,8 @@ its secrets. This is a release-reliability check, not a CI sandbox.
 of the repository kept one before (`central.sh state-fetch` asks GitHub for that name across every run but a fork's pull
 request's). After the upload it keeps the deployment's id as `central-deployment-<version>-id`, and every later
 attempt or run waits on that deployment rather than upload, once the Portal names it `fornax4j-<version>` (an id of
-any other deployment is couldn't tell). So:
+any other deployment is couldn't tell). A release from before #1126 kept its id under the intent's name, as the one
+file `id`: state-fetch takes that for a kept id (#1251). So:
 
 - the Portal says the version is published: nothing is uploaded;
 - an id kept: the job waits on that deployment;
@@ -223,11 +258,12 @@ The Portal's published:false alone is never "not there" for the upload: a deploy
 Nor would repo1's 404 help, as repo1 has nothing of a deployment until it is published. A deployment that FAILED is
 not uploaded again: its errors are on the Portal's Deployments page, and the fix is the next patch version.
 
-**`verify-central`** waits for repo1 to answer 200 for every file (`served`), then builds the sample, whose builds
-resolve from repo1, run again for up to 20 minutes when they fail on a 429, a 5xx or an `org.fornax4j` file not found
-yet. A file still a plain 404 at the end fails it; repo1 throttling to the end is couldn't tell: re-run it. A
-deployment the Portal fails while validating it fails the publish job, which waits until it is validated; one that
-fails after that (while PUBLISHING) never reaches repo1, so this job fails on its files, still 404s.
+**`verify-central`** waits for repo1 to answer 200 for every file (`served`; `.github/scripts/central-files.sh` lists
+them, the BOM first and each natives family's jars at its own `artifact.version`, #1257), then builds the sample, whose
+builds resolve from repo1, run again for up to 20 minutes when they fail on a 429, a 5xx or an `org.fornax4j` file not
+found yet. A file still a plain 404 at the end fails it; repo1 throttling to the end is couldn't tell: re-run it. A
+deployment the Portal fails while validating it fails the publish job, which waits until it is validated; one that fails
+after that (while PUBLISHING) never reaches repo1, so this job fails on its files, still 404s.
 
 **The natives jars ride in the same bundle.** The engines', ONNX Runtime's and ffmpeg's jars at their own
 `artifact.version` reach Central only inside a release's one deployment, so their "not there" follows the same rule:
@@ -244,9 +280,10 @@ run). A release, started by its tag, can't: on GitHub Actions, central.sh refuse
 host must be https, but `http://127.0.0.1:<port>` in such a dry run: the fake Portal (below), a stub in the same job.
 (Not a self-signed certificate for 127.0.0.1: curl would trust it only through a CA setting, which central.sh's clean
 re-exec drops on purpose, or a CA put into the runner's trust store for the whole job. The loopback exception is one
-check a release can't reach, since a release can't set a host at all, and it adds no setting.) In a dry run the intent
-and id artifacts are `dryrun-<run id>-central-deployment-<version>[-id]`, and state-fetch looks for those alone: a dry
-run's marker never blocks a release, nor a release's a dry run. And a dry run uploads to `http://127.0.0.1[:<port>]` alone.
+check a release can't reach, since a release can't set a host at all, and it adds no setting.) In such a dry run
+the intent and id artifacts are `dryrun-<run id>-central-deployment-<version>[-id]`, and state-fetch looks for those
+alone: a dry run's marker never blocks a release, nor a release's a dry run. And a dry run uploads to
+`http://127.0.0.1[:<port>]` alone.
 
 **The fake-Portal harness** ([#1126](https://github.com/liberation-data/fornax4j/issues/1126)) lives on the branch
 `central-dryrun-harness`, kept for good: never delete it. Main's `release.yml` has no fake-Portal steps, so the file
@@ -304,7 +341,8 @@ reviewer. A dry run skips the environment, so it never has the token and can't s
 **Check it** after putting a new token (or any secret) into the environment, before the release that needs it:
 `gh workflow run portal-token-check.yml --ref main`, then approve it in `release`. It checks that each secret the
 publish job reads is set, then asks the Portal one authenticated, read-only question: whether `fornax-core` at the
-changelog's top version is published. Yes or no is the Portal accepting the token; nothing is uploaded. Anything else
+changelog's top version is published. Yes or no is the Portal accepting the token; nothing is uploaded. Then it signs
+a throwaway file with the minisign key and checks it against `fornax4j-release.pub` ([above](#our-own-repository)). Anything else
 fails it: an answer of 401 or 403 is a refused token, and a 429 or 5xx is the Portal unable to answer (run it again).
 
 **Moving a secret into the environment.** An environment secret wins over a repository secret of the same name, so
@@ -356,15 +394,18 @@ release's `SHA256SUMS` and in `fornax4j-docs-<version>.zip.sha256` and `fornax4j
 `website/scripts/docs-markdown.ts`, the generator that makes the site's `/llms.txt` and `/llms-full.txt`; the Website
 workflow builds them on every pull request that touches `website/`, and fails on a page it can't flatten.
 
-The site serves the latest release's own two at fixed paths, `/docs.zip` and `/fornax4j-docs.md`, offered with
-`/llms.txt` at `/docs/download/`. Its build takes them from the release whose tag it took the docs pages from: the
-newest release (not a draft or pre-release) that has its docs zip (`website/scripts/docs-from-release.sh`, which a pull
-request's build skips, taking GitHub's latest release, `releases/latest`). The release workflow attaches the zip and the
-single file only once Maven Central serves the release (`docs-assets`, after `verify-central`), then starts the Website
-workflow, so the site's docs are always a release on Central. The build checks each against the release's `SHA256SUMS`
-and its `.sha256`, and fails unless the zip's `index.json` names that release; for a release from before the single file
-(0.4.2 and earlier) it makes `fornax4j-docs.md` from the zip's pages, so both are exactly that release's docs. Its build
-fails if GitHub can't be reached, or the release has no docs zip; only `npm run dev`, away from CI, falls back to the
+The site serves a release's own two at fixed paths, `/docs.zip` and `/fornax4j-docs.md`, offered with `/llms.txt` at
+`/docs/download/`. Its build takes them from the release whose tag it took the docs pages from: the newest release by
+version (not a draft or pre-release) that has its docs zip, single file and their `.sha256` files, picked from GitHub's
+list of releases by `newestWithDocs` (`website/src/lib/docs-release.ts`). `website/scripts/docs-from-release.sh` picks
+with it, and a pull request's build, which skips that script, picks the same release; when that isn't the newest
+release, the build says so in one line naming both. The release workflow attaches the zip and the single file only
+once Maven Central serves the release (`docs-assets`, after `verify-central`), then starts the Website workflow, so the
+site's docs are always a release on Central. The build checks each against the release's `SHA256SUMS` and its
+`.sha256`, and fails unless the zip's `index.json` names that release; for a release from before the single file (0.4.2
+and earlier, taken only when the script is given its tag) it makes `fornax4j-docs.md` from the zip's pages, so both are
+exactly that release's docs. Its build fails if GitHub can't be reached, or no release has its docs (or the release it
+was given has no docs zip); only `npm run dev`, away from CI, falls back to the
 working tree's pages, labelled an unreleased build. `/llms.txt` and `/llms-full.txt` are different: they are the site's
 current pages, which on fornax4j.org are the latest release's tag's (`website/scripts/docs-from-release.sh`, which lists
 what the docs are), and mark the pages the sidebar badges Next (`src/sidebar.mjs`, which comes with the docs) as the

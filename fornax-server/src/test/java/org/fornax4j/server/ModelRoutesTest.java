@@ -8,6 +8,7 @@ import org.fornax4j.Audio;
 import org.fornax4j.LocalRuntime;
 import org.fornax4j.MemoryReader;
 import org.fornax4j.api.spi.LocalProvider;
+import org.fornax4j.http.TestHttpServers;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelFolders;
@@ -192,6 +193,9 @@ class ModelRoutesTest {
         assertEquals(TRANSCRIPTION, get(json(r), "id"));
         assertEquals(false, get(json(r), "pinned"));
         assertEquals("false", r.headers().firstValue("x-should-retry").orElseThrow());
+        assertEquals(List.of("error", "id", "pinned", "needed_bytes", "available_bytes", "budget_bytes", "holders",
+                "limit"), List.copyOf(((Map<?, ?>) json(r)).keySet()), "its fields as before, and limit last (#1222)");
+        assertEquals("budget", get(json(r), "limit"));
         assertEquals(Set.of("CHAT:" + CHAT, "IMAGE:" + IMAGE, "SPEECH:" + SPEECH), loaded(), "nothing unloaded for it");
     }
 
@@ -206,6 +210,7 @@ class ModelRoutesTest {
         assertEquals("insufficient_memory", get(json(r), "error", "code"));
         String message = (String) get(json(r), "error", "message");
         assertTrue(message.contains("under the 4 GB kept for the rest of it"), message);
+        assertEquals("budget", get(json(r), "limit"), "the budget's refusal, the floor kept");
         assertEquals(false, get(json(r), "pinned"));
         assertEquals(409, post("/v1/models/" + CHAT + "/pin").statusCode(), "a pin is held to it too");
         assertEquals(List.of(), fake.loaded);
@@ -308,6 +313,7 @@ class ModelRoutesTest {
         assertEquals(IMAGE, get(json(r), "id"));
         assertEquals(false, get(json(r), "pinned"));
         assertEquals(1L << 29, ((Number) get(json(r), "pin_cap_bytes")).longValue(), "the cap's refusal says the cap");
+        assertEquals("pin_cap", get(json(r), "limit"), "and says so by its limit (#1222)");
         assertEquals(List.of("CHAT:" + CHAT), fake.loaded, "not loaded for a pin refused");
     }
 
@@ -1085,7 +1091,7 @@ class ModelRoutesTest {
             for (String ref : List.of(RANK_REF, STEMS_REF)) assertFalse(isListed(ref), ref + ": not downloaded");
         } finally {
             server.close();
-            api.stop(0);
+            TestHttpServers.stop(api);
             hubEndpoint = null;
         }
         assertEquals(List.of(), fake.loaded);
@@ -1541,7 +1547,7 @@ class ModelRoutesTest {
         blob.write(("blob " + gguf.length + "\0").getBytes(java.nio.charset.StandardCharsets.UTF_8));
         blob.write(gguf);
         String etag = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-1").digest(blob.toByteArray()));
-        var api = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var api = TestHttpServers.loopback();
         api.createContext("/", x -> {
             try (x) {
                 byte[] body = x.getRequestURI().getPath().startsWith("/api/models/")
@@ -1576,7 +1582,7 @@ class ModelRoutesTest {
             assertEquals(List.of(ref), saved());
         } finally {
             server.close();
-            api.stop(0);
+            TestHttpServers.stop(api);
         }
     }
 
@@ -2499,7 +2505,7 @@ class ModelRoutesTest {
      */
     private com.sun.net.httpserver.HttpServer hub(Map<String, byte[]> files) throws Exception {
         String commit = "c".repeat(40);
-        var api = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var api = TestHttpServers.loopback();
         api.createContext("/", x -> {
             try (x) {
                 String path = x.getRequestURI().getPath();
@@ -2567,7 +2573,7 @@ class ModelRoutesTest {
             download(STEMS_REF);
         } finally {
             server.close();
-            api.stop(0);
+            TestHttpServers.stop(api);
             hubEndpoint = null;
         }
     }

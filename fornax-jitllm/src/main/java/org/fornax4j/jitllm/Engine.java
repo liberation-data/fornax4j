@@ -16,6 +16,7 @@ import org.beehive.jitllm.api.SessionOptions;
 import org.beehive.jitllm.api.TextGenerationModel;
 import org.beehive.jitllm.api.ThinkingMode;
 import org.fornax4j.Call;
+import org.fornax4j.EngineFailure;
 import org.fornax4j.llama.LlamaModel;
 import org.fornax4j.llama.LlamaModel.Message;
 
@@ -98,7 +99,7 @@ final class Engine implements AutoCloseable {
             try { g = s.generate(b.build()); }
             catch (RuntimeException e) { throw outOfMemory(e); }
             if (g.finishReason() == FinishReason.CONTEXT_FULL && g.generatedTokens() == 0 && !token.isCancelled())
-                throw new IllegalStateException("jitllm (rc=2): the prompt is " + g.promptTokens()
+                throw ChatJson.failure(EngineFailure.CONTEXT_EXCEEDED, "the prompt is " + g.promptTokens()
                         + " tokens, more than the context holds (" + contextLength + " tokens)");
             return new ChatJson.Reply(g.text(), g.promptTokens(), g.generatedTokens(), finishReason(g), opensInside);
         } finally {
@@ -146,7 +147,7 @@ final class Engine implements AutoCloseable {
         for (int i = 0; i < texts.size(); i++) {
             int n = embeddings.tokens(texts.get(i)).size();
             if (n > room)
-                throw new IllegalStateException("jitllm (rc=2): input " + i + " is " + n
+                throw ChatJson.failure(EngineFailure.CONTEXT_EXCEEDED, "input " + i + " is " + n
                         + " tokens, more than the context holds (" + room + " of its " + contextLength + " tokens)");
             tokens += n + endOfText;
         }

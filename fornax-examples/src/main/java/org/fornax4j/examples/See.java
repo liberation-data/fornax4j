@@ -36,6 +36,9 @@ public class See {
             Options o = Options.DEFAULT.withTemperature(0).withMaxTokens(1024);
             // Qwen3.5 can reason until maxTokens runs out, and OCRia-1 writes the page twice: thinking off for them
             if (org.fornax4j.hub.ModelCatalog.thinksTooLong(m)) o = o.withThinking(false);
+            // MedGemma can list "Cannot assess for ..." lines until maxTokens runs out: its own penalty, for free text
+            Double penalty = org.fornax4j.hub.ModelCatalog.chatDefaults(m).frequencyPenalty(null, schema != null);
+            if (penalty != null) o = o.withFrequencyPenalty(penalty);
             long g0 = System.nanoTime();
             if (schema != null) {
                 System.out.println(llm.extract(msg, Files.readString(Path.of(schema)), o));

@@ -1,6 +1,8 @@
 package org.fornax4j.llama;
 
 import org.fornax4j.HfCache;
+import org.fornax4j.Models;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.llama.LlamaModel.Message;
 import org.fornax4j.llama.LlamaModel.Mode;
@@ -16,6 +18,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * isolated worker and batched, the reply comes without reasoning, streamed as it is returned. Skipped unless the model
  * is in the Hugging Face cache (or at -Dfornax.test.smallGguf) and the native library is built.
  */
+@Models("qwen3-0.6b")
 class ThinkingIT {
     static final List<Message> ASK = List.of(Message.user("Reply with exactly the word: fornax"));
     static final Options OFF = Options.DEFAULT.withTemperature(0).withMaxTokens(64).withThinking(false);
@@ -27,6 +30,7 @@ class ThinkingIT {
     }
 
     @Test
+    @Tag("basic")
     void inProcessTheReplyComesWithoutReasoning() {
         try (var m = new LlamaModel(gguf(), -1, 2048)) {
             assertPlainAnswer(m);

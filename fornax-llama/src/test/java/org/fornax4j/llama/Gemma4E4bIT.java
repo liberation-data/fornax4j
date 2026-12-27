@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -22,6 +23,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * a question about it. Skipped unless the model is in the Hugging Face cache, ffmpeg is on the PATH and the native
  * library is built.
  */
+@Models("gemma4-e4b")
 class Gemma4E4bIT {
     static final Weights W = Weights.GEMMA4_E4B;
     static final Options GREEDY = Options.DEFAULT.withTemperature(0).withMaxTokens(256).withThinking(false);

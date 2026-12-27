@@ -3,6 +3,7 @@ package org.fornax4j.studio;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.fornax4j.Budget;
+import org.fornax4j.api.internal.DirectHere;
 import org.fornax4j.api.internal.Requests;
 import org.fornax4j.Audio;
 import org.fornax4j.CoreDumps;
@@ -14,12 +15,14 @@ import org.fornax4j.acestep.AceStepModel;
 import org.fornax4j.api.Capability;
 import org.fornax4j.api.ChatDelta;
 import org.fornax4j.api.ContextFullException;
+import org.fornax4j.api.Fornax;
 import org.fornax4j.api.Image;
 import org.fornax4j.api.ImageEditRequest;
 import org.fornax4j.api.ImageEditor;
 import org.fornax4j.api.ImageMaker;
 import org.fornax4j.api.ImageRequest;
 import org.fornax4j.api.ModelInfo;
+import org.fornax4j.api.SharedServer;
 import org.fornax4j.api.Reply;
 import org.fornax4j.api.Song;
 import org.fornax4j.api.SongMaker;
@@ -46,6 +49,7 @@ import org.fornax4j.MemoryCheck;
 import org.fornax4j.sd.DiffusionModel;
 import org.fornax4j.sd.FineTuneMemory;
 import org.fornax4j.sd.ImageGeneration;
+import org.fornax4j.sd.PromptUpsampler;
 import org.fornax4j.sd.Mp4;
 import org.fornax4j.sd.VideoGeneration;
 import org.fornax4j.studio.Features.Feature;
@@ -58,6 +62,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PrintStream;
+import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
@@ -105,7 +110,8 @@ import java.util.regex.Pattern;
  * GET  /api/health                 {"ok": true, "fornaxVersion", "gpuBackend", "fornaxCommit", "engines": [{"name", "version"}],
  *                                   "devices": [{"name", "backend", "type", "label"}], ...}; the first three null when not known (yet),
  *                                   engines empty (BuildFacts), devices empty until read, where they can't be, and with a server ({@link #devicesHere})
- * GET  /api/models                 the models (this computer's cache, or with a server, the server's: {@link ModelListing}; on this computer the fine-tunes a pull has kept too, as kind:set+org/name[:variant] named by their short name, {@link Catalog#fineTunePresets}), each with its capabilities ("tools" for a chat model that calls them), the image presets a chat model is a text encoder for where its model card says it is one (textEncoderFor, else null), what is loaded, and the memory in use
+ * GET  /api/models                 the models (this computer's cache, or with a server, the server's: {@link ModelListing}; on this computer the fine-tunes a pull has kept too, as kind:set+org/name[:variant] named by their short name, {@link Catalog#fineTunePresets}), each with its capabilities ("tools" for a chat model that calls them), the image presets a chat model is a text encoder for where its model card says it is one (textEncoderFor, else null), what is loaded, and the memory in use;
+ *                                  an image preset whose catalogue set has a prompt upsampler has the default upsampler: {onDisk, sizeBytes, pull: {id, with}, command, title, license} (with a server onDisk, sizeBytes and pull null: {@link Upsamplers#preset})
  * POST /api/models/load   {id, contextLength?}  loads a model into the pool, with a context of that many tokens where it takes one (takesContext), else the default; with a server, on the server, strictly (nothing unloaded for it): {id, loaded, pinned, underway (still loading there after a wait), server} ({@link ModelListing#load})
  * POST /api/models/unload {id}     unloads it ({"id": "*"} unloads every model not in use but pinned ones, and
  *                                  {"id": "*", "includePinned": true} those too, unpinning them); with a server, there, unpinning it.
@@ -118,7 +124,10 @@ import java.util.regex.Pattern;
  * POST /api/chat/tools             the tool-calling demo through chatJson (status, token, assistant, tool, done | error)
  * POST /api/image                  generates an image, from reference images too (status, progress, done | error); with a server, there (status, done | error);
  *                                  textEncoder: another text encoder in place of the model's own, an org/name[@commit][:TAG] reference or a chat model's alias (textEncoderFor names the presets each fits), never downloaded:
- *                                  400 for a path, or one of another shape than the model's own; 404 (code model_not_found) for one not in the cache; with a server, the server's to check
+ *                                  400 for a path, or one of another shape than the model's own; 404 (code model_not_found) for one not in the cache; with a server, the server's to check.
+ *                                  upsample (true or false, else a 400): the model's prompt upsampler rewrites the prompt first, and done's revisedPrompt is the caption drawn from (null when not upsampled);
+ *                                  here a status {state: upsampling} comes first, a model without one is a 400 and one not on disk a 404 (code model_not_found, field upsample) naming the pull, nothing loaded;
+ *                                  an empty or too long caption is the stream's error; with a server, the server's to do and refuse. The preset's defaults say which models have one (upsampler, {@link Upsamplers#preset})
  * POST /api/song                   generates a song, with ACE-Step or YuE2 (status, done | error); with a server, there
  * POST /api/video                  generates a video clip with sound, with LTX-2.5 (status, progress, done | error); with a server, a 409 (Studio doesn't make video there yet)
  *                                  Reserved on the generation streams, not sent yet: a stage event {node, elapsedMs}, naming the anatomy's node (a part's id) whose stage
@@ -128,10 +137,12 @@ import java.util.regex.Pattern;
  * POST /api/stems                  splits a WAV into its stems on the server (status, done | error); with no server, refused (needs a server)
  * GET  /api/outputs/{file}         an image, song, video or stem made, from the studio's home
  * GET  /api/catalogue              Fornax's model sets: what of each is on disk (with a server, on its disk), capabilities (as the catalogue declares them), licence, gated, downloading; and following, the references being downloaded
- * POST /api/models/plan  {id, token?}   what getting one would download, and the free disk ({@link Pulls#plan}; with a server, -1: the server checks its own); 403 (reason, termsUrl) for a gated repo, or (reason TOKEN_REFUSED) a token the Hub refused for a repo that isn't gated, 503 (reason OFFLINE) under HF_HUB_OFFLINE for one not on disk, 502 for another answer from the Hub
+ * POST /api/models/plan  {id, with?, token?}   what getting one would download (with a set's optional groups, as a pull takes with), and the free disk ({@link Pulls#plan}; with a server, -1: the server checks its own); 403 (reason, termsUrl) for a gated repo, or (reason TOKEN_REFUSED) a token the Hub refused for a repo that isn't gated, 503 (reason OFFLINE) under HF_HUB_OFFLINE for one not on disk, 502 for another answer from the Hub
  * POST /api/models/lookup  {name, token?}   a Hugging Face reference's (or, for an embedding model a server knows by a short name, bge-m3, its pinned reference's: the id the answer gives) files, size, licence (as its card states it, or null), gated, architecture, kind and poolingType (from the start of its GGUF: what the listing will say it is, and its pooling type; null when not read) and cardUnreadable (why the card couldn't be read, too large included, or null) ({@link Lookups#lookup}); 403 gated (or TOKEN_REFUSED, as for a plan), 404 no such repo or revision, 503 (reason OFFLINE) under HF_HUB_OFFLINE, the Hub not asked, 422 (reason NOT_GGUF, ARCHITECTURE or ENCODER) one Studio wouldn't run, 400 not a reference or a tag that matches several models
- * POST /api/models/pull  {id, keep?, token?}   downloads it (id: a set's, a Hugging Face reference, org/name[@revision][:TAG], or a fine-tune of a set, set+org/name[@revision][:variant]) (start, progress, done | cancelled | error; a fine-tune's done has the short name its pull gave it, name, as fornax pull gives one), or watches its download;
- *                                  keep: a fine-tune's roles to take from its base though the repo has them (fornax pull --keep), on this computer only: 400 with a server, or for an id that is no fine-tune; a role the base hasn't is the stream's error
+ * POST /api/models/pull  {id, keep?, with?, token?}   downloads it (id: a set's, a Hugging Face reference, org/name[@revision][:TAG], or a fine-tune of a set, set+org/name[@revision][:variant]) (start, progress, done | cancelled | error; a fine-tune's done has the short name its pull gave it, name, as fornax pull gives one), or watches its download;
+ *                                  keep: a fine-tune's roles to take from its base though the repo has them (fornax pull --keep), on this computer only: 400 with a server, or for an id that is no fine-tune; a role the base hasn't is the stream's error;
+ *                                  with: a catalogue set's optional groups to get with it (fornax pull flux3-klein --with pup: its prompt upsampler), on this computer only: 400 with a server, for an id that is
+ *                                  no catalogue set, or a group it hasn't (naming those it has); a pull of the set under way without them is the stream's error (reason INVALID), one with them is watched
  * POST /api/models/finetune/plan {base, repo, revision?, variant?, keep?, token?}  what a fine-tune of a set would be, as GET anatomy has a model, before anything is downloaded ({@link Anatomy#plan},
  *                                  {@link FornaxHub#offerFineTune}: the repo's file list and its files' headers, each offered variant's missing files' sizes (a HEAD each) and the base's card,
  *                                  read with this computer's access, with a server too); each part adds choices
@@ -158,7 +169,7 @@ import java.util.regex.Pattern;
  * POST /api/models/files/delete {repo, file} | {repo, etag}  deletes a cached file, or discards an interrupted download: {bytesFreed, removed}; 409 (code DOWNLOADING) while a download holds it, (IN_USE) for a loaded model's file, 404 when nothing was there, 400 with a server or for a bad repo or path
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
  * POST /api/hub/token   {token}    the token for gated repos, from the app's keychain (null or "" clears it); 400 for one that isn't a token
- * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "inProcess" (true for a server in this backend, FORNAX_STUDIO_ENGINE=server; else absent), "portTaken" (the port that server wanted, in use by another program, so it listens on the one in "server" instead; else absent), "valid", "problem", "local": "on" | "off", "features", "devices" (what models run on there, as the server's health says: empty with no server, or one that doesn't say), and "idleMinutes" where the server's health says it (minutes, or null for never)} ({@link Placement#status}, {@link Features})
+ * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "inProcess" (true for a server in this backend, FORNAX_STUDIO_ENGINE=server; else absent), "portTaken" (the port that server wanted, in use by another program, so it listens on the one in "server" instead; else absent), "shared" (true for the server this user's apps share, FORNAX_STUDIO_ENGINE=shared; else absent), with it "notJoined" (why it couldn't be joined, until it is) and "olderInstall" ({launcher, version, reason}: the installed launcher passed over for Studio's own, once one was), "valid", "problem", "local": "on" | "off", "features", "devices" (what models run on there, as the server's health says: empty with no server, or one that doesn't say), and "idleMinutes" where the server's health says it (minutes, or null for never)} ({@link Placement#status}, {@link Features})
  * GET  /api/settings/memory       the model budget: {budgetBytes (in force), source (property, environment, settings, machine or default), savedGb, automatic (the machine's budget: bytes, source, reason)} ({@link MemorySetting})
  * POST /api/settings/memory/budget {budgetGb}  saves the budget Settings chose for the next start (null clears it): the status as GET has it; 400 for one that isn't a number of GB above 0; 500, saving nothing, where settings.json is there but can't be read
  * GET  /api/models/about?id=   a model's description, notes and usage, Studio's own with a server too: {key (what follows the kind in the id, lower-cased: chat: and vision: of one model share it), description ({text, repo, url}: its Hugging Face card's summary, read from the Hub at the first ask or when its download completes, never under HF_HUB_OFFLINE, and kept in the home; null for a card with no prose, or none read), descriptionProblem (why none was read, or null), notes ("" for none), usage ({uses, lastUsed, tokensPerSecond, firstTokenSeconds}, the speeds null for a model never timed; null when unused)} ({@link ModelAbout}); 400 with no id
@@ -220,9 +231,16 @@ import java.util.regex.Pattern;
  * or request under way before it exits anyway, naming the model: whole seconds, 0 or more; 10),
  * {@code FORNAX_STUDIO_ENGINE} ({@code studio}, the default: Studio's own pool runs the models; {@code server}: a
  * Fornax4j Server started in this backend runs them, in-process, and other apps on this computer can use the same
- * loaded models through it ({@link #embeddedServer}); not with {@code FORNAX_SERVER}),
- * with that server, {@code FORNAX_STUDIO_PLUGINS} (its plugins file, as {@code fornax server --plugins} takes one; blank
- * for none), {@code FORNAX_STUDIO_CORS_ORIGINS} (the web origins, comma-separated, that may call it and its plugins'
+ * loaded models through it ({@link #embeddedServer}); {@code shared}: the Fornax4j Server this user's apps share on
+ * this computer runs them, joined, or started when none runs, through fornax-api's {@code Fornax.shared}, which joins
+ * it again when it restarts, its idle models unloaded as any server's, and it goes on after Studio quits
+ * ({@link Placement#shared}, {@link #sharedOptions});
+ * neither with {@code FORNAX_SERVER}),
+ * with {@code shared}, {@code FORNAX_STUDIO_SERVER_COMMAND} (the full path of Studio's own {@code fornax} launcher,
+ * which starts the shared server when Fornax4j isn't installed, or when the installed launcher is too old for this
+ * Studio; blank for none: {@link #serverCommand}),
+ * with {@code server}, {@code FORNAX_STUDIO_PLUGINS} (its plugins file, as {@code fornax server --plugins} takes
+ * one; blank for none), {@code FORNAX_STUDIO_CORS_ORIGINS} (the web origins, comma-separated, that may call it and its plugins'
  * listeners, as {@code --cors} gives them) and {@code FORNAX_STUDIO_VOICE_PLUGIN} (the name of the plugin that listens
  * and speaks, the server's voice plugin: {@code fornax server --voice-plugin}; blank for none) ({@link Embedding}),
  * {@code FORNAX_STUDIO_PARENT_PID}: the pid of the app that started it, whose exit ends the server too (at once, if it has
@@ -284,10 +302,13 @@ public final class StudioServer {
     ModelAbout about;
     /**
      * What {@code /api/placement/check} asks a server with: redirects not followed, so a key goes nowhere else, and no
-     * longer than {@link Placement#checkTimeout} to connect, so a server that isn't there is said quickly.
+     * longer than {@link Placement#checkTimeout} to connect, so a server that isn't there is said quickly. A server on
+     * this machine is asked directly, never through a proxy the JVM is set to use ({@link DirectHere}); one elsewhere
+     * through the JVM's selector, chosen for each check, as Settings may name either.
      */
     private final HttpClient checks = HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.NEVER)   // the JDK's default, set so that no change of it goes unseen
+            .proxy(DirectHere.SELECTOR)
             .connectTimeout(Placement.checkTimeout).build();
 
     StudioServer(Studio studio, int port) throws IOException {
@@ -333,7 +354,10 @@ public final class StudioServer {
             return t;
         }));
         route("/api/health", "GET", this::health);
-        route("/api/models", "GET", ex -> json(ex, 200, models().status()));
+        route("/api/models", "GET", ex -> {
+            boolean remote = placement.onServer();
+            json(ex, 200, Upsamplers.listed((remote ? serverModels : studio).status(), remote ? null : pulls.hub()));
+        });
         route("/api/models/load", "POST", Feature.LOAD, this::load);
         route("/api/models/unload", "POST", Feature.LOAD, this::unload);
         route("/api/models/pin", "POST", Feature.LOAD, ex -> {
@@ -364,7 +388,8 @@ public final class StudioServer {
             var b = body(ex);
             String id = Json.str(b, "id", null);
             String token = token(b);
-            try { json(ex, 200, downloads().plan(id, token)); }
+            List<String> with = groups(b, id);
+            try { json(ex, 200, with.isEmpty() ? downloads().plan(id, token) : pulls.plan(id, with, token)); }
             catch (HubException e) {   // the Hub's answer (a gated repo, say) is the page's to show, not the server's failure
                 Lookups.TokenRefused refused = lookups.tokenRefused(e, pulls.tokenSent(token));
                 if (refused != null) json(ex, 403, tokenRefused(downloads().id(id), refused));
@@ -476,10 +501,12 @@ public final class StudioServer {
         Set<Catalog.Kind> stubs;
         Path home;
         Duration idle, shutdown;
-        boolean embeds;
+        Engine engine;
+        Path serverCommand;
         Embedding embedding;
         try {
-            embeds = embedsServer(System.getenv(ENGINE), System.getenv("FORNAX_SERVER"));
+            engine = engine(System.getenv(ENGINE), System.getenv("FORNAX_SERVER"));
+            serverCommand = engine == Engine.SHARED ? serverCommand(System.getenv(SERVER_COMMAND)) : null;
             embedding = Embedding.of(System.getenv("FORNAX_STUDIO_PLUGINS"), System.getenv("FORNAX_STUDIO_CORS_ORIGINS"),
                     System.getenv("FORNAX_STUDIO_VOICE_PLUGIN"));
             parent = parentPid(System.getenv("FORNAX_STUDIO_PARENT_PID"));
@@ -507,7 +534,7 @@ public final class StudioServer {
         String secret = System.getenv("FORNAX_STUDIO_SECRET");
         FornaxServer embedded = null;
         Placement placement;
-        if (embeds) {
+        if (engine == Engine.SERVER) {
             String key = serverKey(secret);
             try {
                 embedded = embeddedServer(home, budget, idle, key, pulls, studio.catalog().root(), FornaxServer.DEFAULT_PORT,
@@ -518,6 +545,11 @@ public final class StudioServer {
                 return;
             }
             placement = hostedPlacement(embedded, key, FornaxServer.DEFAULT_PORT);
+        } else if (engine == Engine.SHARED) {
+            sharedNotes(embedding).forEach(line -> System.err.println("[fornax-studio] " + line));
+            // joined before Studio answers, so that its first status says where models run; a start can take a while
+            placement = Placement.shared(sharedOptions(serverCommand, BUILD.version()), Fornax::shared,
+                    m -> System.err.println("[fornax-studio] " + m));
         } else {
             placement = Placement.fromEnvironment();
         }
@@ -540,8 +572,10 @@ public final class StudioServer {
         // The line the desktop app waits for (it then asks /api/health, as it does of the Next.js server).
         System.out.println("[fornax-studio] listening on http://127.0.0.1:" + server.port() + " (cache " + studio.catalog().root()
                 + ", " + budget.describe() + (stubs.isEmpty() ? "" : ", stubs " + stubs)
-                + (server.placement.server() == null ? "" : (server.placement.inProcess() ? ", in-process server " : ", server ")
-                        + server.placement.server())
+                + (server.placement.server() == null ? "" : (server.placement.inProcess() ? ", in-process server "
+                        : server.placement.shared() ? ", shared server " : ", server ") + server.placement.server())
+                + (server.placement.notJoined() == null ? ""
+                        : ", shared server not joined: " + server.placement.notJoined())
                 + (server.placement.valid() ? "" : ", Settings' server unusable: " + server.placement.problem())
                 + ")");
     }
@@ -583,24 +617,98 @@ public final class StudioServer {
         }
     }
 
-    /** Which engine runs Studio's models: Studio's own pool ({@code studio}, the default), or a Fornax4j Server in it. */
+    /**
+     * Which engine runs Studio's models: Studio's own pool ({@code studio}, the default), a Fornax4j Server in it
+     * ({@code server}), or the one this user's apps share ({@code shared}).
+     */
     static final String ENGINE = "FORNAX_STUDIO_ENGINE";
 
-    /**
-     * Whether {@link #ENGINE} says a Fornax4j Server in this backend runs the models ({@code server}); unset, blank or
-     * {@code studio} for Studio's own pool, as before.
-     *
-     * @throws IllegalArgumentException for any other value, or {@code server} with {@code FORNAX_SERVER} set: a server
-     *                                  elsewhere already runs them
-     */
-    static boolean embedsServer(String engine, String server) {
-        String e = engine == null ? "" : engine.strip();
-        if (e.isEmpty() || e.equalsIgnoreCase("studio")) return false;
-        if (!e.equalsIgnoreCase("server")) throw new IllegalArgumentException(ENGINE + " is studio or server");
-        if (server != null && !server.isBlank())
-            throw new IllegalArgumentException(ENGINE + "=server runs a server in Studio; FORNAX_SERVER names one elsewhere: set one or the other");
-        return true;
+    /** What {@link #ENGINE} chooses. */
+    enum Engine {
+        /** Studio's own pool, as before: the default. */
+        STUDIO,
+        /** A Fornax4j Server in this backend ({@link #embeddedServer}), which other apps on this computer may use. */
+        SERVER,
+        /** The Fornax4j Server this user's apps share on this computer ({@link Placement#shared}). */
+        SHARED
     }
+
+    /**
+     * What {@link #ENGINE} says runs the models: unset, blank or {@code studio} for Studio's own pool, as before;
+     * {@code server} or {@code shared}, case aside.
+     *
+     * @throws IllegalArgumentException for any other value, or {@code server} or {@code shared} with
+     *                                  {@code FORNAX_SERVER} set: a server elsewhere already runs them; never naming
+     *                                  that URL, which may hold a password
+     */
+    static Engine engine(String engine, String server) {
+        String e = engine == null ? "" : engine.strip().toLowerCase(java.util.Locale.ROOT);
+        Engine chosen = switch (e) {
+            case "", "studio" -> Engine.STUDIO;
+            case "server" -> Engine.SERVER;
+            case "shared" -> Engine.SHARED;
+            default -> throw new IllegalArgumentException(ENGINE + " is studio, server or shared");
+        };
+        if (chosen != Engine.STUDIO && server != null && !server.isBlank())
+            throw new IllegalArgumentException(ENGINE + "=" + e + (chosen == Engine.SERVER ? " runs a server in Studio"
+                    : " runs the models on the shared server")
+                    + "; FORNAX_SERVER names one elsewhere: set one or the other");
+        return chosen;
+    }
+
+    /** Studio's own {@code fornax} launcher, for the shared server ({@link #serverCommand}). */
+    static final String SERVER_COMMAND = "FORNAX_STUDIO_SERVER_COMMAND";
+
+    /**
+     * {@link #SERVER_COMMAND}'s launcher: the {@code fornax} Studio bundles, rendered by the app to a file of its own,
+     * which starts the shared server where Fornax4j isn't installed, or where the installed launcher is too old for
+     * this Studio ({@link #sharedOptions}); null when it is unset or blank, so that only an installed one can start it.
+     * Whether it is a file that runs is said once it is needed, by {@code SharedServer}, as it may be put in place
+     * after this backend starts.
+     *
+     * @throws IllegalArgumentException for a value that isn't a full path, naming the variable and the value
+     */
+    static Path serverCommand(String value) {
+        if (value == null || value.isBlank()) return null;
+        Path p;
+        try { p = Path.of(value.strip()); }
+        catch (java.nio.file.InvalidPathException e) { p = null; }
+        if (p == null || !p.isAbsolute())
+            throw new IllegalArgumentException(SERVER_COMMAND + " is the full path of Studio's own fornax launcher, "
+                    + "not " + value.strip());
+        return p;
+    }
+
+    /**
+     * How the shared server is joined ({@link Placement#shared}), by {@code Fornax.shared} at first and again after a
+     * restart: the default data directory, the one every app of this user's shares; {@code serverCommand}, Studio's
+     * own launcher, for a machine where Fornax4j isn't installed, or in place of an installed one too old for this
+     * Studio ({@link SharedServer.Options.Builder#olderInstall}: fornax4j#1205's decision b, which the placement sets,
+     * as it does {@link SharedServer.Options.Builder#onRejoin}); and {@code version}, this Studio's Fornax4j version (its build's, {@link BuildFacts#version}), as the server's
+     * check, since this jar's manifest doesn't say it: a running server of an older version, or of another line, is
+     * refused as {@code IncompatibleServer}, and its words are what the status says. Null checks no version (a
+     * build that skipped the facts).
+     */
+    static SharedServer.Options.Builder sharedOptions(Path serverCommand, String version) {
+        return SharedServer.Options.builder().serverCommand(serverCommand).clientVersion(version);
+    }
+
+    /**
+     * What the backend says at start of what the shared server doesn't do for Studio, one line each: the app's
+     * plugins, voice plugin and web origins are given to Studio's own server alone ({@link Embedding}), as plugins
+     * stay with it until they have a caller of their own (fornax4j#1183, #1205's decision d), so they aren't loaded.
+     * Empty when the app gives none.
+     */
+    static List<String> sharedNotes(Embedding embedding) {
+        if (embedding.plugins() == null && embedding.voicePlugin() == null && embedding.origins().isEmpty())
+            return List.of();
+        return List.of(PLUGINS_NEED_OWN_SERVER);
+    }
+
+    /** {@link #sharedNotes}' line. */
+    static final String PLUGINS_NEED_OWN_SERVER = "plugins need Studio's own server (FORNAX_STUDIO_ENGINE=server), not "
+            + "the shared one: FORNAX_STUDIO_PLUGINS, FORNAX_STUDIO_VOICE_PLUGIN and FORNAX_STUDIO_CORS_ORIGINS are "
+            + "for it, so none is loaded or given to the shared server";
 
     /**
      * The Fornax4j Server that runs Studio's models in this backend ({@link #ENGINE}), started: on this computer only
@@ -960,8 +1068,10 @@ public final class StudioServer {
     }
 
     /**
-     * {"model": id, "messages": [{"role", "content"}], "maxTokens", "temperature", "seed", "think": false}
+     * {"model": id, "messages": [{"role", "content"}], "maxTokens", "temperature", "seed", "think": false, "frequencyPenalty"}
      * think false asks the model to answer without reasoning (Options.withThinking), where its template can turn it off.
+     * frequencyPenalty is worked out here ({@link #frequencyPenalty(Map, Catalog.Model, boolean)}), a chat being free
+     * text: the request's, 0 included; else the model's own default (MedGemma's); else 0.
      * done's "ranOn" says where it ran: "this computer", or the Fornax4j Server's URL ({@link Placement}).
      */
     private void chat(HttpExchange ex) throws IOException {
@@ -973,9 +1083,10 @@ public final class StudioServer {
             messages.add(new LlamaModel.Message(Json.str(msg, "role", "user"), Json.str(msg, "content", "")));
         }
         if (messages.isEmpty()) throw new IllegalArgumentException("no messages");
+        double penalty = frequencyPenalty(req, m, false);   // free text: this route takes no schema or tools
         var options = new LlamaModel.Options((int) Json.num(req, "maxTokens", 1024), (float) Json.dbl(req, "temperature", 0.7),
                 (float) Json.dbl(req, "topP", 0.9), (float) Json.dbl(req, "minP", 0.05), (int) Json.num(req, "seed", -1),
-                Json.bool(req, "think", true));
+                Json.bool(req, "think", true)).withFrequencyPenalty(penalty);
         var where = place(m, Capability.CHAT);
 
         try (var sse = new Sse(ex)) {
@@ -1010,8 +1121,40 @@ public final class StudioServer {
     }
 
     /**
-     * The tool-calling demo: {"model", "messages", "maxTokens", "temperature"}. The model is offered {@link Tools}; each
-     * call it makes is run here and its answer given back, until it answers in words (at most six rounds).
+     * The frequency penalty a chat Studio starts is run with (#835), worked out once, at the route, and sent as an
+     * explicit number to the engine here and to a server alike, so the two answer alike and nothing below works it out
+     * again: the request's own ({@link #frequencyPenalty(Map)}), 0 included; else, for free text, the model's own default
+     * ({@code m}'s {@code frequencyPenalty} default, which only a model named by its catalogue name has: MedGemma's);
+     * else 0. A {@code constrained} chat ({@link ModelSet.ChatDefaults#constrained}: a schema, tools it may call) gets
+     * no default, as the runtime gives it none.
+     *
+     * <p>Studio's engines here are llama.cpp's, which take a penalty. A server's language engine may be jitllm, which
+     * refuses one other than 0, but it runs no vision model, and only vision models have a default
+     * ({@code JitLlmProviderTest}), so a default never reaches it; a value the page sends is refused there, as asked.
+     */
+    static double frequencyPenalty(Map<String, Object> req, Catalog.Model m, boolean constrained) {
+        Double own = m.defaults().get("frequencyPenalty") instanceof Number n ? n.doubleValue() : null;
+        Double penalty = new ModelSet.ChatDefaults(own).frequencyPenalty(frequencyPenalty(req), constrained);
+        return penalty == null ? 0.0 : penalty;
+    }
+
+    /**
+     * A request's {@code "frequencyPenalty"}, OpenAI's {@code frequency_penalty} from -2 to 2, as the page sends it: 0
+     * included (off), null where it sends none (or null); anything else is a 400.
+     */
+    static Double frequencyPenalty(Map<String, Object> req) {
+        Object p = req.get("frequencyPenalty");
+        if (p == null) return null;
+        if (p instanceof Number n && Math.abs(n.doubleValue()) <= org.fornax4j.api.internal.Requests.MAX_PENALTY)
+            return n.doubleValue();
+        throw new IllegalArgumentException("frequencyPenalty is a number from -2 to 2, or null for none");
+    }
+
+    /**
+     * The tool-calling demo: {"model", "messages", "maxTokens", "temperature", "frequencyPenalty"}. The model is offered
+     * {@link Tools}; each call it makes is run here and its answer given back, until it answers in words (at most six
+     * rounds). Its tools constrain its output, so its frequency penalty is the request's or 0, never the model's default
+     * ({@link #frequencyPenalty(Map, Catalog.Model, boolean)}).
      */
     @SuppressWarnings("unchecked")
     private void chatTools(HttpExchange ex) throws IOException {
@@ -1019,6 +1162,11 @@ public final class StudioServer {
         var m = models().known(Json.str(req, "model", ""), Catalog.Kind.chat);
         List<Object> messages = new ArrayList<>(Json.list(req, "messages"));
         if (messages.isEmpty()) throw new IllegalArgumentException("no messages");
+        // what each round asks with, but its messages: tools it may call, so constrained
+        var asked = Json.obj("tools", Tools.DEFINITIONS, "tool_choice", "auto",
+                "max_tokens", Json.num(req, "maxTokens", 1024), "temperature", Json.dbl(req, "temperature", 0.7));
+        asked.put("frequency_penalty", frequencyPenalty(req, m, ModelSet.ChatDefaults.constrained(asked)));
+        if (req.get("seed") != null) asked.put("seed", Json.num(req, "seed", -1));
         var where = place(m, Capability.CHAT);
 
         try (var sse = new Sse(ex)) {
@@ -1027,9 +1175,8 @@ public final class StudioServer {
                 var first = new AtomicLong();
                 long prompt = 0, generated = 0;
                 for (int round = 0; round < 6; round++) {
-                    var call = Json.obj("messages", messages, "tools", Tools.DEFINITIONS, "tool_choice", "auto",
-                            "max_tokens", Json.num(req, "maxTokens", 1024), "temperature", Json.dbl(req, "temperature", 0.7));
-                    if (req.get("seed") != null) call.put("seed", Json.num(req, "seed", -1));
+                    var call = Json.obj("messages", messages);
+                    call.putAll(asked);
                     String reply = run.model().chatJson(Json.write(call), piece -> {
                         if (first.get() == 0) first.set(System.nanoTime());
                         sse.stream("token", Json.obj("text", piece));
@@ -1079,8 +1226,9 @@ public final class StudioServer {
      * needs one, and one that takes none refuses them (the preset's "refImages" default says which). An empty string,
      * alone or in the list, is none. Without a width and height, an edit is the first reference's size
      * ({@link #refSide}). done: "url", "file", "width", "height", "steps",
-     * "cfg", "seed", "seconds", "secondsPerStep", "refImages", "stub", "ranOn" ("this computer" or the server's URL) and
-     * "textEncoder" (as the request named it, or null for the model's own).
+     * "cfg", "seed", "seconds", "secondsPerStep", "refImages", "stub", "ranOn" ("this computer" or the server's URL),
+     * "textEncoder" (as the request named it, or null for the model's own) and "revisedPrompt" (the prompt upsampler's
+     * caption the image was drawn from, as the model gave it, or null where the request didn't ask for one).
      *
      * <p>{@code textEncoder} draws with another text encoder in place of the model's own (#813), such as a fine-tune of
      * it published as a language model (the chat models {@code /api/models} lists with {@code textEncoderFor}): an
@@ -1092,6 +1240,21 @@ public final class StudioServer {
      * naming both shapes, before the stream starts and anything loads; then drawn with the pool's variant of the model
      * with that file, which a plain request never shares. With a server it is sent as fornax-api's
      * {@code withTextEncoder}, and the server finds and checks it in its own cache, its refusal the stream's error.
+     *
+     * <p>{@code upsample} (a JSON boolean, false where left out) has the model's prompt upsampler rewrite the prompt,
+     * and the reference images of an edit, into the detailed caption the model was trained on, which is drawn instead
+     * (FLUX 3 Image Klein's, fornax4j#773; fornax-studio#226). Here its files are found on this computer's disk before
+     * the stream starts and anything loads ({@link #upsamplerFiles}): a model whose set has none is a 400, and one whose
+     * upsampler isn't downloaded a 404 (code model_not_found, field upsample) with the command that pulls it; it is never
+     * downloaded for a request. In the stream, a status {@code {"state": "upsampling", "model", "sizeBytes", "ranOn"}}
+     * comes first, then the upsampler is loaded, asked and freed, its memory held from the pool's budget meanwhile,
+     * before the image model loads ({@link #upsampled}); a caption the model left empty, or one longer than an image
+     * prompt may be, is the stream's error. One request upsamples at a time, the others waiting their turn, and the
+     * upsampler's memory is refused (the stream's error), not waited for, when the pool can't make room for it. An
+     * upsample can't be stopped once begun, as its engine has no stop hook: a page that leaves meanwhile is found gone
+     * when it ends, and the image model isn't loaded for it. With a server it is sent as fornax-api's
+     * {@code withUpsample}, which the server does as one call, its refusals (no upsampler, one not on its disk, a
+     * caption too long) the stream's error, and {@code revisedPrompt} is the server's {@code revised_prompt}.
      *
      * <p>With a server the image is drawn there ({@link #imageOnServer}): by fornax-api's {@code ImageMaker}, or with
      * reference images its {@code ImageEditor}, on the model the server serves with that trait. A server's model that is
@@ -1109,6 +1272,7 @@ public final class StudioServer {
         // as fornax-server caps it: the prompt's encoding takes memory that grows with the square of its tokens
         Requests.imagePrompt(prompt);
         String textEncoder = textEncoder(req);
+        boolean upsample = upsample(req);
         var served = remote ? placement.served() : null;
         List<BufferedImage> refs = refImages(req, m, refTakes(m, served));
         // without a size, an edit is the first reference's, as fornax image --ref has it
@@ -1126,7 +1290,8 @@ public final class StudioServer {
                     ? (int) Json.num(req, "steps", Json.num(d, "steps", 20)) : null;
             Double cfg = req.containsKey("cfg") || d.containsKey("cfg") ? Json.dbl(req, "cfg", Json.dbl(d, "cfg", 4.0)) : null;
             // checked as the server checks it (steps, guidance), a 400 here rather than an error once the stream has begun
-            var request = Requests.image(new ImageRequest(prompt, width, height, 1, steps, cfg, seed).withTextEncoder(textEncoder));
+            var request = Requests.image(new ImageRequest(prompt, width, height, 1, steps, cfg, seed).withTextEncoder(textEncoder)
+                    .withUpsample(upsample));
             imageOnServer(ex, m, place(m, served, refs.isEmpty() ? Capability.IMAGE : Capability.IMAGE_EDIT), request, refs);
             return;
         }
@@ -1139,8 +1304,25 @@ public final class StudioServer {
             placement.requireLocal(m);   // with this computer's models off, that is the refusal, not the encoder's
             drawn = studio.withTextEncoder(m, cachedTextEncoder(textEncoder));
         }
+        // found before the stream starts too: a model without one is the request's 400, one not on disk its 404
+        Map<String, Path> upsampler = null;
+        if (upsample) {
+            placement.requireLocal(m);
+            upsampler = upsamplerFiles(m);
+        }
 
         try (var sse = new Sse(ex)) {
+            String caption = null;
+            try {
+                if (upsampler != null) {
+                    caption = upsampled(sse, m, upsampler, prompt, refs);
+                    request = request.withPrompt(caption);
+                }
+            } catch (RuntimeException | LinkageError e) {
+                sse.send("error", failed(e));
+                return;
+            }
+            if (!sse.open()) return;   // the page left while the prompt was upsampled: the image model isn't loaded for it
             try (var lease = leaseSaying(sse, drawn, Engines.Painter.class)) {
                 long t0 = System.nanoTime();
                 var img = lease.model().paint(request, (s, n, secs) -> sse.stream("progress", Json.obj("step", s, "steps", n, "secondsPerStep", secs)));
@@ -1150,7 +1332,7 @@ public final class StudioServer {
                 sse.send("done", Json.obj("url", "/api/outputs/" + name, "file", studio.outputs().resolve(name).toString(),
                         "width", width, "height", height, "steps", steps, "cfg", cfg, "seed", seed, "seconds", seconds,
                         "secondsPerStep", seconds / Math.max(1, steps), "refImages", refs.size(), "stub", studio.stubbed(Catalog.Kind.image),
-                        "ranOn", Placement.THIS_COMPUTER, "textEncoder", textEncoder));
+                        "ranOn", Placement.THIS_COMPUTER, "textEncoder", textEncoder, "revisedPrompt", caption));
                 used(m.id(), null);
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", failed(e));
@@ -1179,7 +1361,7 @@ public final class StudioServer {
                         ? placement.remote(where, ImageMaker.class).generateAsync(request)
                         : placement.remote(where, ImageEditor.class).editAsync(new ImageEditRequest(request.prompt(), pngs,
                                 request.width(), request.height(), 1, request.steps(), request.cfgScale(), request.seed(),
-                                request.textEncoder())))
+                                request.textEncoder(), request.upsample())))
                         .getFirst();
                 double seconds = (System.nanoTime() - t0) / 1e9;
                 String name = "image-" + stamp() + ".png";
@@ -1189,7 +1371,8 @@ public final class StudioServer {
                         "width", img.width(), "height", img.height(), "steps", steps, "cfg", request.cfgScale(),
                         "seed", request.seed(), "seconds", seconds,
                         "secondsPerStep", steps == null ? null : seconds / Math.max(1, steps),
-                        "refImages", refs.size(), "stub", false, "ranOn", where.ranOn(), "textEncoder", request.textEncoder()));
+                        "refImages", refs.size(), "stub", false, "ranOn", where.ranOn(), "textEncoder", request.textEncoder(),
+                        "revisedPrompt", img.revisedPrompt()));
                 used(m.id(), null);
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", failed(e));
@@ -1211,6 +1394,62 @@ public final class StudioServer {
         catch (IllegalArgumentException e) {
             String said = e.getMessage();
             throw new IllegalArgumentException(said.startsWith("text_encoder") ? "textEncoder" + said.substring("text_encoder".length()) : said);
+        }
+    }
+
+    /**
+     * Whether an image request asks for its prompt to be upsampled ({@code upsample}): a JSON boolean, false where it
+     * is left out.
+     */
+    static boolean upsample(Map<String, Object> req) {
+        Object asked = req.get("upsample");
+        if (asked == null) return false;
+        if (!(asked instanceof Boolean b)) throw new IllegalArgumentException("upsample is a boolean: true or false");
+        return b;
+    }
+
+    /**
+     * The prompt upsampler's files for a request to draw here with {@code m} ({@link PromptUpsampler#files}, by the
+     * set the server finds it by), from this computer's disk alone: never downloaded for a request, as it is larger
+     * than the image model. A model whose set has none is a 400 naming the sets that have one; one whose upsampler
+     * isn't all on disk a 404 (code model_not_found, field upsample) saying how to pull it.
+     *
+     * @throws NotFound for one not (all) on disk
+     */
+    private Map<String, Path> upsamplerFiles(Catalog.Model m) {
+        ModelSet set = Catalog.set(m);
+        try { return PromptUpsampler.files(set != null ? set.id() : m.id(), pulls.hub()); }
+        catch (org.fornax4j.api.UnknownModelException e) {
+            throw new NotFound(e.getMessage() + ", or draw without upsample", "upsample");
+        }
+        catch (IllegalArgumentException e) { throw new IllegalArgumentException("upsample: " + e.getMessage(), e); }
+    }
+
+    /**
+     * The upsampler's caption for the prompt and references, as the image is to be drawn from it
+     * ({@link PromptUpsampler#drawable}): a status {@code upsampling} first, then the studio's turn to upsample
+     * waited for, as one request upsamples at a time ({@link Studio#upsampling}), then the model loaded by the
+     * studio's loader ({@link Studio#upsamplers}), asked, and freed before the image model is leased, with its memory
+     * held from the pool's budget meanwhile: idle models unloaded to make room, as for a load, or refused, not waited
+     * for, when there is none (another request's model drawing can't be unloaded). A page that leaves while the turn
+     * is waited for gives it up; once the upsampler is asked it can't be stopped (its engine has no stop hook), so a
+     * page that leaves then is found gone after it answers, and the image model isn't loaded for it. A page that closes
+     * its connection is seen gone within about a tenth of a second on Linux and macOS ({@link Sse#open}). The caption
+     * is the model's, as it gave it.
+     *
+     * @throws IllegalStateException for a caption the model left empty or one too long to draw, which is the
+     *                               stream's error: the model's answer, not the request, was at fault
+     */
+    @SuppressWarnings("try")   // the budget is held for the block, not used in it
+    private String upsampled(Sse sse, Catalog.Model m, Map<String, Path> files, String prompt, List<BufferedImage> refs) {
+        PromptUpsampler.Loader loader = studio.upsamplers();
+        long bytes = PromptUpsampler.bytes(files, loader);
+        sse.send("status", Json.obj("state", "upsampling", "model", m.id(), "sizeBytes", bytes, "ranOn", Placement.THIS_COMPUTER));
+        // held before the image model's lease, against ModelPool.hold's order: the upsampler runs and is freed first
+        try (var held = studio.upsampling(m.id() + " upsampling its prompt", bytes, sse::open)) {
+            return PromptUpsampler.drawable(PromptUpsampler.upsample(files, prompt, refs, loader));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
     }
 
@@ -1526,8 +1765,10 @@ public final class StudioServer {
 
     /**
      * {"model", "image" (a data: URL or base64 of a PNG or JPEG), "prompt", "schema" (a JSON Schema, optional),
-     * "maxTokens", "temperature"}: the preset's defaults for those left out, and its "prompt" when none is given. A preset
-     * with a "frequencyPenalty" default (MedGemma's) asks the model with it, as OpenAI's frequency_penalty, unless a schema is given. A preset
+     * "maxTokens", "temperature", "frequencyPenalty"}: the preset's defaults for those left out, and its "prompt" when none is given.
+     * Each chat it starts, the reader's and the filler's, is asked with a frequency penalty worked out here
+     * ({@link #frequencyPenalty(Map, Catalog.Model, boolean)}): the request's, 0 included; else, for free text, the
+     * model's default (MedGemma's), which a schema's JSON never gets; else 0. A preset
      * whose "thinking" default is false (OCRia-1, Qwen3.5) is asked with its template's thinking off, as the filler too. The reply streams as tokens; with a schema it
      * is constrained to it, and done carries it parsed as "json". An OCR model (PaddleOCR-VL) reads the image with its task
      * prompt ("OCR:" unless the prompt is one); with a schema, another vision model then fills it from the text read, as
@@ -1588,8 +1829,10 @@ public final class StudioServer {
                 "max_tokens", maxTokens, "temperature", temperature);
         if (schema != null && filler == null) ask.put("json_schema", schema);
         if (!Json.bool(d, "thinking", true)) ask.put("enable_thinking", false);
-        // free text only: a count-based penalty on a schema's JSON would shift the repeated digits and keys it forces
-        if (schema == null && d.get("frequencyPenalty") instanceof Number penalty) ask.put("frequency_penalty", penalty.doubleValue());
+        // the page's own, 0 included; else the preset's (MedGemma's), for free text only: a count-based penalty on a
+        // schema's JSON would shift the repeated digits and keys it forces. An OCR model's read is free text, the schema
+        // being the filler's.
+        ask.put("frequency_penalty", frequencyPenalty(req, m, ModelSet.ChatDefaults.constrained(ask)));
         int width = picture.getWidth(), height = picture.getHeight();
         if (filler != null && fillerWhere == null) fillerWhere = place(filler, served, Capability.CHAT);
 
@@ -1621,6 +1864,7 @@ public final class StudioServer {
                                     fill + "\n\nThe text, as read from the image:\n\n" + read)),
                             "json_schema", schema, "max_tokens", maxTokens, "temperature", temperature);
                     if (!Json.bool(filler.defaults(), "thinking", true)) structure.put("enable_thinking", false);
+                    structure.put("frequency_penalty", frequencyPenalty(req, filler, ModelSet.ChatDefaults.constrained(structure)));
                     sse.send("status", Json.obj("state", "structuring", "model", filler.id(), "read", read,
                             "readSeconds", readSeconds, "ranOn", fillerWhere.ranOn(), "readRanOn", readRanOn));
                     try (var run = run(sse, filler, fillerWhere, Engines.Seer.class)) {
@@ -1896,9 +2140,9 @@ public final class StudioServer {
     }
 
     /**
-     * The work {@code call} starts on the server, waited for while the page is there: a page that leaves (its stream's
-     * keep-alive fails) cancels it, which hangs up. Its failure is the server's, as {@link Placement#failure} reports it,
-     * as a chat's is ({@link RemoteChat}).
+     * The work {@code call} starts on the server, waited for while the page is there: a page that leaves (its connection
+     * seen closed, or its stream's keep-alive failing) cancels it, which hangs up. Its failure is the server's, as
+     * {@link Placement#failure} reports it, as a chat's is ({@link RemoteChat}).
      */
     private <T> T onServer(Sse sse, Supplier<? extends Future<T>> call) {
         try {
@@ -2082,13 +2326,17 @@ public final class StudioServer {
         List<String> keep = strings(b, "keep");
         ModelDownloads downloads = downloads();
         downloads.id(id);   // an unknown id, or a token that isn't one, is a 400, before the stream begins
+        List<String> with = groups(b, id);
         if (!keep.isEmpty() && org.fornax4j.hub.FineTuneRef.tryParse(id).isEmpty())
             throw new IllegalArgumentException("keep is for a fine-tune of a set (<set>+<org/name>[:variant]), not " + id.strip());
         if (!keep.isEmpty() && placement.onServer())
             throw new IllegalArgumentException("keep is for a fine-tune pulled to this computer; a Fornax4j Server's download "
                     + "takes the repo's part for every role it has");
         try (var sse = new Sse(ex)) {
-            try { downloads.pull(id, keep, token, sse); }
+            try {
+                if (with.isEmpty()) downloads.pull(id, keep, token, sse);
+                else pulls.pull(id, keep, with, token, sse);
+            }
             catch (RuntimeException e) { sse.send("error", Json.obj("id", id, "message", message(e), "reason", "IO")); }
         }
     }
@@ -2167,6 +2415,23 @@ public final class StudioServer {
         if (v != null && !(v instanceof String)) throw new IllegalArgumentException(key + " is a string");
         if (required && (v == null || ((String) v).isBlank())) throw new IllegalArgumentException(key + " is required");
         return (String) v;
+    }
+
+    /**
+     * The optional groups a pull or plan asks for with its set ({@code with}, as {@code fornax pull <set> --with pup}
+     * takes them; none where left out), checked before anything is asked of the Hub: a 400 for a list that isn't of
+     * strings, an id that is no catalogue set, a group the set hasn't (naming those it has), or a server placement,
+     * whose download route takes no optional group (the command is the server's to run there).
+     */
+    private List<String> groups(Map<String, Object> body, String id) {
+        List<String> with = strings(body, "with");
+        if (with.isEmpty()) return with;
+        pulls.including(id, with);   // before the server's refusal, whose command would otherwise name what can't be got
+        if (placement.onServer())
+            throw new IllegalArgumentException("with is for a set pulled to this computer; a Fornax4j Server's download takes "
+                    + "no optional group: run " + ModelCatalog.pullCommand(id == null ? "<set>" : id.strip(), with)
+                    + " on the server");
+        return with;
     }
 
     /** A list-of-strings field of a body, empty where it is absent or null; anything else is a 400. */

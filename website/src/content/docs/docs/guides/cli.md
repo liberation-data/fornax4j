@@ -24,7 +24,7 @@ fornax video ltx-2.5-distilled "a fox in the snow at dusk"   # a clip with sound
 
   `jbang app install fornax@fornax4j` puts it on your `PATH` as `fornax`. The aliases are in
   [jbang-catalog.json](https://github.com/liberation-data/fornax4j/blob/main/jbang-catalog.json), and run
-  `org.fornax4j:fornax-cli`, which JBang can also run by those coordinates: `jbang org.fornax4j:fornax-cli:0.4.7 chat qwen3-4b`
+  `org.fornax4j:fornax-cli`, which JBang can also run by those coordinates: `jbang org.fornax4j:fornax-cli:0.4.10 chat qwen3-4b`
   (add `--java 22+ -R--enable-native-access=ALL-UNNAMED`, as the aliases do).
 - **With install.sh**, on Linux x86_64 or an Apple-silicon Mac, for a machine with no JBang, such
   as a server. It downloads the `fornax-cli` zip for your platform from the
@@ -44,6 +44,25 @@ fornax video ltx-2.5-distilled "a fox in the snow at dusk"   # a clip with sound
   sh install.sh
   ```
 
+  Releases after 0.4.9 sign their downloads with [minisign](https://jedisct1.github.io/minisign/), by Fornax4j's
+  release key: each `fornax-cli` zip, `SHA256SUMS` and the [release manifest](/docs/sharing/#the-release-manifest)
+  has a `.minisig` beside it on the release. The key, also in
+  [`fornax4j-release.pub`](https://github.com/liberation-data/fornax4j/blob/main/fornax4j-release.pub):
+
+  ```
+  untrusted comment: minisign public key B65C5F3976113F2A
+  RWQqPxF2OV9ctlwlyfWy16Pjj6AVjtQtmNb9ywEJl9t8q0cN8GE4h1ZU
+  ```
+
+  To check a download by hand, fetch its `.minisig` from the same release and run, with your download's name:
+
+  ```sh
+  minisign -Vm fornax-cli-<version>-linux-x86_64-vulkan.zip -P RWQqPxF2OV9ctlwlyfWy16Pjj6AVjtQtmNb9ywEJl9t8q0cN8GE4h1ZU
+  ```
+
+  It says `Signature and comment signature verified` and the trusted comment, which names the file and version
+  (`file:fornax-cli-<version>-linux-x86_64-vulkan.zip version:<version>`); anything else, don't use the download.
+
   `fornax` runs on Java 22 or newer (`FORNAX_JAVA`, `JAVA_HOME`, or `java` on `PATH`). The script installs no Java:
   it checks for one, and if there is none it says how to get one (`sdk install java` with
   [SDKMAN](https://sdkman.io), `jbang jdk install 25`, or your package manager). On Linux the engines need the Vulkan
@@ -51,7 +70,10 @@ fornax video ltx-2.5-distilled "a fox in the snow at dusk"   # a clip with sound
   looks to be missing, and installs neither. It also fixes the folders `fornax server` keeps its
   [discovery file](/docs/guides/openai-server/#find-the-running-server-serverjson) in by default, which older versions
   made under your umask: `fornax` and `fornax/server` lose group and others' write, and it says which it changed.
-  It touches nothing inside `server`: the server makes `hosts` and each machine's folder in it `700` itself. It
+  It touches nothing inside `server`: the server makes `hosts` and each machine's folder in it `700` itself. Where
+  your shell set `HF_HOME` or `HF_HUB_CACHE`, or (on Linux) `XDG_DATA_HOME` held the shared server's folder, which no
+  longer move the shared server, it writes `model-cache` or `data-dir` into your `shared-server.properties` and says
+  so ([upgrading](/docs/guides/shared-server-config/#upgrading-from-048-or-earlier)). It
   records the install in `~/.local/share/fornax/install.json`, so that apps starting the
   [shared server](/docs/guides/fornax-api/#join-the-shared-server) find it, and the server says
   `"installed": "install.sh"` in `GET /v1/info`:
@@ -59,8 +81,8 @@ fornax video ltx-2.5-distilled "a fox in the snow at dusk"   # a clip with sound
   ```json
   {
     "format": 1,
-    "launcher": "/home/jo/.local/share/fornax/fornax-cli-0.4.7/bin/fornax",
-    "version": "0.4.7",
+    "launcher": "/home/jo/.local/share/fornax/fornax-cli-0.4.10/bin/fornax",
+    "version": "0.4.10",
     "installedBy": "install.sh",
     "installedAt": "2026-12-23T01:02:03Z"
   }
@@ -69,11 +91,23 @@ fornax video ltx-2.5-distilled "a fox in the snow at dusk"   # a clip with sound
   The launcher is the installed version's own, by its real path, not `current`. The record says no compatibility line:
   `CompatibilityLine.of(version)` gives it. The file is `644`, as nothing in it is secret; apps take it only when no one
   else could change it or a folder above it. Run it again to update, which rewrites the record;
-  `FORNAX_VERSION=0.4.7` installs that release, and `FORNAX_HOME` and `FORNAX_BIN_DIR` move the two folders
-  (`XDG_DATA_HOME`, if set, moves the first to `$XDG_DATA_HOME/fornax`; either is ignored unless it is a full path,
-  and install.sh says so of `FORNAX_HOME`). To uninstall, delete those two: `~/.local/share/fornax`, the record with
-  it, and `~/.local/bin/fornax` (on macOS, also `~/Library/Application Support/fornax`, where `fornax server` saves its
-  pins).
+  `FORNAX_VERSION=0.4.10` installs that release, and `FORNAX_HOME` and `FORNAX_BIN_DIR` move the two folders
+  (`FORNAX_HOME` is ignored unless it is a full path, and install.sh says so). `FORNAX_HOME` moves only the versions
+  and `current`: the record stays in `~/.local/share/fornax/install.json`, naming the launcher in `FORNAX_HOME`, so
+  apps that start the [shared server](/docs/guides/shared-server-config/) find the install. Fornax4j keeps fine-tune sets in your account's data folder (`~/.local/share/fornax/sets`), for every app; install.sh moves them there from an earlier `FORNAX_HOME` or `XDG_DATA_HOME` install.
+  **If you installed with `FORNAX_HOME`, run install.sh once more after upgrading**, with the same `FORNAX_HOME`: an
+  earlier install.sh wrote the record in `FORNAX_HOME`; the run writes the account's record naming your install,
+  removes the old one, and moves your sets (or, when it can't rename them in one step, names them; nothing is
+  deleted). `~` is your account's home from the
+  user database (`getent passwd`, or `dscl` on macOS), never `HOME`: **setting `HOME` doesn't move the install**, so
+  that every app on the account, whatever its own `HOME`, finds the same install and the same shared server. To put
+  it elsewhere, set `FORNAX_HOME` and `FORNAX_BIN_DIR`; the record still goes in the account's `~/.local/share/fornax`.
+  install.sh stops, saying why, when the user database gives no home for you, or one that isn't a full path, isn't
+  there, can't be written or is `/`; it never falls back to `HOME`. `XDG_DATA_HOME` no longer moves the install:
+  one an earlier install.sh made under it is still found by apps, and install.sh names it, with how to remove it
+  ([the account's home](/docs/guides/shared-server-config/#the-accounts-home-on-each-os)). To uninstall, delete those two: `~/.local/share/fornax`, the record with
+  it, and `~/.local/bin/fornax`, and the `FORNAX_HOME` folder and the `fornax` link in `FORNAX_BIN_DIR` if you set them (on macOS, also
+  `~/Library/Application Support/fornax`, where `fornax server` saves its pins).
 - **With Fornax4j Studio:** choose **Install fornax command** from Studio's menu.
   Studio writes a `fornax` launcher into a folder on your `PATH` (`~/.local/bin` on Linux; `/usr/local/bin`, or
   `~/.local/bin`, on macOS). That `fornax` runs on Studio's own Java and engines, so it needs nothing else installed.
@@ -82,16 +116,18 @@ fornax video ltx-2.5-distilled "a fox in the snow at dusk"   # a clip with sound
 
   ```sh
   git clone https://github.com/liberation-data/fornax4j.git && cd fornax4j
-  native/build.sh vulkan               # the engines, or skip this and add -Pfornax.cli.nativesVersion=0.4.7 below
+  native/build.sh vulkan               # the engines, or skip this and add -Pfornax.cli.nativesVersion=0.4.10 below
   ./gradlew :fornax-cli:installDist      # -> fornax-cli/build/install/fornax-cli/bin/fornax and lib/
   export PATH="$PWD/fornax-cli/build/install/fornax-cli/bin:$PATH"
   ```
 
   The distribution's `lib/` holds the Fornax4j jars and the natives jar for each platform built in `build/native/`.
-  `-Pfornax.cli.nativesVersion=0.4.7` takes this platform's natives jar from Maven Central instead. Copy the
+  `-Pfornax.cli.nativesVersion=0.4.10` takes this platform's natives jar from Maven Central instead. Copy the
   `fornax-cli` folder anywhere; `bin/fornax` can also be reached through a symlink.
 
-`fornax info` shows which Java, engines and cache it uses, and the devices models would run on: its Backend line names
+`fornax info` shows which Java, engines and cache it uses (and, on a `Config` line, a
+[`shared-server.properties`](/docs/guides/shared-server-config/#which-one-wins) of yours that isn't read, as the
+machine's doesn't allow it), and the devices models would run on: its Backend line names
 each device ggml lists, with its backend, driver (Vulkan's, where it can be told) and memory, such as
 
 ```
@@ -157,8 +193,15 @@ the others named), as below.
 
 An alias is a model set from [the catalogue](/docs/guides/models/#the-catalogue); `fornax` with no arguments lists
 them. `fornax pull` downloads with [`FornaxHub`](/docs/guides/models/): into the Hugging Face cache, in the layout
-`hf download` uses, so `fornax`, `hf`, Fornax4j Studio and your own app share one copy of each file. Files already in
-the cache, or in a [model folder](/docs/guides/models/#model-folders), are used as they are. An interrupted download
+`hf download` uses, so `fornax`, `hf`, Fornax4j Studio and your own app share one copy of each file. Which cache:
+the shared server's, found as the shared server finds it, so it serves what you pull: the `model-cache` a
+[`shared-server.properties`](/docs/guides/shared-server-config/) names, else `~/.cache/huggingface` under your
+account's home. `HF_HUB_CACHE`, `HF_HOME`, `XDG_CACHE_HOME` and `FORNAX_HOME` don't move it, nor the fine-tune sets
+(the account's, `~/.local/share/fornax/sets`, `~\AppData\Local\fornax\sets` on Windows): when one of them names
+another place, the command warns once, as the shared server does ([the CLI's own commands](/docs/guides/shared-server-config/#the-clis-own-commands)). `fornax pull`, `list` and
+`info` each say which cache, and why. To fill a cache of an app's own instead, use `hf download` with its `HF_HOME`.
+Files already in the cache, or in a [model folder](/docs/guides/models/#model-folders) (the shared server's
+`model-dirs`), are used as they are. An interrupted download
 resumes; each file is checked against its hash (for an alias, the one the catalogue pins it to). The progress line
 shows each file's bytes, the download rate and the time left.
 
@@ -230,7 +273,7 @@ letters, digits, `.`, `_` and `-`), checked before anything is downloaded. A set
 it had. The name works wherever the reference does (every command, `fornax server -m`, the API's `model`, Fornax4j
 Studio), `fornax list` shows it beside the reference, and `fornax rm <name>` removes the set as `fornax rm <reference>`
 does: its files, except those the base or another set on disk still uses, and its name. The name, or the reference,
-pulls it again. Where the name can't be written (a `FORNAX_HOME` that can't be written now), the pull says so and ends
+pulls it again. Where the name can't be written (a `sets` folder that can't be written now), the pull says so and ends
 ready as the reference.
 
 Without a variant, the pull offers the diffusion model's: each with its size and whether the whole set
@@ -259,8 +302,11 @@ with `--yes` or piped they are printed once and the pull goes on.
 
 [Fine-tunes of a set](/docs/guides/models/#fine-tunes-of-a-set) has the details.
 
-A gated repo (`ltx-2.5-distilled`, for one) needs its terms accepted on its huggingface.co page and a token in
-`HF_TOKEN` (or from `hf auth login`). Without them, the pull stops with a message that names the repo and what to do.
+A gated repo (`ltx-2.5-distilled`, for one) needs its terms accepted on its huggingface.co page and a token in the
+shared cache's `token` file, the one the shared server reads ([the token](/docs/guides/shared-server-config/#the-hugging-face-token)):
+`hf auth login` writes it there for the default cache, `HF_HOME=<model-cache> hf auth login` for one of your own.
+`HF_TOKEN` isn't read; `fornax info` names the file.
+Without them, the pull stops with a message that names the repo and what to do.
 With `HF_HUB_OFFLINE=1`, `fornax pull` touches no network: an alias stops at the first file not already on disk, and
 a repo (`org/name`) stops at once, as listing its files needs the Hub.
 
@@ -300,9 +346,12 @@ keeps that out of the answer, so `fornax chat` shows only the answer; `--think` 
 `<think>` tags, as it comes, and `--no-think` asks the model not to reason at all, where its chat template can turn
 that off (Qwen3.5, Qwen3's hybrids). Qwen3.5 by its alias (`qwen3.5-4b`, `qwen3.5-9b`) is asked with thinking off
 unless `--think` is given, as it can reason until `--max-tokens` runs out; a GGUF by path or reference is asked as
-given, so add `--no-think` for one. `--effort low`, `medium` or `high` sets how long gpt-oss reasons. Other options:
+given, so add `--no-think` for one. `--effort low`, `medium` or `high` sets how long gpt-oss reasons.
+`--frequency-penalty F` (-2 to 2) has the model repeat itself less; without it a model with its own default is asked
+with that (MedGemma's 0.3, [A model's own defaults](/docs/guides/fornax-api/#a-models-own-defaults)), and 0 turns it
+off. Other options:
 `--system`, `--max-tokens`, `--temperature`, `--seed`, `--ctx`, `--gpu-layers` and `--engine jitllm`, which runs the
-model on [jitllm](/docs/guides/jitllm/) instead of llama.cpp, with neither `--gpu-layers` nor `--effort`
+model on [jitllm](/docs/guides/jitllm/) instead of llama.cpp, with neither `--gpu-layers`, `--effort` nor `--frequency-penalty`
 (`fornax chat --help`). Each turn reads only what is new since the last, the conversation's start kept; a
 sliding-window model (gpt-oss, Gemma 2 to 4) does so with its window cache as large as its context, and
 `--no-full-window-cache` trades that for less memory
@@ -431,8 +480,9 @@ each `-m` model before it serves, so the first client's doesn't pay the engine's
 up](/docs/guides/openai-server/#warm-the-models-up---warm-up)). With `--load explicit`, a request loads
 nothing: one for a model not loaded is a 409, and only `POST /v1/models/{id}/load` or `/pin` load one ([loading only
 when told to](/docs/guides/openai-server/#loading-only-when-told-to---load-explicit)). The models pinned, and those downloaded or loaded by `org/name:TAG` reference, are
-saved in `--data-dir` (by default `FORNAX_DATA_DIR`, else `fornax/server` in the platform's data folder, such as
-`~/.local/share`) and served and pinned again when it next starts ([load, unload and
+saved in `--data-dir` (by default `FORNAX_DATA_DIR`, else the shared server's: `data-dir` in
+`shared-server.properties`, else `fornax/server` in the platform's data folder under the account's home, such as
+`~/.local/share`; see [shared server config](/docs/guides/shared-server-config/)) and served and pinned again when it next starts ([load, unload and
 pin](/docs/guides/openai-server/#load-unload-and-pin)). There too, once it is listening, it writes `server.json`, its
 URL and a token it takes as a key, for other apps on the machine to find and share it; a second server for the same
 data directory exits with code 3, naming the one running, and `--no-discovery` turns both off ([find the running
@@ -451,6 +501,13 @@ an environment variable, else from a value written into the launcher, else from 
 | the full path of a folder of native engine libraries, loaded before any natives jar | `FORNAX_LIBRARY_PATH` | `@FORNAX_LIBRARY_PATH@` | none |
 
 `FORNAX_OPTS` and `JAVA_OPTS` add JVM options; the launcher always passes `--enable-native-access=ALL-UNNAMED`.
+
+An app that starts the [shared server](/docs/guides/shared-server-config/) runs the installed launcher with none of
+these, nor `JAVA_HOME`: the launcher's own placeholders, else its defaults, decide, whatever the app's environment says.
+install.sh writes the Java it found into `@FORNAX_JAVA@`, so the shared server runs on it; a launcher with none written
+in (installed before 0.4.9, or with no Java 22 or newer found) is given the app's `JAVA_HOME` until install.sh runs
+again. On macOS the launcher exports `FORNAX_DYLD_LIBRARY_PATH` as `DYLD_LIBRARY_PATH`: the shared server's
+`library-path` comes that way, as macOS takes `DYLD_*` out of `/bin/sh`'s environment.
 
 An installer such as Fornax4j Studio renders the launcher by replacing each placeholder with an absolute path (or
 leaving it, for the default) and writes the result, executable, into a folder on `PATH`. Studio's `fornax` points at

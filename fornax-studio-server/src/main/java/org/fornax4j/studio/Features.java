@@ -19,6 +19,12 @@ import java.util.Map;
  * download route), and loading where the server is older than its model routes ({@link Placement#loads}), each refused
  * at its route as not supported is, in its own words. With no server, every feature runs here ({@link Use#LOCAL}), but
  * splitting a track into stems, which Studio's own pool has no engine for yet ({@link Use#NEEDS_SERVER}).
+ *
+ * <p>With the shared server ({@link Placement#shared}) the table is a server's, and a refusal says plainly what to do
+ * instead: video needs Studio's own server ({@link #VIDEO_NEEDS_OWN_SERVER}), until a remote video path lands; and the
+ * Hugging Face token isn't Studio's to set, as the shared server reads its model cache's token file ({@link #HUB_TOKEN_SHARED}).
+ * Plugins, which aren't a feature here, are refused at the backend's start in the same words' spirit
+ * ({@code StudioServer.sharedNotes}).
  */
 final class Features {
 
@@ -73,6 +79,18 @@ final class Features {
     /** The refusal's code. */
     static final String NOT_SUPPORTED_CODE = "not_supported_in_server_mode";
 
+    /** Video's refusal with the shared server: it needs Studio's own, so that the person knows what to choose. */
+    static final String VIDEO_NEEDS_OWN_SERVER = "Video needs Studio's own server: the shared Fornax4j server doesn't "
+            + "make Studio's videos yet. Choose Studio's own server in Settings, and start Studio again";
+
+    /**
+     * The words of setting the Hugging Face token with the shared server: Studio passes it none (fornax4j#1205), as the
+     * server reads its model cache's token file alone (#1261).
+     */
+    static final String HUB_TOKEN_SHARED = "The shared Fornax4j server reads its Hugging Face token from its model "
+            + "cache's token file alone, never HF_TOKEN, so Studio doesn't send it one: put it in that file (fornax info "
+            + "names it; hf auth login with that HF_HOME writes it), then restart the server";
+
     /** The code of a feature that runs on a server only, with none ({@link Use#NEEDS_SERVER}). */
     static final String NEEDS_SERVER_CODE = "needs_server";
 
@@ -110,7 +128,11 @@ final class Features {
     /** Refuses {@code f} where it isn't supported in {@code p}, the server turns it off, or it needs a server and there is none. */
     static void require(Placement p, Feature f) {
         Use use = use(p, f);
-        if (use == Use.UNSUPPORTED) throw new NotSupported(f);
+        if (use == Use.UNSUPPORTED) throw !p.shared() ? new NotSupported(f) : switch (f) {
+            case VIDEO -> new NotSupported(f, VIDEO_NEEDS_OWN_SERVER, NOT_SUPPORTED_CODE);
+            case HUB_TOKEN -> new NotSupported(f, HUB_TOKEN_SHARED, NOT_SUPPORTED_CODE);
+            default -> new NotSupported(f);
+        };
         if (use == Use.NEEDS_SERVER) throw new NotSupported(f, "Splitting a track into stems runs on a Fornax4j server:"
                 + " turn on Settings → Other apps and start Studio again, or set a server in Settings", NEEDS_SERVER_CODE);
         if (use == Use.OFF) throw new NotSupported(f, p.server() + switch (f) {

@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
  * bin/fornax from the installed distribution ({@code installDist}, which the test task runs first): as it ships, reached
@@ -72,6 +73,20 @@ class LauncherTest {
         Run bad = run(rendered, Map.of("FORNAX_JAVA", "/nonexistent/java"), "--version");
         assertEquals(1, bad.code(), bad.output());
         assertTrue(bad.output().contains("Java 22 or newer"), bad.output());
+    }
+
+    /**
+     * A Java written into the launcher (install.sh writes the one it found) that is gone since: JAVA_HOME doesn't
+     * pick another, so the message says to install again or set FORNAX_JAVA, not to set JAVA_HOME.
+     */
+    @Test
+    void saysWhenTheJavaWrittenInIsGone() throws Exception {
+        Path rendered = render(Map.of("@FORNAX_JAVA@", tmp.resolve("gone/bin/java").toString()));
+        Run r = run(rendered, Map.of(), "--version");
+        assertEquals(1, r.code(), r.output());
+        assertTrue(r.output().contains("written into this launcher"), r.output());
+        assertTrue(r.output().contains("FORNAX_JAVA"), r.output());
+        assertFalse(r.output().contains("set JAVA_HOME"), r.output());
     }
 
     /**
@@ -136,6 +151,36 @@ class LauncherTest {
         Run plain = run(onPath, Map.of("FORNAX_JAVA", java.toString()), "chat");
         assertTrue(plain.output().lines().toList().contains(self), plain.output());
         assertFalse(plain.output().contains(Detach.CHILD_PROPERTY), plain.output());
+    }
+
+    /**
+     * The shared server's library path on macOS comes as FORNAX_DYLD_LIBRARY_PATH, as macOS takes DYLD_* out of
+     * /bin/sh's environment: the launcher exports it as DYLD_LIBRARY_PATH for java; without it, sets none. The stand-in
+     * for java is a Java source file run by this JVM's java, as a real one is: macOS takes DYLD_* out of a protected
+     * binary's environment too, such as a {@code #!/bin/sh} stand-in's, and kills a copy of one run from elsewhere,
+     * while java keeps them (#1281).
+     */
+    @Test
+    void exportsTheMacLibraryPathForJava() throws Exception {
+        String self = java();
+        assumeFalse(self.chars().anyMatch(Character::isWhitespace), "a #! line can't name " + self);
+        Path java = Files.writeString(tmp.resolve("java"), "#!" + self + " --source " + Runtime.version().feature() + "\n"
+                + """
+                class Dyld {
+                    public static void main(String[] args) {
+                        String v = System.getenv("DYLD_LIBRARY_PATH");
+                        System.out.println("dyld [" + (v == null ? "unset" : v) + "]");
+                    }
+                }
+                """);
+        Files.setPosixFilePermissions(java, PosixFilePermissions.fromString("rwx------"));
+        Path fornax = install().resolve("bin/fornax");
+        Run r = run(fornax, Map.of("FORNAX_JAVA", java.toString(), "FORNAX_DYLD_LIBRARY_PATH", "/opt/a b:/opt/c"),
+                "server");
+        assertEquals(0, r.code(), r.output());
+        assertTrue(r.output().lines().toList().contains("dyld [/opt/a b:/opt/c]"), r.output());
+        Run none = run(fornax, Map.of("FORNAX_JAVA", java.toString()), "server");
+        assertTrue(none.output().lines().toList().contains("dyld [unset]"), none.output());
     }
 
     /** bin/fornax with placeholders replaced, as an installer writes it into a folder on PATH. */

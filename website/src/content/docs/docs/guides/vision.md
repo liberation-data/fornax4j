@@ -209,9 +209,11 @@ From trying them on synthetic documents and parts:
 - **MedGemma** (Gemma 3's vision) gives each image 256 tokens. It read the invoice to JSON correctly in about 6 s.
   Asked greedy for free text, a chest X-ray review, it can end with a list of "Cannot assess for ..." lines that
   repeats until `maxTokens` runs out, or stop after about 170 tokens, depending on the GPU's rounding. A light frequency
-  penalty (0.3: `withFrequencyPenalty(0.3)` on a `ChatRequest`, `frequency_penalty` on the server) ends it on every
-  backend tried; Studio's Inspect window asks it for free text with one (not with a JSON schema, where a count
-  penalty could shift the keys and digits the schema forces).
+  penalty (0.3) ends it on every backend tried, so that is MedGemma's default for free text, in-process through
+  fornax-api, on the server, in `fornax see` and in Studio's Inspect window, unless the request sets its own (0 turns it
+  off); a request with a JSON schema is asked without it, as a count penalty could shift the keys and digits the schema
+  forces (see [A model's own defaults](/docs/guides/fornax-api/#a-models-own-defaults)). A `LlamaModel` you load
+  yourself, as here, is asked as you give it: `Options.withFrequencyPenalty(0.3)` for free text.
 - **Qwen3.5 needs thinking off.** Qwen3.5 4B read the invoice to JSON correctly in about 8 s (9B in 12 s), as
   Qwen3-VL 4B did in about 7 s. With thinking on it can reason until `maxTokens` runs out,
   so ask it with `withThinking(false)`; `fornax see` and Studio's Inspect window do that for it.

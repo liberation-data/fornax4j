@@ -1,6 +1,7 @@
 package org.fornax4j.speech;
 
 import org.fornax4j.Audio;
+import org.fornax4j.Models;
 import org.fornax4j.api.Fornax;
 import org.fornax4j.api.FornaxConfig;
 import org.fornax4j.api.SpeedMethod;
@@ -30,6 +31,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * mean F0 within 3% of 1's); a stretched one adds no clicks (no step between samples much past the largest of its speech at 1). Each
  * model's renders share a seed, so a model whose speech varies from run to run is compared with itself.
  */
+@Models("whisper-large-v3-turbo")
 class SpeechSpeedIT {
     /**
      * Two clauses, about six seconds: long enough for a steady pitch figure. On one short sentence Kokoro's intonation
@@ -56,6 +58,7 @@ class SpeechSpeedIT {
 
     @ParameterizedTest
     @ValueSource(strings = {"kokoro", "zonos3-mini", "voxcpm2", "lfm3-audio"})
+    @Models({"kokoro", "zonos3-mini", "voxcpm2", "lfm3-audio"})
     void theSpeedIsTheRateAskedForAndTheWordsStay(String model) {
         assumeTrue(available(model), "not downloaded: fornax pull " + model);
         try (var tts = new TtsModel(model)) {   // the alias: its GGUF and its mmproj, downloaded already (above)

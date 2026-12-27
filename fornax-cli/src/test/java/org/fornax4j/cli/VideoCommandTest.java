@@ -113,7 +113,7 @@ class VideoCommandTest {
         int code = Main.run(new String[] {"video", "ltx-2.5-distilled", "a fox", "-o", tmp.resolve("a.mp4").toString()},
                 () -> hub, new PrintStream(out, true, StandardCharsets.UTF_8), new PrintStream(err, true, StandardCharsets.UTF_8));
         assertEquals(1, code, err());
-        assertTrue(err().contains("[fornax] downloading ltx-2.5-distilled: ") && err().contains("HF_HUB_OFFLINE is set"), err());
+        assertTrue(err().contains("[fornax] downloading ltx-2.5-distilled: ") && err().contains("offline(true)"), err());
         assertFalse(Files.exists(tmp.resolve("a.mp4")));
     }
 

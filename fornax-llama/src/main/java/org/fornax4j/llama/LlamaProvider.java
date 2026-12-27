@@ -7,6 +7,7 @@ import org.fornax4j.InProcessProvider;
 import org.fornax4j.LocalModels;
 import org.fornax4j.LocalModels.Found;
 import org.fornax4j.LocalRuntime;
+import org.fornax4j.Worker;
 import org.fornax4j.api.Capability;
 import org.fornax4j.api.Chat;
 import org.fornax4j.api.ChatDelta;
@@ -148,12 +149,15 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
         String gguf = f.file("gguf").toString();
         int context = c.size();
         int slots = slots(f);
-        if (slots > 1) return new LlamaModel(gguf, null, -1, context, slots, chatSlots.fullWindowCache());
+        // its worker, where fornax.isolation asks for one, given the runtime's environment (#1273)
+        Worker.Options worker = workerOptions();
+        if (slots > 1) return LlamaModel.load(gguf, null, LlamaModel.Mode.CHAT, -1, context, slots,
+                chatSlots.fullWindowCache(), worker);
         return switch (f.use()) {
-            case CHAT -> new LlamaModel(gguf, vision(f) ? f.file("mmproj").toString() : null, -1, context, 1,
-                    chatSlots.fullWindowCache());
-            case EMBEDDING -> new LlamaModel(gguf, -1, context, LlamaModel.Mode.EMBED);
-            case RERANK -> new LlamaModel(gguf, -1, context, LlamaModel.Mode.RERANK);
+            case CHAT -> LlamaModel.load(gguf, vision(f) ? f.file("mmproj").toString() : null, LlamaModel.Mode.CHAT, -1,
+                    context, 1, chatSlots.fullWindowCache(), worker);
+            case EMBEDDING -> LlamaModel.load(gguf, null, LlamaModel.Mode.EMBED, -1, context, 1, true, worker);
+            case RERANK -> LlamaModel.load(gguf, null, LlamaModel.Mode.RERANK, -1, context, 1, true, worker);
             default -> throw new IllegalStateException(f.id() + ": llama.cpp loads no model for " + f.use() + " here");
         };
     }
@@ -246,9 +250,37 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      * them as they are; else as it is. Asked once the model is loaded, so a GGUF this call downloaded is read.
      */
     String withHistory(String model, String requestJson) {
-        requestJson = thinking(model, requestJson);
+        requestJson = forCatalogue(model, requestJson);
         String generic = genericRequest(model, requestJson);
         return generic != null ? generic : requestJson;
+    }
+
+    /**
+     * The request as the model by this name is sent it, the one place a chat request meets the model's catalogue entry:
+     * in-process ({@link Handle}'s chats) and from a server ({@link #chatJson(String, String, Consumer, Stopper,
+     * LoadListener)}, which a Fornax4j Server's {@code /v1/chat/completions} and its clients reach) alike. With
+     * {@code "thinks": false} for a catalogue model that never thinks ({@link #thinking}), and the model's own
+     * sampling where the request sets none ({@link #chatDefaults}).
+     *
+     * <p>Public for fornax-server's tests, which check that a server's request is sent as the same request in-process
+     * is (#835). <b>Not API.</b>
+     */
+    public static String forCatalogue(String model, String requestJson) {
+        return chatDefaults(model, thinking(model, requestJson));
+    }
+
+    /**
+     * The request with the model's catalogue defaults ({@link ModelCatalog#chatDefaults}) where it sets none: MedGemma's
+     * frequency penalty, for a request with no {@code frequency_penalty} of its own and no schema, grammar or tools to
+     * constrain its output ({@link org.fornax4j.hub.ModelSet.ChatDefaults#constrained}). An explicit value, 0 included,
+     * is kept. A model without defaults, and one outside the catalogue, are sent the request as it is.
+     */
+    static String chatDefaults(String model, String requestJson) {
+        var defaults = ModelCatalog.chatDefaults(model);
+        if (defaults.isEmpty()) return requestJson;
+        Map<String, Object> req = Json.map(Json.parse(requestJson));
+        Map<String, Object> with = defaults.applyTo(req);
+        return with == req ? requestJson : Json.write(with);
     }
 
     /**
@@ -281,7 +313,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      * that calls no tools but has earlier calls and results is streamed as any other, with them written as text.
      */
     private String chatOn(LlamaModel m, String model, String requestJson, Consumer<String> onContent, Stopper stop) {
-        requestJson = thinking(model, requestJson);
+        requestJson = forCatalogue(model, requestJson);
         String generic = genericRequest(model, requestJson);
         if (generic == null) return chatJsonOn(m, requestJson, onContent, stop);
         if (!GenericTools.callsTools(requestJson)) return chatJsonOn(m, generic, onContent, stop);   // history alone

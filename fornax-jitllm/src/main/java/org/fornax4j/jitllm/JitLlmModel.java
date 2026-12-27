@@ -29,7 +29,8 @@ import java.util.function.Function;
  * {@link Message}s and {@link Options} as {@code LlamaModel} and gives the same {@link Result}, so code written for
  * one runs on the other: {@code chat}, {@code chatJson} (what fornax-server serves), {@code embed} and
  * {@code embeddings}, streaming, the async methods and {@code cancel}. jitllm samples with temperature and top-p
- * only: {@link Options#minP()} is ignored, as is {@link Options#reasoningEffort()}. Images, audio, tools, JSON-schema constrained output and reranking stay with
+ * only: {@link Options#minP()} is ignored, as is {@link Options#reasoningEffort()}, and a {@link Options#frequencyPenalty()}
+ * other than 0 is refused. Images, audio, tools, JSON-schema constrained output and reranking stay with
  * {@code LlamaModel}.
  *
  * <p>jitllm needs a TornadoVM SDK ({@code TORNADOVM_HOME}) and the JVM options it lists. When this JVM was started
@@ -67,7 +68,16 @@ public final class JitLlmModel implements AutoCloseable {
 
     /** A chat or embedding model, in-process if this JVM has TornadoVM, else in a worker of its own. */
     public JitLlmModel(String ggufPath, int contextSize, Mode mode) {
-        this(locate(sdkFirst(ggufPath)), contextSize, mode, inProcessPossible() ? null : workerFor(ggufPath), true);
+        this(ggufPath, contextSize, mode, Worker.Options.DEFAULT);
+    }
+
+    /**
+     * {@link #JitLlmModel(String, int, Mode)}, its worker, where it needs one, started with {@code worker} (and
+     * TornadoVM's arguments): a runtime's, which gives it the runtime's environment
+     * ({@link Worker.Options#environmentEdit}, {@code InProcessProvider.workerOptions}, #1273).
+     */
+    JitLlmModel(String ggufPath, int contextSize, Mode mode, Worker.Options worker) {
+        this(locate(sdkFirst(ggufPath)), contextSize, mode, inProcessPossible() ? null : workerFor(ggufPath, worker), true);
     }
 
     /** The path as given, once a model that will need a worker has its TornadoVM SDK: said before any download. */
@@ -182,6 +192,15 @@ public final class JitLlmModel implements AutoCloseable {
             throw new UnsupportedOperationException("jitllm runs language models only: use LlamaModel for images and audio");
     }
 
+    /**
+     * Refuses a frequency penalty other than 0, as {@code chatJson} does: jitllm samples with temperature and top-p
+     * alone, and a reply without it would pass for one with it.
+     */
+    static void requireNoPenalty(Options o) {
+        if (o.frequencyPenalty() != null && o.frequencyPenalty() != 0)
+            throw ChatJson.badRequest("frequency_penalty isn't supported by the jitllm engine");
+    }
+
     public Result chat(List<Message> messages, Options o) { return chat(messages, o, null); }
 
     /**
@@ -216,6 +235,7 @@ public final class JitLlmModel implements AutoCloseable {
     Result chatOn(Call call, List<Message> messages, Options o, Consumer<String> onPiece, Consumer<String> onReasoning) {
         requireMode(Mode.CHAT, "chat");
         requireText(messages);
+        requireNoPenalty(o);
         return split(opensInside, onPiece, onReasoning, pieces -> remote != null
                 ? JitLlmService.decodeResult(remote(call, "chat", JitLlmService.chatArgs(messages, o, pieces != null), pieces))
                 : local.chat(call, ChatJson.Request.of(messages, o), pieces).result());
@@ -330,8 +350,10 @@ public final class JitLlmModel implements AutoCloseable {
                 && Integer.getInteger("tornado.tvm.maxbytecodesize", 0) >= MAX_BYTECODE;
     }
 
-    private static Worker workerFor(String ggufPath) {
-        return new Worker(fileName(ggufPath), Worker.Options.DEFAULT.withJvmArgs(TornadoJvm.workerArgs().toArray(String[]::new)));
+    private static Worker workerFor(String ggufPath) { return workerFor(ggufPath, Worker.Options.DEFAULT); }
+
+    private static Worker workerFor(String ggufPath, Worker.Options options) {
+        return new Worker(fileName(ggufPath), options.withJvmArgs(TornadoJvm.workerArgs().toArray(String[]::new)));
     }
 
     private static String fileName(String path) {

@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -20,6 +21,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * The reference embeddings are llama.cpp's own llama-embedding on the same model and texts, with EmbeddingGemma's
  * prefixes written out (scripts/embedding-reference.sh ... embeddinggemma-2 writes them).
  */
+@Models("unsloth/embeddinggemma-2-GGUF/embeddinggemma-2-Q8_0.gguf")
 class EmbeddingGemmaIT {
     static final Weights W = Weights.EMBEDDINGGEMMA_2;
     static LlamaModel model;

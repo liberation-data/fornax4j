@@ -1,5 +1,6 @@
 package org.fornax4j.tts;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.Audio;
 
@@ -11,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** close() against Kokoro-82M: each test loads its own instance and closes it. */
+@Models("kokoro")
 class TtsCloseIT {
     static final TtsModel.Weights W = TtsModel.Weights.KOKORO;
     static final String TEXT = String.join(" ", Collections.nCopies(12, "Fornax runs open generative models inside your Java application."));

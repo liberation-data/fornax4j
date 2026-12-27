@@ -88,6 +88,8 @@ public final class FornaxHub {
     private final HubHttp http;
     private final long reserveBytes;
     private final boolean offline;
+    /** What makes this hub offline, as a refusal says it; null for online. */
+    private final String offlineWhy;
     private final List<ModelSet> catalogue;
     private final RepoIndex index;
     /** The fine-tunes pulls have kept ({@link FineTunes}), in {@code sets/} of the builder's {@link Builder#home}. */
@@ -95,20 +97,29 @@ public final class FornaxHub {
     /** The repos and commits whose model card this hub has asked the Hub for, found or not: each is asked for once. */
     private final Set<String> cardsAsked = ConcurrentHashMap.newKeySet();
 
+    /** What this hub was built with, its own copy: for {@link #forShared}. */
+    private final Builder settings;
+
     private FornaxHub(Builder b) {
+        this.settings = b.copy();
         this.cache = new CacheLayout(b.cacheRoot != null ? b.cacheRoot : HfCache.root());
         this.folders = b.folders != null ? b.folders : ModelFolders.configured();
-        // refused at the Hub's first use, not here: what is on disk is still served
-        RepoIndex.Endpoint endpoint = RepoIndex.Endpoint.of(() -> b.endpoint != null ? RepoIndex.endpoint(b.endpoint) : RepoIndex.endpoint());
+        // refused at the Hub's first use, not here: what is on disk is still served. How it is made offline, as a Hub
+        // it can't reach says it: the environment's HF_HUB_OFFLINE where the builder wasn't given offline, else what
+        // it was given with it (the shared server's config), else the app's offline(true)
+        RepoIndex.Endpoint endpoint = RepoIndex.Endpoint.of(() -> b.endpoint != null ? RepoIndex.endpoint(b.endpoint) : RepoIndex.endpoint(),
+                b.offline == null ? RepoIndex.GO_OFFLINE_ENV : b.goOffline != null ? b.goOffline : GO_OFFLINE_GIVEN);
         HubToken.Found found = b.token != null ? null : HubToken.found().orElse(null);   // found once, as it is built
         java.util.function.Supplier<HubToken.Found> token = b.token != null ? b.token : () -> found;
         HttpClient client = b.httpClient != null ? b.httpClient : HubHttp.defaultClient();
         this.http = new HubHttp(endpoint, token, client, b.retryDelay);
         this.reserveBytes = b.reserveBytes;
         this.offline = b.offline != null ? b.offline : envFlag("HF_HUB_OFFLINE");
+        this.offlineWhy = !offline ? null : b.offline == null ? RepoIndex.OFFLINE_ENV
+                : b.offlineWhy != null ? b.offlineWhy : RepoIndex.OFFLINE_GIVEN;
         this.catalogue = b.catalogue != null ? List.copyOf(b.catalogue) : ModelCatalog.all();
-        this.index = new RepoIndex(endpoint, token, offline, client);   // one client: the builder's, if given
-        this.fineTunes = new FineTunes(b.home != null ? b.home.resolve("sets") : FornaxHome.sets());
+        this.index = new RepoIndex(endpoint, token, offlineWhy, client);   // one client: the builder's, if given
+        this.fineTunes = new FineTunes(b.sets != null ? b.sets : b.home != null ? b.home.resolve("sets") : FornaxHome.sets());
     }
 
     /**
@@ -123,6 +134,71 @@ public final class FornaxHub {
     public Path cacheRoot() { return cache.root(); }
 
     /**
+     * The index this hub asks the Hub with: its endpoint, its token and its offline setting, as its pulls have them. So
+     * a caller that reads a repo's files first ({@code fornax pull}) sends the token the download will (#1261).
+     */
+    public RepoIndex index() { return index; }
+
+    /**
+     * A hub like this one, built with the same settings, but for the shared server (#1261): on the Hugging Face cache
+     * {@code cacheRoot}, with the token in {@code tokenFile} alone ({@link Builder#tokenFile}), the fine-tune sets
+     * in {@code sets} ({@link Builder#sets}) and the model folders {@code folders}; and, unless this hub's builder was
+     * given them, the Hub at {@value #DEFAULT_ENDPOINT}, online. How the shared server reads the account's cache,
+     * token, sets and folders, and asks the one Hub, whatever the environment that started it says, rather than
+     * {@link HfCache#root()}'s, {@code HF_TOKEN}, {@link FornaxHome#sets()}, {@code FORNAX_MODEL_DIRS},
+     * {@code HF_ENDPOINT} and {@code HF_HUB_OFFLINE}. Not the Hub or offline setting its config names
+     * ({@code hub-endpoint}, {@code offline}): {@link #forSharedUnlessGiven} takes those (#1274).
+     */
+    public FornaxHub forShared(Path cacheRoot, Path tokenFile, Path sets, ModelFolders folders) {
+        Builder b = shared(cacheRoot, tokenFile, sets, folders, false);
+        if (b.endpoint == null) b.endpoint(URI.create(DEFAULT_ENDPOINT));
+        if (b.offline == null) b.offline(false);
+        return b.build();
+    }
+
+    /**
+     * {@link #forShared}, but each of the cache, the token, the fine-tune sets, the model folders, the Hub and the
+     * offline setting this hub's builder was given ({@link Builder#cacheRoot}, {@link Builder#token(String)} or
+     * {@link Builder#tokenFile}, {@link Builder#sets} or {@link Builder#home}, {@link Builder#modelFolders},
+     * {@link Builder#endpoint}, {@link Builder#offline}) is kept: the shared server's locations, {@code l}, take the
+     * place of only what its app left to the defaults, which would be the environment's: its model cache's {@code hub}
+     * folder and {@code token} file, its model folders, its Hub, and its offline setting, a refusal for which names the
+     * file ({@link org.fornax4j.api.SharedLocations#offlineWhy}), as a Hub it can't reach says to set it there; and
+     * {@code sets}, the shared server's ({@link FornaxHome#sharedSets}). How a {@code FornaxServer} built for the
+     * shared server's data directory takes them (#1273, #1274): what its builder was given, then
+     * {@code shared-server.properties}, then the account's defaults.
+     */
+    public FornaxHub forSharedUnlessGiven(org.fornax4j.api.SharedLocations l, Path sets) {
+        Builder b = shared(l.hubCache(), l.tokenFile(), sets, new ModelFolders(l.modelDirs()), true);
+        if (b.endpoint == null) b.endpoint(l.hubEndpoint());
+        if (b.offline == null) {
+            b.offline(l.offline(), l.offlineWhy());
+            b.goOffline = "with " + org.fornax4j.api.SharedLocations.OFFLINE + " = true in "
+                    + (l.configFile() != null ? l.configFile() : org.fornax4j.api.SharedLocations.FILE);
+        }
+        return b.build();
+    }
+
+    private Builder shared(Path cacheRoot, Path tokenFile, Path sets, ModelFolders folders, boolean keepGiven) {
+        java.util.Objects.requireNonNull(folders, "folders");
+        Builder b = settings.copy();
+        if (!keepGiven || b.cacheRoot == null) b.cacheRoot(cacheRoot);
+        if (!keepGiven || b.token == null) b.tokenFile(tokenFile);
+        if (!keepGiven || b.sets == null && b.home == null) b.sets(sets);
+        if (!keepGiven || b.folders == null) b.modelFolders(folders);
+        return b;
+    }
+
+    /** How a hub its app built {@link Builder#offline(boolean) offline(...)} is made offline, as a Hub it can't reach says it. */
+    static final String GO_OFFLINE_GIVEN = "with the app's hub built offline(true)";
+
+    /**
+     * The Hub asked when {@code HF_ENDPOINT} is unset, and by the shared server when its config names no
+     * {@code hub-endpoint} (#1274).
+     */
+    public static final String DEFAULT_ENDPOINT = org.fornax4j.api.SharedLocations.DEFAULT_HUB_ENDPOINT;
+
+    /**
      * Whether this hub sends the Hub a token: the one its builder was given, or with none given, the one
      * {@link HubToken#find()} found ({@code HF_TOKEN}, or the token file {@code hf auth login} writes); for a
      * {@linkplain Builder#token(java.util.function.Supplier, String) token that changes}, whether it gives one now. An
@@ -131,6 +207,18 @@ public final class FornaxHub {
     public boolean sendsToken() { return http.hasToken(); }
 
     public ModelFolders modelFolders() { return folders; }
+
+    /** Whether this hub asks the Hub nothing ({@link Builder#offline}). */
+    public boolean offline() { return offline; }
+
+    /**
+     * The Hub this hub asks ({@link Builder#endpoint}, else {@code HF_ENDPOINT}, else {@value #DEFAULT_ENDPOINT}), as
+     * {@link RepoIndex#endpoint(URI)} has it: without a trailing {@code /}, a user name or a password.
+     *
+     * @throws IllegalArgumentException for one it can't use, as each use of the Hub throws, saying why without
+     *         repeating it
+     */
+    public URI endpoint() { return http.endpoint().get(); }
 
     // ---- find ----
 
@@ -692,7 +780,7 @@ public final class FornaxHub {
                 continue;
             }
             if (offline) throw new HubException(Reason.OFFLINE, s.repo(), set.id() + ": " + s.repo() + " " + s.file()
-                    + " is not on disk, and HF_HUB_OFFLINE is set." + folders.whereToPut(s));
+                    + " is not on disk, and " + offlineWhy + "." + folders.whereToPut(s));
             listener.progress(new PullProgress(set, p, i, parts.size(), Phase.CHECKING, 0, -1, 0, -1, 0));
             RemoteFile rf = http.head(s, cancel);
             if (s.sha256() != null && !s.sha256().equals(rf.etag()))   // the download is checked against rf's etag: so, this
@@ -836,8 +924,8 @@ public final class FornaxHub {
                 progress.started(index, sizeOrZero(part));
                 try {
                     http.download(rf, part, bytes -> progress.event(index, Phase.DOWNLOADING, bytes, item.size(), false), cancel);
-                } catch (HubException e) {   // a bad download is deleted: so is its note
-                    if (!Files.exists(part)) Files.deleteIfExists(cache.pending(repo, etag));
+                } catch (HubException e) {   // a bad download is deleted: so is its note; one that couldn't reach the Hub keeps it
+                    if (e.reason() != Reason.UNREACHABLE && !Files.exists(part)) Files.deleteIfExists(cache.pending(repo, etag));
                     throw e;
                 }
                 Files.move(part, blob, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
@@ -1520,17 +1608,57 @@ public final class FornaxHub {
         private HttpClient httpClient;
         private long reserveBytes = 1_000_000_000L;
         private Boolean offline;
+        private String offlineWhy;
+        /** How the hub is made offline, as a Hub it can't reach says it, where {@link #offline} was given with it; null for the app's. */
+        private String goOffline;
         private Duration retryDelay = Duration.ofSeconds(1);
         private Collection<ModelSet> catalogue;
         private Path home;
+        private Path sets;
 
         private Builder() {}
 
+        /** A builder of the same settings, apart from this one. */
+        Builder copy() {
+            Builder c = new Builder();
+            c.cacheRoot = cacheRoot;
+            c.folders = folders;
+            c.endpoint = endpoint;
+            c.token = token;
+            c.httpClient = httpClient;
+            c.reserveBytes = reserveBytes;
+            c.offline = offline;
+            c.offlineWhy = offlineWhy;
+            c.goOffline = goOffline;
+            c.retryDelay = retryDelay;
+            c.catalogue = catalogue;
+            c.home = home;
+            c.sets = sets;
+            return c;
+        }
+
         /**
-         * Fornax4j's own folder, whose {@code sets/} keeps the fine-tunes pulls assemble ({@link FineTunes}); default
-         * {@link FornaxHome#root()}.
+         * A folder of the app's own, whose {@code sets/} keeps the fine-tunes pulls assemble ({@link FineTunes}), in
+         * place of the account's ({@link FornaxHome#sets()}, which {@code FORNAX_HOME} doesn't move, #1261);
+         * {@link #sets} wins over it.
          */
         public Builder home(Path home) { this.home = home; return this; }
+
+        /**
+         * The fine-tune sets' folder itself, in place of the account's ({@link FornaxHome#sets()}) and of
+         * {@code sets/} in {@link #home}: for an app that keeps its sets elsewhere, and the shared server, which names
+         * its own ({@link FornaxHome#sharedSets}), not {@link FornaxHome#sets()}, which follows an app's settings.
+         */
+        public Builder sets(Path sets) { this.sets = java.util.Objects.requireNonNull(sets, "sets"); return this; }
+
+        /**
+         * The token in {@code file} alone, read once as the hub is built: none when it is missing, empty or unreadable.
+         * Never {@code HF_TOKEN}: the shared server's, its model cache's {@code token} (#1261).
+         */
+        public Builder tokenFile(Path file) {
+            this.token = HubToken.file(java.util.Objects.requireNonNull(file, "file"));
+            return this;
+        }
 
         /** The Hugging Face cache to read and pull into (default {@link HfCache#root()}). */
         public Builder cacheRoot(Path root) { this.cacheRoot = root; return this; }
@@ -1580,7 +1708,18 @@ public final class FornaxHub {
         public Builder reserveBytes(long bytes) { this.reserveBytes = bytes; return this; }
 
         /** No network: a pull of a missing part fails at once (default: whether {@code HF_HUB_OFFLINE} is set). */
-        public Builder offline(boolean offline) { this.offline = offline; return this; }
+        public Builder offline(boolean offline) { return offline(offline, null); }
+
+        /**
+         * {@link #offline(boolean)}, with what makes it offline in words, such as
+         * {@code offline = true in /etc/fornax4j/shared-server.properties}: a refusal for being offline says it, after
+         * "needs the Hub, and", so that the user knows what to change. Null for the app's own setting, said as such.
+         */
+        public Builder offline(boolean offline, String why) {
+            this.offline = offline;
+            this.offlineWhy = why;
+            return this;
+        }
 
         /** The pause before retrying a dropped connection, growing with each try in a row that adds no bytes (default 1 s). */
         public Builder retryDelay(Duration delay) { this.retryDelay = delay; return this; }

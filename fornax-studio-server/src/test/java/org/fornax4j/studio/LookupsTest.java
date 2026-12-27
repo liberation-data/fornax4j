@@ -6,6 +6,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.fornax4j.LocalModels;
+import org.fornax4j.http.TestHttpServers;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.GgufHeaderTest;
 import org.fornax4j.hub.HubException;
@@ -15,8 +16,6 @@ import org.fornax4j.hub.RepoIndex;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -86,7 +85,7 @@ class LookupsTest {
         repos.put("acme/tiny-GGUF", Map.of("tiny-Q4_K_M.gguf", PullsTest.bytes(40_000, 1), "tiny-Q8_0.gguf", PullsTest.bytes(70_000, 2),
                 "README.md", "card".getBytes(StandardCharsets.UTF_8)));
         cards.put("acme/tiny-GGUF", Map.of("cardData", Map.of("license", "apache-2.0"), "gated", false, "gguf", Map.of("architecture", "llama")));
-        hub = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        hub = TestHttpServers.loopback();
         hub.createContext("/", ex -> {
             String path = ex.getRequestURI().getPath();
             String auth = ex.getRequestHeaders().getFirst("Authorization");
@@ -171,7 +170,7 @@ class LookupsTest {
         if (h != null) h.countDown();   // a transfer still held: let it go, so the Hub stops
         server.stop();
         studio.close();
-        hub.stop(0);
+        TestHttpServers.stop(hub);
     }
 
     private static void send(com.sun.net.httpserver.HttpExchange ex, int status, String body) throws IOException {

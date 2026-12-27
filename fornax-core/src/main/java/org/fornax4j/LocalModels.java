@@ -1154,7 +1154,7 @@ public final class LocalModels {
             return f == null || f.named() == null || f.path().isEmpty() || f.commit().isEmpty() ? p : pinned(f);
         }).toList();
         return new ModelSet(set.id(), set.kind(), set.title(), set.engine(), parts, set.license(), set.gated(),
-                set.aliases(), set.capabilities(), set.optional(), set.fineTune());
+                set.aliases(), set.capabilities(), set.optional(), set.fineTune(), set.chatDefaults());
     }
 
     /**

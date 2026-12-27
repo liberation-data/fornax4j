@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -34,6 +35,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * being killed mid-generation. Skipped unless the model is in the Hugging Face cache (or at -Dfornax.test.smallGguf)
  * and the native library is built.
  */
+@Models("qwen3-0.6b")
 class LlamaIsolatedIT {
     static final String REPO = "Qwen/Qwen3-0.6B-GGUF", FILE = "Qwen3-0.6B-Q8_0.gguf";
     static final List<Message> FORNAX = List.of(Message.user("Reply with exactly the word: fornax /no_think"));

@@ -8,6 +8,8 @@ on:
   pull_request:
     paths:
       - '.github/workflows/metal-smoke.yml'
+      - '.github/jdk-pins.txt'
+      - '.github/actions/setup-jdk/**'
       - '.github/metal-smoke/**'
 
 permissions:
@@ -37,10 +39,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-java@v6
+      - uses: ./.github/actions/setup-jdk
         with:
-          distribution: temurin
-          java-version: 25
+          version: 25
           cache: maven
           cache-dependency-path: .github/metal-smoke/pom.xml
 

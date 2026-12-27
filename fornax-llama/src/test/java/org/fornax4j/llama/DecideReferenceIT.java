@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.HfCache;
 import org.fornax4j.api.internal.Decisions;
@@ -23,6 +24,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * ({@code http://127.0.0.1:8080}); skipped otherwise. On the CPU backend both (and {@code FORNAX_ALLOW_CPU=true}), where
  * a batch's shape doesn't change the kernels, they agree within {@link #CPU_TOLERANCE}.
  */
+@Models("qwen3-0.6b")
 class DecideReferenceIT {
     /** The most a label's logprob may differ from llama-server's on the CPU, in nats. */
     static final double CPU_TOLERANCE = 1e-3;

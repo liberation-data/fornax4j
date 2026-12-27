@@ -320,6 +320,13 @@ interface Engines extends AutoCloseable {
     List<org.fornax4j.llama.Devices.Device> devices();
 
     /**
+     * Who is told after a model loads or is unloaded ({@link org.fornax4j.ModelPool#onChange}), for {@code /health}'s
+     * devices to be listed again: on the thread that loaded or unloaded it, so it must not block. Engines without a pool
+     * tell nobody.
+     */
+    default void onLoadsChanged(Runnable listener) {}
+
+    /**
      * Does {@code action} to the model, and gives it as {@link #models} lists it after. Nothing is downloaded. The
      * actions are fornax-api's ({@link LocalProvider.Action}), so a server's model routes and {@code Fornax.load} and
      * the rest in-process name the same four.

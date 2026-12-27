@@ -29,8 +29,8 @@ import java.util.stream.Stream;
  * ComfyUI's layout, and takes the rest from the base set. {@link FineTuneRef} names one
  * ({@code ltx-2.5-distilled+owner/repo:q8_0}); {@link FornaxHub#fineTune} matches the repo's files to the base's parts and
  * checks each against the base's header before anything is downloaded; a pull pins the set (the repo's commit, each
- * part's sha256) and keeps it here, as a small JSON manifest in {@code sets/} under Fornax4j's own folder
- * ({@link FornaxHome}), so that its reference names it from then on, offline too, and it is listed, removed and evicted
+ * part's sha256) and keeps it here, as a small JSON manifest in the account's {@code sets/} folder
+ * ({@link FornaxHome#sets()}), so that its reference names it from then on, offline too, and it is listed, removed and evicted
  * as any set is.
  *
  * <p>A fine-tune behaves as its base wherever the catalogue keys behaviour on a set (steps, guidance, capabilities,
@@ -46,7 +46,7 @@ public final class FineTunes {
     /** The fine-tunes kept in {@code dir}, a {@code sets/} folder. */
     public FineTunes(Path dir) { this.dir = dir; }
 
-    /** The fine-tunes in the usual place: {@link FornaxHome#sets()}, as its settings name it now. */
+    /** The fine-tunes in the usual place: {@link FornaxHome#sets()}, the account's own. */
     public static FineTunes standard() { return new FineTunes(FornaxHome.sets()); }
 
     /** The folder the manifests are kept in. */
@@ -103,8 +103,8 @@ public final class FineTunes {
             });
         } catch (IOException e) {
             throw new HubException(HubException.Reason.CACHE_NOT_WRITABLE, null, set.id() + " couldn't be saved under " + dir
-                    + " (" + CacheLayout.why(e) + "), so its reference doesn't name it: make that folder writable, or set "
-                    + FornaxHome.ENV + " to one that is, and pull it again");
+                    + " (" + CacheLayout.why(e) + "), so its reference doesn't name it: make that folder writable, or name a"
+                    + " writable one to the hub (FornaxHub.Builder.sets), and pull it again");
         }
     }
 
@@ -234,9 +234,10 @@ public final class FineTunes {
 
     /**
      * The file in the folder whose lock is held while a manifest is written ({@link #locked}): left behind, so that
-     * FornaxHome, asking whether a folder has sets, passes over it.
+     * {@link org.fornax4j.api.SharedLocations#holdsSets}, asking whether a folder has sets, passes over it
+     * ({@link org.fornax4j.api.SharedLocations#SETS_LOCK}, the name's one home).
      */
-    static final String LOCK = ".names.lock";
+    static final String LOCK = org.fornax4j.api.SharedLocations.SETS_LOCK;
 
     /** The names' lock held by one thread of this JVM at a time (a file lock is the process's): {@link #locked}. */
     private static final Object NAMING = new Object();
@@ -383,7 +384,7 @@ public final class FineTunes {
     }
 
     /**
-     * The fine-tune as a set: its id the reference (its base by id), its kind, engine and capabilities the base's, a
+     * The fine-tune as a set: its id the reference (its base by id), its kind, engine, capabilities and chat defaults the base's, a
      * title that names the base, the repo and the variant, and the base's license with a note that the fine-tune's own
      * applies to its parts. A role whose source is the base's own part's file is the base's part, every source of it.
      */
@@ -398,7 +399,7 @@ public final class FineTunes {
             gated |= basePart && base.gated();
         }
         return new ModelSet(ft.reference().toString(), base.kind(), title(base, ft), base.engine(), parts, license(base, ft),
-                gated, List.of(), base.capabilities(), List.of(), ft);
+                gated, List.of(), base.capabilities(), List.of(), ft, base.chatDefaults());
     }
 
     /**

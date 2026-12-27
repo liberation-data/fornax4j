@@ -675,6 +675,30 @@ public final class LocalRuntime implements AutoCloseable {
     }
 
     /**
+     * What makes the environment of each {@link Worker} a load of this runtime's starts its own; null for nothing.
+     * Set by its host ({@link #workerEnvironment}).
+     */
+    private volatile Consumer<Map<String, String>> workerEnvironment;
+
+    /**
+     * Has each worker process one of this runtime's loads starts (an engine's, run in a {@link Worker} as
+     * {@code fornax.isolation=process} asks) given {@code edit} of its environment, after the variables every worker
+     * is given and before its engine's own ({@link Worker.Options#environmentEdit}): how the shared server gives its
+     * workers its model cache and model folders, and none of its caller's cache, Hub or folder variables, rather than
+     * the environment of whatever started it (#1273). Its providers hand it to each engine they load
+     * ({@code InProcessProvider.workerOptions}), so only this runtime's: an app's own runtime in the same JVM gives its
+     * workers its own, and a worker the JVM shares (the GGUF header reader's, the audio decoder's) none. Set by whoever
+     * embeds the runtime, before its first load; null for nothing (the default).
+     */
+    public void workerEnvironment(Consumer<Map<String, String>> edit) { this.workerEnvironment = edit; }
+
+    /**
+     * The options each worker one of this runtime's loads starts begins from: the defaults, with
+     * {@link #workerEnvironment} as their {@link Worker.Options#environmentEdit}.
+     */
+    Worker.Options workerOptions() { return Worker.Options.DEFAULT.withEnvironmentEdit(workerEnvironment); }
+
+    /**
      * Does {@code action} to the model by this name, as a Fornax4j Server's model routes and fornax-api's
      * {@code Fornax.load}, {@code unload}, {@code pin} and {@code unpin} in-process all do, so the two can't differ: a
      * load or pin takes only a model already downloaded ({@link LocalModels#findDownloaded}) that something can be asked
@@ -1514,6 +1538,29 @@ public final class LocalRuntime implements AutoCloseable {
         decide(g.gate(), r, Gate.Kind.INFO);
         same(r, before, before(r));
         return models.foundOnDisk(r);
+    }
+
+    /**
+     * Whether what the pool holds under this pool key may be told of: with a gate, INFO decided on the model as it was
+     * decided on when it was found (the model kept for the key, as it was resolved, by the name the key is told by,
+     * {@link NoRoomException#told}), so that the answer doesn't hang on its files still being there; true without a
+     * gate. For a host that names the pool's models to a caller beyond what it asked for (a refusal's holders): false
+     * where no model is kept for the key, so that a model is told of only when the gate has said it may be.
+     *
+     * @throws GateRefusedException as the gate refuses it, or fails to decide
+     */
+    public boolean mayInform(String poolKey) {
+        Gate g = gating().gate();
+        if (g == null) return true;
+        String id = NoRoomException.id(LocalModels.variantOf(poolKey));
+        Resolved r;
+        synchronized (decided) {
+            r = decided.entrySet().stream().filter(d -> d.getKey().key().equals(poolKey) && d.getKey().id().equals(id))
+                    .map(d -> d.getValue().model()).findFirst().orElse(null);
+        }
+        if (r == null) return false;
+        decide(g, r, Gate.Kind.INFO);
+        return true;
     }
 
     /** {@link LocalModels#gguf} with a gate: the GGUF of the files {@link #informed} decided on, or empty. */

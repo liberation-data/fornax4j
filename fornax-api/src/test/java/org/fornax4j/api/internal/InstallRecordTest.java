@@ -3,6 +3,7 @@ package org.fornax4j.api.internal;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -60,22 +61,66 @@ class InstallRecordTest {
         }
     }
 
-    /** install.sh's resolution: FORNAX_HOME, else XDG_DATA_HOME/fornax, else ~/.local/share/fornax; none on Windows. */
+    /**
+     * install.sh's resolution: FORNAX_HOME, else ~/.local/share/fornax under the account's home, which XDG_DATA_HOME
+     * no longer moves (#1261); none on Windows.
+     */
     @Test void theInstallHomeIsInstallShs() {
         Map<String, String> none = Map.of();
         assertEquals(Path.of("/home/jo/.local/share/fornax"),
                 InstallRecord.home(none::get, "Linux", "/home/jo").orElseThrow());
         assertEquals(Path.of("/home/jo/.local/share/fornax"),
                 InstallRecord.home(none::get, "Mac OS X", "/home/jo").orElseThrow(), "the Mac's as Linux's");
-        assertEquals(Path.of("/xdg/fornax"),
-                InstallRecord.home(Map.of("XDG_DATA_HOME", "/xdg")::get, "Linux", "/home/jo").orElseThrow());
+        assertEquals(Path.of("/home/jo/.local/share/fornax"),
+                InstallRecord.home(Map.of("XDG_DATA_HOME", "/xdg")::get, "Linux", "/home/jo").orElseThrow(),
+                "XDG_DATA_HOME no longer moves it");
         assertEquals(Path.of("/opt/fx"), InstallRecord.home(Map.of("FORNAX_HOME", "/opt/fx", "XDG_DATA_HOME",
                 "/xdg")::get, "Linux", "/home/jo").orElseThrow());
-        assertEquals(Path.of("/xdg/fornax"), InstallRecord.home(Map.of("FORNAX_HOME", " /opt/fx", "XDG_DATA_HOME",
-                "/xdg")::get, "Linux", "/home/jo").orElseThrow(),
-                "not stripped: install.sh takes it as unset too");
-        assertEquals(Path.of("/home/jo/.local/share/fornax"), InstallRecord.home(Map.of("FORNAX_HOME", "fx",
-                "XDG_DATA_HOME", "")::get, "Linux", "/home/jo").orElseThrow(), "one not a full path is unset");
+        assertEquals(Path.of("/home/jo/.local/share/fornax"), InstallRecord.home(Map.of("FORNAX_HOME", " /opt/fx")::get,
+                "Linux", "/home/jo").orElseThrow(), "not stripped: install.sh takes it as unset too");
+        assertEquals(Path.of("/home/jo/.local/share/fornax"), InstallRecord.home(Map.of("FORNAX_HOME", "fx")::get,
+                "Linux", "/home/jo").orElseThrow(), "one not a full path is unset");
         assertTrue(InstallRecord.home(none::get, "Windows 11", "C:\\Users\\jo").isEmpty());
+    }
+
+    /**
+     * Where apps look: the account's install home first, then XDG_DATA_HOME's, where install.sh installed up to 0.4.8,
+     * as a legacy place; FORNAX_HOME alone when it is set.
+     */
+    @Test void appsLookInTheAccountsThenTheLegacyXdgPlace() {
+        assertEquals(List.of(Path.of("/home/jo/.local/share/fornax")),
+                InstallRecord.homes(Map.<String, String>of()::get, "Linux", "/home/jo"));
+        assertEquals(List.of(Path.of("/home/jo/.local/share/fornax"), Path.of("/xdg/fornax")),
+                InstallRecord.homes(Map.of("XDG_DATA_HOME", "/xdg")::get, "Linux", "/home/jo"));
+        assertEquals(List.of(Path.of("/home/jo/.local/share/fornax")),
+                InstallRecord.homes(Map.of("XDG_DATA_HOME", "/home/jo/.local/share")::get, "Linux", "/home/jo"),
+                "the same place once");
+        assertEquals(List.of(Path.of("/home/jo/.local/share/fornax")),
+                InstallRecord.homes(Map.of("XDG_DATA_HOME", "xdg")::get, "Linux", "/home/jo"), "not a full path");
+        assertEquals(List.of(Path.of("/opt/fx")),
+                InstallRecord.homes(Map.of("FORNAX_HOME", "/opt/fx", "XDG_DATA_HOME", "/xdg")::get, "Linux", "/home/jo"));
+        assertTrue(InstallRecord.homes(Map.of("XDG_DATA_HOME", "/xdg")::get, "Windows 11", "C:\\Users\\jo").isEmpty());
+    }
+
+    /**
+     * Where the record is (#1261): the account's ~/.local/share/fornax, whatever FORNAX_HOME says, as install.sh writes
+     * it there; then one legacy place, read only when the account's has none: FORNAX_HOME, where install.sh up to 0.4.8
+     * wrote it, else XDG_DATA_HOME's. None on Windows.
+     */
+    @Test void theRecordIsInTheAccountsHomeThenALegacyPlace() {
+        Path account = Path.of("/home/jo/.local/share/fornax");
+        assertEquals(account, InstallRecord.recordHome("Linux", "/home/jo").orElseThrow());
+        assertTrue(InstallRecord.recordHome("Windows 11", "C:\\Users\\jo").isEmpty());
+        assertEquals(List.of(account), InstallRecord.recordHomes(Map.<String, String>of()::get, "Linux", "/home/jo"));
+        assertEquals(List.of(account, Path.of("/opt/fx")), InstallRecord.recordHomes(Map.of("FORNAX_HOME", "/opt/fx",
+                "XDG_DATA_HOME", "/xdg")::get, "Linux", "/home/jo"), "FORNAX_HOME's after the account's, not XDG's");
+        assertEquals(List.of(account, Path.of("/xdg/fornax")),
+                InstallRecord.recordHomes(Map.of("XDG_DATA_HOME", "/xdg")::get, "Linux", "/home/jo"));
+        assertEquals(List.of(account), InstallRecord.recordHomes(Map.of("FORNAX_HOME", account.toString())::get,
+                "Linux", "/home/jo"), "the same place once");
+        assertEquals(List.of(account, Path.of("/xdg/fornax")), InstallRecord.recordHomes(Map.of("FORNAX_HOME", "fx",
+                "XDG_DATA_HOME", "/xdg")::get, "Linux", "/home/jo"), "a FORNAX_HOME not a full path is unset");
+        assertTrue(InstallRecord.recordHomes(Map.of("FORNAX_HOME", "/opt/fx")::get, "Windows 11", "C:\\Users\\jo")
+                .isEmpty());
     }
 }

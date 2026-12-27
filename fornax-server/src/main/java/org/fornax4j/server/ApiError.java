@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /**
  * A failed request, as OpenAI's API reports one: an HTTP status and
@@ -76,6 +77,16 @@ final class ApiError extends RuntimeException {
 
     static ApiError badRequest(String message, String param) {
         return new ApiError(400, "invalid_request_error", message, param, null);
+    }
+
+    /**
+     * A chat whose reply the model wrote in a form the engine can't read (a tool call its chat format's parser doesn't
+     * know, say): a 500, {@code server_error} with the code {@code model_reply_unreadable}, as the engine's other
+     * failures are 500s. The model failed, not the request, which may well succeed when sent again: a 400 would tell
+     * the client to drop it (#1059).
+     */
+    static ApiError replyUnreadable(String message) {
+        return new ApiError(500, "server_error", message, null, "model_reply_unreadable");
     }
 
     /**
@@ -145,26 +156,153 @@ final class ApiError extends RuntimeException {
      * {@code max_context_length} it was trained for ({@code NoRoomException.maxContextLength}), for a client to offer a
      * smaller size. A pin refused for the pin cap has the {@code pin_cap_bytes} too ({@code NoRoomException.pinCapBytes}),
      * its {@code available_bytes} then what is left of the cap: the code stays {@code insufficient_memory}, which
-     * clients match on, and the field is how one tells that refusal from one for the budget.
+     * clients match on. {@code limit}, always last, says what refused it ({@link NoRoomException#limit}: {@code budget}
+     * or {@code pin_cap}), which is how a client tells the two apart, as the totals may be left out
+     * ({@link #withoutTotals}).
+     * <p>
+     * With rules about models, it names only those its caller may know of ({@link Access#knowing}): a model its
+     * listing leaves out ({@code GET /v1/models}), which {@code GET /v1/models/{id}} says isn't there, isn't in its
+     * {@code holders} or named in its message ({@link #named}). Every figure stays as the pool gives it. Where none is
+     * hidden from it, it is as it is without rules, byte for byte.
      */
     static ApiError insufficientMemory(NoRoomException refused) {
-        var e = refused.told();
+        return insufficientMemory(refused, Access.knowing());
+    }
+
+    /**
+     * {@link #insufficientMemory(NoRoomException)}, the holders weighed by {@code mayKnow}, by their pool keys: null
+     * where the caller may know of every model.
+     */
+    static ApiError insufficientMemory(NoRoomException refused, Predicate<String> mayKnow) {
+        return insufficientMemory(refused.told(), poolKeys(refused), mayKnow);
+    }
+
+    /**
+     * {@link #insufficientMemory(NoRoomException, Predicate)} of a refusal told by id, with its holders' pool keys in
+     * its order ({@link #poolKeys}): with {@code mayKnow}, no key for each holder (null, or not one each) hides every
+     * holder, as what can't be weighed isn't told.
+     */
+    static ApiError insufficientMemory(NoRoomException e, List<String> keys, Predicate<String> mayKnow) {
+        boolean[] known = new boolean[e.holders().size()];
+        java.util.Arrays.fill(known, true);
+        if (mayKnow != null) {
+            for (int i = 0; i < known.length; i++)
+                known[i] = keys != null && keys.size() == known.length && mayKnow.test(keys.get(i));
+        }
+        List<NoRoomException.Holder> shown = new ArrayList<>();
+        for (int i = 0; i < known.length; i++) if (known[i]) shown.add(e.holders().get(i));
         List<String> ids = new ArrayList<>();
         ids.add(e.model());
-        for (var h : e.holders()) ids.add(h.id());
+        for (var h : shown) ids.add(h.id());
         ids.sort(Comparator.comparingInt(String::length).reversed());   // an id inside a longer one is replaced after it
-        String message = e.getMessage();
+        String message = named(e.model(), e.getMessage(), e.pinCapBytes() >= 0, e.holders(), shown);
         for (String id : ids) message = message.replace(id, withoutPaths(id));
         List<Object> holders = new ArrayList<>();
-        for (var h : e.holders())
+        for (var h : shown)
             holders.add(Json.obj("id", unloadedAs(h.id()), "resident_bytes", h.bytes(), "pinned", h.pinned(),
                     "in_use", h.inUse()));
         Map<String, Object> extra = Json.obj("needed_bytes", e.needed(), "available_bytes", e.available(),
                 "budget_bytes", e.budget(), "holders", holders);
         if (e.maxContextLength() > 0) extra.put("max_context_length", e.maxContextLength());
         if (e.pinCapBytes() >= 0) extra.put("pin_cap_bytes", e.pinCapBytes());
+        extra.put("limit", e.limit());
         return new ApiError(409, "invalid_request_error", message, "model", "insufficient_memory", null, null, null, extra,
                 null);
+    }
+
+    /**
+     * The fields of an {@code insufficient_memory} 409 ({@link #insufficientMemory}) beside the error that it keeps for a
+     * caller that may not {@code observe} the server ({@link #withoutTotals}), in their order: the model's own figures,
+     * what holds the memory, and what refused it. Any other, such as the server-wide totals ({@code budget_bytes},
+     * {@code available_bytes}, {@code pin_cap_bytes}, {@code pinned_bytes}) or one a later change adds, is left out.
+     */
+    static final List<String> KEPT_WITHOUT_TOTALS = List.of("needed_bytes", "holders", "max_context_length", "limit");
+
+    /** What each holder listed keeps there ({@link #KEPT_WITHOUT_TOTALS}): what a caller acts on, and no more. */
+    static final List<String> HOLDER_KEPT_WITHOUT_TOTALS = List.of("id", "resident_bytes", "pinned", "in_use");
+
+    /**
+     * {@code e} as told to a caller the access policy doesn't let {@code observe} the server
+     * ({@link Access#observes}), for an {@code insufficient_memory} 409 ({@link #insufficientMemory}); any other error
+     * as it is. It keeps only the fields it lists ({@link #KEPT_WITHOUT_TOTALS}), each holder's too, so the server-wide
+     * totals, which with the model's own figures would tell how much memory the server's other callers hold, are left
+     * out, as is any field added later until it is listed; its message, which quotes the totals, is said again without
+     * them. The model's {@code id} and {@code pinned} stay too. So the caller can still act, it adds
+     * {@code visible_holders_bytes}: the sum of the {@code resident_bytes} of the holders the 409 lists (for the pin
+     * cap, of the pinned ones alone), which the message quotes too. It is a sum of the list, nothing more: the list has
+     * only the holders the caller may know of ({@link Access#knowing}), so a hidden one's size isn't in it, and for the
+     * budget it counts holders in use too, so it isn't strictly what unloading them would free. The message names no
+     * holder, so none hidden is named there either.
+     */
+    static ApiError withoutTotals(ApiError e) {
+        if (!"insufficient_memory".equals(e.code) || e.extra == null) return e;
+        Map<String, Object> extra = new java.util.LinkedHashMap<>();
+        for (String k : KEPT_WITHOUT_TOTALS) {
+            Object v = e.extra.get(k);
+            if (v == null) continue;
+            if (k.equals("holders") && v instanceof List<?> listed)
+                v = listed.stream().map(o -> o instanceof Map<?, ?> h ? kept(h, HOLDER_KEPT_WITHOUT_TOTALS) : o)
+                        .toList();
+            extra.put(k, v);
+        }
+        boolean pinCap = NoRoomException.PIN_CAP.equals(extra.get("limit"));
+        long visible = 0;
+        if (extra.get("holders") instanceof List<?> holders)
+            for (Object o : holders)
+                if (o instanceof Map<?, ?> h && (!pinCap || Boolean.TRUE.equals(h.get("pinned")))
+                        && h.get("resident_bytes") instanceof Number n) visible += n.longValue();
+        extra.put("visible_holders_bytes", visible);
+        String needs = NoRoomException.gb(extra.get("needed_bytes") instanceof Number n ? n.longValue() : 0);
+        String message = pinCap
+                ? "the model can't be pinned: it needs " + needs + ", more than the pin cap leaves free now"
+                        + (visible > 0 ? "; the pinned models listed hold " + NoRoomException.gb(visible)
+                        + ". Unpin a model first" : "")
+                : "the model needs " + needs + ", more than is free for it now"
+                        + (visible > 0 ? "; the models listed hold " + NoRoomException.gb(visible)
+                        + ". Unload or unpin one first" : "");
+        ApiError told = new ApiError(e.status, e.type, message, e.param, e.code, e.model, e.pinned, null, extra,
+                e.retryAfter);
+        told.setStackTrace(e.getStackTrace());
+        return told;
+    }
+
+    /** {@code m} with only the keys in {@code keep}, in that order. */
+    private static Map<String, Object> kept(Map<?, ?> m, List<String> keep) {
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        for (String k : keep) if (m.containsKey(k)) out.put(k, m.get(k));
+        return out;
+    }
+
+    /**
+     * The pool keys of a refusal's holders, in its order, from the refusal as the pool threw it: one told by id
+     * ({@link NoRoomException#told}) has it for its cause. Null where none in its chain is the pool's.
+     */
+    private static List<String> poolKeys(NoRoomException refused) {
+        for (Throwable t = refused; t != null; t = t.getCause())
+            if (t instanceof NoRoomException n && n.key().equals(n.model()))   // not told: its holders are by key
+                return n.holders().stream().map(org.fornax4j.api.NoRoomException.Holder::id).toList();
+        return null;
+    }
+
+    /**
+     * The refusal's {@code message} as the pool words it, its reason and its figures as they are, naming only the
+     * holders {@code shown} of {@code all}: the part that names them ({@link NoRoomException#held}; for the pin cap's
+     * refusal, only the pinned ones) said again with those alone, so that a hidden holder's name and its own size go.
+     * With every holder shown, the message as it is. Where that part isn't in it (a message worded otherwise), one that
+     * names no holder, rather than risk naming one hidden.
+     */
+    static String named(String model, String message, boolean pinCap, List<NoRoomException.Holder> all,
+                        List<NoRoomException.Holder> shown) {
+        if (shown.size() == all.size()) return message;
+        String held = NoRoomException.held(all.stream().filter(h -> !pinCap || h.pinned()).toList());
+        if (held.isEmpty()) return message;   // it names none (a pin cap's refusal with none pinned)
+        int at = message.indexOf(held);
+        if (at < 0) return model + " doesn't fit in memory just now";
+        String told = NoRoomException.held(shown.stream().filter(h -> !pinCap || h.pinned()).toList());
+        String rest = message.substring(at + held.length());
+        // naming none, what requests hold is said as the pool says it when no model holds any (ModelPool#noRoomFor)
+        if (told.isEmpty() && rest.startsWith(", and ")) rest = ": " + rest.substring(", and ".length());
+        return message.substring(0, at) + told + rest;
     }
 
     /**
@@ -214,7 +352,8 @@ final class ApiError extends RuntimeException {
      * model that doesn't fit memory is, a conflict that goes away once space is freed; a file the Hub hasn't a 404
      * ({@code model_not_found}); the Hub refusing or failing a 502 ({@code hub_access_denied} for a gated repo the
      * server's token can't read, {@code hub_rate_limited}, {@code checksum_mismatch}, {@code hub_unreachable},
-     * {@code hub_error}); a server started offline ({@code HF_HUB_OFFLINE}) a 503 ({@code hub_offline}); and a cache it
+     * {@code hub_error}); a server whose hub is offline ({@code HF_HUB_OFFLINE}, the shared server's
+     * {@code offline = true}, or its hub's {@code offline(true)}) a 503 ({@code hub_offline}); and a cache it
      * can't write, or anything else, a 500 ({@code cache_not_writable}, {@code download_failed}). The codes are
      * {@link org.fornax4j.Downloads#code}'s. Each message without its local paths: they name the server's
      * cache.
@@ -240,9 +379,10 @@ final class ApiError extends RuntimeException {
     /**
      * A 500 for an unexpected exception: its message (or its class, without one), whose body has each local path cut
      * to its file name, since engine errors name model and cache files and a caller has no business knowing the
-     * directories. Three aren't 500s: a failed model's 503, and the pool's refusals for want of memory and of a model
-     * not loaded, 409s ({@link #insufficientMemory}, {@link #notLoaded}), which reach here from any route, streaming or
-     * not; nor are a load's refusals of a context size ({@link #contextLength}, {@link #contextMismatch}).
+     * directories. Three aren't 500s: a failed model's 503, and the pool's refusals for want of memory (also as the
+     * cause of another) and of a model not loaded, 409s ({@link #insufficientMemory}, {@link #notLoaded}), which reach
+     * here from any route, streaming or not; nor are a load's refusals of a context size ({@link #contextLength},
+     * {@link #contextMismatch}).
      */
     static ApiError server(Throwable e) {
         // the runtime's gate refused it: the server's own refusal where it gave one (Access#check), else one of the
@@ -255,11 +395,24 @@ final class ApiError extends RuntimeException {
         // never the engine's, which may name a pool key (a path), a worker's pid or the backend: the log has that.
         if (e instanceof ModelFailedException)
             return new ApiError(503, "server_error", ModelFailedException.of(e).getMessage(), null, "model_failed");
-        if (e instanceof NoRoomException n) return insufficientMemory(n);
+        // a refusal for want of memory, also wrapped (a load run on another thread): the 409 it is, so a caller that
+        // may not observe the server is told it without the totals (Access#toldTo), never as a 500 that quotes them
+        NoRoomException noRoom = noRoom(e);
+        if (noRoom != null) return insufficientMemory(noRoom);
         if (e instanceof NotLoadedException n) return notLoaded(n);
         if (e instanceof ContextLengthException c) return contextLength(c);
         if (e instanceof ContextMismatchException c) return contextMismatch(c);
         return server(e.getMessage() != null ? e.getMessage() : e.toString());
+    }
+
+    /**
+     * The refusal for want of memory in {@code e}'s cause chain, {@code e} itself first (a load run on another thread
+     * wraps it), which {@link #server(Throwable)} answers with its 409; else null.
+     */
+    static NoRoomException noRoom(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause())
+            if (t instanceof NoRoomException n) return n;
+        return null;
     }
 
     /**

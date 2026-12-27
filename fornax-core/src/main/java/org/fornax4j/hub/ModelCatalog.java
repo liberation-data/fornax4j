@@ -134,6 +134,14 @@ public final class ModelCatalog {
     public static final String UPSAMPLER = "pup";
     public static final String UPSAMPLER_MODEL = "pup", UPSAMPLER_MMPROJ = "pup-mmproj", UPSAMPLER_PROMPTS = "pup-prompts";
 
+    /**
+     * The command that pulls the set {@code set} with its optional groups {@code groups}, for a message or a page to
+     * show: {@code fornax pull flux3-klein --with pup}.
+     */
+    public static String pullCommand(String set, List<String> groups) {
+        return "fornax pull " + set + " --with " + String.join(",", groups);
+    }
+
     // The upsampler's quantisation, from unsloth's GGUF repo: Q8_0 (9,527,501,824 bytes), close to the bf16 original, or
     // Q4_K_M (5,629,109,248 bytes) for less memory. UPSAMPLER_QUANT picks one; the mmproj (F16, 918,165,984 bytes) is
     // the same for both.
@@ -258,7 +266,7 @@ public final class ModelCatalog {
 
     /**
      * The set with this id or alias, ignoring case; else the fine-tune of a catalogue set this reference names, if a pull
-     * has kept it in Fornax4j's own folder ({@link FineTunes#standard()}), by its reference or the short name its pull
+     * has kept it in the account's sets ({@link FineTunes#standard()}), by its reference or the short name its pull
      * gave it: read from its manifest, never the Hub, so that whatever takes a catalogue set's name takes a fine-tune's
      * ({@code ltx-2.5-distilled+owner/repo:q8_0}, {@code ltx-2.5-finetune}) too.
      */
@@ -429,6 +437,24 @@ public final class ModelCatalog {
     private static final Set<String> THINKS_TOO_LONG = Set.of("ocria-1", "qwen3.5-4b", "qwen3.5-9b");
 
     /**
+     * MedGemma 1.5 4B's frequency penalty, for free text ({@link ModelSet.ChatDefaults}): 0.1 already stopped its
+     * review on Vulkan, 0.2 on the CPU (#832).
+     */
+    public static final double MEDGEMMA_FREQUENCY_PENALTY = 0.3;
+
+    /**
+     * What a chat with the model by this name (a set's id or alias, or a kept fine-tune's reference) is asked with where
+     * its request sets none ({@link ModelSet#chatDefaults}): its catalogue set's, a fine-tune's base's
+     * ({@link #base}); {@link ModelSet.ChatDefaults#NONE} for a set without them, any other name (a GGUF by path or
+     * reference, which may be anyone's) and null.
+     */
+    public static ModelSet.ChatDefaults chatDefaults(String name) {
+        if (name == null) return ModelSet.ChatDefaults.NONE;
+        return byName(name).map(ModelCatalog::base).filter(ALL::contains).map(ModelSet::chatDefaults)
+                .orElse(ModelSet.ChatDefaults.NONE);
+    }
+
+    /**
      * What Fornax4j's catalogue says a set's model can do ({@link ModelSet#capabilities}), known before anything is
      * downloaded: for a chat model, what its chat template gives once read ({@code TOOLS}, {@code GENERIC_TOOLS},
      * {@code THINKING}, kept equal to it by {@code CatalogueTraitsIT} against the real GGUFs) less what the model hasn't
@@ -511,7 +537,10 @@ public final class ModelCatalog {
         l.add(ModelSet.of("medgemma-4b", Kind.VISION, "MedGemma 1.5 4B", "llama.cpp",
                 MEDGEMMA.part("gguf", "medgemma-1.5-4b-it-Q4_K_M.gguf", "b31becdf4f39561800505514cce67681604fe449d04dd35c8c92fd7848c6d7bd"),
                 MEDGEMMA.part("mmproj", "mmproj-F16.gguf", "f45f0f750587494e8f976d952cb396dfaa3158662120e2f9c224fc11f3882c83"))
-                .withLicense(MEDGEMMA_LICENSE).withAliases("vision:medgemma-4b"));
+                .withLicense(MEDGEMMA_LICENSE).withAliases("vision:medgemma-4b")
+                // greedy, it can list "Cannot assess for ..." lines until the token cap, as a near-tie the GPU's rounding
+                // decides goes (#832): a light frequency penalty ends the list on every backend tried, for free text (#835)
+                .withChatDefaults(new ModelSet.ChatDefaults(MEDGEMMA_FREQUENCY_PENALTY)));
         l.add(ModelSet.of("ocria-1", Kind.VISION, "OCRia-1 4B", "llama.cpp",
                 OCRIA.part("gguf", "OCRia-1-Q8_0.gguf", "559d048ff7051ee6c9a6358e55637e0a1d882a0ded1b86e805665e4e3dfa0420"),
                 OCRIA.part("mmproj", "mmproj-OCRia-1-f16.gguf", "14ce448b6433c9261a749899c511ebe30b3945cbd8f6a5da27113a66bc0b1205"))

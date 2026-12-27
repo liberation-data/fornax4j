@@ -2,6 +2,7 @@ package org.fornax4j.sd;
 
 import org.fornax4j.Call;
 import org.fornax4j.NativeLibrary;
+import org.fornax4j.Once;
 
 import java.lang.foreign.*;
 import java.lang.invoke.MethodHandle;
@@ -15,71 +16,89 @@ import static java.lang.foreign.ValueLayout.*;
  * The API is option-key based (sd_opt_set_*), so no struct layouts are needed for basic use.
  */
 public final class Sd {
-    private static final NativeLibrary LIB = NativeLibrary.load("stable-diffusion");
+    /**
+     * The library's functions, bound on first use rather than as this class initialises: a library that can't be found
+     * or loaded then fails that use, not the class, and the next use tries again ({@link Once}). Binding them also gives
+     * stable-diffusion.cpp its log callback, before any other call.
+     */
+    static final class N {
+        final NativeLibrary lib = NativeLibrary.load("stable-diffusion");
 
-    private static MethodHandle fn(String name, FunctionDescriptor fd) { return LIB.function(name, fd); }
+        // status/diagnostics
+        final MethodHandle get_last_error = fn("sd_get_last_error", FunctionDescriptor.of(ADDRESS));
+        // options
+        final MethodHandle ctx_opt_create = fn("sd_ctx_opt_create", FunctionDescriptor.of(ADDRESS));
+        final MethodHandle img_gen_opt_create = fn("sd_img_gen_opt_create", FunctionDescriptor.of(ADDRESS));
+        final MethodHandle vid_gen_opt_create = fn("sd_vid_gen_opt_create", FunctionDescriptor.of(ADDRESS));
+        final MethodHandle opt_free = fn("sd_opt_free", FunctionDescriptor.ofVoid(ADDRESS));
+        final MethodHandle opt_set_bool = fn("sd_opt_set_bool", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_BOOLEAN));
+        final MethodHandle opt_set_int = fn("sd_opt_set_int", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_LONG));
+        final MethodHandle opt_set_float = fn("sd_opt_set_float", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_DOUBLE));
+        final MethodHandle opt_set_string = fn("sd_opt_set_string", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
+        final MethodHandle opt_set_floats = fn("sd_opt_set_floats", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG));
+        final MethodHandle opt_set_tensor = fn("sd_opt_set_tensor", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
+        final MethodHandle opt_set_audios = fn("sd_opt_set_audios", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG));
+        final MethodHandle opt_set_tensors = fn("sd_opt_set_tensors", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG));
+        final MethodHandle opt_set_loras = fn("sd_opt_set_loras", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG));
+        // image upscaling (ESRGAN and compatible)
+        final MethodHandle upscaler_opt_create = fn("sd_upscaler_opt_create", FunctionDescriptor.of(ADDRESS));
+        final MethodHandle upscale_opt_create = fn("sd_upscale_opt_create", FunctionDescriptor.of(ADDRESS));
+        final MethodHandle upscaler_get_scale = fn("sd_upscaler_get_scale", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        final MethodHandle upscaler_set_progress_callback =   // sd.cpp's own since its #2539
+                fn("sd_upscaler_set_progress_callback", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
+        final MethodHandle upscaler_cancel = fn("sd_upscaler_cancel", FunctionDescriptor.ofVoid(ADDRESS));   // patch 0028
+        // context + generation
+        final MethodHandle ctx_set_file_access_callback = fn("sd_ctx_set_file_access_callback", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
+        final MethodHandle get_model_version_name = fn("sd_get_model_version_name", FunctionDescriptor.of(ADDRESS, ADDRESS));
+        /** Thread-safe; only reaches a run that has started executing (an idle context ignores it). */
+        final MethodHandle cancel_generation = fn("sd_cancel_generation", FunctionDescriptor.ofVoid(ADDRESS, JAVA_INT));
+        // Fornax's shim, built into the library (fornax-sd/native/fornax_sd.h): the loads, runs and frees, each behind the
+        // guard every engine has for a computation that fails part-way (native/fornax_failed.h). Each gives sd.cpp's status,
+        // or FORNAX_SD_DEAD; why is shim_last_error's. A handle's sd_ctx_t or sd_upscaler_t is for the calls above.
+        final MethodHandle shim_last_error = fn("fornax_sd_last_error", FunctionDescriptor.of(ADDRESS));
+        final MethodHandle ctx_create = fn("fornax_sd_ctx_create", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
+        final MethodHandle ctx_of = fn("fornax_sd_ctx_get", FunctionDescriptor.of(ADDRESS, ADDRESS));
+        final MethodHandle generate_image = fn("fornax_sd_generate_image", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
+        final MethodHandle generate_video = fn("fornax_sd_generate_video", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
+        final MethodHandle ctx_free = fn("fornax_sd_ctx_free", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        final MethodHandle upscaler_create = fn("fornax_sd_upscaler_create", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
+        final MethodHandle upscaler_of = fn("fornax_sd_upscaler_get", FunctionDescriptor.of(ADDRESS, ADDRESS));
+        final MethodHandle upscale = fn("fornax_sd_upscale", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
+        final MethodHandle upscaler_free = fn("fornax_sd_upscaler_free", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        // results
+        final MethodHandle result_get_image_count = fn("sd_result_get_image_count", FunctionDescriptor.of(JAVA_LONG, ADDRESS));
+        final MethodHandle result_get_image = fn("sd_result_get_image", FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_LONG));
+        final MethodHandle result_get_audio = fn("sd_result_get_audio", FunctionDescriptor.of(ADDRESS, ADDRESS));
+        final MethodHandle result_get_fps = fn("sd_result_get_fps", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        final MethodHandle result_free = fn("sd_result_free", FunctionDescriptor.ofVoid(ADDRESS));
+        // tensors
+        final MethodHandle tensor_create = fn("sd_tensor_create", FunctionDescriptor.of(ADDRESS, JAVA_INT, JAVA_LONG, ADDRESS, ADDRESS, JAVA_LONG));
+        final MethodHandle tensor_free = fn("sd_tensor_free", FunctionDescriptor.ofVoid(ADDRESS));
+        final MethodHandle tensor_rank = fn("sd_tensor_rank", FunctionDescriptor.of(JAVA_LONG, ADDRESS));
+        final MethodHandle tensor_dim = fn("sd_tensor_dim", FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_LONG));
+        final MethodHandle tensor_byte_size = fn("sd_tensor_byte_size", FunctionDescriptor.of(JAVA_LONG, ADDRESS));
+        final MethodHandle tensor_data = fn("sd_tensor_data", FunctionDescriptor.of(ADDRESS, ADDRESS));
+        // callbacks
+        final MethodHandle set_log_callback = fn("sd_set_log_callback", FunctionDescriptor.ofVoid(ADDRESS, ADDRESS, JAVA_BOOLEAN));
+        final MethodHandle ctx_set_progress_callback =
+                fn("sd_ctx_set_progress_callback", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
+
+        private N() {
+            try {
+                // false: called on the thread that logs, not from sd.cpp's output thread, which a JVM exit would wait on
+                set_log_callback.invokeExact(LOG_STUB, MemorySegment.NULL, false);
+            } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+        }
+
+        private MethodHandle fn(String name, FunctionDescriptor fd) { return lib.function(name, fd); }
+    }
+    private static final Once<N> NATIVE = new Once<>(N::new);
+
+    /** The library's functions, bound now if they weren't yet: a library that can't be loaded throws its error again each time. */
+    static N n() { return NATIVE.get(); }
 
     /** Whether the engine computes on a GPU: false for a CPU build ({@link NativeLibrary#gpuBuild}). */
-    static boolean onGpu() { return LIB.gpuBuild(); }
-
-    // status/diagnostics
-    static final MethodHandle get_last_error = fn("sd_get_last_error", FunctionDescriptor.of(ADDRESS));
-    // options
-    static final MethodHandle ctx_opt_create = fn("sd_ctx_opt_create", FunctionDescriptor.of(ADDRESS));
-    static final MethodHandle img_gen_opt_create = fn("sd_img_gen_opt_create", FunctionDescriptor.of(ADDRESS));
-    static final MethodHandle vid_gen_opt_create = fn("sd_vid_gen_opt_create", FunctionDescriptor.of(ADDRESS));
-    static final MethodHandle opt_free = fn("sd_opt_free", FunctionDescriptor.ofVoid(ADDRESS));
-    static final MethodHandle opt_set_bool = fn("sd_opt_set_bool", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_BOOLEAN));
-    static final MethodHandle opt_set_int = fn("sd_opt_set_int", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_LONG));
-    static final MethodHandle opt_set_float = fn("sd_opt_set_float", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_DOUBLE));
-    static final MethodHandle opt_set_string = fn("sd_opt_set_string", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
-    static final MethodHandle opt_set_floats = fn("sd_opt_set_floats", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG));
-    static final MethodHandle opt_set_tensor = fn("sd_opt_set_tensor", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
-    static final MethodHandle opt_set_audios = fn("sd_opt_set_audios", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG));
-    static final MethodHandle opt_set_tensors = fn("sd_opt_set_tensors", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG));
-    static final MethodHandle opt_set_loras = fn("sd_opt_set_loras", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG));
-    // image upscaling (ESRGAN and compatible)
-    static final MethodHandle upscaler_opt_create = fn("sd_upscaler_opt_create", FunctionDescriptor.of(ADDRESS));
-    static final MethodHandle upscale_opt_create = fn("sd_upscale_opt_create", FunctionDescriptor.of(ADDRESS));
-    static final MethodHandle upscaler_get_scale = fn("sd_upscaler_get_scale", FunctionDescriptor.of(JAVA_INT, ADDRESS));
-    static final MethodHandle upscaler_set_progress_callback =   // sd.cpp's own since its #2539
-            fn("sd_upscaler_set_progress_callback", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
-    static final MethodHandle upscaler_cancel = fn("sd_upscaler_cancel", FunctionDescriptor.ofVoid(ADDRESS));   // patch 0028
-    // context + generation
-    static final MethodHandle ctx_set_file_access_callback = fn("sd_ctx_set_file_access_callback", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
-    static final MethodHandle get_model_version_name = fn("sd_get_model_version_name", FunctionDescriptor.of(ADDRESS, ADDRESS));
-    /** Thread-safe; only reaches a run that has started executing (an idle context ignores it). */
-    static final MethodHandle cancel_generation = fn("sd_cancel_generation", FunctionDescriptor.ofVoid(ADDRESS, JAVA_INT));
-    // Fornax's shim, built into the library (fornax-sd/native/fornax_sd.h): the loads, runs and frees, each behind the
-    // guard every engine has for a computation that fails part-way (native/fornax_failed.h). Each gives sd.cpp's status,
-    // or FORNAX_SD_DEAD; why is shim_last_error's. A handle's sd_ctx_t or sd_upscaler_t is for the calls above.
-    static final MethodHandle shim_last_error = fn("fornax_sd_last_error", FunctionDescriptor.of(ADDRESS));
-    static final MethodHandle ctx_create = fn("fornax_sd_ctx_create", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
-    static final MethodHandle ctx_of = fn("fornax_sd_ctx_get", FunctionDescriptor.of(ADDRESS, ADDRESS));
-    static final MethodHandle generate_image = fn("fornax_sd_generate_image", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
-    static final MethodHandle generate_video = fn("fornax_sd_generate_video", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
-    static final MethodHandle ctx_free = fn("fornax_sd_ctx_free", FunctionDescriptor.of(JAVA_INT, ADDRESS));
-    static final MethodHandle upscaler_create = fn("fornax_sd_upscaler_create", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
-    static final MethodHandle upscaler_of = fn("fornax_sd_upscaler_get", FunctionDescriptor.of(ADDRESS, ADDRESS));
-    static final MethodHandle upscale = fn("fornax_sd_upscale", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
-    static final MethodHandle upscaler_free = fn("fornax_sd_upscaler_free", FunctionDescriptor.of(JAVA_INT, ADDRESS));
-    // results
-    static final MethodHandle result_get_image_count = fn("sd_result_get_image_count", FunctionDescriptor.of(JAVA_LONG, ADDRESS));
-    static final MethodHandle result_get_image = fn("sd_result_get_image", FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_LONG));
-    static final MethodHandle result_get_audio = fn("sd_result_get_audio", FunctionDescriptor.of(ADDRESS, ADDRESS));
-    static final MethodHandle result_get_fps = fn("sd_result_get_fps", FunctionDescriptor.of(JAVA_INT, ADDRESS));
-    static final MethodHandle result_free = fn("sd_result_free", FunctionDescriptor.ofVoid(ADDRESS));
-    // tensors
-    static final MethodHandle tensor_create = fn("sd_tensor_create", FunctionDescriptor.of(ADDRESS, JAVA_INT, JAVA_LONG, ADDRESS, ADDRESS, JAVA_LONG));
-    static final MethodHandle tensor_free = fn("sd_tensor_free", FunctionDescriptor.ofVoid(ADDRESS));
-    static final MethodHandle tensor_rank = fn("sd_tensor_rank", FunctionDescriptor.of(JAVA_LONG, ADDRESS));
-    static final MethodHandle tensor_dim = fn("sd_tensor_dim", FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_LONG));
-    static final MethodHandle tensor_byte_size = fn("sd_tensor_byte_size", FunctionDescriptor.of(JAVA_LONG, ADDRESS));
-    static final MethodHandle tensor_data = fn("sd_tensor_data", FunctionDescriptor.of(ADDRESS, ADDRESS));
-    // callbacks
-    static final MethodHandle set_log_callback = fn("sd_set_log_callback", FunctionDescriptor.ofVoid(ADDRESS, ADDRESS, JAVA_BOOLEAN));
-    static final MethodHandle ctx_set_progress_callback =
-            fn("sd_ctx_set_progress_callback", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
+    static boolean onGpu() { return n().lib.gpuBuild(); }
 
     /** sd_generation_progress_t: { stage, detail, unit; int64_t completed, total; const void* stage_data; } */
     static final StructLayout GENERATION_PROGRESS = MemoryLayout.structLayout(ADDRESS.withName("stage"), ADDRESS.withName("detail"),
@@ -118,10 +137,10 @@ public final class Sd {
 
     private Sd() {}
 
-    static String lastError() { return text(get_last_error); }
+    static String lastError() { return text(n().get_last_error); }
 
     /** Why the thread's last shim call failed: the shim's own message, or sd.cpp's (fornax_sd_last_error). */
-    static String shimError() { return text(shim_last_error); }
+    static String shimError() { return text(n().shim_last_error); }
 
     private static String text(MethodHandle error) {
         try {
@@ -223,9 +242,7 @@ public final class Sd {
                     lookup.findStatic(Sd.class, "onProgress", MethodType.methodType(void.class, MemorySegment.class, MemorySegment.class)),
                     FunctionDescriptor.ofVoid(ADDRESS, ADDRESS), Arena.global());
             PROGRESS_OPTIONS_ZERO = Arena.global().allocate(PROGRESS_OPTIONS);   // zeroed
-            // false: called on the thread that logs, not from sd.cpp's output thread, which a JVM exit would wait on
-            set_log_callback.invokeExact(LOG_STUB, MemorySegment.NULL, false);
-        } catch (Throwable t) { throw new ExceptionInInitializerError(t); }
+        } catch (ReflectiveOperationException e) { throw new ExceptionInInitializerError(e); }
     }
 
     public static void setLogSink(LogSink s) { logSink = s; }
@@ -233,7 +250,7 @@ public final class Sd {
 
     /** Sends a context's progress to the sink (progress is per context since stable-diffusion.cpp's #2531). */
     static void watchProgress(MemorySegment ctx) throws Throwable {
-        check((int) ctx_set_progress_callback.invokeExact(ctx, PROGRESS_STUB, MemorySegment.NULL, PROGRESS_OPTIONS_ZERO),
+        check((int) n().ctx_set_progress_callback.invokeExact(ctx, PROGRESS_STUB, MemorySegment.NULL, PROGRESS_OPTIONS_ZERO),
                 "sd_ctx_set_progress_callback");
     }
 
@@ -242,7 +259,7 @@ public final class Sd {
      * (an upscaler with no callback draws them). An upscale has no sampling steps, so nothing reaches the sink.
      */
     static void watchUpscalerProgress(MemorySegment upscaler) throws Throwable {
-        check((int) upscaler_set_progress_callback.invokeExact(upscaler, PROGRESS_STUB, MemorySegment.NULL, PROGRESS_OPTIONS_ZERO),
+        check((int) n().upscaler_set_progress_callback.invokeExact(upscaler, PROGRESS_STUB, MemorySegment.NULL, PROGRESS_OPTIONS_ZERO),
                 "sd_upscaler_set_progress_callback");
     }
 }

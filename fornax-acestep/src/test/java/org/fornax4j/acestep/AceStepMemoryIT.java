@@ -1,5 +1,6 @@
 package org.fornax4j.acestep;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
@@ -25,6 +26,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  */
 class AceStepMemoryIT {
     @Test
+    @Models(reads = "ace-step-turbo")   // one set at least, the smallest; any other one there is checked too
     void theRecordedShapesAreTheDownloadedFiles() {
         int checked = 0;
         for (var e : AceStepMemoryTest.SHAPES.entrySet()) {
@@ -47,6 +49,7 @@ class AceStepMemoryIT {
      * {@code tokenizer.ggml.tokens}).
      */
     @Test
+    @Models(reads = "ace-step")
     void theLmTokenizesAsTheTextEncoderDoes() throws Exception {
         ModelSet set = ModelCatalog.require("ace-step");
         assumeTrue(FornaxHub.standard().status(set).available(), "ace-step isn't downloaded: fornax pull ace-step");

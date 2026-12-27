@@ -44,6 +44,35 @@ int fail(const std::string & e, int rc) { g_err = e; return rc; }
 // A call whose computation failed part-way, and every later call of that model (fornax_failed.h).
 const int DEAD = 17;
 
+// A chat whose reply the chat parser can't read (#1059): the model's failure, not the request's, which 7 is. The same
+// request may well succeed on its next sample, so a server answers it with a 5xx, never a 400.
+const int REPLY_UNREADABLE = 18;
+
+// What the chat parser threw for the model's reply (reading_reply), told apart from the request's own failures.
+struct unreadable_reply : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+// The parser's reading of the reply so far (session.feed or session.finish): its failure as an unreadable_reply, which
+// the call fails with REPLY_UNREADABLE. Out of memory stays as it is.
+template <class F>
+decltype(auto) reading_reply(F && parse) {
+    try {
+        return parse();
+    } catch (const std::bad_alloc &) {
+        throw;
+    } catch (const std::exception & e) {
+        throw unreadable_reply(std::string("the model's reply couldn't be read in its chat format (") + e.what()
+                               + "); the request may succeed if sent again");
+    }
+}
+
+// The code a call's exception fails it with: REPLY_UNREADABLE for a reply the parser couldn't read, else otherwise (a
+// chat's 7, the request's; guarded's own failed). The one place that rule lives.
+int chat_failure(const std::exception & e, int otherwise = 7) {
+    return dynamic_cast<const unreadable_reply *>(&e) ? REPLY_UNREADABLE : otherwise;
+}
+
 char * dup(const std::string & s) {
     char * p = (char *) malloc(s.size() + 1);
     if (!p) throw std::bad_alloc();
@@ -52,14 +81,16 @@ char * dup(const std::string & s) {
 }
 
 // Runs what a call does apart from computing (parsing, tokenizing, allocating): an exception there fails the call, where
-// crossing the C boundary would end the process. failed is what the function returns for one. A call on a handle that may
-// compute goes through on_handle, which runs this inside the model's breaker.
+// crossing the C boundary would end the process. failed is what the function returns for one, or for an int call
+// chat_failure's REPLY_UNREADABLE for a reply the parser couldn't read. A call on a handle that may compute goes through
+// on_handle, which runs this inside the model's breaker.
 template <class R, class F>
 R guarded(const char * what, R failed, F && body) noexcept {
     try {
         return body();
     } catch (const std::exception & e) {
         try { g_err = std::string(what) + ": " + e.what(); } catch (...) { g_err.clear(); }
+        if constexpr (std::is_same_v<R, int>) return chat_failure(e, failed);
     }
     return failed;
 }
@@ -984,7 +1015,7 @@ bool chat_feed(const llama_vocab * vocab, common_chat_session & session, llama_t
     raw += piece;
     common_chat_input chunk;
     chunk.append(piece, tok);
-    const common_chat_msg & m = session.feed(chunk);
+    const common_chat_msg & m = reading_reply([&]() -> const common_chat_msg & { return session.feed(chunk); });
     if (lp) {
         track_logprobs(*lp, m, std::move(t));
         if (lp->streamed < lp->placed.size()) {
@@ -1024,7 +1055,7 @@ bool chat_feed(const llama_vocab * vocab, common_chat_session & session, llama_t
 // parser gives only at the end places the tokens still pending, and what it hasn't placed then never was content.
 std::string chat_response(common_chat_session & session, std::string finish, int n_prompt, int cached, int read,
                           int generated, chat_logprobs * lp, const request_times & times) {
-    common_chat_msg msg = session.finish();
+    common_chat_msg msg = reading_reply([&] { return session.finish(); });
     if (lp) place_logprobs(*lp, msg.content);
     msg.role = "assistant";
     for (size_t i = 0; i < msg.tool_calls.size(); i++)
@@ -1672,7 +1703,7 @@ void finish_slot(fornax_llama * h, int seq, const std::string & finish, fornax_l
             res = r.dump();
         }
     } catch (const std::exception & e) {
-        rc = fail(std::string("chat: ") + e.what(), 7);
+        rc = fail(std::string("chat: ") + e.what(), chat_failure(e));
         res = g_err;
     }
     release_slot(h, seq, true);
@@ -2197,7 +2228,7 @@ int batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fornax_llama_do
         const int idx = s.i_batch;
         s.i_batch = -1;
         // As chat_json_impl does, a request whose grammar rejects a token, or whose output the chat parser can't
-        // read, fails alone: an exception must not cross the C boundary into the JVM.
+        // read (REPLY_UNREADABLE), fails alone: an exception must not cross the C boundary into the JVM.
         try {
             llama_token tok;
             if (s.session) {
@@ -2226,7 +2257,7 @@ int batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fornax_llama_do
             s.next = tok;
         } catch (const std::exception & e) {
             if (fornax_failed::scope::threw()) throw;  // the model's failure, not the request's
-            fail_slot(h, i, fail(std::string("chat: ") + e.what(), 7), on_done, user);
+            fail_slot(h, i, fail(std::string("chat: ") + e.what(), chat_failure(e)), on_done, user);
         }
     }
     int busy = 0;

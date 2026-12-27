@@ -1,14 +1,16 @@
 package org.fornax4j;
 
+import org.fornax4j.api.internal.EnvironmentAllowlist;
+
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Which of this JVM's environment variables a {@link Worker} is given. A list of what passes rather than of what doesn't:
  * nobody can list the names an app's secrets go by. What a service needs beside these goes in
- * {@link Worker.Options#withEnvironment}.
+ * {@link Worker.Options#withEnvironment}. The mechanism is {@link EnvironmentAllowlist}, which the shared server's
+ * launcher's environment is made by too, from a list of its own.
  */
 final class WorkerEnvironment {
     private static final Set<String> NAMES = Set.of(
@@ -29,15 +31,19 @@ final class WorkerEnvironment {
             // where models are, and not the token to get them with
             "HF_HOME", "HF_HUB_CACHE", "HF_HUB_OFFLINE", "HF_ENDPOINT", "TORNADOVM_HOME");
 
-    /** Families of settings too big to name: the drivers', the engines' and their thread pools'. */
+    /**
+     * Families of settings too big to name: the drivers', the engines' and their thread pools'. The drivers' loading
+     * variables among them ({@code VK_ICD_FILENAMES}, ...) pass, as a worker must load the drivers its JVM does; a shared
+     * server's runtime gives its workers its {@code driver-environment}'s in their place (#1276).
+     */
     private static final List<String> FAMILIES = List.of("LC_", "XDG_",
             "VK_", "VULKAN_", "DISABLE_LAYER_", "ENABLE_LAYER_", "MESA_", "GALLIUM_", "LIBGL_", "EGL_", "RADV_", "ACO_", "AMDVLK_", "ANV_", "INTEL_", "NVK_", "AMD_", "AMDGPU_", "HSA_", "ROCR_", "ROCM_", "ROC_", "HIP_", "ROCBLAS_", "TENSILE_",
             "GPU_", "CUDA_", "NVIDIA_", "__GL_", "__NV_", "__VK_", "METAL_", "MTL_", "OCL_", "ZE_", "ONEAPI_", "SYCL_",
             "GGML_", "LLAMA_", "MTMD_", "STEMS_", "OMP_", "GOMP_", "KMP_", "MKL_", "OPENBLAS_", "MALLOC_",
             "ASAN_", "LSAN_", "TSAN_", "UBSAN_");
 
-    /** What says that a family's variable is a secret all the same: NVIDIA_API_KEY, LLAMA_API_KEY. */
-    private static final List<String> SECRET = List.of("KEY", "TOKEN", "SECRET", "PASS", "CRED", "AUTH");
+    /** The list: {@link #NAMES}, and {@link #FAMILIES} but for a secret's. */
+    private static final EnvironmentAllowlist ALLOWED = new EnvironmentAllowlist(NAMES, FAMILIES);
 
     /** What sets a JVM's options from outside. An operator may count on it, and it is also where agents and secrets go. */
     private static final List<String> JVM_OPTIONS = List.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS");
@@ -57,20 +63,11 @@ final class WorkerEnvironment {
     }
 
     /** Whether the worker is given the variable. Windows' names have no case. */
-    static boolean passes(String name) {
-        String os = System.getProperty("os.name");
-        return passes(name, os.startsWith("Windows"), os.startsWith("Mac"));
-    }
+    static boolean passes(String name) { return ALLOWED.passes(name); }
 
     static boolean passes(String name, boolean windows) { return passes(name, windows, false); }
 
-    static boolean passes(String name, boolean windows, boolean mac) {
-        String n = windows ? name.toUpperCase(Locale.ROOT) : name;
-        if (NAMES.contains(n)) return true;
-        // macOS sets it in each process, the worker's too: the user id and text encoding. That name only, and not elsewhere
-        if (mac && n.equals("__CF_USER_TEXT_ENCODING")) return true;
-        return FAMILIES.stream().anyMatch(n::startsWith) && SECRET.stream().noneMatch(n.toUpperCase(Locale.ROOT)::contains);
-    }
+    static boolean passes(String name, boolean windows, boolean mac) { return ALLOWED.passes(name, windows, mac); }
 
     private WorkerEnvironment() {}
 }

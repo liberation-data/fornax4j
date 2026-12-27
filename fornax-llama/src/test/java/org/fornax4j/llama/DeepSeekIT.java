@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Nested;
@@ -121,17 +122,20 @@ class DeepSeekIT {
         }
     }
 
+    @Models("deepseek-r1-8b")
     @Nested class R1Qwen3_8B extends Distill {
         @Override Weights weights() { return Weights.DEEPSEEK_R1_8B; }
         @Override Set<Capability> traits() { return Set.of(Capability.TOOLS, Capability.THINKING); }
     }
 
+    @Models("deepseek-r1-14b")
     @Nested class R1DistillQwen14B extends Distill {
         @Override Weights weights() { return Weights.DEEPSEEK_R1_14B; }
         /** Its template takes tools but has no format for a call, so they go through the generic one. */
         @Override Set<Capability> traits() { return Set.of(Capability.TOOLS, Capability.GENERIC_TOOLS, Capability.THINKING); }
     }
 
+    @Models("deepseek-r1-32b")
     @Nested class R1DistillQwen32B extends Distill {
         @Override Weights weights() { return Weights.DEEPSEEK_R1_32B; }
         /** Its template takes tools but has no format for a call, so they go through the generic one. */
@@ -142,6 +146,7 @@ class DeepSeekIT {
      * DeepSeek-V2-Lite-Chat, a test model rather than a catalogue one: second-state's Q4_K_M GGUF, pinned at a commit
      * with its hash, as {@code scripts/test-models.sh} downloads it.
      */
+    @Models("second-state/DeepSeek-V2-Lite-Chat-GGUF/DeepSeek-V2-Lite-Chat-Q4_K_M.gguf@fbba16c9ee1ba016b0ab083938acb7be061f970f")
     @Nested class V2LiteChat extends OneModel {
         static final Source PINNED = new Source("second-state/DeepSeek-V2-Lite-Chat-GGUF", "DeepSeek-V2-Lite-Chat-Q4_K_M.gguf",
                 "fbba16c9ee1ba016b0ab083938acb7be061f970f", "30b4fb4ab1fbe1c6a827303ea898296c9faf8f54d6cdf8b9fbdda7a7ebfb292a");

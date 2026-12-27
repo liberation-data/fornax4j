@@ -15,6 +15,8 @@
 #       intent marker) and central-deployment-<version>-id (the deployment id), found by name through the GitHub API
 #       (GH_TOKEN, GITHUB_REPOSITORY; not a fork's pull request runs) and unpacked into <state dir>. "none" is GitHub's
 #       own answer that no such artifact exists (none expired counts): a listing or download that fails is can't tell.
+#       A release from before #1126 kept its id under the intent's name, as the one file id: that is unpacked as an id
+#       (#1251), and an id from both artifacts is can't tell.
 #       In a dry run (CENTRAL_DRY_RUN=true, below) both names start dryrun-<GITHUB_RUN_ID>-, as the release workflow
 #       names a fake-Portal run's artifacts: a dry run's marker never names a release's, nor a release's a dry run's.
 #   prepare <version> <state dir>                       deployment | published | absent
@@ -134,7 +136,8 @@ declare -i v_deadline=0 v_found=0 v_yes=0 v_no=0 v_i=0 v_wait_for=0 v_pb=0 v_ful
 v_cmd="" v_proto="=https" v_portal_url="" v_repo1_url="" v_api_url="" v_output="" v_mark="" v_repository="" v_level="" v_text=""
 v_group="" v_artifact="" v_version="" v_ext="" v_file="" v_state="" v_bundle="" v_bundle_name="" v_posted=no
 v_sid="" v_intent_present=no v_intent_mark="" v_marker="" v_id="" v_result=unknown v_code=000 v_deploy_state=""
-v_upload_id="" v_artifact_value="" v_what="" v_deployment="" v_artifact_name="" v_artifact_prefix="" v_portal_stub=no
+v_upload_id="" v_artifact_value="" v_artifact_file="" v_got_id=no v_what="" v_deployment="" v_artifact_name=""
+v_artifact_prefix="" v_portal_stub=no
 declare -i v_budget=0 v_backoff=0 v_backoff_max=0 v_poll=0 v_crc=99 v_retry_after=-1
 v_artifacts=() v_served_g=() v_served_a=() v_served_v=() v_served_ext=() v_ids=()
 
@@ -429,10 +432,12 @@ make_portal_auth() {
   v_portal_auth=$v_tmp/portal.cfg
 }
 need_portal() { [[ -n $v_portal_auth ]] || cant "CENTRAL_PORTAL_USERNAME and CENTRAL_PORTAL_PASSWORD must be set"; }
-# GH_TOKEN, the same way, into github.cfg
+# GH_TOKEN, the same way, into github.cfg. GitHub's installation tokens, github.token among them, are ghs_<app id>_<a
+# JWT> since October 2026: some 520 characters, of a length that varies with what they carry (#1247). So the bound is
+# far above that, and checked apart from the characters, as the other lengths here are.
 make_github_auth() {
   { set +x; } 2> /dev/null
-  [[ ${GH_TOKEN:-} =~ ^[A-Za-z0-9_.-]{1,255}$ ]] || cant "GH_TOKEN must be set"
+  [[ -n ${GH_TOKEN:-} ]] && (( ${#GH_TOKEN} <= 4096 )) && [[ $GH_TOKEN =~ ^[A-Za-z0-9_.-]+$ ]] || cant "GH_TOKEN must be set"
   { printf 'header = "Authorization: Bearer '; printf '%s' "$GH_TOKEN"; printf '"\n'; } > "$v_tmp/github.cfg"
   unset GH_TOKEN
 }
@@ -589,11 +594,11 @@ parse_zip_entry() {
 # parse_github_artifacts <curl exit> artifacts <name>: GitHub's listing of the artifacts named <name>: list, with v_ids
 # the ids of those not expired and not from a fork's pull request, from a listing of at most 100 that GitHub says is
 # whole. parse_github_artifacts <curl exit> zip <intent|id>: one artifact's zip: got, with v_artifact_value the intent
-# marker or the deployment id it holds, as its one file of that name; cant when it holds anything else (v_artifact_name
-# names it)
+# marker or the deployment id it holds, as its one file of that name (or, for intent, id: a release's from before
+# #1126), and v_artifact_file that file's name; cant when it holds anything else (v_artifact_name names it)
 parse_github_artifacts() {
   local j
-  v_artifact_value=""
+  v_artifact_value="" v_artifact_file=""
   [[ $2 != artifacts ]] || v_ids=()
   parse_exchange retry "$1" || return 0
   case $2:$v_code in
@@ -610,13 +615,21 @@ parse_github_artifacts() {
     zip:200)
       case $3 in
         intent)
-          parse_zip_entry intent
-          parse_intent_marker "$v_tmp/unzip/intent" || cant "The artifact $v_artifact_name isn't an intent marker"
-          v_artifact_value=$v_marker ;;
+          # A release from before #1126 kept its deployment's id under the intent marker's name, as its one file id
+          # (#1251): that is a kept upload with that id, as an -id artifact's is, never a garbled marker
+          if [[ $(unzip -Z1 "$v_tmp/body" < /dev/null 2> /dev/null | head -c 4096) == id ]]; then
+            parse_zip_entry id
+            parse_deployment_id plain "$v_tmp/unzip/id" || cant "The artifact $v_artifact_name doesn't hold a deployment id"
+            v_artifact_value=$v_id v_artifact_file=id
+          else
+            parse_zip_entry intent
+            parse_intent_marker "$v_tmp/unzip/intent" || cant "The artifact $v_artifact_name isn't an intent marker"
+            v_artifact_value=$v_marker v_artifact_file=intent
+          fi ;;
         id)
           parse_zip_entry id
           parse_deployment_id plain "$v_tmp/unzip/id" || cant "The artifact $v_artifact_name doesn't hold a deployment id"
-          v_artifact_value=$v_id ;;
+          v_artifact_value=$v_id v_artifact_file=id ;;
         *) return 0 ;;
       esac
       v_result=got ;;
@@ -824,7 +837,10 @@ case $v_cmd in
       ask zip "$v_kind" 60 GET "$v_api_url/repos/$v_repository/actions/artifacts/${v_ids[0]}/zip" \
           --config "$v_tmp/github.cfg" -L --max-filesize 1048576
       [[ $v_result == got ]] || cant "GitHub didn't give the artifact $v_artifact_name (answered $v_code)"
-      printf '%s\n' "$v_artifact_value" > "$v_state/$v_kind"
+      # an id from both a pre-#1126 artifact and an -id one: two uploads, or one named twice; a person can tell which
+      [[ $v_artifact_file != id || $v_got_id == no ]] || cant "Two artifacts of Fornax4j $v_version name a deployment id"
+      [[ $v_artifact_file != id ]] || v_got_id=yes
+      printf '%s\n' "$v_artifact_value" > "$v_state/$v_artifact_file"
       v_found=$(( v_found + 1 ))
       say "Found $v_artifact_name (artifact ${v_ids[0]})"
     done

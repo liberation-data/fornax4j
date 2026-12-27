@@ -369,6 +369,23 @@ class CatalogTest {
                     m.defaults().get("frequencyPenalty"), m.id());
     }
 
+    /**
+     * Catalogue defaults go by catalogue name alone (#835): a chat model found in the cache by its file has the chat
+     * defaults and nothing of its set's own, though it is a catalogue set's file, as a GGUF by path or reference has
+     * none anywhere. MedGemma's file is no chat model here at all; its vision preset, named medgemma-4b, has its penalty.
+     */
+    @Test void aCatalogueFileFoundByItsNameHasNoModelDefaults() throws Exception {
+        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", ModelFiles.chat());
+        bytes(LlamaModel.Weights.MEDGEMMA_4B.repo, "a", LlamaModel.Weights.MEDGEMMA_4B.modelFile, ModelFiles.chat());
+        var catalog = new Catalog(root);
+        var found = catalog.chatModels();
+        assertEquals(List.of("chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"), found.stream().map(Catalog.Model::id).toList());
+        assertNotNull(Catalog.set(found.getFirst()), "the catalogue's set, for its licence and names");
+        assertEquals(Catalog.chatDefaults(), found.getFirst().defaults());
+        var preset = catalog.visionPresets().stream().filter(m -> m.id().equals("vision:medgemma-4b")).findFirst().orElseThrow();
+        assertEquals(Catalog.MEDGEMMA_FREQUENCY_PENALTY, preset.defaults().get("frequencyPenalty"));
+    }
+
     @Test void theSmallOcrModelsAreNotChatModelsNorYetInInspect() throws Exception {
         for (var w : List.of(LlamaModel.Weights.GLM_OCR, LlamaModel.Weights.LIGHTONOCR_2_1B)) {
             file(w.repo, "a", w.modelFile, 4);

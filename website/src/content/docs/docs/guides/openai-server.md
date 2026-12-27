@@ -162,8 +162,8 @@ holds the chat models that list `tools`, and its Word times option is offered fo
 `word_times`.
 
 `GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true, "context_sizes": true,
-"idle_minutes": 15, "devices": [...], "video": true, "detection": true, "budget": {...}, "plugins": [...],
-"gpu": {...}}`: `load` is
+"idle_minutes": 15, "devices": [...], "memory_checked_at": "2026-12-25T09:14:03.512Z", "video": true,
+"detection": true, "budget": {...}, "plugins": [...], "gpu": {...}}`: `load` is
 how models load ([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`, `downloads`
 whether a client may [download a model](#downloading-a-model), `context_sizes` that a load or pin takes a
 [context size](#context-size) and the estimate route answers, `idle_minutes` how long a model stays loaded unused
@@ -201,15 +201,30 @@ its own listener serves, `null` for none; `version` `null` where it doesn't say)
 
 `backend` is `Vulkan`, `Metal`, `HIP`, `CUDA` or `CPU` (or another ggml names, such as `BLAS`); `type` is `gpu`,
 `integrated_gpu`, `cpu`, `accelerator` or `other`; `driver` is `null` where the backend can't say (only Vulkan's is
-read, and only when it can be told which physical device ggml took); memory is in bytes, the free memory read on each
-request (ggml counts all of the CPU's as free, but on Windows). The list is in ggml's order, and empty only when they
-can't be listed (the engine library can't be loaded, or the helper process failed): ggml always lists the CPU. Like
-every route, `/health` needs the server's key when it has [keys](#api-keys). Listing them starts the GPU's runtime in the server, or with
+read, and only when it can be told which physical device ggml took); memory is in bytes (ggml counts all of the CPU's
+as free, but on Windows). The devices are those of the server's last listing, never listed on the request's time:
+each `/health` starts the next listing in the background (one at a time), as each model's load and unload does, so the
+next answer has it. `memory_checked_at` says when the free memory was read, as an ISO-8601 instant
+(`"2026-12-25T09:14:03.512Z"`), `null` until the server has first listed its devices. The server lists them as it
+starts, and is announced (its discovery file written, `fornax server` saying its URL) once they are listed, or after 10
+seconds without them, saying so in its log: a GPU driver that hangs doesn't keep the server from being found, and
+`devices` is `[]` until its listing returns. The list is in ggml's order, and empty only when they can't be listed
+(the engine library can't be loaded, or the helper process failed) or haven't been yet: ggml always lists the CPU. Like
+every route, `/health` needs the server's key when it has [keys](#api-keys). With an
+[access policy](/docs/guides/server-plugins/#rules-and-records), a caller it doesn't let `observe` the server gets a
+`200` without `gpu`, `budget`, each device's `memory_free` and `memory_total` (its `label` without the memory),
+`memory_checked_at`, and each plugin's `url`, which tell of the server's other callers; the rest stays, so a liveness
+check works for every caller. Listing them starts the GPU's runtime in the server, or with
 `fornax.isolation=process` in the [helper process](/docs/guides/isolation/#how-it-works), but loads no model. A
 server from before each field leaves it out. Errors are OpenAI's: the HTTP status and
 `{"error": {"message": ..., "type": ..., "param": ..., "code": ...}}`, so a client's own exceptions work
 (`openai.NotFoundError` for a model that isn't there, for one). A prompt longer than the context (`--ctx`) is a 400
-with OpenAI's code, `context_length_exceeded`.
+with OpenAI's code, `context_length_exceeded`. A chat reply the model wrote in a form its chat format's parser can't
+read (a tool call in a form the parser doesn't know, say) is a 500, `server_error` with the code
+`model_reply_unreadable`, not a 400: the model failed, not the request, which may well succeed on its next sample, and
+OpenAI's clients send a 500 again by themselves. Once a stream has begun it is an error event with that type and code.
+fornax-api's client throws it as a `ServerFailedException` with that `code()`, and in-process the engine's
+`IllegalStateException`, never an `IllegalArgumentException`.
 
 ### Callers that may give up: close the connection
 
@@ -303,8 +318,9 @@ has none). A request takes:
   tools (`tool_choice: "none"`, or no `tools`). It does less than a template's own
   format: one tool call a turn; with `stream: true` the answer comes in one piece at the end, as it is JSON until the
   reply is complete; a request with both `tools` and `response_format` is a 400 on `tools`; and a reply cut off by
-  `max_tokens` before its call or answer is complete is a 400 that says so (finish reason `length`), rather than the
-  JSON written so far passed off as an answer
+  `max_tokens` before its call or answer is complete is a 400 that says so (finish reason `length`), and one that ended
+  otherwise before it was complete a 500 `model_reply_unreadable`, rather than the JSON written so far passed off as an
+  answer
 - `response_format`: `json_schema` (the reply is constrained to the schema) or `json_object`. An object in a schema,
   here or in a tool's parameters, can have at most 256 optional properties (a 400 says so), as llama.cpp's grammar can't take more
 - `temperature`, `top_p`, `seed`, `max_tokens` (or `max_completion_tokens`), and `top_k` and `min_p` beyond OpenAI's
@@ -312,7 +328,9 @@ has none). A request takes:
   counts them; and `logit_bias`, an object from token ids (the model's tokenizer's) to a bias from -100 to 100 added to
   that token's logit. A key that isn't a whole number in plain digits (no sign, space or leading 0), or a bias out of range, is a 400 on `logit_bias` before the
   model loads; a token id the model hasn't got is a 400 too, once it is loaded (llama-server drops it), rather than a
-  reply made without it. jitllm refuses all three (a 400), but for penalties of 0 and `{}`
+  reply made without it. jitllm refuses all three (a 400), but for penalties of 0 and `{}`. A request with no
+  `frequency_penalty` gets the model's own default where it has one, for free text only (MedGemma's 0.3; see
+  [A model's own defaults](/docs/guides/fornax-api/#a-models-own-defaults))
 - `stop`: a string or a list; the reply ends before the first one, and the model stops there
 - `stream: true`: server-sent events in OpenAI's chunk format, ending with `data: [DONE]`;
   `stream_options: {"include_usage": true}` adds the token counts in a last chunk
@@ -1140,17 +1158,35 @@ them beside OpenAI's `error`. An `insufficient_memory` 409, from these routes or
 there, so a client needn't read them from the message: `needed_bytes`, `budget_bytes` (the whole budget),
 `available_bytes` (of the budget, or of the pin
 cap for a pin refused by that) and the `holders`, largest first, each with its `id`, `resident_bytes`, `pinned` and
-`in_use`. A pin refused for the pin cap has `pin_cap_bytes` too, the cap, which no other refusal has: its code is
-still `insufficient_memory`, and that field is how a client tells it apart (unpinning a model makes room for it,
-unloading one doesn't):
+`in_use`. A pin refused for the pin cap has `pin_cap_bytes` too, the cap. Last comes `limit`, always there: what
+refused it, `budget` or `pin_cap`. The code is `insufficient_memory` either way, and clients recognise a pin-cap
+refusal by `limit` (unpinning a model makes room for it, unloading one doesn't), not by whether `pin_cap_bytes` is
+there; a server from before `limit` gives `pin_cap_bytes` for the pin cap's refusals alone, which fornax-api reads
+it by. Read a `limit` you don't know as `budget`. On a server with an [allowed-models file](#allowed-models) or a
+plugin's [rules](/docs/guides/server-plugins/#rules-and-records), the memory error names only models the caller may
+see: a holder its `GET /v1/models` leaves out isn't in `holders` or named in the message. The message is otherwise the
+pool's, its reason and figures as they are, and every field beside it stays; the server-wide totals are left out only
+for a caller that may not `observe` the server (below). With nothing hidden, the 409 is as below:
 
 ```json
 {"error": {"message": "flux2-klein can't be pinned: it needs 7.6 GB, and 3.5 GB of the 12 GB pin cap is free: qwen3-4b (pinned, 8.5 GB) holds it. Unpin a model first, or raise the pin cap",
   "type": "invalid_request_error", "param": "model", "code": "insufficient_memory"},
  "id": "flux2-klein", "pinned": false, "needed_bytes": 8160437862, "available_bytes": 3758096384,
  "budget_bytes": 25769803776, "pin_cap_bytes": 12884901888,
- "holders": [{"id": "qwen3-4b", "resident_bytes": 9126805504, "pinned": true, "in_use": false}]}
+ "holders": [{"id": "qwen3-4b", "resident_bytes": 9126805504, "pinned": true, "in_use": false}], "limit": "pin_cap"}
 ```
+
+With an [access policy](/docs/guides/server-plugins/#rules-and-records), a caller it doesn't let `observe` the
+server gets the 409 without `budget_bytes`, `available_bytes` and `pin_cap_bytes`, and with a message that quotes
+none of them. It keeps only `id`, `pinned`, `needed_bytes`, `max_context_length`, the `holders` and `limit`, so a
+field a later release adds is left out of it, and adds `visible_holders_bytes`, the sum of the `resident_bytes` of
+the holders the 409 lists (all of them for `budget`, those in use included, so it isn't strictly what unloading them
+would free; the pinned ones alone for `pin_cap`), so a client can still offer "the pinned models listed hold 8.5 GB".
+The 409 lists only the holders the caller may see, so a hidden holder's size isn't in that sum either. The message
+quotes that sum and names no model. A refused `observe` hides the server's memory
+totals, not whether a load would fit: the estimate's `fits` and `pin_fits`, and the 409 itself, always say that. One
+estimate asks up to 16 `context_length`s and gives each one's `memory_bytes` with them, so a single call narrows the
+free memory and the pin cap's room to one size step.
 
 fornax-api's `Fornax.load`, `unload`, `pin` and `unpin` call these routes when `fornax.server` names the server, and do
 the same in-process otherwise ([fornax-api](/docs/guides/fornax-api/#loading-unloading-and-pinning)). Fornax4j Studio
@@ -1215,10 +1251,16 @@ that isn't on disk isn't listed. Download it again to bring it back. A `requeste
 and the server starts without those models; the next one saved replaces the file. Saves are written as `pins.json`'s
 are, and one that fails is logged as a warning, with the model served until the server stops.
 
-The data directory is `--data-dir DIR`, by default `FORNAX_DATA_DIR` if set, else `fornax/server` in the platform's
-place for an application's data: `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows, and
-`$XDG_DATA_HOME` (`~/.local/share`) on Linux. In Java, `.dataDir(path)` sets it; without one (the builder's default)
-nothing is saved, and pins, and models named by reference, last until the server stops.
+The data directory is `--data-dir DIR`, by default `FORNAX_DATA_DIR` if set, else the shared server's: `data-dir` in
+the machine's or the user's `shared-server.properties`, else `fornax/server` in the platform's place for an
+application's data under the account's home: `~/Library/Application Support` on macOS, `~\AppData\Local` on Windows,
+and `~/.local/share` on Linux (never moved by `XDG_DATA_HOME` or `LOCALAPPDATA`). A server for the shared server's
+data directory reads its models from the shared server's `model-cache` (by default `~/.cache/huggingface`), never
+from `HF_HOME`, `HF_HUB_CACHE` or `XDG_CACHE_HOME`, and says at start which of those it ignored. `FORNAX_DATA_DIR`
+names a server of its own for that environment, which keeps its caller's cache. See [shared server
+config](/docs/guides/shared-server-config/). In Java, `.dataDir(path)` sets
+it; without one (the builder's default) nothing is saved, and pins, and models named by reference, last until the
+server stops.
 
 ### Context size
 
@@ -1285,6 +1327,10 @@ beside an 8.5 GB pinned model. `pin_reason` says why a pin wouldn't be let in, a
 `context_too_large`, `pin_cap_exceeded` (its refusal is the `insufficient_memory` 409 with `pin_cap_bytes`), then
 `insufficient_memory`. A model not on disk is a `404`, and one that takes no size a `400`, as for a load. Nothing is
 loaded or unloaded.
+With an [access policy](/docs/guides/server-plugins/#rules-and-records), a caller it doesn't let `observe` the
+server gets each size without the server-wide totals, `budget_bytes`, `available_bytes`, `pin_cap_bytes` and
+`pinned_bytes`, which tell how much the server's other callers hold: `context_length`, `memory_bytes`, `fits` and
+`pin_fits`, with their reasons, stay.
 
 ### Downloading a model
 
@@ -1329,8 +1375,8 @@ their turn, listed as downloading from what is on disk already. Before it starts
 
 The Hub's refusals are its codes: a reference the Hub hasn't is a `404` (`model_not_found`); a gated repo the server's
 token can't read, a rate limit, a hash that doesn't match, or a Hub that can't be reached is a `502`
-(`hub_access_denied`, `hub_rate_limited`, `checksum_mismatch`, `hub_unreachable`, `hub_error`); a server with
-`HF_HUB_OFFLINE` set is a `503` (`hub_offline`); and a cache it can't write a `500` (`cache_not_writable`). A failure
+(`hub_access_denied`, `hub_rate_limited`, `checksum_mismatch`, `hub_unreachable`, `hub_error`); a server that is
+offline (`HF_HUB_OFFLINE`, or the shared server's `offline = true`) is a `503` (`hub_offline`); and a cache it can't write a `500` (`cache_not_writable`). A failure
 after it started gives the same code in `state.error`. Messages never name the server's directories.
 
 `DELETE /v1/models/{id}/download` stops the download and deletes its partial files (those a failed download left
@@ -1471,10 +1517,13 @@ fornax server [-m MODEL]... [options]
                        it is refused (409) and only POST /v1/models/ID/load or /pin load a model, so no
                        client quietly loads a large one (the -m models still load at start)
   --data-dir DIR       where the pinned models, and those downloaded or loaded by reference, are saved,
-                       to come back at the next start (default FORNAX_DATA_DIR, if set, else
-                       $XDG_DATA_HOME/fornax/server or ~/.local/share/fornax/server); its videos
-                       folder keeps the video jobs' mp4s, a folder per server, deleted
-                       when it stops (or at a later start, if it didn't stop cleanly)
+                       to come back at the next start (default FORNAX_DATA_DIR, if set, else the
+                       shared server's: data-dir in the machine's or the user's
+                       shared-server.properties, else ~/.local/share/fornax/server);
+                       its videos folder keeps the video jobs' mp4s, a folder per server, deleted
+                       when it stops (or at a later start, if it didn't stop cleanly). The shared
+                       server's models are in its config's model-cache (default
+                       ~/.cache/huggingface), never this command's HF_HOME or HF_HUB_CACHE
   --idle-minutes N     unload a model unused this long (default 15; 0 = never)
   --ctx N              context size for language and embedding models (default 8192; 0 = the model's own;
                        jitllm's embedding models: at most 2048)
@@ -1574,7 +1623,10 @@ exit code says what happened:
 - **0:** it serves, at that URL, as that pid.
 - **3:** a server is running for the data directory already: `a Fornax4j server is already running at
   http://127.0.0.1:54154 (pid 40001)`. Nothing is started. It is the code a server in the foreground exits with for
-  the same reason.
+  the same reason. A server holding the data directory's lock that hasn't proved itself (one running too busy to
+  answer at once, its `server.json` naming a live process, or one still starting, with no `server.json` yet) is
+  waited for, up to `--wait`, and named once it answers; if it doesn't, the message says it is busy, or starting.
+  If it lets go of the lock without serving, a server is started, with what is left of the same `--wait`.
 - **4:** it is still starting when the wait ends (`--wait N` seconds, 120 by default; downloading an `-m` model, say).
   It is left to go on: the message names its pid, or its unit, its log and how to stop it, and `server.json` names it
   once it serves.
@@ -1628,7 +1680,14 @@ options, so it picks its java, jars and JVM options (`FORNAX_JAVA`, `FORNAX_CLI_
 the same environment. But `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS` and `JDK_JAVA_OPTIONS` aren't passed on, as their
 options (a debugger's port, say) are for one JVM, nor, through `systemd-run`, the variables systemd sets for each
 service itself (`INVOCATION_ID`, `NOTIFY_SOCKET` and the like). `--api-key` reaches it through its environment rather
-than its command line, which other users may read.
+than its command line, which other users may read. For the shared server's data directory the environment passed on
+is the allowlist an app's start gives it, with the account's settings in place of this command's
+([shared server config](/docs/guides/shared-server-config/)): its java is the one written into the launcher, not `FORNAX_JAVA`'s, and
+`FORNAX_CLI_LIB`, `JAVA_OPTS` and `FORNAX_OPTS` don't reach it. A unit or agent installed for the first route runs
+with its own environment, so the `library-path` of `shared-server.properties` reaches its server only if the unit
+sets it itself: as `LD_LIBRARY_PATH` on Linux, and on macOS as `FORNAX_DYLD_LIBRARY_PATH`, which the launcher
+exports as `DYLD_LIBRARY_PATH`. Its `driver-environment` reaches the server's workers, which the server gives it, but
+the server's own process only if the unit sets those variables too; the server warns at start when its own differ.
 
 A detached server must be found by its `server.json`, as nobody else is told its URL: it fails rather than serves
 when it can't write it, or when its `--host` is one it writes none for (one but `127.0.0.1`, `::1` or `0.0.0.0`).
@@ -1688,11 +1747,14 @@ there joins that server:
 
 | OS | Data directory | Discovery file |
 |---|---|---|
-| Linux and others | `$XDG_DATA_HOME/fornax/server`, or `~/.local/share/fornax/server` when `XDG_DATA_HOME` is unset or not absolute | `<data directory>/hosts/<host>/server.json` |
+| Linux and others | `~/.local/share/fornax/server` | `<data directory>/hosts/<host>/server.json` |
 | macOS | `~/Library/Application Support/fornax/server` | `<data directory>/hosts/<host>/server.json` |
-| Windows | `%LOCALAPPDATA%\fornax\server`, or `%USERPROFILE%\AppData\Local\fornax\server` without `LOCALAPPDATA` | `<data directory>\hosts\<host>\server.json` |
+| Windows | `~\AppData\Local\fornax\server` | `<data directory>\hosts\<host>\server.json` |
 
-`FORNAX_DATA_DIR`, or `--data-dir`, moves the whole folder, so a client honours `FORNAX_DATA_DIR` the same way. One
+That is the default: `data-dir` in the machine's or the user's `shared-server.properties` moves it, for every app
+([shared server config](/docs/guides/shared-server-config/)), and `~` is the account's home,
+never a caller's `HOME`, so a client finds it by the same rule whatever its environment. `FORNAX_DATA_DIR`, or
+`--data-dir`, moves the whole folder for a server of its own, so a client honours `FORNAX_DATA_DIR` the same way. One
 data directory means one shared server on each machine: a data directory that machines share (a home folder on NFS)
 gives each machine its own, as a server only answers on its own machine's loopback address. Pins and the server's
 other data stay in the data directory itself. `hosts` is the only folder there that isn't the server's own, so a
@@ -1721,7 +1783,7 @@ fornax-api's `ServerDiscoveryTest`.
   "url": "http://127.0.0.1:54154",
   "port": 54154,
   "pid": 41237,
-  "version": "0.4.7",
+  "version": "0.4.10",
   "token": "kM3v...43 characters, base64url, no padding",
   "started": "2026-12-18T05:12:09Z",
   "pidStarted": "2026-12-18T05:12:07.412Z"
@@ -1831,18 +1893,18 @@ token, a client asks the server itself, sending the token (or a key) as every ro
 it:
 
 ```json
-{"version": "0.4.8", "line": "0.4", "plugins": [{"name": "echo", "version": "1.2.3"}], "installed": "unknown"}
+{"version": "0.4.10", "line": "0.4", "plugins": [{"name": "echo", "version": "1.2.3"}], "installed": "unknown"}
 ```
 
 `version` is the server's own, as `server.json` says it (`dev` for a build run from source outside its jar). `line` is
-the versions it can be mixed with: `0.y` before 1.0, as a minor release may break what the one before did (`0.4.7` is
+the versions it can be mixed with: `0.y` before 1.0, as a minor release may break what the one before did (`0.4.10` is
 on `0.4`, `0.10.0` on `0.10`), the major version from 1.0 (`1.2.3` is on `1`); a `-SNAPSHOT` or other suffix doesn't
 change it, and it is `null` for `dev`. In Java, fornax-api's `CompatibilityLine.of(version)` gives it by the same rule.
 `plugins` is each [plugin](/docs/guides/server-plugins/)'s `name` and `version` (`null` where its jar doesn't say), `[]`
 for none. `installed` is how the server was installed: `install.sh` for a `fornax server` run by the launcher that
 install.sh's install record names ([#1189](https://github.com/liberation-data/fornax4j/issues/1189), `install.json`
-in its install home), else `unknown`, rather than a guess from where its jars are. Installers to come will add other
-values, so read one you don't know as `unknown`. The answer has no key, token or path in it. Like `/health`
+in the account's `~/.local/share/fornax`), else `unknown`, rather than a guess from where its jars are. Installers to
+come will add other values, so read one you don't know as `unknown`. The answer has no key, token or path in it. Like `/health`
 it takes `GET` and `HEAD`; another method is a `405`.
 
 ## Limits
@@ -2046,7 +2108,8 @@ ltx-2.5-distilled
 
 - **Any other model is refused** (403, `permission_error`), whatever name it is asked by, before any of it is
   downloaded, loaded or read: a chat, a load or pin, a download, an estimate, a video. `GET /v1/models` leaves it out,
-  and `GET /v1/models/{id}` is a 404, as for a model not here. The server's own work is held to the list too: the
+  and `GET /v1/models/{id}` is a 404, as for a model not here; an `insufficient_memory` 409 doesn't name it as holding
+  memory ([its fields](#load-unload-and-pin)). The server's own work is held to the list too: the
   models it starts with (`-m`), its saved pins, and what its plugins ask for, at start or later. A model it starts
   with that the list doesn't have stops it starting; a saved pin of one is logged and kept, as a pin that can't load is.
 - **Files the catalogue runs beside a listed model run with it**, unlisted: a live transcription's VAD

@@ -72,6 +72,33 @@ class ModelPoolFailedTest {
         assertTrue(e.getMessage().contains(part), e.getMessage());
     }
 
+    /** A failed model's close, which runs off the caller's thread while others hold it, tells the pool's listener (#1280). */
+    @Test void aFailedModelsCloseTellsTheListener() throws Exception {
+        try (var pool = new ModelPool(1000, null, stranded)) {
+            var told = new AtomicInteger();
+            pool.onChange(told::incrementAndGet);
+            Fake a = use(pool, "a", 100);
+            assertEquals(1, told.get(), "its load");
+            try (var held = pool.acquire("a", 100, Fake::new)) {
+                a.failure = "the model failed (rc=17): it failed";
+                use(pool, "b", 100);   // retires a, closed on its own thread as it is held
+                assertTrue(a.closed.await(5, TimeUnit.SECONDS));
+                settled(pool);
+            }
+            for (int i = 0; i < 200 && told.get() < 3; i++) Thread.sleep(25);
+            assertEquals(3, told.get(), "a's load, b's load and a's close");
+        }
+    }
+
+    /** A listener that throws is logged, and the load it was told of is lent all the same. */
+    @Test void aListenerThatThrowsDoesntFailTheLoad() {
+        try (var pool = new ModelPool(1000, null, stranded)) {
+            pool.onChange(() -> { throw new IllegalStateException("a listener's failure, on purpose"); });
+            assertNotNull(use(pool, "a", 100));
+            assertTrue(pool.unload("a"));
+        }
+    }
+
     // ---- a close that frees ----
 
     @Test void aFailedModelIsEvictedAndLoadedAnewAsOftenAsItFails() throws Exception {

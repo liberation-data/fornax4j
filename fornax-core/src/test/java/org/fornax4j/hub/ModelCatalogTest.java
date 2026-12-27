@@ -353,6 +353,7 @@ class ModelCatalogTest {
         assertTrue(CacheLayout.isCommit(prompts.revision()));
 
         assertEquals(List.of(klein), ModelCatalog.withGroup(ModelCatalog.UPSAMPLER));
+        assertEquals("fornax pull flux3-klein --with pup", ModelCatalog.pullCommand(klein.id(), List.of(ModelCatalog.UPSAMPLER)));
         assertEquals(List.of(klein), ModelCatalog.all().stream().filter(m -> !m.optional().isEmpty()).toList());
         assertEquals(Optional.of(klein), ModelCatalog.withOptionalFile(gguf.repo(), gguf.file()));
         assertEquals(Optional.empty(), ModelCatalog.withOptionalFile(klein.parts().get(0).primary().repo(),

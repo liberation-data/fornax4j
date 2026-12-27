@@ -1,0 +1,1 @@
+The file MinisignTest checkS signatures of.

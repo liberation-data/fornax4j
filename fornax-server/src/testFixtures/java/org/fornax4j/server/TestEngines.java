@@ -88,7 +88,7 @@ public final class TestEngines {
     }
 
     /** Each part's file, as the Hub's cache keeps a download: {@code blobs/<sha256>}, linked from its snapshot. */
-    private static void write(Path dir, ModelSet set) {
+    static void write(Path dir, ModelSet set) {
         byte[] header = header();
         try {
             for (ModelSet.Part part : set.parts()) {

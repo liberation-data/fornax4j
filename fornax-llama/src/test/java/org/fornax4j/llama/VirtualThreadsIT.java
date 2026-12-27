@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.HfCache;
@@ -21,6 +22,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * Qwen3 4B on virtual threads with a single carrier thread, in a forked JVM (the scheduler reads its settings once,
  * at start): blocking chat calls pin the carrier and stall an unrelated heartbeat; chatAsync calls don't.
  */
+@Models("qwen3-4b")
 class VirtualThreadsIT {
     static final String REPO = "unsloth/Qwen3-4B-Instruct-2507-GGUF", FILE = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf";
     static String gguf;

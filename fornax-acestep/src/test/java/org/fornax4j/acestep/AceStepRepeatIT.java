@@ -1,5 +1,6 @@
 package org.fornax4j.acestep;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.ContextFullException;
 import org.fornax4j.hub.FornaxHub;
@@ -16,6 +17,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * zeroed on reset (patch 0005), this request's second codes parted from the first's at code 4 on Vulkan and at code 0
  * on ROCm: flash attention rounded differently over the masked tail the first song left in the cache (fornax#171).
  */
+@Models("ace-step")
 class AceStepRepeatIT {
     static final String REQUEST = """
             {"caption": "modern country rock, contemporary Nashville, male baritone lead vocal with a southern twang, \

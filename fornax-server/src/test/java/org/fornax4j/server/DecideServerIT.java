@@ -1,5 +1,6 @@
 package org.fornax4j.server;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -22,6 +23,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * fornax-api's client, on Qwen3 0.6B when it is in the Hugging Face cache; skipped otherwise. The two run the same
  * engine on the same prompt in the same pieces, so they give the same logprobs.
  */
+@Models("qwen3-0.6b")
 class DecideServerIT {
     static final String REPO = "Qwen/Qwen3-0.6B-GGUF", FILE = "Qwen3-0.6B-Q8_0.gguf";
     static final String ISSUE = "Classify the user's issue as a bug report or a feature request.";

@@ -9,6 +9,7 @@ import org.fornax4j.GpuWork;
 import org.fornax4j.InProcessProvider;
 import org.fornax4j.LocalModels.Found;
 import org.fornax4j.ModelFailedException;
+import org.fornax4j.Worker;
 import org.fornax4j.api.Capability;
 import org.fornax4j.api.DetectRequest;
 import org.fornax4j.api.Detections;
@@ -67,8 +68,8 @@ public final class OnnxProvider extends InProcessProvider implements ObjectDetec
     enum Family {
         /** Grounding DINO: looks for what labels name, and scores each find. */
         GROUNDING_DINO(GROUNDING_DINO_WORKING_BYTES) {
-            @Override AutoCloseable load(Found f) {
-                return GroundingDino.open(f.set(), f::file, OrtSession.Options.defaults());
+            @Override AutoCloseable load(Found f, Worker.Options worker) {
+                return GroundingDino.open(f.set(), f::file, OrtSession.Options.defaults(), worker);
             }
 
             @Override void check(ModelSet set, DetectRequest r) {
@@ -89,8 +90,8 @@ public final class OnnxProvider extends InProcessProvider implements ObjectDetec
          * than ignored, so a caller isn't left thinking they did something. A cap keeps the first it wrote.
          */
         FLORENCE_2(FLORENCE_2_WORKING_BYTES) {
-            @Override AutoCloseable load(Found f) {
-                return Florence2.open(f.set(), f::file, OrtSession.Options.defaults());
+            @Override AutoCloseable load(Found f, Worker.Options worker) {
+                return Florence2.open(f.set(), f::file, OrtSession.Options.defaults(), worker);
             }
 
             @Override void check(ModelSet set, DetectRequest r) {
@@ -124,8 +125,11 @@ public final class OnnxProvider extends InProcessProvider implements ObjectDetec
             return Florence2.isFlorence2(set) ? FLORENCE_2 : GROUNDING_DINO;
         }
 
-        /** Loads the set from the files the runtime found for it, by role. ONNX Runtime's default threads, on the CPU. */
-        abstract AutoCloseable load(Found f);
+        /**
+         * Loads the set from the files the runtime found for it, by role. ONNX Runtime's default threads, on the CPU; its
+         * sessions' workers, where {@code fornax.isolation} asks for them, started with {@code worker}.
+         */
+        abstract AutoCloseable load(Found f, Worker.Options worker);
 
         /**
          * Refuses what the model can't use, before it is loaded: each refusal's words begin with the field it refuses,
@@ -161,6 +165,14 @@ public final class OnnxProvider extends InProcessProvider implements ObjectDetec
         super(shared, EnumSet.of(Capability.DETECTION), Set.of(ENGINE), false);
     }
 
+    /** How a set is loaded, given its family: {@link Family#load}, but in tests, which load no model. */
+    interface Opener {
+        AutoCloseable load(Family family, Found f, Worker.Options worker);
+    }
+
+    /** {@link Family#load}; a test's stand-in, which sees what the load is given. */
+    volatile Opener opener = Family::load;
+
     @Override
     protected long extraBytes(Found f) {
         return Family.of(f.set()).workingBytes;
@@ -171,11 +183,14 @@ public final class OnnxProvider extends InProcessProvider implements ObjectDetec
         return new Handle(id, traits);
     }
 
-    /** The set's family's load ({@link Family#load}): the session runs where {@code Isolation.configured()} says. */
+    /**
+     * The set's family's load ({@link Family#load}): the session runs where {@code Isolation.configured()} says, in a
+     * worker given the runtime's environment (#1273).
+     */
     @Override
     protected AutoCloseable load(Found f) {
         Family family = Family.of(f.set());
-        AutoCloseable model = family.load(f);
+        AutoCloseable model = opener.load(family, f, workerOptions());
         return new Loaded(f.set().title(), model, (image, r) -> family.detect(model, image, r));
     }
 

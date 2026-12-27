@@ -25,6 +25,7 @@ import org.fornax4j.api.internal.SharedState;
 import org.fornax4j.api.spi.LocalProvider;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.GgufHeaderTest;
+import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelFolders;
 import org.fornax4j.internal.LoadListener;
 import org.fornax4j.internal.Stopper;
@@ -934,6 +935,39 @@ class LlamaProviderTest {
     }
 
     /**
+     * MedGemma's catalogue default, a frequency penalty of 0.3 (#835), reaches a request for free text that sets none,
+     * on the server's path (chatJson) and chat(messages)'s alike; not one with a schema or tools to call, and never over
+     * an explicit value, 0 meaning off. A model with none, and a GGUF outside the catalogue, are sent the request as it is.
+     */
+    @Test void medgemmaIsSentItsFrequencyPenaltyForFreeTextAlone() throws Exception {
+        var free = ChatRequest.of(List.of(Message.user("Describe this X-ray.")));
+        String plain = LlamaProvider.request(free);
+        assertEquals(ModelCatalog.MEDGEMMA_FREQUENCY_PENALTY,
+                Json.get(Json.parse(LlamaProvider.forCatalogue("medgemma-4b", plain)), "frequency_penalty"));
+        assertEquals(ModelCatalog.MEDGEMMA_FREQUENCY_PENALTY,
+                Json.get(Json.parse(LlamaProvider.forCatalogue("vision:medgemma-4b", plain)), "frequency_penalty"), "by its alias");
+        assertEquals("Describe this X-ray.",
+                Json.get(Json.parse(LlamaProvider.forCatalogue("medgemma-4b", plain)), "messages", 0, "content"));
+        String schema = LlamaProvider.request(free.withResponseSchema("{\"type\":\"object\"}"));
+        assertNull(Json.get(Json.parse(LlamaProvider.forCatalogue("medgemma-4b", schema)), "frequency_penalty"), "a schema");
+        String tools = LlamaProvider.request(free.withTools(List.of(new Tool("weather", "The weather.", "{\"type\":\"object\"}"))));
+        assertNull(Json.get(Json.parse(LlamaProvider.forCatalogue("medgemma-4b", tools)), "frequency_penalty"), "tools");
+        for (double asked : new double[] {0, 0.5}) {
+            String explicit = LlamaProvider.request(free.withFrequencyPenalty(asked));
+            assertEquals(asked, ((Number) Json.get(Json.parse(LlamaProvider.forCatalogue("medgemma-4b", explicit)),
+                    "frequency_penalty")).doubleValue(), "explicit " + asked);
+        }
+        assertEquals(plain, LlamaProvider.forCatalogue("qwen3-0.6b", plain), "a model with no default");
+        assertNull(Json.get(Json.parse(LlamaProvider.forCatalogue("qwen3-vl-4b", plain)), "frequency_penalty"),
+                "nor one sent thinks: false");
+        assertEquals(plain, LlamaProvider.forCatalogue("/models/medgemma-1.5-4b-it-Q4_K_M.gguf", plain), "outside the catalogue");
+        try (var p = provider(STAND_IN)) {
+            assertEquals(ModelCatalog.MEDGEMMA_FREQUENCY_PENALTY,
+                    Json.get(Json.parse(p.withHistory("medgemma-4b", plain)), "frequency_penalty"), "chat(messages)");
+        }
+    }
+
+    /**
      * A generic reply cut off before its call or answer is complete fails in-process with an IllegalArgumentException
      * that says so, as a server's 400 does, rather than giving the JSON written so far as the answer.
      */
@@ -945,6 +979,17 @@ class LlamaProviderTest {
         assertEquals("the reply was cut off at max_tokens (finish_reason \"length\") before its tool call or answer was "
                 + "complete: raise max_tokens", x.getMessage());
         assertTrue(deltas.stream().noneMatch(d -> d.kind() == ChatDelta.Kind.TEXT), deltas.toString());
+    }
+
+    /**
+     * A generic reply that ended before its call or answer was complete for another reason than max_tokens is the
+     * model's failure (#1059): in-process the engine's IllegalStateException, never the request's IllegalArgumentException.
+     */
+    @Test void aGenericReplyThatEndsIncompleteIsTheModelsFailure() {
+        String stopped = "{\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"answ\"},\"finish_reason\":\"stop\"}";
+        var x = assertThrows(IllegalStateException.class,
+                () -> LlamaProvider.streamed(new ChatAssembly(d -> {}), false, onContent -> GenericTools.reply(stopped, onContent, false)));
+        assertTrue(EngineFailure.replyUnreadable(x), x.getMessage());
     }
 
     /** Images only to a vision model, refused before anything is loaded, as the server's 400 on messages words it. */
@@ -1016,5 +1061,56 @@ class LlamaProviderTest {
         try (var p = provider(2048, 1, new java.util.ArrayList<>())) {
             assertEquals(Set.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK), LocalRuntime.in(shared).leasable(), p.toString());
         }
+    }
+
+    /**
+     * Each model it loads in a worker ({@code fornax.isolation=process}), a chat model, an embedding model, a reranker,
+     * and a chat model with slots, has the worker started with the options the provider hands it, which carry the
+     * runtime's environment ({@code LocalRuntime.workerEnvironment}, #1273). The runtime's edit stops each start there,
+     * after its environment is made and before any process, so no engine or model is needed.
+     */
+    @Test
+    void itsWorkersAreGivenTheRuntimesEnvironment() throws Exception {
+        assertEquals(List.of("the runtime's", "the runtime's", "the runtime's"),
+                workersGiven(1, Capability.CHAT, Capability.EMBEDDING, Capability.RERANK));
+    }
+
+    @Test
+    void aModelWithSlotsWorkerIsGivenTheRuntimesEnvironment() throws Exception {
+        assertEquals(List.of("the runtime's"), workersGiven(2, Capability.CHAT));
+    }
+
+    /** What the runtime's edit was given, a load in a worker for each use, on a runtime of {@code parallel}. */
+    private List<String> workersGiven(int parallel, Capability... uses) throws Exception {
+        String isolation = System.setProperty("fornax.isolation", "process");
+        try (var p = provider(2048, parallel, new CopyOnWriteArrayList<>())) {
+            var runtime = LocalRuntime.in(shared);
+            var given = new CopyOnWriteArrayList<String>();
+            runtime.workerEnvironment(env -> {
+                given.add("the runtime's");
+                throw new IllegalStateException(STOPPED);
+            });
+            String gguf = gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
+            for (Capability use : uses) {
+                var f = new org.fornax4j.LocalModels.Found(use + ":" + gguf, gguf, use, java.util.Map.of("gguf",
+                        Path.of(gguf)), null);
+                if (use == Capability.CHAT) assertEquals(parallel, p.slots(f));
+                stoppedAtTheWorker(() -> p.load(f, new LocalRuntime.Context(512)));
+            }
+            return given;
+        } finally {
+            if (isolation == null) System.clearProperty("fornax.isolation");
+            else System.setProperty("fornax.isolation", isolation);
+        }
+    }
+
+    /** What the runtime's edit stops a worker's start with, in these tests. */
+    static final String STOPPED = "stopped as the worker starts (#1273)";
+
+    /** That {@code load} failed with {@link #STOPPED}, as the runtime's edit stops a worker's start. */
+    static void stoppedAtTheWorker(org.junit.jupiter.api.function.Executable load) {
+        Throwable t = assertThrows(Throwable.class, load);
+        for (Throwable c = t; c != null; c = c.getCause()) if (STOPPED.equals(c.getMessage())) return;
+        fail(t);
     }
 }

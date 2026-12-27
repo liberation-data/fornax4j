@@ -10,6 +10,7 @@ export const sidebar = [
             { label: 'Introduction', link: '/docs/' },
             { slug: 'docs/getting-started' },
             { slug: 'docs/models' },
+            { slug: 'docs/compare' },
             'docs/platforms',
             'docs/gpu-drivers',
             'docs/maven-and-gradle'
@@ -39,6 +40,7 @@ export const sidebar = [
             { slug: 'docs/guides/openai-server' },
             { slug: 'docs/guides/server-plugins' },
             { slug: 'docs/guides/fornax-api' },
+            { slug: 'docs/guides/shared-server-config' },
             { slug: 'docs/guides/model-pool' },
             { slug: 'docs/guides/threading' },
             { slug: 'docs/guides/isolation' },
@@ -48,5 +50,5 @@ export const sidebar = [
     },
     { label: 'Benchmarks', items: [{ slug: 'docs/benchmarks' }, 'docs/catalogue-benchmarks'] },
     { label: 'Troubleshooting', items: [{ slug: 'docs/troubleshooting' }] },
-    { label: 'Reference', items: [{ slug: 'docs/reference' }] }
+    { label: 'Reference', items: [{ slug: 'docs/reference' }, { slug: 'docs/sharing' }] }
 ];

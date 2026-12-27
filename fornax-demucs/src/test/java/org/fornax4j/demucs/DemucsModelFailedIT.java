@@ -1,5 +1,6 @@
 package org.fornax4j.demucs;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -26,6 +27,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * -DFORNAX_TEST_THROW), which no release is: skipped with any other. On the CPU, so that nothing is ever left running.
  */
 @Timeout(300)
+@Models("thepatch/htdemucs-GGUF/htdemucs-42M-v1.0-F32.gguf")
 class DemucsModelFailedIT {
     private static MethodHandle throwAt;
     private static final Audio MIX = DemucsModelIT.syntheticMix(44100, 2);

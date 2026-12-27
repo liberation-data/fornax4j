@@ -47,6 +47,9 @@ final class See {
               --no-think           answer without reasoning (Qwen3.5, Qwen3's hybrids; others ignore it)
               --effort E           low, medium or high: how long the model reasons, where its chat template takes
                                    that (gpt-oss's does; others ignore it)
+              --frequency-penalty F
+                                   from -2 to 2: above 0 the model repeats itself less (default none, or the model's
+                                   own: MedGemma's is 0.3, which ends its lists; 0 turns it off)
               --force              load it even if it looks too big for the memory there is""".formatted(QUESTION, TRANSCRIBE,
             Models.ids(Kind.VISION));
 

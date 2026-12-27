@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.HfCache;
 
@@ -12,6 +13,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * logprobs, and passed with its length, so a NUL doesn't end the piece (#687). Against Qwen3 0.6B, on a serial model
  * and in a slot, when it's in the Hugging Face cache and the native library is built; skipped otherwise.
  */
+@Models("qwen3-0.6b")
 class StreamMarksIT {
     /** Qwen3's tokens for the single bytes 0x00 to 0x04: 188 to 192. */
     private static final int BYTE_00 = 188;

@@ -1,5 +1,7 @@
 package org.fornax4j.acestep;
 
+import org.fornax4j.Models;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
@@ -8,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** AceStepModel by catalogue name and model reference: refusals need the native library only, loading the set. */
+@Models({})   // none but what a method names
 class AceStepReferencesIT {
     static void assumeLibrary() {
         String dir = System.getProperty("fornax.library.path");
@@ -28,6 +31,7 @@ class AceStepReferencesIT {
 
     /** acestep.cpp checks none of these; each ended the process. The model answers the request after one. */
     @Test
+    @Models("ace-step-turbo")
     void aDurationItCantTakeFailsTheCall() {
         assumeLibrary();
         assumeTrue(FornaxHub.standard().status(ModelCatalog.require("ace-step-turbo")).available(), "ace-step-turbo not downloaded: fornax pull ace-step-turbo");
@@ -44,6 +48,7 @@ class AceStepReferencesIT {
 
     /** A VAE that isn't one ended the process on the first generation. */
     @Test
+    @Models("ace-step-turbo")
     void aFileThatIsntItsModelFailsTheCall() {
         assumeLibrary();
         assumeTrue(FornaxHub.standard().status(ModelCatalog.require("ace-step-turbo")).available(), "ace-step-turbo not downloaded: fornax pull ace-step-turbo");
@@ -57,6 +62,8 @@ class AceStepReferencesIT {
     }
 
     @Test
+    @Models("ace-step-turbo")
+    @Tag("basic")
     void loadsTheTurboSetByName() {
         assumeLibrary();
         assumeTrue(FornaxHub.standard().status(ModelCatalog.require("ace-step-turbo")).available(), "ace-step-turbo not downloaded: fornax pull ace-step-turbo");

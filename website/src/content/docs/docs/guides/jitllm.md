@@ -79,6 +79,7 @@ jitllm runs text in and text out. These stay with llama.cpp, and the server answ
 - `--parallel` above 1: a jitllm model answers one request at a time
 - `--gpu-layers`: jitllm runs every layer on the GPU
 - `--effort` in `fornax chat`: jitllm doesn't pass a reasoning effort on
+- `--frequency-penalty` in `fornax chat`, for the same reason as `frequency_penalty`
 
 jitllm has no model for BERT's architecture either, so it doesn't run bge-m3, all-minilm-l6-v2, bge-small-en-v1.5 or
 nomic-embed-text-v1.5: the llama.cpp engine does. Qwen3-Embedding runs on both. jitllm tells a BERT model by its file, so a bge-m3 that isn't downloaded yet is downloaded first, then

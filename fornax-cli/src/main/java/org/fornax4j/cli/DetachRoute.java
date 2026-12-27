@@ -796,8 +796,17 @@ final class DetachRoute {
         }
     }
 
-    /** The default data directory: an installed unit's server's, started with none of this command's environment. */
+    /**
+     * The default data directory: the shared server's ({@link org.fornax4j.api.SharedLocations}), which an installed
+     * unit's server uses, as it is started with none of this command's environment, and resolves it so itself.
+     */
     static Path defaultDataDir() {
-        return ServerDiscovery.dataDir(n -> null, System.getProperty("os.name"), System.getProperty("user.home"));
+        return ServerDiscovery.dataDir(n -> null, System.getProperty("os.name"), org.fornax4j.api.internal.AccountHome::home);
+    }
+
+    /** {@link #defaultDataDir}, or null when a shared server's config isn't taken. */
+    static Path defaultDataDirOrNull() {
+        try { return defaultDataDir(); }
+        catch (IllegalStateException e) { return null; }
     }
 }

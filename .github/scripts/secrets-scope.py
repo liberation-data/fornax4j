@@ -35,6 +35,8 @@ ENV_ONLY = [
     "CENTRAL_PORTAL_PASSWORD",
     "SIGNING_KEY",
     "SIGNING_PASSWORD",
+    "MINISIGN_SECRET_KEY",
+    "MINISIGN_PASSWORD",
 ]
 
 READ = re.compile(r"secrets\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)", re.IGNORECASE)

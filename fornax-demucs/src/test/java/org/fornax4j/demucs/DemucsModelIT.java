@@ -1,7 +1,9 @@
 package org.fornax4j.demucs;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.Audio;
 
@@ -26,6 +28,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * {@code FORNAX_DEMUCS_SONG} and {@code FORNAX_DEMUCS_VOCALS}). With {@code -Pfornax.demucs.out=<dir>} (or
  * {@code FORNAX_DEMUCS_OUT}) it also separates the whole song, times it, and writes the stems there.
  */
+@Models("thepatch/htdemucs-GGUF/htdemucs-42M-v1.0-F32.gguf")
 class DemucsModelIT {
     static DemucsModel demucs;
     static Audio mix;
@@ -107,6 +110,7 @@ class DemucsModelIT {
     // ---- the synthetic mix ----
 
     @Test
+    @Tag("basic")
     void separatesIntoFourStemsAtTheInputsRateAndLength() {
         assertEquals("htdemucs", demucs.name());
         assertEquals(List.of("drums", "bass", "other", "vocals"), demucs.sources());

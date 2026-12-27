@@ -124,15 +124,30 @@ class FornaxServerTest {
     }
 
     /**
+     * /health's answer once one satisfies {@code ok}: each request starts the devices' next listing, in the background,
+     * for a later one to say (#1280).
+     */
+    HttpResponse<String> healthUntil(java.util.function.Predicate<HttpResponse<String>> ok) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        HttpResponse<String> r;
+        do {
+            r = getPath("/health");
+            if (ok.test(r)) return r;
+            Thread.sleep(10);
+        } while (System.nanoTime() < deadline);
+        return fail("not seen in 10 s: " + r.body());
+    }
+
+    /**
      * /health names the devices models run on: each one's backend, type, driver (null where its backend can't say),
-     * memory and label; with free memory read again on each request.
+     * memory and label; with free memory read again after each request, in the background, and when it was read.
      */
     @Test void healthNamesTheDevices() throws Exception {
         engines.devices = List.of(
                 new Devices.Device("Vulkan0", "AMD Radeon 8060S Graphics", "Vulkan", Devices.Type.INTEGRATED_GPU,
                         Optional.of(new Devices.Driver("radv", "Mesa 26.2.8")), 96_000_000_000L, 90_000_000_000L),
                 new Devices.Device("CPU", "AMD RYZEN AI MAX+ 395", "CPU", Devices.Type.CPU, Optional.empty(), 128_000_000_000L, 1));
-        var r = getPath("/health");
+        var r = healthUntil(h -> ((List<?>) get(json(h), "devices")).size() == 2);
         assertEquals(200, r.statusCode(), r.body());
         assertEquals(2, ((List<?>) get(json(r), "devices")).size(), r.body());
         assertEquals("Vulkan0", get(json(r), "devices", 0, "name"));
@@ -147,8 +162,11 @@ class FornaxServerTest {
         assertEquals("cpu", get(json(r), "devices", 1, "type"));
         var cpu = (java.util.Map<?, ?>) get(json(r), "devices", 1);
         assertTrue(cpu.containsKey("driver") && cpu.get("driver") == null, "said absent, not left out: " + r.body());
+        var checked = java.time.Instant.parse((String) get(json(r), "memory_checked_at"));
         engines.devices = List.of(new Devices.Device("CPU", "AMD RYZEN AI MAX+ 395", "CPU", Devices.Type.CPU, Optional.empty(), 128_000_000_000L, 7));
-        assertEquals(7L, ((Number) get(json(getPath("/health")), "devices", 0, "memory_free")).longValue(), "read again");
+        var again = healthUntil(h -> ((Number) get(json(h), "devices", 0, "memory_free")).longValue() == 7L);
+        assertFalse(java.time.Instant.parse((String) get(json(again), "memory_checked_at")).isBefore(checked),
+                "read again, later: " + again.body());
     }
 
     /**
@@ -208,12 +226,18 @@ class FornaxServerTest {
             assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().installed(bad), bad);
     }
 
-    /** A server whose engine library can't be loaded still answers /health, with no devices. */
+    /**
+     * A server whose engine library can't be loaded still answers /health, with no devices, and no time their memory
+     * was read.
+     */
     @Test void healthWithDevicesThatCantBeListedHasNone() throws Exception {
+        server.close();
         engines.devices = null;
+        server = FornaxServer.builder().port(0).engines(engines).log(logged::add).build().start();
         var r = getPath("/health");
         assertEquals(200, r.statusCode(), r.body());
         assertEquals(List.of(), get(json(r), "devices"));
+        assertNull(get(json(r), "memory_checked_at"), r.body());
         assertEquals("ok", get(json(r), "status"));
     }
 
@@ -1123,6 +1147,55 @@ class FornaxServerTest {
     }
 
     /**
+     * A server's request reaches the model's catalogue entry as the same request in-process does (#835): the engine is
+     * sent MedGemma's frequency penalty for free text that sets none, and not with a JSON response_format (json_object
+     * or json_schema) or tools; an explicit value, 0 included, is kept. The server's request, as its engines are given
+     * it, through the runtime's catalogue step ({@code LlamaProvider.forCatalogue}), against fornax-api's for the same.
+     */
+    @Test void aServersRequestTakesTheModelsDefaultAsInProcess() throws Exception {
+        String ask = "\"model\": \"medgemma-4b\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]";
+        String tool = "{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \"The weather.\","
+                + " \"parameters\": {\"type\": \"object\"}}}";
+        var hi = org.fornax4j.api.ChatRequest.of(List.of(org.fornax4j.api.Message.user("Hi")));
+        Object[][] cases = {
+                {"", hi, 0.3},
+                {", \"response_format\": {\"type\": \"text\"}", hi, 0.3},
+                {", \"response_format\": {\"type\": \"json_object\"}", hi.withResponseSchema("{\"type\": \"object\"}"), null},
+                {", \"response_format\": {\"type\": \"json_schema\", \"json_schema\": {\"name\": \"r\", \"schema\": {\"type\": \"object\"}}}",
+                        hi.withResponseSchema("{\"type\": \"object\"}"), null},
+                {", \"tools\": [" + tool + "]", hi.withTools(List.of(new org.fornax4j.api.Tool("weather", "The weather.", "{\"type\": \"object\"}"))), null},
+                // streamed, as a client streams: the same request, with the engine's stream keys
+                {", \"stream\": true", hi, 0.3},
+                {", \"stream\": true, \"response_format\": {\"type\": \"json_object\"}", hi.withResponseSchema("{\"type\": \"object\"}"), null},
+                // tools it may not call: free text
+                {", \"tools\": [" + tool + "], \"tool_choice\": \"none\"", hi.withTools(List.of(new org.fornax4j.api.Tool("weather",
+                        "The weather.", "{\"type\": \"object\"}"))).withToolChoice(org.fornax4j.api.ToolChoice.NONE), 0.3},
+                {", \"tools\": [" + tool + "], \"tool_choice\": \"required\"", hi.withTools(List.of(new org.fornax4j.api.Tool("weather",
+                        "The weather.", "{\"type\": \"object\"}"))).withToolChoice(org.fornax4j.api.ToolChoice.REQUIRED), null},
+                {", \"frequency_penalty\": 0", hi.withFrequencyPenalty(0), 0.0},
+                {", \"stream\": true, \"frequency_penalty\": 0", hi.withFrequencyPenalty(0), 0.0},
+                {", \"frequency_penalty\": 0.5", hi.withFrequencyPenalty(0.5), 0.5}};
+        for (Object[] c : cases) {
+            var r = post("/v1/chat/completions", "{" + ask + c[0] + "}");
+            assertEquals(200, r.statusCode(), c[0] + ": " + r.body());
+            assertEquals("medgemma-4b", engines.models.getLast());
+            Object served = org.fornax4j.Json.parse(org.fornax4j.llama.LlamaProvider.forCatalogue("medgemma-4b", engines.requests.getLast()));
+            Object here = org.fornax4j.Json.parse(org.fornax4j.llama.LlamaProvider.forCatalogue("medgemma-4b",
+                    org.fornax4j.llama.LlamaProvider.request((org.fornax4j.api.ChatRequest) c[1])));
+            assertEquals(c[2], penalty(served), "served" + c[0]);
+            assertEquals(c[2], penalty(here), "in-process" + c[0]);
+        }
+        var r = post("/v1/chat/completions", "{\"model\": \"qwen3-4b\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+        assertEquals(200, r.statusCode(), r.body());
+        assertNull(get(org.fornax4j.Json.parse(org.fornax4j.llama.LlamaProvider.forCatalogue("qwen3-4b", engines.requests.getLast())),
+                "frequency_penalty"), "a model without one");
+    }
+
+    private static Double penalty(Object request) {
+        return get(request, "frequency_penalty") instanceof Number n ? n.doubleValue() : null;
+    }
+
+    /**
      * A client of a server lists each model with the traits it has in-process, over the same provider: a chat model's
      * template's (tools, thinking) among them, less what the catalogue knows its model hasn't got, so an application
      * picks a model for tools or thinking the same way either side.
@@ -1714,6 +1787,27 @@ class FornaxServerTest {
             engines.editHeld.countDown();
             pool.shutdownNow();
             Sse.keepAliveMillis = 3_000;
+        }
+    }
+
+    /**
+     * A handler that blocks (here an edit held in its engine) holds only its own thread: /health still answers. The
+     * server's handlers run on an executor of its own; on the JDK's one dispatcher thread, the edit would hold every
+     * request behind it (#1290).
+     */
+    @Test void aHeldHandlerDoesntStallHealth() throws Exception {
+        engines.editHeld = new CountDownLatch(1);
+        var pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            pool.submit(() -> edit(FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "p"),
+                    FormPart.file("image", picture("png", 64, 64))));
+            assertTrue(engines.editStarted.await(10, TimeUnit.SECONDS), "the edit is running, held");
+            var health = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/health"))
+                    .timeout(Duration.ofSeconds(5)).GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, health.statusCode(), health.body());
+        } finally {
+            engines.editHeld.countDown();
+            pool.shutdownNow();
         }
     }
 
