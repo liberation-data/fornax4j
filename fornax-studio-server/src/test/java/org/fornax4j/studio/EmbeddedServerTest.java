@@ -139,7 +139,8 @@ class EmbeddedServerTest {
         serve(new Ears(), KEY);
         Map<String, Object> p = Json.object(call("GET", "/api/placement", null).body());
         assertEquals("local", ((Map<?, ?>) p.get("features")).get("hubToken"), p.toString());
-        assertEquals("server", ((Map<?, ?>) p.get("features")).get("video"), p.toString());   // made there (fornax4j#1206)
+        // video goes by the server's health (fornax4j#1206): this one's only engine transcribes, so it makes none
+        assertEquals("off", ((Map<?, ?>) p.get("features")).get("video"), p.toString());
         var set = call("POST", "/api/hub/token", Json.write(Json.obj("token", "hf_fromTheApp")));
         assertEquals(200, set.statusCode(), set.body());
         assertEquals(true, Json.object(set.body()).get("tokenSet"));

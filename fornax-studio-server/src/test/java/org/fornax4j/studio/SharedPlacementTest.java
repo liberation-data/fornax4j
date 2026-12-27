@@ -512,6 +512,27 @@ class SharedPlacementTest {
     }
 
     /**
+     * A shared server with no ffmpeg says it makes no videos ({@code "video": false}): video is off in the placement,
+     * and a clip or a video model's load is refused in plain words, nothing sent there (#1206).
+     */
+    @Test void aSharedServerWithNoFfmpegHasVideoOff() throws Exception {
+        var server = studioOnShared();
+        current.served = Map.of("ltx-2.5-distilled", List.of("video"));
+        current.health = "{\"status\": \"ok\", \"load\": \"on-request\", \"downloads\": true, \"video\": false}";
+        var features = (Map<?, ?>) call(server, "GET", "/api/placement").get("features");
+        assertEquals(Features.Use.OFF.key, features.get("video"));
+        for (var ask : List.of(List.of("/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"a fox\"}"),
+                List.of("/api/models/load", "{\"id\": \"video:ltx-2.5-distilled\"}"))) {
+            var r = post(server, ask.get(0), ask.get(1));
+            assertEquals(409, r.statusCode(), r.body());
+            assertEquals(Json.obj("error", Features.VIDEO_OFF, "code", Features.OFF_CODE, "feature", "video"),
+                    Json.object(r.body()), ask.get(0));
+        }
+        assertEquals(List.of(), current.work);
+        assertEquals(List.of(), current.manages);
+    }
+
+    /**
      * The shared server stopped and another started in its place mid-clip: the job, which only the server that took it
      * had, is lost, and the stream says so naming the server it was on, as for any request lost once sent, soon rather
      * than after a poll's retries; nothing is written. Stopped with Stop server, a clip is refused before the stream,

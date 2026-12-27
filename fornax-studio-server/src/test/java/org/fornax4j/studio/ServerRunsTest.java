@@ -548,6 +548,53 @@ class ServerRunsTest {
         assertEquals(List.of(), Files.list(studio.outputs()).toList(), "nothing written");
     }
 
+    /**
+     * A server whose health says it makes no videos ({@code "video": false}: it has no ffmpeg) has video off in the
+     * placement, the rest still its own; a clip, and a load, pin or estimate of a video model, is refused in plain
+     * words before anything is sent, while letting go of one still goes through. One that says it does, or doesn't
+     * say (older than the field), is sent the clip.
+     */
+    @Test void aServerWithNoFfmpegHasVideoOffAndIsSentNoClip() throws Exception {
+        remote.health = "{\"status\": \"ok\", \"load\": \"on-request\", \"downloads\": true, \"video\": false}";
+        var features = (Map<?, ?>) Json.object(call("GET", "/api/placement", null).body()).get("features");
+        assertEquals("off", features.get("video"));
+        for (String f : List.of("image", "song", "transcription", "load", "pull"))
+            assertEquals("server", features.get(f), f);
+
+        var refusal = Json.obj("error", Features.VIDEO_OFF, "code", Features.OFF_CODE, "feature", "video");
+        var r = post("/api/video", clip());
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(refusal, Json.object(r.body()));
+        assertEquals("This server can't make videos: it has no ffmpeg", Features.VIDEO_OFF);
+        for (String route : List.of("/api/models/load", "/api/models/pin")) {
+            var load = post(route, Json.obj("id", "video:ltx-2.5-distilled"));
+            assertEquals(409, load.statusCode(), route + ": " + load.body());
+            assertEquals(refusal, Json.object(load.body()), route);
+        }
+        var estimate = post("/api/models/estimate",
+                Json.obj("id", "video:ltx-2.5-distilled", "contextLengths", List.of(4096)));
+        assertEquals(refusal, Json.object(estimate.body()));
+        assertEquals(List.of(), remote.work, "no clip sent");
+        assertEquals(List.of(), remote.manages, "no load or pin sent");
+        assertEquals(List.of(), remote.videoAsks);
+
+        assertEquals(200, post("/api/models/unload", Json.obj("id", "video:ltx-2.5-distilled")).statusCode(),
+                "let go of");
+        assertEquals(200, post("/api/models/unpin", Json.obj("id", "video:ltx-2.5-distilled")).statusCode());
+        assertEquals(200, post("/api/models/load", Json.obj("id", "image:qwen-image")).statusCode(), "other kinds load");
+
+        String says = "{\"status\": \"ok\", \"load\": \"on-request\", \"downloads\": true";
+        for (String health : List.of(says + ", \"video\": true}", says + "}")) {
+            remote.health = health;
+            assertEquals("server", ((Map<?, ?>) Json.object(call("GET", "/api/placement", null).body()).get("features"))
+                    .get("video"), health);
+            remote.work.clear();
+            remote.videoPolls.add("\"status\":\"completed\",\"progress\":100");
+            event(post("/api/video", clip()).body(), "done");
+            assertEquals("ltx-2.5-distilled", remote.work.getFirst().get("model"), health);
+        }
+    }
+
     /** A page that leaves a clip deletes its job on the server, which stops the server's work there. */
     @Test void aPageThatLeavesAClipDeletesItsJob() throws Exception {
         long was = Sse.keepAliveMillis;

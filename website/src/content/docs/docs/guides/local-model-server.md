@@ -275,7 +275,9 @@ With the shared server:
   and says when it waits behind other clips. Closing the window, or stopping the clip, deletes the job, which stops
   the server's work. A video fine-tune kept on this computer isn't listed unless the server has it. The server makes
   each set's clip by its own recipe, so it refuses a one-pass clip from the distilled set. The same goes for a server
-  named in Settings or by `FORNAX_SERVER`.
+  named in Settings or by `FORNAX_SERVER`. A server needs ffmpeg to make a clip: where it has none, Studio shows video
+  as off there and says "This server can't make videos: it has no ffmpeg", and loads no video model on it. Install
+  ffmpeg where the server runs.
 - **Plugins** stay with Studio's own server. `FORNAX_STUDIO_PLUGINS`, `FORNAX_STUDIO_VOICE_PLUGIN` and
   `FORNAX_STUDIO_CORS_ORIGINS` aren't given to the shared server, and Studio's log says so when they're set.
 - **Hugging Face token.** Studio doesn't send the shared server its token. The server reads `HF_TOKEN`, then the file

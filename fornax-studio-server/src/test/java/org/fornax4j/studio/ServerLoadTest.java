@@ -339,6 +339,11 @@ class ServerLoadTest {
         assertEquals(List.of("/health"), remote.paths);
     }
 
+    private Placement.Health health(String said, Placement p) {
+        remote.health = said;
+        return p.health();
+    }
+
     /**
      * The health says whether a load or pin takes a context size ({@code "context_sizes": true}), for the context
      * picker: a server that doesn't say so, or has no health, is older than sizes; one that can't be read can't say.
@@ -356,6 +361,11 @@ class ServerLoadTest {
             assertEquals(new Placement.Health(false, true, false), p.health(), "only true says so");
             remote.health = null;
             assertEquals(new Placement.Health(false, false, false), p.health(), "no health route");
+            // whether it makes videos (#1206): said only by a boolean, else not known, so that a clip is tried
+            assertEquals(false, health("{\"status\": \"ok\", \"video\": false}", p).video(), "no ffmpeg there");
+            assertEquals(true, health("{\"status\": \"ok\", \"video\": true}", p).video());
+            for (String not : List.of("{\"status\": \"ok\"}", "{\"status\": \"ok\", \"video\": \"no\"}"))
+                assertNull(health(not, p).video(), not);
             remote.health = "not json";
             assertEquals(Placement.Health.UNKNOWN, p.health());
         } finally {

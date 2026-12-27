@@ -78,6 +78,24 @@ class PlacementTest {
         }
     }
 
+    /**
+     * Video is off on a server whose health says it makes none (no ffmpeg there, fornax4j#1206), and only then: one that
+     * says it does, or doesn't say, is sent the clip. With no server, video runs here whatever a health said.
+     */
+    @Test void videoIsOffWhereTheServersHealthSaysItMakesNone() {
+        var none = new Placement.Health(true, true, true, Placement.Idle.UNSAID, List.of(), false);
+        try (var p = of("FORNAX_SERVER", "not a url", Placement.MARKER, "settings")) {
+            assertEquals("off", Features.of(p, none).get("video"));
+            var off = new HashMap<>(SERVER_FEATURES);
+            off.put("video", "off");
+            assertEquals(off, Features.of(p, none), "the rest as before");
+            for (Boolean said : Arrays.asList(true, null))
+                assertEquals("server", Features.of(p, new Placement.Health(true, true, true, Placement.Idle.UNSAID,
+                        List.of(), said)).get("video"), String.valueOf(said));
+        }
+        try (var p = Placement.here()) { assertEquals("local", Features.of(p, none).get("video")); }
+    }
+
     // ---- where it runs ----
 
     private static Placement of(String... kv) {

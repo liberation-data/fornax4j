@@ -13,11 +13,13 @@ import java.util.Map;
  * transcription, stems, loading models and downloading them)
  * goes to the server, and every other (setting the hub token, which is {@link Use#LOCAL} for a server in this backend,
  * whose hub reads the token set here) is {@link Use#UNSUPPORTED}: its route answers {@link NotSupported} and it never
- * runs on this computer instead. Each lifts its refusal here as its remote path lands. Downloading is {@link Use#OFF} where the server says it doesn't
- * download a model on request ({@link Placement#downloads}: its host manages its models, or it is older than its
- * download route), and loading where the server is older than its model routes ({@link Placement#loads}), each refused
- * at its route as not supported is, in its own words. With no server, every feature runs here ({@link Use#LOCAL}), but
- * splitting a track into stems, which Studio's own pool has no engine for yet ({@link Use#NEEDS_SERVER}).
+ * runs on this computer instead. Each lifts its refusal here as its remote path lands. Downloading is
+ * {@link Use#OFF} where the server says it doesn't download a model on request ({@link Placement#downloads}: its host
+ * manages its models, or it is older than its download route), loading where the server is older than its model
+ * routes ({@link Placement#loads}), and video where the server says it makes none ({@link Placement.Health#video}: it
+ * has no ffmpeg), each refused at its route as not supported is, in its own words ({@link #VIDEO_OFF} for video, its
+ * models' loads and pins included). With no server, every feature runs here ({@link Use#LOCAL}), but splitting a
+ * track into stems, which Studio's own pool has no engine for yet ({@link Use#NEEDS_SERVER}).
  *
  * <p>With the shared server ({@link Placement#shared}) the table is a server's, and a refusal says plainly what to do
  * instead: the Hugging Face token isn't Studio's to set, as the shared server reads its model cache's token file
@@ -58,7 +60,8 @@ final class Features {
         UNSUPPORTED("unsupported"),
         /**
          * The server could, and says it doesn't: its host manages it (downloading models, {@link Placement#downloads}),
-         * or it is older than the route (loading them, {@link Placement#loads}).
+         * it is older than the route (loading them, {@link Placement#loads}), or it lacks what the feature needs
+         * (video, with no ffmpeg: {@link Placement.Health#video}).
          */
         OFF("off"),
         /**
@@ -86,6 +89,13 @@ final class Features {
             + "cache's token file alone, never HF_TOKEN, so Studio doesn't send it one: put it in that file (fornax info "
             + "names it; hf auth login with that HF_HOME writes it), then restart the server";
 
+    /**
+     * The words of video on a server whose health says it makes none ({@code "video": false}): fornax-server says so
+     * where it finds no ffmpeg, which it encodes each clip with (or where it has no video engine, which only a server
+     * built without fornax-sd lacks, such as a test's stand-in).
+     */
+    static final String VIDEO_OFF = "This server can't make videos: it has no ffmpeg";
+
     /** The code of a feature that runs on a server only, with none ({@link Use#NEEDS_SERVER}). */
     static final String NEEDS_SERVER_CODE = "needs_server";
 
@@ -94,17 +104,19 @@ final class Features {
 
     /** Where {@code f} runs in {@code p}, the server's health asked if {@code f} needs it. */
     static Use use(Placement p, Feature f) {
-        return use(p, f, p.onServer() && (f == Feature.PULL || f == Feature.LOAD) ? p.health() : Placement.Health.UNKNOWN);
+        return use(p, f, p.onServer() && (f == Feature.PULL || f == Feature.LOAD || f == Feature.VIDEO) ? p.health()
+                : Placement.Health.UNKNOWN);
     }
 
     /** Where {@code f} runs in {@code p}, by what the server's health said ({@code health}). */
     private static Use use(Placement p, Feature f, Placement.Health health) {
         if (!p.onServer()) return f == Feature.STEMS ? Use.NEEDS_SERVER : Use.LOCAL;
         return switch (f) {
-            // images, songs, video and transcription through fornax-api's typed remote calls (fornax-studio#143,
-            // fornax4j#1206)
-            case CHAT, TOOLS, INSPECT, IMAGE, SONG, VIDEO, TRANSCRIPTION, STEMS -> Use.SERVER;
-            // asked of the server each time: one that can't be asked is tried, and its failure names it
+            // images, songs and transcription through fornax-api's typed remote calls (fornax-studio#143); video too
+            // (fornax4j#1206), where the server makes it
+            case CHAT, TOOLS, INSPECT, IMAGE, SONG, TRANSCRIPTION, STEMS -> Use.SERVER;
+            // asked of the server each time: one that can't be asked, or doesn't say, is tried, and its failure names it
+            case VIDEO -> health.video() == Boolean.FALSE ? Use.OFF : Use.SERVER;
             case PULL -> health.downloads() == Boolean.FALSE ? Use.OFF : Use.SERVER;
             case LOAD -> health.loads() == Boolean.FALSE ? Use.OFF : Use.SERVER;
             // a server in this backend reads the token Studio's app sets here, at each Hub request (fornax4j#797); a
@@ -127,9 +139,11 @@ final class Features {
             throw p.shared() && f == Feature.HUB_TOKEN ? new NotSupported(f, HUB_TOKEN_SHARED, NOT_SUPPORTED_CODE) : new NotSupported(f);
         if (use == Use.NEEDS_SERVER) throw new NotSupported(f, "Splitting a track into stems runs on a Fornax4j server:"
                 + " turn on Settings → Other apps and start Studio again, or set a server in Settings", NEEDS_SERVER_CODE);
-        if (use == Use.OFF) throw new NotSupported(f, p.server() + switch (f) {
-            case LOAD -> " doesn't load models on request: it predates the model routes";
-            default -> " doesn't download models on request (its host manages its models, or it predates the download route)";
+        if (use == Use.OFF) throw new NotSupported(f, switch (f) {
+            case LOAD -> p.server() + " doesn't load models on request: it predates the model routes";
+            case VIDEO -> VIDEO_OFF;
+            default -> p.server() + " doesn't download models on request (its host manages its models, or it predates "
+                    + "the download route)";
         }, OFF_CODE);
     }
 

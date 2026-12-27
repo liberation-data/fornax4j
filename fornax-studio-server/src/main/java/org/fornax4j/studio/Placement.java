@@ -840,12 +840,22 @@ final class Placement implements AutoCloseable {
      * @param idle         the server's idle timeout, where its health says it ({@link Idle}), so that Load and Pin can
      *                     say when a model unloads there
      * @param devices      what models run on there, as its health says ({@link #devices}): empty where it doesn't
+     * @param video        whether the server makes videos, as its health says ({@code "video"}, fornax4j#1206): false
+     *                     where it has no ffmpeg to encode a clip with, so that Studio says video is off there and
+     *                     sends it none; null where it doesn't say (a server from before the field), so that a clip is
+     *                     tried and the server's own refusal names it
      */
-    record Health(Boolean downloads, Boolean loads, Boolean contextSizes, Idle idle, List<Map<String, Object>> devices) {
+    record Health(Boolean downloads, Boolean loads, Boolean contextSizes, Idle idle, List<Map<String, Object>> devices,
+            Boolean video) {
         static final Health UNKNOWN = new Health(null, null, null);
 
         Health {
             devices = List.copyOf(devices);
+        }
+
+        /** What the server said, whether it makes videos not said. */
+        Health(Boolean downloads, Boolean loads, Boolean contextSizes, Idle idle, List<Map<String, Object>> devices) {
+            this(downloads, loads, contextSizes, idle, devices, null);
         }
 
         /** What the server said, its idle timeout and devices not said. */
@@ -907,10 +917,10 @@ final class Placement implements AutoCloseable {
     }
 
     /**
-     * The server's {@code GET /health}, as {@link #downloads} and {@link #loads} read it. Asked each time, for at most
-     * {@link #askTimeout}, with the server's key (its health needs one when the server has keys), sent to that server
-     * alone, as no redirect is followed. Only the fields' types are read, and nothing the server says is shown but its
-     * devices' names, backends, types and labels ({@link #devices}).
+     * The server's {@code GET /health}, as {@link #downloads}, {@link #loads} and {@link Features} read it. Asked
+     * each time, for at most {@link #askTimeout}, with the server's key (its health needs one when the server has
+     * keys), sent to that server alone, as no redirect is followed. Only the fields' types are read, and nothing the
+     * server says is shown but its devices' names, backends, types and labels ({@link #devices}).
      */
     Health health() {
         Link l = link;   // not joined here: a status polled while the shared server is down mustn't start it
@@ -925,7 +935,7 @@ final class Placement implements AutoCloseable {
             Map<String, Object> said = Json.object(r.body());
             return new Health(said.get("downloads") instanceof Boolean b ? b : Boolean.FALSE,
                     said.get("load") instanceof String, Boolean.TRUE.equals(said.get("context_sizes")), Idle.of(said),
-                    devices(said));
+                    devices(said), said.get("video") instanceof Boolean v ? v : null);
         } catch (IOException | IllegalArgumentException e) {   // can't be reached, or answered with something else
             return Health.UNKNOWN;
         } catch (InterruptedException e) {

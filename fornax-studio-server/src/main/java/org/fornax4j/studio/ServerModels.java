@@ -308,6 +308,8 @@ final class ServerModels implements ModelListing {
      * @throws IllegalArgumentException for an id that isn't of a kind listed on a server ({@link #known})
      * @throws Placement.InvalidServer  for a load or pin of a model the server doesn't have ready, or any action on one
      *                                  it lists as another kind only
+     * @throws Features.NotSupported    for a load or pin of a video model where the server makes no videos
+     *                                  ({@link Features#VIDEO_OFF})
      */
     private String serverName(String id, Placement.Manage action, List<ModelInfo> served) {
         Catalog.Kind kind = kind(id);
@@ -319,6 +321,9 @@ final class ServerModels implements ModelListing {
                 .filter(i -> kinds(i).contains(kind) || kind == Catalog.Kind.chat && i.capabilities().isEmpty())
                 .toList();
         boolean loads = action == Placement.Manage.LOAD || action == Placement.Manage.PIN;
+        // a video model on a server that makes no videos is refused as its clips are, in the same words: loading it
+        // there would make nothing (fornax4j#1206); letting go of one still goes through
+        if (loads && kind == Catalog.Kind.video) Features.require(placement, Features.Feature.VIDEO);
         // an unload or unpin goes to the copy that is loaded (or pinned), should the server list the model by two names
         String held = loads ? null : Placement.serverName(m, all.stream()
                 .filter(i -> i.pinned() || i.state() == ModelInfo.State.LOADED || i.state() == ModelInfo.State.LOADING).toList(), Set.of());
