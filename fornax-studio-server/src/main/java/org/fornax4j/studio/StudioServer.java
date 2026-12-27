@@ -229,7 +229,8 @@ import java.util.regex.Pattern;
  * pool's floor, within what its GPU may hold, 24 where it can't be read: {@link #memory}),
  * {@code fornax.studio.stub} / {@code FORNAX_STUDIO_STUB} (kinds answered by stubs, as {@code image,song,video}: any
  * of chat, image, song, video, vision and transcription),
- * {@code fornax.studio.ffmpeg} / {@code FORNAX_STUDIO_FFMPEG} (the ffmpeg that makes a video's .mp4; else the PATH's),
+ * {@code fornax.studio.ffmpeg} / {@code FORNAX_STUDIO_FFMPEG} (the ffmpeg that makes a video's .mp4; else the PATH's; a
+ * Fornax4j Server running the models, the one in this backend too, finds its own on its PATH and never reads this),
  * {@code fornax.studio.home} / {@code FORNAX_STUDIO_HOME} (the folder where outputs are kept; ~/.fornax-studio),
  * {@code fornax.studio.idle} / {@code FORNAX_STUDIO_IDLE_MINUTES} (whole minutes, 0 to {@link #MAX_IDLE_MINUTES}; 15),
  * {@code fornax.studio.shutdown} / {@code FORNAX_STUDIO_SHUTDOWN_SECONDS} (how long its shutdown waits for a model's load
