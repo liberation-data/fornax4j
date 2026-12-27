@@ -439,6 +439,8 @@ class SharedPlacementTest {
      */
     private Fornax openStarting(SharedServer.Options options) {
         starting.add(options.start());
+        RuntimeException fails = openFails;
+        if (fails != null) throw fails;
         if (options.start() && current == null) {
             try { current = stub("token-" + startedOnes.incrementAndGet()); }
             catch (Exception e) { throw new AssertionError(e); }
@@ -447,6 +449,9 @@ class SharedPlacementTest {
         opened.add(f);
         return f;
     }
+
+    /** What {@link #openStarting} throws, when set: a join that fails for another reason than none running. */
+    private volatile RuntimeException openFails;
 
     /** Every client {@link #openStarting} opened, in turn. */
     private final List<Fornax> opened = new CopyOnWriteArrayList<>();
@@ -526,6 +531,33 @@ class SharedPlacementTest {
         assertEquals("qwen3-0.6b", p.served().getFirst().id());
         assertEquals(0, startedOnes.get());
         assertFalse(p.stopped());
+    }
+
+    /** Stopped by another app (fornax server stop), not by Studio: Start doesn't say joined, but starts it again. */
+    @Test void startAfterAnotherAppStoppedTheServerStartsIt() throws Exception {
+        var server = studioOnShared();
+        Placement p = sharedPlacement;
+        assertEquals("qwen3-0.6b", p.served().getFirst().id());
+        current.close();   // gone, while Studio's client is still on it and isn't holding off
+        current = null;
+        var started = call(server, "POST", "/api/server/start");
+        assertEquals("started", started.get("outcome"), started.toString());
+        assertEquals(1, startedOnes.get());
+        assertEquals("qwen3-0.6b", p.served().getFirst().id());
+    }
+
+    /** Start whose join fails for another reason than none running: could_not_start, saying why, and no longer held. */
+    @Test void aStartThatCantJoinSaysWhy() throws Exception {
+        var server = studioOnShared();
+        Placement p = sharedPlacement;
+        call(server, "POST", "/api/server/stop");
+        openFails = new IllegalStateException("the server at http://127.0.0.1:1 is version 0.1.0");
+        var r = call(server, "POST", "/api/server/start");
+        assertEquals(Map.of("outcome", "could_not_start", "reason", "the server at http://127.0.0.1:1 is version 0.1.0"),
+                r);
+        assertFalse(p.stopped(), "Start ends the holding off all the same");
+        assertEquals("the server at http://127.0.0.1:1 is version 0.1.0", p.status().get("notJoined"));
+        assertEquals(0, startedOnes.get());
     }
 
     /** A stop that fails leaves the server running: Studio stops holding off it, and joins it again at once. */

@@ -409,7 +409,7 @@ final class Placement implements AutoCloseable {
     /**
      * {@code POST /api/server/start}: ends {@link #holdOff} and joins the shared server, starting one when none runs, as
      * {@link SharedServer#connect} reports it: {@code {outcome, reason}}, outcome {@code joined} (Studio was on it
-     * already, and nothing was done), {@code found} (one was running, and is joined), {@code started} (none was, and one
+     * already, and it still answers its health: nothing was done), {@code found} (one was running, and is joined), {@code started} (none was, and one
      * was started and joined), or {@code could_not_start} with connect's words for why (never the token). Another
      * placement isn't on the shared server, so it can't start it: {@code could_not_start}, saying so.
      */
@@ -420,7 +420,8 @@ final class Placement implements AutoCloseable {
         synchronized (shared.joining) {
             boolean held = shared.joinOnly;
             shared.joinOnly = false;
-            if (!held && link.fornax() != null)
+            // on it, and it still answers: a server stopped by another app (fornax server stop) is started below
+            if (!held && link.fornax() != null && health() != Health.UNKNOWN)
                 return Json.obj("outcome", "joined", "reason", "already on the shared Fornax4j server at " + link.shown());
             String outcome = "found";
             try {

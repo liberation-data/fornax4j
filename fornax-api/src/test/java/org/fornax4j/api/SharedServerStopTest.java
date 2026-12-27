@@ -63,7 +63,9 @@ class SharedServerStopTest {
         /** 403, as for a token it doesn't take. */
         REFUSES,
         /** 202 without the answer to the challenge, as another program on the port might. */
-        DOESNT_PROVE_ITSELF
+        DOESNT_PROVE_ITSELF,
+        /** The connection closed with no reply at all. */
+        DROPS
     }
 
     /** The stand-in, listening, listed in {@code server.json} with this process's pid; its port. */
@@ -75,11 +77,16 @@ class SharedServerStopTest {
             String path = ex.getRequestURI().getPath();
             boolean stop = path.equals("/v1/shutdown");
             if (stop) asked.add(ex.getRequestMethod() + " " + ex.getRequestHeaders().getFirst("Authorization"));
+            if (stop && how == Shutdown.DROPS) {   // out of the handler unanswered: the connection is closed
+                ex.close();
+                throw new IOException("dropped");
+            }
             if (!(stop && how == Shutdown.DOESNT_PROVE_ITSELF)) attest(ex);
             int status = !stop ? 200 : switch (how) {
                 case STOPS, STAYS, DOESNT_PROVE_ITSELF -> 202;
                 case PREDATES -> 404;
                 case REFUSES -> 403;
+                case DROPS -> throw new AssertionError();
             };
             ex.sendResponseHeaders(status, -1);
             ex.close();
@@ -184,6 +191,18 @@ class SharedServerStopTest {
         StopResult r = stop(Duration.ofSeconds(10));
         assertEquals(Outcome.COULD_NOT_STOP, r.outcome());
         assertTrue(r.reason().startsWith(who(port) + " didn't prove itself on the stop request"), r.reason());
+    }
+
+    /** A stop request with no reply: not stopped, saying so, and the server left as it was. */
+    @Test void aStopRequestWithNoReplyIsSaid() throws Exception {
+        int port = serve(Shutdown.DROPS);
+        StopResult r = stop(Duration.ofSeconds(10));
+        assertEquals(Outcome.COULD_NOT_STOP, r.outcome(), r.reason());
+        assertTrue(r.reason().startsWith(who(port) + " was asked to stop (POST /v1/shutdown) but didn't answer: "),
+                r.reason());
+        assertTrue(r.reason().endsWith("; try again"), r.reason());
+        assertEquals(1, asked.size(), "asked once, never again");
+        assertTrue(Files.exists(file()));
     }
 
     java.nio.channels.FileChannel holdLock() throws IOException {
