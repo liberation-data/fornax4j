@@ -629,9 +629,10 @@ fornax-api takes the account's home from the OS ([Rule 2.1](#rule-2-1)). Today, 
   none it throws `NotRunning` and starts nothing.
 - A server started for the tests' folder is detached, as the shared one is, and keeps running after the tests. Stop it
   when they end: its pid is in that folder's `server.json`.
-- A server for the tests' folder still uses the model cache the app's environment names: without `HF_HOME`,
-  `.cache/huggingface` in the app's `HOME`, most often the cache the shared server uses too. Set `HF_HOME` to a
-  temporary folder to keep the tests' downloads out of it.
+- A server for the tests' folder still uses the model cache the app's environment names (`HF_HUB_CACHE`, `HF_HOME` or
+  `XDG_CACHE_HOME`), and with none of them `.cache/huggingface` in the account's home, whatever `HOME` says: most often
+  the cache the shared server uses too. To keep the tests' downloads out of it, set `HF_HOME` to a temporary folder and
+  unset `HF_HUB_CACHE`, which wins over it.
 - Without `FORNAX_SERVER_COMMAND`, the tests' server is started with the account's installed launcher, the one the
   install record names. `FORNAX_SERVER_COMMAND` names a stand-in, looked for before any installed one (section 3).
 
