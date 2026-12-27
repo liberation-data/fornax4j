@@ -62,7 +62,7 @@ An example (every value in it is made up):
   "url": "http://127.0.0.1:54154",
   "port": 54154,
   "pid": 41237,
-  "version": "0.4.9",
+  "version": "0.4.10",
   "token": "kM3v...43 characters, base64url, no padding",
   "started": "2026-12-18T05:12:09Z",
   "pidStarted": "2026-12-18T05:12:07.412Z"
@@ -215,7 +215,7 @@ The install record is `~/.local/share/fornax/install.json` under the account's h
 example (the path, version and time are made up):
 
 ```json
-{"format": 1, "launcher": "/home/jo/.local/share/fornax/fornax-cli-0.4.9/bin/fornax", "version": "0.4.9",
+{"format": 1, "launcher": "/home/jo/.local/share/fornax/fornax-cli-0.4.10/bin/fornax", "version": "0.4.10",
  "installedBy": "install.sh", "installedAt": "2026-12-25T01:02:03Z"}
 ```
 
@@ -366,7 +366,7 @@ Per user, in Fornax4j's own place, never inside an app's folder: `~/.local/share
 Linux and macOS alike. It is a fixed place, so every app finds it without anyone's environment: `HOME` and
 `XDG_DATA_HOME` don't move it.
 
-Each version goes in its own folder there (`fornax-cli-0.4.9/`), a `current` link points at the one in use, and the
+Each version goes in its own folder there (`fornax-cli-0.4.10/`), a `current` link points at the one in use, and the
 install record (`install.json`, above) sits beside them, where `SharedServer` reads it. Earlier versions stay beside
 the new one, and `current` switches by an atomic rename, so an update or a rollback is a switch, not an overwrite. A
 person who installs with install.sh may set `FORNAX_HOME` to put the versions elsewhere, but the record always stays in
@@ -403,12 +403,12 @@ only its own entry in the client registry (section 5), through Fornax4j.
 
 ### Compatibility lines
 
-- A server's line is `0.y` before 1.0 (`0.4.9` is on `0.4`) and the major version from 1.0 (`1.2.3` is on `1`).
+- A server's line is `0.y` before 1.0 (`0.4.10` is on `0.4`) and the major version from 1.0 (`1.2.3` is on `1`).
   `GET /v1/info` says it as `line`, and fornax-api's `CompatibilityLine.of(version)` computes it.
 - Within a line, a release never breaks an app that works with an earlier release of that line. A breaking change
   starts a new line.
 - <a id="rule-4-1" href="#rule-4-1">**Rule 4.1**</a> An app MUST declare the range it works with, not only a minimum.
-  fornax-api's default is the app's own line at its version or later (`[0.4.9,0.5)` for an app on 0.4.9);
+  fornax-api's default is the app's own line at its version or later (`[0.4.10,0.5)` for an app on 0.4.10);
   `versions("0.4")` or an interval says another. A bare version is refused, as it could mean "exactly" or "or later".
 - A server outside the range is `IncompatibleServer`, and is left running.
 - There are two checks, one each way. The app's own range, through `SharedServer.Options`' `versions(...)`, says the
@@ -463,7 +463,7 @@ The file, in Fornax4j's install folder:
     {
       "id": "org.example.app",
       "name": "Example App",
-      "versions": "[0.4.9,0.5)",
+      "versions": "[0.4.10,0.5)",
       "appVersion": "2.3.0",
       "registered": "2026-12-27T09:00:00Z",
       "lastSeen": "2026-12-27T09:00:00Z"

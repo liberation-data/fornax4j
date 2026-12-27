@@ -1,5 +1,221 @@
 # Changelog
 
+## 0.4.10 (2026-12-27)
+
+The first signed release: each `fornax-cli` zip, `SHA256SUMS` and a new release manifest, `manifest.json`, have a
+minisign signature (`.minisig`) beside them on the release, by Fornax4j's release key, whose public key is
+`fornax4j-release.pub` (key id `B65C5F3976113F2A`) ([#1378](https://github.com/liberation-data/fornax4j/issues/1378)).
+CUDA on NVIDIA is supported and tested each week: the quick GPU test set runs on a 16 GB Tesla T4, with the libraries
+built from source by the new `scripts/gpu-tests.sh`, and `-Pfornax.gpuMemory` runs the integration tests that fit a
+smaller GPU ([#1335](https://github.com/liberation-data/fornax4j/issues/1335),
+[#1371](https://github.com/liberation-data/fornax4j/issues/1371)). The shared server's machine-wide config is read on
+Windows too and takes a Hub mirror and an offline switch, and its GPU driver variables and `HOME` no longer come from
+the app that starts it. A chat reply the model wrote in a form its parser can't read is the model's failure, not the
+request's; joining a busy shared server waits for it rather than start a second; a Hub that can't be reached is named;
+on Windows fine-tune sets move to the app-data folder; and a new page sets out how every app shares Fornax4j.
+
+### Behaviour changes
+
+- A chat reply its chat format's parser can't read is a 500, `server_error` with the code `model_reply_unreadable`,
+  where it was a 400; fornax-api throws a `ServerFailedException` with that code, and in-process the engine throws an
+  `IllegalStateException`, not an `IllegalArgumentException`. One cut off by `max_tokens` is still a 400
+  ([#1059](https://github.com/liberation-data/fornax4j/issues/1059)).
+- `SharedServer.connect` and `fornax server --detach` wait for a shared server that holds its data directory's lock
+  but is busy or still starting, rather than run the launcher. One that doesn't answer in time is the new
+  `SharedServerException.ServerBusy`, where it was a `StartTimedOut`; `start(false)` waits for a starting server,
+  where it said `NotRunning`; and `--detach` exits 3 for either
+  ([#1215](https://github.com/liberation-data/fornax4j/issues/1215)).
+- The shared server's GPU driver-loading variables (`VK_ICD_FILENAMES`, `VK_LAYER_PATH`, `HSA_TOOLS_LIB`,
+  `CUDA_INJECTION64_PATH` and the rest of that family) come only from `shared-server.properties`, as
+  `driver-environment.NAME` keys, never from the app that starts it, and on Linux and macOS its `HOME` is the
+  account's home ([#1276](https://github.com/liberation-data/fornax4j/issues/1276)).
+- A `FornaxServer` an app builds with `discovery(true)` on the shared server's data directory applies
+  `shared-server.properties` itself, as `fornax server` does: its model cache and token, fine-tune sets,
+  `model-dirs`, `backend` and `allow-cpu` come from the file, where the app's builder doesn't set them
+  ([#1273](https://github.com/liberation-data/fornax4j/issues/1273)).
+- A JVM's natives keep the backend of the first engine library it loads, and a shared server configured for another
+  backend refuses to start rather than mix them ([#1273](https://github.com/liberation-data/fornax4j/issues/1273)).
+- On Windows the fine-tune sets are in `~\AppData\Local\fornax\sets`, not `~\.local\share\fornax\sets`; sets in the
+  earlier folder are still used, with a warning, while the new one has none
+  ([#1275](https://github.com/liberation-data/fornax4j/issues/1275)).
+- A Hub that can't be reached is a `HubException` of the new reason `UNREACHABLE`, and Studio's `reason` for it is
+  `UNREACHABLE` where it was `IO`; its code is still `hub_unreachable`
+  ([#1274](https://github.com/liberation-data/fornax4j/issues/1274)).
+- The machine's `shared-server.properties` is refused, on every OS, for a byte order mark or UTF-16
+  ([#1269](https://github.com/liberation-data/fornax4j/issues/1269)).
+- The natives jars are published again, at 0.4.10, as fornax-llama's native code changed for the unreadable reply
+  above; `native/natives.properties` names `artifact.version=0.4.10`. A build that imports the BOM needs no change.
+
+### Upgrading
+
+- **If you exported a GPU driver variable for the shared server** (`VK_ICD_FILENAMES`, say), move it into
+  `shared-server.properties` as a `driver-environment.NAME` key and start the server again; install.sh doesn't do it
+  for you ([#1276](https://github.com/liberation-data/fornax4j/issues/1276)).
+- **On Windows, move your fine-tune sets** from `~\.local\share\fornax\sets` to `~\AppData\Local\fornax\sets`; the
+  warning says how ([#1275](https://github.com/liberation-data/fornax4j/issues/1275)).
+
+### Signed releases
+
+- Each release's downloads are signed with [minisign](https://jedisct1.github.io/minisign/) by Fornax4j's release key
+  (`fornax4j-release.pub`, key id `B65C5F3976113F2A`): each `fornax-cli` zip, `SHA256SUMS` and a new release manifest,
+  `manifest.json`, which lists each platform's download with its size, unzipped size, SHA-256 and signature, as the
+  sharing spec describes. The latest is always at
+  `https://github.com/liberation-data/fornax4j/releases/latest/download/manifest.json`. Signatures are in minisign's
+  legacy Ed25519 mode, which Java's own Ed25519 checks; fornax-api has the checker inside, for the installer to come.
+  The CLI guide says how to check a download by hand with `minisign -V`
+  ([#1378](https://github.com/liberation-data/fornax4j/issues/1378)).
+
+### NVIDIA and smaller GPUs
+
+- CUDA on NVIDIA is supported. Fornax4j's quick GPU test set (`scripts/gpu-tests.sh basic cuda`) runs on it each week
+  on a 16 GB Tesla T4: chat, batched chat, embeddings, rerank, image generation, upscaling, music (ACE-Step), stem
+  separation (Demucs), speech and transcription (Whisper). There's no CUDA natives jar yet: the platforms page says
+  how to build the libraries from source ([#1371](https://github.com/liberation-data/fornax4j/issues/1371)).
+- A test set for a smaller GPU: `-Pfornax.gpuMemory=16` runs the integration tests whose models fit a GPU of that
+  size, by what the catalogue says each model needs (the peak measured, else 1.2 times its files), and skips the rest,
+  each with what it needs; `-Pfornax.gpuMemory.plan=true` lists the decisions without running anything. Each test of
+  an integration test declares the models it loads with `@Models` (and the files it only reads, so that they are
+  downloaded for it), so one declaration serves 16, 24, 32 or 96 GB, and `./gradlew checkModels`, part of `check`,
+  fails while one doesn't. `-Pfornax.gpuTests=basic` runs a quick set, one or two tests of each engine on small
+  models, a FLUX 3 Image Klein image among them (about 16 GB of downloads).
+  `scripts/gpu-tests.sh` builds the CUDA (or Vulkan) natives on a fresh Linux GPU machine, downloads the models the
+  selected tests declare, runs them and writes a summary: the basic set by default, every test that fits with `full`.
+  The way to test NVIDIA on a rented T4 or L4 or a desktop card
+  ([#1335](https://github.com/liberation-data/fornax4j/issues/1335)).
+
+### The shared server
+
+- The shared server's machine-wide config, `shared-server.properties`, is read on Windows too, from
+  `%ProgramData%\fornax4j`, the machine's `ProgramData` folder as Windows gives it (`SHGetKnownFolderPath`), never the
+  `ProgramData` variable. The rule: it is refused whenever there's evidence an administrator was involved (an
+  administrator-owned folder or file) and the result can't be trusted or read, and skipped, with a warning, only when no
+  administrator was involved. Two cases are skipped on purpose: a folder whose owner can't be read, and, in a folder
+  another account made, an administrator's file with more than one link. In a folder no administrator owns, or whose
+  owner can't be read, any failure in examining what is in it is a skip too. Owners are compared by SID (Administrators,
+  SYSTEM, TrustedInstaller), and an ACL is right when no one else may write, append, write extended attributes or
+  attributes, delete, change permissions or the owner. An administrator's folder whose ACL lets others write, such as
+  one made with `mkdir` alone, is refused even empty, and the refusal gives the `icacls` that fixes it. The folder and
+  the file are judged through handles opened for their metadata alone, which nothing can block, and the file is read
+  through its own handle, opened again by no name, within about two seconds. When another program keeps a right file
+  from being read that long, the account's copy of its last good read is used, with a warning in the shared server's log
+  and `fornax info`, if it is of the file as it is now; else it is refused, and the refusal says how to find the program
+  that holds it. The copy is kept in the account's own `AppData\Local\fornax4j`. On every OS the machine's file is
+  refused for a byte order mark or UTF-16, and its refusals for a key or value it doesn't take name the line. The shared
+  server config page says how an administrator makes the folder
+  ([#1269](https://github.com/liberation-data/fornax4j/issues/1269)).
+- `shared-server.properties` takes `hub-endpoint`, the Hub the shared server downloads models from (a mirror), and
+  `offline`, which keeps it off the Hub for an air-gapped machine. They are read as the other keys are: the machine's
+  file, then the account's where it allows it, then the defaults, `https://huggingface.co` and online. What a
+  `FornaxServer`'s own hub is given still wins; the shared server's workers get them as `HF_ENDPOINT` and
+  `HF_HUB_OFFLINE`, and `fornax pull`, `list` and `info` use them unless the command's own environment sets those.
+  A refusal for being offline names what made it so: `HF_HUB_OFFLINE`, the file's `offline`, or the app's hub
+  ([#1274](https://github.com/liberation-data/fornax4j/issues/1274)).
+- The shared server's GPU driver-loading variables now come only from `shared-server.properties`: a caller's
+  `VK_ICD_FILENAMES`, `VK_DRIVER_FILES`, `VK_LAYER_PATH`, `VK_INSTANCE_LAYERS`, `HSA_TOOLS_LIB`,
+  `CUDA_INJECTION64_PATH`, `ROCBLAS_TENSILE_LIBPATH`, `OCL_ICD_VENDORS`, `LIBGL_DRIVERS_PATH` and the rest of
+  that family no longer reach the shared server or its workers, as whichever app started the server decided which
+  driver libraries it loaded for every app that joined. Set them as `driver-environment.NAME = value` keys in the
+  file instead, one key a variable; any other name is refused. An app or command that has one the file doesn't give
+  the same says once that the server ignores it. A shared server an app runs in its own JVM (a `FornaxServer` on the
+  shared data directory, `fornax server` in a shell or a unit) gives its workers the file's, but loads its own process's
+  drivers as that process's environment says, and warns at start when the two differ
+  ([#1276](https://github.com/liberation-data/fornax4j/issues/1276)).
+- The shared server no longer takes `HOME` from the app that starts it: on Linux and macOS it is the account's home,
+  so an app with a `HOME` of its own (a sandbox, a snap) starts the same server, with the same Vulkan drivers and
+  implicit layers from `~/.local/share/vulkan` and `~/.config/vulkan`, as any other app; one with another `HOME` says
+  once that the server ignores it
+  ([#1276](https://github.com/liberation-data/fornax4j/issues/1276)).
+- A `FornaxServer` that an app builds with `discovery(true)` on the shared server's data directory is the shared server,
+  and its `build()` now applies `shared-server.properties` itself, as `fornax server` did alone before: its models are
+  in `model-cache` (with that cache's token file), the account's fine-tune sets and `model-dirs`, and its `start()`
+  applies `backend` and `allow-cpu` to its JVM, for good. What the
+  app gives its builder wins: a hub built with its own cache, token, sets, folders, endpoint or offline setting keeps
+  each, and the file fills in the rest. The workers its models run in (`fornax.isolation=process`) are given the shared
+  server's cache and folders by the server, so an app's own server in the same JVM gives its workers its own.
+  `Builder.effectiveHub()` returns the hub the server will use
+  ([#1273](https://github.com/liberation-data/fornax4j/issues/1273)).
+- A JVM's natives now keep the backend of the first engine library it loads: its later libraries come from the same
+  backend even if `fornax.backend` changes after, and a shared server configured for another backend refuses to start
+  rather than mix backends. So does one whose `allow-cpu=false` comes after a GPU build has run on the CPU in that JVM
+  ([#1273](https://github.com/liberation-data/fornax4j/issues/1273)).
+- `SharedServer.connect` (and so `Fornax.shared()`, joining again after a restart) no longer takes a shared server that
+  is running but too busy to answer discovery's check in time, loading a model, say, for no server: when its
+  `server.json` names a live process and it holds the data directory's lock, connect waits for it to answer, up to
+  its timeout, rather than run the launcher, which started a second server JVM that waited 10 seconds on the lock and
+  exited. One that doesn't answer in time is the new `SharedServerException.ServerBusy`, naming its URL and pid,
+  where it was a `StartTimedOut` saying a server was still starting. A server holding the lock that is still
+  starting, with no `server.json` yet, is waited for too, and is a `StartTimedOut` if it doesn't serve in time;
+  `start(false)` waits for both, where it said `NotRunning` for the starting one. `fornax server --detach` does the
+  same: it waits up to `--wait` for a busy or starting server and exits 3, naming it, or saying it is busy or
+  starting, without starting a child. The token is still never sent to a server that hasn't proved itself
+  ([#1215](https://github.com/liberation-data/fornax4j/issues/1215)).
+
+### Fine-tune sets
+
+- On Windows the account's fine-tune sets, every app's and the shared server's, are now in the account's app-data
+  folder, `~\AppData\Local\fornax\sets`, beside the shared server's default data directory, instead of
+  `~\.local\share\fornax\sets`. Sets kept in that earlier folder aren't lost: while the new folder has none they are
+  still used, by reads and pulls alike, with a warning that says how to move them, and an app that starts the shared
+  server doesn't warn that it ignores them. On Linux and macOS they stay in `~/.local/share/fornax/sets`. A
+  `shared-server.properties` that sets `data-dir` doesn't move the sets yet: they stay in the account's folder
+  ([#1330](https://github.com/liberation-data/fornax4j/issues/1330)). New `SharedLocations.accountSets(osName, home)`,
+  `SharedLocations.setsInUse`, the one answer the launcher, `fornax`'s commands and the shared server use,
+  `SharedLocations.earlierOr`, `SharedLocations.holdsSets`, `SharedLocations.SETS_LOCK` and `FornaxHome.sharedSets`;
+  `FornaxHome.accountSets()` gives the app-data folder on Windows
+  ([#1275](https://github.com/liberation-data/fornax4j/issues/1275)).
+
+### Chat
+
+- A chat whose reply the model wrote in a form its chat format's parser can't read (a tool call in a form the parser
+  doesn't know, say) is now the model's failure, not the request's: Fornax4j Server answers it with a 500,
+  `server_error` with the code `model_reply_unreadable` (an error event with them once a stream has begun), where it
+  answered a 400 that told the client its request was wrong, so that clients dropped it rather than send it again.
+  fornax-api's client throws it as a `ServerFailedException` with that `code()`, and in-process the engine's
+  `IllegalStateException` (its code `EngineFailure.REPLY_UNREADABLE`, 18), not an `IllegalArgumentException`. The
+  same goes for a reply in Fornax4j's generic tool format that ended before its call or answer was complete for another
+  reason than `max_tokens`; one cut off by `max_tokens` is still the request's 400
+  ([#1059](https://github.com/liberation-data/fornax4j/issues/1059)).
+- `EngineFailure.code` (and so `byRequest`, `typed` and `withoutCode`) reads only the code an engine writes at its
+  message's start (`llama chat failed (rc=7): ...`): an `(rc=N)` further on, in a file's name or a model's reply that a
+  message quotes, is no code ([#1059](https://github.com/liberation-data/fornax4j/issues/1059)).
+
+### Downloads and Fornax4j Studio
+
+- A Hub that can't be reached (a connection refused, a host that doesn't resolve, a timeout, or a TLS handshake that
+  fails, such as a mirror whose certificate isn't trusted) is now named in the message, with how that hub is made to
+  work offline: `HF_HUB_OFFLINE=1`, or for the shared server `offline = true` in its config file. It used to come out
+  of a server's or Studio's download as a bare `java.net.ConnectException`. It is a `HubException` of the new
+  `HubException.Reason.UNREACHABLE`, the I/O failure its cause, whose code is `hub_unreachable` as before, and whose
+  Studio `reason` is `UNREACHABLE` where it was `IO`; a download still retries a dropped connection before it fails
+  so ([#1274](https://github.com/liberation-data/fornax4j/issues/1274)).
+- Studio with a Fornax4j Server: cancelling a download while the server's answer to its start is still on its way no
+  longer sends the server's download route a second start to stop it. The cancel returns at once, and the download is
+  stopped on the server that answered as soon as its answer comes; should no answer come, it is stopped if the server
+  lists it downloading. A stop the server refuses now shows as an error in every window following the download, not as
+  cancelled, and a slow answer from the server for one model no longer holds up downloads of other models
+  ([#1217](https://github.com/liberation-data/fornax4j/issues/1217)).
+
+### Docs
+
+- A new page, How every app shares Fornax4j (`/docs/sharing/`): the contract, a draft until 1.0, for apps that use
+  Fornax4j on a desktop machine, in any language: finding and joining the shared server, offering to install it,
+  updating it, sharing its models and the GPU, and opting out
+  ([#1024](https://github.com/liberation-data/fornax4j/issues/1024)).
+- The platforms page and the GPU backends guide say what the weekly CUDA run covers
+  ([#1371](https://github.com/liberation-data/fornax4j/issues/1371)), and the Linux install of Fornax4j Studio starts
+  with its package repository, so `dnf upgrade` or `apt upgrade` brings new versions
+  ([#1326](https://github.com/liberation-data/fornax4j/issues/1326)).
+
+### Fixes
+
+- On JDK 22 and 23, the message for denied native access no longer names `--illegal-native-access=deny`, a flag those
+  JDKs don't have ([#1273](https://github.com/liberation-data/fornax4j/issues/1273)).
+
+### The skills plugin
+
+- The skills plugin (0.2.24) runs Fornax4j 0.4.9 through JBang when there's no `fornax` 0.3.14 or newer on your `PATH`
+  ([#1278](https://github.com/liberation-data/fornax4j/issues/1278)).
+
 ## 0.4.9 (2026-12-25)
 
 No app can move the shared server any more: its data, model cache, Hugging Face token, model folders, Java, libraries
