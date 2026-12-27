@@ -234,4 +234,28 @@ class SharedServerStopTest {
         assertEquals(0, r.pid());
         assertTrue(r.reason().startsWith("a Fornax4j server is starting for " + data().toAbsolutePath()), r.reason());
     }
+
+    /**
+     * One its server.json names, alive and holding the lock, that never proves itself: not stopped, named in the words
+     * only (pid 0, as StopResult#pid has it), nothing sent, and its server.json left as it was.
+     */
+    @SuppressWarnings("try")   // the lock is held for the block, not used in it
+    @Test void aServerTooBusyToProveItselfIsntStopped() throws Exception {
+        int port;
+        try (var free = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
+            port = free.getLocalPort();
+        }
+        ServerDiscoveryTest.ownerOnly(file(), ServerDiscoveryTest.file("http://127.0.0.1:" + port, port,
+                ProcessHandle.current().pid(), ""));
+        StopResult r;
+        try (var lock = holdLock()) {
+            r = stop(Duration.ofMillis(300));
+        }
+        assertEquals(Outcome.COULD_NOT_STOP, r.outcome(), r.reason());
+        assertEquals(0, r.pid());
+        assertTrue(r.reason().startsWith(who(port) + " is running for " + data().toAbsolutePath()
+                + " but didn't prove itself within 1 s"), r.reason());
+        assertTrue(asked.isEmpty());
+        assertTrue(Files.exists(file()), "left as it was");
+    }
 }
