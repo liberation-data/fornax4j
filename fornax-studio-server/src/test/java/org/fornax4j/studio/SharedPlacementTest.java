@@ -443,8 +443,13 @@ class SharedPlacementTest {
             try { current = stub("token-" + startedOnes.incrementAndGet()); }
             catch (Exception e) { throw new AssertionError(e); }
         }
-        return Fornax.shared(options);
+        Fornax f = Fornax.shared(options);
+        opened.add(f);
+        return f;
     }
+
+    /** Every client {@link #openStarting} opened, in turn. */
+    private final List<Fornax> opened = new CopyOnWriteArrayList<>();
 
     /** Studio's server over a shared placement whose joins may start the server, its stop a stand-in's. */
     private StudioServer studioOnShared() throws Exception {
@@ -511,8 +516,14 @@ class SharedPlacementTest {
         current = stub("another-apps");
         assertEquals("qwen3-0.6b", p.served().getFirst().id(), "joined, as it runs");
         assertEquals(true, p.status().get("stopped"), "still not one to start it");
+        Fornax joinedOnly = opened.getLast();
         var found = call(server, "POST", "/api/server/start");
         assertEquals("found", found.get("outcome"), found.toString());
+        // the client that joined while held off, which never starts the server, is closed for the one opened at start
+        assertEquals("this Fornax is closed", assertThrows(IllegalStateException.class,
+                () -> joinedOnly.takesContextSizes("qwen3-0.6b")).getMessage());
+        assertNotSame(joinedOnly, opened.getLast());
+        assertEquals("qwen3-0.6b", p.served().getFirst().id());
         assertEquals(0, startedOnes.get());
         assertFalse(p.stopped());
     }

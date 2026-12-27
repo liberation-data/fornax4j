@@ -434,6 +434,10 @@ final class Placement implements AutoCloseable {
                 shared.notJoined = words(e);
                 return Json.obj("outcome", "could_not_start", "reason", words(e));
             }
+            // a client joined while held off, which never starts the server, is closed for the one opened here
+            Fornax joinedOnly = link.fornax();
+            link = Link.NONE;
+            if (joinedOnly != null) joinedOnly.close();
             try {
                 Link l = open(shared.options);
                 return Json.obj("outcome", outcome, "reason", (outcome.equals("found") ? "joined the shared Fornax4j "

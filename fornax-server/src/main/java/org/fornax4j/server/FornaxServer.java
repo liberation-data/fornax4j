@@ -749,10 +749,10 @@ public final class FornaxServer implements AutoCloseable {
                 finally {
                     // last, once the models are unloaded: the next server for the data directory starts with their
                     // memory free
-                    if (discovery != null) discovery.release();
+                    try { if (discovery != null) discovery.release(); }
+                    finally { synchronized (stopped) { running = false; stopped.notifyAll(); } }
                 }
             }
-            synchronized (stopped) { running = false; stopped.notifyAll(); }
         }
     }
 
@@ -1009,8 +1009,8 @@ public final class FornaxServer implements AutoCloseable {
      * a request with an {@code Origin} (a web page's, an allowed one's too) is refused. Its challenge is answered, so
      * the caller can tell this server's refusal from another program's. Accepted, it answers 202, then closes the
      * server as {@code fornax server}'s shutdown hook does ({@link #close(Duration)} with
-     * {@link Builder#shutdownTimeout}; {@link #close()} without one), on a thread of its own: the discovery file
-     * deleted, the models unloaded. {@link #await} then returns, which is how {@code fornax server} ends, exiting 0;
+     * {@link Builder#shutdownTimeout}; {@link #close()} without one), on a thread of its own, which logs a failure of the
+     * close: the discovery file deleted, the models unloaded. {@link #await} then returns, which is how {@code fornax server} ends, exiting 0;
      * an app that embeds the server finds it closed.
      *
      * @return the status answered
@@ -1049,7 +1049,12 @@ public final class FornaxServer implements AutoCloseable {
         log.accept("stopping, as asked with the discovery token (POST " + SHUTDOWN_PATH + ")");
         // on a thread of its own, once this reply is on its way: the close waits a moment for requests in flight,
         // this one among them. Not a daemon, so an app that embeds the server doesn't exit halfway through the close
-        Thread t = new Thread(() -> stop(shutdownTimeout), "fornax-server-shutdown-request");
+        Thread t = new Thread(() -> {
+            try { stop(shutdownTimeout); }
+            catch (RuntimeException | Error e) {   // the close has ended all the same: await() returns
+                log.accept("error stopping, as asked (POST " + SHUTDOWN_PATH + "): " + e);
+            }
+        }, "fornax-server-shutdown-request");
         t.setDaemon(false);
         t.start();
         return 202;

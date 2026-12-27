@@ -206,6 +206,20 @@ class ShutdownRouteTest {
         assertThrows(IllegalArgumentException.class, () -> builder().shutdownTimeout(Duration.ofSeconds(-1)));
     }
 
+    /** A close that fails still ends the server: await returns, its file gone, and the failure is in its log. */
+    @Test void aCloseThatFailsStillEndsItAndIsLogged() throws Exception {
+        var engines = new StubEngines();
+        engines.closeFails = new IllegalStateException("the engines wouldn't close");
+        var s = start(builder().engines(engines));
+        assertEquals(202, shutdown(s, "Authorization", bearer(token())).statusCode());
+        closes(s);
+        long until = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (logged.stream().noneMatch(l -> l.startsWith("error stopping, as asked")) && System.nanoTime() < until)
+            Thread.sleep(20);
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("error stopping, as asked (POST /v1/shutdown): ")
+                && l.contains("the engines wouldn't close")), logged.toString());
+    }
+
     /** A plugin whose identifier takes every caller as one, and whose policy answers {@code decision}, counting asks. */
     static final class Rules implements ServerPlugin {
         final AtomicInteger asked;
