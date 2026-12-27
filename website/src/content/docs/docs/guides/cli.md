@@ -44,6 +44,25 @@ fornax video ltx-2.5-distilled "a fox in the snow at dusk"   # a clip with sound
   sh install.sh
   ```
 
+  Releases after 0.4.9 sign their downloads with [minisign](https://jedisct1.github.io/minisign/), by Fornax4j's
+  release key: each `fornax-cli` zip, `SHA256SUMS` and the [release manifest](/docs/sharing/#the-release-manifest)
+  has a `.minisig` beside it on the release. The key, also in
+  [`fornax4j-release.pub`](https://github.com/liberation-data/fornax4j/blob/main/fornax4j-release.pub):
+
+  ```
+  untrusted comment: minisign public key B65C5F3976113F2A
+  RWQqPxF2OV9ctlwlyfWy16Pjj6AVjtQtmNb9ywEJl9t8q0cN8GE4h1ZU
+  ```
+
+  To check a download by hand, fetch its `.minisig` from the same release and run, with your download's name:
+
+  ```sh
+  minisign -Vm fornax-cli-<version>-linux-x86_64-vulkan.zip -P RWQqPxF2OV9ctlwlyfWy16Pjj6AVjtQtmNb9ywEJl9t8q0cN8GE4h1ZU
+  ```
+
+  It says `Signature and comment signature verified` and the trusted comment, which names the file and version
+  (`file:fornax-cli-<version>-linux-x86_64-vulkan.zip version:<version>`); anything else, don't use the download.
+
   `fornax` runs on Java 22 or newer (`FORNAX_JAVA`, `JAVA_HOME`, or `java` on `PATH`). The script installs no Java:
   it checks for one, and if there is none it says how to get one (`sdk install java` with
   [SDKMAN](https://sdkman.io), `jbang jdk install 25`, or your package manager). On Linux the engines need the Vulkan

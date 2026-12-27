@@ -35,6 +35,8 @@ jobs:
         env:
           SET_SIGNING_KEY: ${{ secrets.SIGNING_KEY != '' }}
           SET_SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD != '' }}
+          SET_MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY != '' }}
+          SET_MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD != '' }}
           SET_CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME != '' }}
           SET_CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD != '' }}
           SET_FORNAX_MAVEN_TOKEN: ${{ secrets.FORNAX_MAVEN_TOKEN != '' }}

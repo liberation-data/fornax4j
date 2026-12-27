@@ -76,6 +76,12 @@ jobs:
           shellcheck -S warning -x scripts/natives-central.sh scripts/natives-central-test.sh
           scripts/natives-central-test.sh
 
+      # The release manifest the publish job writes for the fornax-cli downloads (#1378), on a made-up release folder.
+      - name: Test the release manifest
+        run: |
+          shellcheck -S warning scripts/release-manifest.sh scripts/release-manifest-test.sh
+          scripts/release-manifest-test.sh
+
       # The check that fails a published jar or the CLI's distribution holding a test-only provider (#1261), against
       # jars made up here. The build runs the real one (:fornax-cli:checkPublishedJars, part of check and every publish).
       - name: Test the published jars' check

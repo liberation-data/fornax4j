@@ -588,6 +588,12 @@ project(':fornax-examples') {
     }
 }
 
+// MinisignTest checks the release key built into Minisign is the repository's fornax4j-release.pub (#1378)
+project(':fornax-api').tasks.named('test', Test) {
+    systemProperty 'fornax.repo', rootProject.projectDir.absolutePath
+    inputs.file(rootProject.file('fornax4j-release.pub')).withPathSensitivity(PathSensitivity.RELATIVE)
+}
+
 project(':fornax-core') {
     dependencies {
         api project(':fornax-api')   // the capability types its pooling and the providers implement; the one Json

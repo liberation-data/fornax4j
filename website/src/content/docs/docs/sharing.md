@@ -270,7 +270,27 @@ whole, not who made them: an app MUST NOT take it in place of the signature.
 ### The release manifest
 
 Each release attaches a `manifest.json` and its `manifest.json.minisig`, signed with Fornax4j's key, and a stable
-URL always gives the latest one, so an installer never reads release pages. An example (the version, date, sizes and
+URL always gives the latest one, so an installer never reads release pages:
+`https://github.com/liberation-data/fornax4j/releases/latest/download/manifest.json` (and `manifest.json.minisig`
+beside it), which GitHub's own redirect sends to the latest release, never a pre-release. Releases after 0.4.9 have
+them.
+
+Fornax4j's key, also in
+[`fornax4j-release.pub`](https://github.com/liberation-data/fornax4j/blob/main/fornax4j-release.pub) in the repository:
+
+```
+untrusted comment: minisign public key B65C5F3976113F2A
+RWQqPxF2OV9ctlwlyfWy16Pjj6AVjtQtmNb9ywEJl9t8q0cN8GE4h1ZU
+```
+
+Releases sign in minisign's legacy mode (`minisign -S -l`): each signature is Ed25519 over the file itself, algorithm
+`Ed`, so any Ed25519 library checks it, with no BLAKE2b (Java's own `Signature.getInstance("Ed25519")` does;
+fornax-api's checker is `org.fornax4j.api.internal.Minisign`). The manifest, `SHA256SUMS` and each archive are signed,
+and each trusted comment names the file and the version: `file:manifest.json version:0.4.10`.
+
+Today's archives are the `fornax-cli` zips that install.sh installs, keyed by the platform their names end in
+(`linux-x86_64-vulkan`, `macos-aarch64-metal`); `installedSize` is the zip's unzipped total. Until an older fornax-api
+reads the manifest, `minimumClient` is the release's own version. An example (the version, date, sizes and
 digests are made up):
 
 ```json
