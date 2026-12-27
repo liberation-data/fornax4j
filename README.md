@@ -101,7 +101,7 @@ try (var llm = new JitLlmModel("unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M")) { 
 }
 ```
 
-It needs a TornadoVM SDK for your JDK and GPU (`TORNADOVM_HOME`, 8.3.0 or newer). A JVM started with the SDK's
+It needs a TornadoVM SDK for your JDK and GPU (`TORNADOVM_HOME`, 8.3.1 or newer). A JVM started with the SDK's
 `tornado-argfile`, `--add-modules jdk.incubator.vector`, `-Duse.tornadovm=true` and
 `-Dtornado.tvm.maxbytecodesize=65536` runs the model in-process; any other JVM runs it in a
 [worker process](https://fornax4j.org/docs/guides/isolation/) that Fornax starts with those options, so a plain `java`
@@ -149,7 +149,7 @@ that builds (Maven activates its profiles by OS and arch):
         <dependency>
             <groupId>org.fornax4j</groupId>
             <artifactId>fornax-bom</artifactId>
-            <version>0.4.9</version>
+            <version>0.4.10</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -177,7 +177,7 @@ val fornaxNatives =
     if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64-metal" else "linux-x86_64-vulkan"
 
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.4.9"))
+    implementation(platform("org.fornax4j:fornax-bom:0.4.10"))
     implementation("org.fornax4j:fornax-llama")
     runtimeOnly("org.fornax4j:fornax-natives-$fornaxNatives")
 }
@@ -459,14 +459,14 @@ Or build it from source: it needs JDK 25 to build and Java 22 or newer to run (`
 `PATH`).
 
 ```sh
-native/build.sh vulkan                          # the engines (or -Pfornax.cli.nativesVersion=0.4.9, below)
+native/build.sh vulkan                          # the engines (or -Pfornax.cli.nativesVersion=0.4.10, below)
 ./gradlew :fornax-cli:installDist                 # -> fornax-cli/build/install/fornax-cli/{bin,lib}
 export PATH="$PWD/fornax-cli/build/install/fornax-cli/bin:$PATH"
 ```
 
 The distribution's `lib/` holds the natives jar of each platform built in `build/native/`; with
-`-Pfornax.cli.nativesVersion=0.4.9` it takes this platform's from Maven Central instead. `FORNAX_LIBRARY_PATH` points it
-at other native libraries. The launcher, `bin/fornax`, takes its Java, its jars and its natives from `FORNAX_JAVA`,
+`-Pfornax.cli.nativesVersion=0.4.10` it takes this platform's from Maven Central instead. `FORNAX_LIBRARY_PATH` points
+it at other native libraries. The launcher, `bin/fornax`, takes its Java, its jars and its natives from `FORNAX_JAVA`,
 `FORNAX_CLI_LIB` and `FORNAX_LIBRARY_PATH`, or from placeholders an installer fills in; see
 [The fornax command](https://fornax4j.org/docs/guides/cli/).
 

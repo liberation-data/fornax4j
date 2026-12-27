@@ -76,7 +76,7 @@ public class SharedServerException extends IllegalStateException {
 
         public IncompatibleServer(String found, String wanted, URI url, long pid) {
             super("the Fornax4j server running at " + url + " (pid " + pid + ") is version " + found
-                    + ", not one of " + wanted + "; stop it (Fornax4j Studio's Stop server, or kill " + pid
+                    + ", not one of " + wanted + "; stop it (fornax server stop, or kill " + pid
                     + ") for a compatible one to start, or ask for other versions");
             this.found = found;
             this.wanted = wanted;

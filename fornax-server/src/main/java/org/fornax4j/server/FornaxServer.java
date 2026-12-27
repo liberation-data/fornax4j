@@ -148,6 +148,8 @@ import java.util.function.Function;
  *   <li>{@code POST /v1/detections}: the things in a PNG or JPEG (base64, or a data: URL) found by a catalogue
  *       detection set, each a label, a score and a box in the image's pixels: what labels name, best first (Grounding
  *       DINO), or with no labels what the model finds and names itself, unscored (Florence-2) ({@link #detections})</li>
+ *   <li>{@code POST /v1/shutdown}: stops the server, for the discovery token in its {@code server.json} alone: a 202,
+ *       then closed as at Ctrl-C ({@link #shutdownRequest})</li>
  * </ul>
  *
  * A request may name the models given to {@link Builder#model}, which are downloaded and loaded at {@link #start}
@@ -259,6 +261,13 @@ public final class FornaxServer implements AutoCloseable {
     private final boolean voice;
     /** {@link #fornax()}: over the engines' providers, ended as it closes. */
     private final Fornax fornax;
+    /**
+     * The discovery token alone, the one key {@code POST /v1/shutdown} takes ({@link #shutdownRequest}): null for a
+     * server that writes no discovery file, which nothing stops over HTTP.
+     */
+    private final KeySet shutdownKey;
+    /** How long a close {@code POST /v1/shutdown} starts waits for loads and calls ({@link Builder#shutdownTimeout}). */
+    private final Duration shutdownTimeout;
     /** How long stopping waits for the plugins, at most ({@link Plugins#STOP_TIMEOUT}). */
     private final Duration pluginStopTimeout;
     private final Consumer<String> log;
@@ -339,6 +348,8 @@ public final class FornaxServer implements AutoCloseable {
         this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys,
                 discovery != null ? discovery.attesting() : null);
         this.pluginStopTimeout = b.pluginStopTimeout;
+        this.shutdownKey = discovery != null ? discovery.attesting() : null;
+        this.shutdownTimeout = b.shutdownTimeout;
         Map<String, AppRoute> routes = new LinkedHashMap<>(b.appRoutes);
         this.voice = b.voicePlugin != null;
         // as a plugin's own listener (Plugins.load): with no keys, the plugin admits everyone, so other machines mustn't
@@ -738,10 +749,10 @@ public final class FornaxServer implements AutoCloseable {
                 finally {
                     // last, once the models are unloaded: the next server for the data directory starts with their
                     // memory free
-                    if (discovery != null) discovery.release();
+                    try { if (discovery != null) discovery.release(); }
+                    finally { synchronized (stopped) { running = false; stopped.notifyAll(); } }
                 }
             }
-            synchronized (stopped) { running = false; stopped.notifyAll(); }
         }
     }
 
@@ -882,6 +893,12 @@ public final class FornaxServer implements AutoCloseable {
         CallTally tally = new CallTally();   // its engine calls' class and GPU parks, for its line
         try {
             var h = ex.getRequestHeaders();
+            // before the keys, the identifier, the access policy and the app's routes: none of them grants it
+            if (path.equals(SHUTDOWN_PATH)) {
+                status[0] = shutdownRequest(ex, method);
+                if (status[0] == 202) key = Discovery.KEY_NAME;
+                return;
+            }
             boolean preflight = method.equals("OPTIONS") && h.containsKey("Origin") && h.containsKey("Access-Control-Request-Method");
             // CORS headers first, so a page from an allowed origin can read why it was refused (a missing API key)
             guard.cors(h, ex.getResponseHeaders(), preflight);
@@ -995,6 +1012,70 @@ public final class FornaxServer implements AutoCloseable {
         if (length == null) return -1;
         try { return Long.parseLong(length.strip()); }
         catch (NumberFormatException e) { return -1; }
+    }
+
+    /** The route that stops the server ({@link #shutdownRequest}). */
+    static final String SHUTDOWN_PATH = "/v1/shutdown";
+
+    /**
+     * {@code POST /v1/shutdown} (#1383): stops the server for whoever holds the discovery token this server wrote to its
+     * owner-only {@code server.json}, and for no one else. Answered here, ahead of the keys, the identifier plugin, the
+     * access policy and the app's routes, so that none of them can grant it: an API key or a keys file's key, which
+     * may be another caller's or another machine's, is refused (403), as is any token on a server without keys, which
+     * lets every other request in, and every request to a server that writes no discovery file, which has no token.
+     * The token is compared in constant time ({@link KeySet#match}). The Host is checked as for every request, and
+     * a request with an {@code Origin} (a web page's, an allowed one's too) is refused. Its challenge is answered, so
+     * the caller can tell this server's refusal from another program's. Accepted, it answers 202, then closes the
+     * server as {@code fornax server}'s shutdown hook does ({@link #close(Duration)} with
+     * {@link Builder#shutdownTimeout}; {@link #close()} without one), on a thread of its own, which logs a failure of the
+     * close: the discovery file deleted, the models unloaded. {@link #await} then returns, which is how {@code fornax server} ends, exiting 0;
+     * an app that embeds the server finds it closed.
+     *
+     * @return the status answered
+     */
+    private int shutdownRequest(HttpExchange ex, String method) throws IOException {
+        var h = ex.getRequestHeaders();
+        Guard.Verdict where = guard.checkUnkeyed(h, port());   // the Host and Origin checks, and the challenge's answer
+        if (where.answer() != null) {
+            ex.getResponseHeaders().set(Attestation.ANSWER, where.answer());
+            ex.getResponseHeaders().set("Cache-Control", "no-store");
+        }
+        if (where.refusal() != null) return error(ex, where.refusal());
+        if (h.containsKey("Origin"))
+            return error(ex, new ApiError(403, "permission_error", "a web page can't stop this server", null,
+                    "forbidden"));
+        if (!method.equals("POST")) {
+            ex.getResponseHeaders().set("Allow", "POST");
+            return error(ex, new ApiError(405, "invalid_request_error", method + " isn't allowed on " + SHUTDOWN_PATH,
+                    null, "method_not_allowed"));
+        }
+        if (shutdownKey == null)
+            return error(ex, new ApiError(403, "permission_error", "this server wrote no discovery file, so it can't "
+                    + "be stopped over HTTP: stop it where it runs", null, "forbidden"));
+        String auth = h.getFirst("Authorization");
+        String token = auth != null && auth.regionMatches(true, 0, "Bearer ", 0, 7) ? auth.substring(7).strip() : "";
+        String name = shutdownKey.match(token);   // constant time; the empty token matches nothing
+        if (name == null && token.isEmpty())
+            return error(ex, new ApiError(401, "invalid_request_error", "stopping the server takes the token in its "
+                    + "server.json (Authorization: Bearer <token>)", null, "invalid_api_key"));
+        if (name == null) {
+            log.accept("refused: a stop without the discovery token from " + remote(ex));
+            return error(ex, new ApiError(403, "permission_error", "only the token in this server's server.json "
+                    + "stops it", null, "forbidden"));
+        }
+        json(ex, 202, Json.obj("status", "stopping"));
+        log.accept("stopping, as asked with the discovery token (POST " + SHUTDOWN_PATH + ")");
+        // on a thread of its own, once this reply is on its way: the close waits a moment for requests in flight,
+        // this one among them. Not a daemon, so an app that embeds the server doesn't exit halfway through the close
+        Thread t = new Thread(() -> {
+            try { stop(shutdownTimeout); }
+            catch (RuntimeException | Error e) {   // the close has ended all the same: await() returns
+                log.accept("error stopping, as asked (POST " + SHUTDOWN_PATH + "): " + e);
+            }
+        }, "fornax-server-shutdown-request");
+        t.setDaemon(false);
+        t.start();
+        return 202;
     }
 
     /** The request's head, for an identifier: its method, path, headers and client address, and nothing of its body. */
@@ -2972,6 +3053,7 @@ public final class FornaxServer implements AutoCloseable {
         /** The plugins given to {@link #requirePlugin}, each with the points it is required for. */
         private final Map<String, Set<Point>> required = new LinkedHashMap<>();
         private Duration pluginStopTimeout = Plugins.STOP_TIMEOUT;
+        private Duration shutdownTimeout;
         /** The routes given to {@link #route}, by path. */
         private final Map<String, AppRoute> appRoutes = new LinkedHashMap<>();
         private String voicePlugin;
@@ -3329,6 +3411,18 @@ public final class FornaxServer implements AutoCloseable {
 
         /** How long stopping waits for the plugins (default 10 seconds): for tests, which wait less. */
         Builder pluginStopTimeout(Duration timeout) { this.pluginStopTimeout = Objects.requireNonNull(timeout); return this; }
+
+        /**
+         * How long the close that {@code POST /v1/shutdown} starts waits for the models' loads and calls under way, as
+         * {@link FornaxServer#close(Duration)} does: {@code fornax server} gives its {@code --shutdown-seconds}, as its
+         * shutdown hook does. Null, the default, waits for them all, as {@link FornaxServer#close()} does.
+         * {@code POST /v1/shutdown} is taken only with the discovery token, so only with {@link #discovery} on.
+         */
+        public Builder shutdownTimeout(Duration timeout) {
+            if (timeout != null && timeout.isNegative()) throw new IllegalArgumentException("shutdownTimeout is 0 or more");
+            this.shutdownTimeout = timeout;
+            return this;
+        }
 
         /** The clock the keys file's looks are timed by ({@link KeysFile}): for tests, which move it rather than sleep. */
         Builder nanos(java.util.function.LongSupplier nanos) { this.nanos = Objects.requireNonNull(nanos, "nanos"); return this; }
