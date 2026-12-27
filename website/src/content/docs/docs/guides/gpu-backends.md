@@ -31,11 +31,11 @@ add `-Pfornax.backend=hip` (or `cuda`, `metal`, `cpu`) to a Gradle command, or c
 |---|---|---|
 | [Vulkan](#vulkan) | AMD, Intel, NVIDIA | the backend Fornax4j is developed on; passes the test suite nightly on the Radeon 8060S; Intel and NVIDIA not tested yet |
 | [HIP (ROCm)](#hip-rocm) | AMD | passes the test suite nightly on the Radeon 8060S; makes images and LTX video faster than Vulkan ([Benchmarks](/docs/benchmarks/#across-backends)) |
-| [CUDA](#cuda) | NVIDIA | builds from the same script; not tested yet |
+| [CUDA](#cuda) | NVIDIA | passes the quick test set each week on a 16 GB Tesla T4; no natives jar yet, built from the same script |
 | [Metal](#metal) | Macs | passes the test suite nightly on an M2 Max; chat, images and songs [benchmarked](/docs/benchmarks/#across-backends); LTX video doesn't fit 32 GB |
 | [CPU](#cpu) | none | for checking a setup; slow |
 
-Start with Vulkan unless you have a reason not to. Reports and fixes for the untested backends are welcome.
+Start with Vulkan unless you have a reason not to; on NVIDIA, CUDA is the tested one. Reports and fixes for the untested backends are welcome.
 
 ## Vulkan
 
@@ -116,6 +116,9 @@ For NVIDIA GPUs. Building needs the CUDA toolkit (with cuBLAS) at `CUDA_PATH`:
 ```sh
 native/build.sh cuda
 ```
+
+`scripts/gpu-tests.sh basic cuda` runs each week on a 16 GB Tesla T4: chat, batched chat, embeddings, rerank, image
+generation, upscaling, music (ACE-Step), stem separation (Demucs), speech and transcription (Whisper).
 
 `-Dfornax.gpu.graphs` applies to CUDA too: Fornax4j turns ggml's CUDA graphs off by default, as on HIP. Whether CUDA
 needs that hasn't been tested; `-Dfornax.gpu.graphs=true` turns them back on.

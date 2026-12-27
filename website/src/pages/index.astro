@@ -886,7 +886,7 @@ const theme = 'vitesse-dark';
                 <div class="wrap mchart-layout">
                 <div class="result-lines">
                     <p><strong>Measured.</strong> Qwen3 4B streams {Math.round(chatFornax.value)} tokens a second into a Java callback, within {chatGap}% of llama.cpp’s own <code>llama-bench</code>, on a Radeon 8060S with Vulkan. <a href="/docs/benchmarks/">Benchmarks</a></p>
-                    <p><strong>Runs on.</strong> Vulkan and ROCm on AMD, and Metal on Apple silicon, each tested every night. NVIDIA runs through Vulkan today; tested CUDA support is coming. <a href="/docs/platforms/">Set up on your platform</a></p>
+                    <p><strong>Runs on.</strong> Vulkan and ROCm on AMD, and Metal on Apple silicon, each tested every night. CUDA on NVIDIA is supported too, tested each week on a 16 GB card, and Vulkan is the other NVIDIA route. <a href="/docs/platforms/">Set up on your platform</a></p>
                     {hasCompare && <p><strong>Compared.</strong> Next to ComfyUI, Ollama and LM Studio, with a source for every claim. <a href="/docs/compare/">How Fornax4j compares</a></p>}
                 </div>
                 <div class="mchart-col">
@@ -1085,7 +1085,8 @@ const theme = 'vitesse-dark';
                         <h2 style="font-size: 30px">Next in the fornax.</h2>
                     </div>
                     <ul>
-                        <li><span>Test and document the CUDA build, and songs and video on Metal; natives jars for HIP and CUDA.</span></li>
+                        <li><span>Natives jars for HIP and CUDA, and songs and video on Metal.</span></li>
+                        <li><span>Windows: the natives, the <code>fornax</code> command and the shared server.</span></li>
                                                 <li><span><code>fornax-embabel</code>: an Embabel Agent <code>LlmService</code> and <code>LocalModelSource</code>.</span></li>
                         <li><span>An MLX module for Apple silicon, through <code>mlx-c</code>.</span></li>
                         <li><span>A Kotlin layer with coroutine <code>Flow</code> streaming.</span></li>

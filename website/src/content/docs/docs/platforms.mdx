@@ -14,7 +14,7 @@ and you're done. ROCm and CUDA mean building the engines once for your GPU.
 | [Linux, Vulkan](#linux-amd-intel-or-nvidia-with-vulkan) | Intel, NVIDIA | published | not tested yet |
 | [Linux, ROCm](#linux-amd-with-rocm) | AMD | build them yourself | tested nightly |
 | [macOS, Metal](#macos-with-metal) | Apple silicon | published | tested nightly |
-| [NVIDIA, CUDA](#nvidia-with-cuda) | NVIDIA | build them yourself | not tested yet |
+| [NVIDIA, CUDA](#nvidia-with-cuda) | NVIDIA | build them yourself | tested weekly |
 | [Windows](#windows) | | build them yourself (experimental) | not tested on a GPU yet |
 
 Just want to try the models, with no code? [Fornax4j Studio](/docs/getting-started/#fornax4j-studio) installs on Linux
@@ -136,12 +136,15 @@ suite on an Apple M2 Max every night.
 
 ## NVIDIA, with CUDA
 
-NVIDIA GPUs run Fornax4j through Vulkan today, with the published Linux natives: start [there](#linux-amd-intel-or-nvidia-with-vulkan).
-A CUDA build is possible but hasn't been tested yet; reports are welcome.
+CUDA on NVIDIA is supported. Fornax4j's quick GPU test set (`scripts/gpu-tests.sh basic cuda`) runs on it each week
+on a 16 GB NVIDIA card, a Tesla T4: chat, batched chat, embeddings, rerank, image generation, upscaling, music
+(ACE-Step), stem separation (Demucs), speech and transcription (Whisper). There's no CUDA natives jar yet, so you
+build the libraries once from source. NVIDIA GPUs also run through Vulkan, with the published Linux natives (not
+tested yet): see [there](#linux-amd-intel-or-nvidia-with-vulkan).
 
 <Steps>
 
-1. **Install the CUDA toolkit** (with cuBLAS), with `CUDA_PATH` pointing at it, and the build tools from the ROCm
+1. **Install the CUDA toolkit** (with cuBLAS), with `CUDA_PATH` pointing at it and `nvcc` on the `PATH`, and the build tools from the ROCm
    steps above.
 
 2. **Build and point Fornax4j at the libraries**, as for ROCm:
