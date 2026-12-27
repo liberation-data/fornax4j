@@ -93,6 +93,10 @@ class MinisignTest {
         assertFails(Minisign.Check.FORMAT, "the trusted comment's signature is 3 bytes, not 64", file,
                 join(good.get(0), good.get(1), good.get(2), "AAAA"));
         assertFails(Minisign.Check.FORMAT, "four lines", file, join(good.get(0), good.get(1), good.get(2), good.get(3), "more"));
+        // one empty line after the last \n is the file's end; a blank line more is a fifth line
+        assertFails(Minisign.Check.FORMAT, "four lines", file, join(good.get(0), good.get(1), good.get(2), good.get(3), ""));
+        // base64 with a space after it isn't minisign's line
+        assertFails(Minisign.Check.FORMAT, "signature isn't base64", file, join(good.get(0), good.get(1) + " ", good.get(2), good.get(3)));
         var latin1 = new java.io.ByteArrayOutputStream();
         latin1.writeBytes((good.get(0) + "\n" + good.get(1) + "\ntrusted comment: caf").getBytes(StandardCharsets.UTF_8));
         latin1.write(0xE9);   // é in Latin-1, no UTF-8

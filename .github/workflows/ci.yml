@@ -63,10 +63,10 @@ jobs:
         run: shellcheck website/public/install.sh
 
       # The shells InstallScriptTest runs install.sh with besides bash, which FORNAX_TEST_ALL_SHELLS makes it fail on
-      # when missing, rather than skip; dash is already Ubuntu's sh.
+      # when missing, rather than skip; dash is already Ubuntu's sh. And minisign, for minisign-sign-test.sh below.
       - name: Install the shells install.sh is tested with
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zsh busybox mksh > /dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zsh busybox mksh minisign > /dev/null
           echo FORNAX_TEST_ALL_SHELLS=1 >> "$GITHUB_ENV"
 
       # How the release decides whether to build ONNX Runtime's and ffmpeg's jars or take Maven Central's (#793, #894),
@@ -170,6 +170,13 @@ jobs:
         run: |
           shellcheck -S warning .github/scripts/signing-key.sh .github/scripts/signing-key-test.sh
           .github/scripts/signing-key-test.sh
+
+      # The release's minisign signing (#1378), the same way: a throwaway key in a dry run, the release key or a failure
+      # in a release, every signature checked against fornax4j-release.pub, with Ubuntu's minisign, as the release's
+      - name: Test the release's minisign signing
+        run: |
+          shellcheck -S warning .github/scripts/minisign-sign.sh .github/scripts/minisign-sign-test.sh
+          .github/scripts/minisign-sign-test.sh
 
       # The Central Portal token (#1170) and the signing key (#1171) are the release environment's alone: no job outside
       # it reads them, and the publish job, outside it on a dry run, reads them only in a form empty then. The check

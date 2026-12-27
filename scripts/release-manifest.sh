@@ -18,7 +18,8 @@ fail() { echo "::error::$*" >&2; exit 1; }
 dist=$1 version=$2 released=${3:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
 
 [ -d "$dist" ] || fail "no folder $dist"
-[[ $version =~ ^([0-9]+)\.([0-9]+)\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || fail "not a version: $version"
+# a version CompatibilityLine.of reads, so the line is the one a client works out: no leading zeros, a -suffix alone
+[[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]] || fail "not a version: $version"
 if [ "${BASH_REMATCH[1]}" = 0 ]; then line="0.${BASH_REMATCH[2]}"; else line=${BASH_REMATCH[1]}; fi
 [[ $released =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || fail "not a UTC time: $released"
 base="https://github.com/liberation-data/fornax4j/releases/download/v$version"

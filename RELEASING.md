@@ -175,23 +175,24 @@ in a dry run, never that id. A new release key changes the pin in the pull reque
 **The minisign key** (`MINISIGN_SECRET_KEY`, the key file `minisign -G -E` wrote, and `MINISIGN_PASSWORD`) is the
 `release` environment's alone too, read on the same condition ([#1378](https://github.com/liberation-data/fornax4j/issues/1378)).
 After building the `fornax-cli` downloads, the publish job writes the release manifest (`scripts/release-manifest.sh`,
-tested by `scripts/release-manifest-test.sh` in CI), then "Sign the downloads with minisign" signs `manifest.json`,
-`SHA256SUMS` and each `fornax-cli` zip in legacy mode (`minisign -S -l`, so fornax-api's `Minisign` checks them with
-the JDK's Ed25519), with minisign from Ubuntu's archive (the step logs its version). The key file is written in
-`$RUNNER_TEMP` in that step alone, with umask 077, and deleted when the step ends; the password goes to minisign on its
-stdin. Then each signature is checked with `minisign -V` against `fornax4j-release.pub` at the repository's root, whose
-key `Minisign.FORNAX4J_KEY` builds in (MinisignTest checks they are the same). A dry run gets no key and signs with a
+tested by `scripts/release-manifest-test.sh` in CI), then "Sign the downloads with minisign"
+(`.github/scripts/minisign-sign.sh`, tested by `minisign-sign-test.sh` in CI) signs `manifest.json`, `SHA256SUMS` and
+each `fornax-cli` zip in legacy mode (`minisign -S -l`, so fornax-api's `Minisign` checks them with the JDK's Ed25519),
+with minisign from Ubuntu's archive (the step logs its version). The key file is written in `$RUNNER_TEMP` in that step
+alone, with umask 077, and deleted when the step ends; the password goes to minisign on its stdin. Then each signature is
+checked with `minisign -V` against `fornax4j-release.pub` at the repository's root, whose key `Minisign.FORNAX4J_KEY`
+builds in (MinisignTest checks they are the same). A dry run gets no key and signs with a
 throwaway one made in the step. `release-assets` attaches the manifest and every `.minisig`.
 
 `portal-token-check.yml` checks the key before a release does: in the `release` environment, with minisign from
 Ubuntu's archive (it logs the version), it signs a throwaway file with the environment's key and password, handled as
-the release handles them, and checks the signature's key id and the signature against `fornax4j-release.pub`. Run it
-after putting a new minisign key or password into the environment, as for any secret.
+the release handles them (the same script), and checks the signature's key id and the signature against
+`fornax4j-release.pub`. Run it after putting a new minisign key or password into the environment, as for any secret.
 
 If the step fails, nothing has been uploaded yet: fix it and run the job again (Re-run failed jobs, which asks for the
 approval again).
 - "isn't set in the release environment": put the secret in (`gh secret set MINISIGN_SECRET_KEY --env release <
-  key-file`, and the same for `MINISIGN_PASSWORD`), and run `portal-token-check.yml` (below).
+  key-file`, and the same for `MINISIGN_PASSWORD`), and run `portal-token-check.yml` (above).
 - "Wrong password": `MINISIGN_PASSWORD` isn't the key file's password.
 - "doesn't verify with fornax4j-release.pub": the environment's key isn't the one whose public key is in the repository.
   Put the right key in. A new key is a change of its own: the new `fornax4j-release.pub`, `Minisign.FORNAX4J_KEY`,

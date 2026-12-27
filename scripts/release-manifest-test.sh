@@ -26,6 +26,9 @@ mkzip fornax-cli-0.4.10-linux-x86_64-vulkan.zip
 mkzip fornax-cli-0.4.10-macos-aarch64-metal.zip
 printf 'docs' > "$d/dist/fornax4j-docs-0.4.10.zip"
 printf 'sums' > "$d/dist/SHA256SUMS"
+# a rerun's signatures and checksums beside the zips aren't platforms
+printf 'sig' > "$d/dist/fornax-cli-0.4.10-linux-x86_64-vulkan.zip.minisig"
+printf 'sum' > "$d/dist/fornax-cli-0.4.10-linux-x86_64-vulkan.zip.sha256"
 expect 0 '"format": 1' "$d/dist" 0.4.10 2027-01-08T10:00:00Z
 m=$d/dist/manifest.json
 url=https://github.com/liberation-data/fornax4j/releases/download/v0.4.10
@@ -50,6 +53,10 @@ jq -e '.released | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z
 # refused
 expect 1 "no fornax-cli-0.4.11-*.zip in" "$d/dist" 0.4.11
 expect 1 "not a version: 0.4" "$d/dist" 0.4
+# ... nor one CompatibilityLine.of can't read, whose line a client wouldn't work out the same
+expect 1 "not a version: 0.04.10" "$d/dist" 0.04.10
+expect 1 "not a version: 01.4.10" "$d/dist" 01.4.10
+expect 1 "not a version: 0.4.10.1" "$d/dist" 0.4.10.1
 expect 1 "not a UTC time: yesterday" "$d/dist" 0.4.10 yesterday
 mkdir "$d/odd"; printf 'x' > "$d/odd/fornax-cli-0.4.10-linux.zip"
 expect 1 "fornax-cli-0.4.10-linux.zip names no <os>-<arch>-<backend> platform" "$d/odd" 0.4.10

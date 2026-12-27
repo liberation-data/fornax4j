@@ -48,7 +48,10 @@ public final class Minisign {
      */
     public static final String FORNAX4J_KEY = "RWQqPxF2OV9ctlwlyfWy16Pjj6AVjtQtmNb9ywEJl9t8q0cN8GE4h1ZU";
 
-    /** The most of a {@code .minisig} read: minisign's own are some 300 bytes, its comments at most about 1 KiB. */
+    /**
+     * The most of a {@code .minisig} read: a release's are some 300 bytes. minisign takes a trusted comment of up to
+     * about 8 KiB, so a longer one, which no release writes, is refused here.
+     */
     static final int MAX_SIGNATURE_FILE_BYTES = 4 << 10;
 
     /** The most of a file checked: a manifest is a few KB. */
@@ -80,6 +83,7 @@ public final class Minisign {
 
     /** A signature that doesn't check out: {@link #check()} says which check failed, the message how. */
     public static final class Failure extends Exception {
+        private static final long serialVersionUID = 1L;
         private final Check check;
 
         Failure(Check check, String message) {
