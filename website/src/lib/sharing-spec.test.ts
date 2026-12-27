@@ -34,7 +34,7 @@ const satteri = await import(pathToFileURL(
     createRequire(fromAstro.resolve('@astrojs/markdown-satteri')).resolve('satteri')).href);
 const FEATURES = { features: { gfm: true, directive: true } };
 
-const CHECKLIST = '11. Conformance checklist';
+const CHECKLIST = '12. Conformance checklist';
 const KEYWORD = /\b(?:MUST|SHOULD)\b/;
 const MARK = /^<a id="rule-(\d+)-(\d+)" href="#rule-\1-\2">\*\*Rule \1\.\2\*\*<\/a> /;
 
