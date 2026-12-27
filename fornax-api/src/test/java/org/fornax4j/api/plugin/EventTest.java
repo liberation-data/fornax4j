@@ -52,4 +52,16 @@ class EventTest {
         assertTrue(e.asked(0));
         assertThrows(UnsupportedOperationException.class, () -> e.asked().set(0, false));
     }
+
+    @Test
+    void withoutACallTheCallIsTheRequests() {
+        assertEquals("r1", event(TWO, null).call());
+        assertEquals("r1", new Event(Caller.of("alice"), TWO, Event.Outcome.COMPLETED, 200, AT, AT, "r1").call());
+        assertEquals("r1", TWO.getFirst().call(), "an action's too");
+        Action clip = new Action("run", "video", "v", null, "r1", "c2");
+        Event e = new Event(Caller.of("alice"), List.of(clip), Event.Outcome.COMPLETED, 0, AT, AT, "r1", null, "c2");
+        assertEquals("r1", e.request());
+        assertEquals("c2", e.call());
+        assertEquals("c2", e.actions().getFirst().call());
+    }
 }

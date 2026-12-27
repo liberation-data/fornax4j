@@ -602,6 +602,8 @@ class AccessTest {
         for (Event e : recorded.values()) {
             assertEquals(Event.Outcome.COMPLETED, e.outcome());
             assertEquals(0, e.status(), "no HTTP status for the server's own work");
+            assertEquals(e.request(), e.call(), "no request behind it: its call's id is its request's too (#1134)");
+            assertTrue(e.actions().stream().allMatch(a -> a.call().equals(e.call()) && a.request().equals(e.request())));
         }
         assertTrue(recorded.get("(server)").actions().stream().anyMatch(a -> a.model().equals(OTHER)), recorded.toString());
         assertTrue(recorded.get("(plugin rules)").actions().stream().anyMatch(a -> a.model().equals(CHAT)), recorded.toString());
@@ -687,6 +689,8 @@ class AccessTest {
         assertEquals(200, e.status());
         assertEquals("alice", e.caller().name());
         assertEquals(run.request(), e.request(), "the action carries its request's id");
+        assertEquals(e.request(), e.call(), "a request's own call has its request's id");
+        assertEquals(e.call(), run.call(), "the action carries its record's call");
         assertTrue(e.actions().contains(run));
         assertTrue(e.asked(e.actions().indexOf(run)), "asked of the policy");
     }
@@ -870,6 +874,9 @@ class AccessTest {
         Event server = by.get("(server)"), alice = by.get("alice");
         assertNotNull(server, by.toString());
         assertEquals(run.request(), server.request());
+        assertNotEquals(server.request(), server.call(), "the pin is a call of its own under the request");
+        assertEquals(server.call(), asked.get(pin).call(), "the pin carries its own record's call");
+        assertEquals(alice.call(), run.call(), "the run carries the request's record's call");
         assertEquals(List.of(asked.get(pin)), server.actions());
         assertEquals(Event.Outcome.COMPLETED, server.outcome());
         assertTrue(alice.actions().stream().noneMatch(a -> a.kind().equals("pin")), alice.actions().toString());
@@ -1299,7 +1306,10 @@ class AccessTest {
             assertEquals(1, askedAll.size(), "the listing in one call: " + askedAll);
             List<Action> infos = askedAll.getFirst();
             assertTrue(infos.stream().allMatch(a -> a.kind().equals("info")), infos.toString());
-            assertEquals(List.of(new Action("observe", null, "(server)", null, id)), asked, "observe alone, once");
+            assertEquals(1, asked.size(), "observe alone, once: " + asked);
+            assertNotEquals(id, asked.getFirst().call(), "a run is a call of its own under its request (#1134)");
+            assertEquals(List.of(new Action("observe", null, "(server)", null, id, asked.getFirst().call())), asked,
+                    "observe alone, once");
             assertEquals(Map.of(), handed.moreThanOnce(), "no action handed twice: " + asked);
             Event r;
             do { r = records.poll(10, TimeUnit.SECONDS); } while (r != null && !r.request().equals(id));
@@ -1651,6 +1661,21 @@ class AccessTest {
             Thread.sleep(20);
         Action run = asked.stream().filter(a -> a.kind().equals("run") && a.model().equals(VIDEO)).findFirst().orElseThrow();
         assertEquals("alice", askedFor.get(asked.indexOf(run)).name());
+        // the clip is a call of its own under the request (#1134): its request's id, a call id of its own
+        List<Event> seen = new java.util.ArrayList<>();
+        Event clip = null;
+        while (clip == null) {
+            Event e = records.poll(10, TimeUnit.SECONDS);
+            assertNotNull(e, "the clip recorded: " + seen);
+            seen.add(e);
+            if (!e.call().equals(e.request())) clip = e;
+        }
+        Event c = clip;
+        assertEquals("alice", c.caller().name());
+        assertTrue(c.actions().stream().anyMatch(a -> a.kind().equals("run") && a.model().equals(VIDEO)), c.toString());
+        assertTrue(c.actions().stream().allMatch(a -> a.call().equals(c.call()) && a.request().equals(c.request())));
+        assertTrue(seen.stream().anyMatch(e -> e.request().equals(c.request()) && e.call().equals(e.request())),
+                "its request's own record has the request's id: " + seen);
     }
 
     /** A video the policy refuses is refused when it is asked for, with its reason: no job is made, and it is recorded. */
@@ -3123,7 +3148,7 @@ class AccessTest {
      * hand-over is final; then no decide enters it, and ending it again is at once.
      */
     @Test void endingACallWaitsForADecideInHandOver() throws Exception {
-        Access.Call c = new Access.Call(Access.NONE, Caller.of("alice"), "r", java.time.Instant.now());
+        Access.Call c = new Access.Call(Access.NONE, Caller.of("alice"), "r", "r", java.time.Instant.now());
         Access.Decided d = c.enter(new Action("run", "chat", CHAT, null, c.id));
         assertNotNull(d, "entered");
         boolean[] stillInterrupted = {false};
@@ -3167,6 +3192,62 @@ class AccessTest {
         assertNotNull(r, "recorded");
         assertEquals(List.of(CHAT), r.actions().stream().map(Action::model).toList());
         assertEquals(List.of(true), r.asked());
+    }
+
+    /**
+     * Two calls under one request, by one caller, deciding the same action at once (two clips of one video, say) each
+     * get a call id of their own: the policy can tell their decisions apart, and each record holds only its own (#1134).
+     */
+    @Test void twoCallsUnderOneRequestEachMatchOnlyTheirOwnDecisions() throws Exception {
+        withRules();
+        Access access = server.access();
+        Caller alice = Caller.of("alice");
+        String request = java.util.UUID.randomUUID().toString();
+        int before = asked.size();
+        var both = new java.util.concurrent.CyclicBarrier(2);
+        Runnable work = () -> {
+            try { both.await(10, TimeUnit.SECONDS); }
+            catch (Exception e) { throw new IllegalStateException(e); }
+            access.check(resolved(CHAT), org.fornax4j.Gate.Kind.RUN);
+        };
+        Thread other = Thread.ofPlatform().daemon().start(() -> access.runAs(alice, request, work));
+        access.runAs(alice, request, work);
+        other.join(10_000);
+        List<Action> decided = asked.subList(before, asked.size());
+        assertEquals(2, decided.size(), decided.toString());
+        Action first = decided.get(0), second = decided.get(1);
+        assertEquals(first.kind(), second.kind());
+        assertEquals(first.model(), second.model());
+        assertEquals(request, first.request());
+        assertEquals(request, second.request());
+        assertNotEquals(first.call(), second.call(), "a call id each");
+        assertNotEquals(request, first.call(), "neither is the request's own call");
+        assertNotEquals(request, second.call(), "neither is the request's own call");
+        Map<String, Event> byCall = new java.util.HashMap<>();
+        while (byCall.size() < 2) {
+            Event e = records.poll(10, TimeUnit.SECONDS);
+            assertNotNull(e, "recorded: " + byCall);
+            if (request.equals(e.request())) assertNull(byCall.put(e.call(), e), "recorded once: " + e.call());
+        }
+        for (Action a : decided) {
+            Event e = byCall.get(a.call());
+            assertNotNull(e, "its record: " + a.call());
+            assertEquals(List.of(a), e.actions(), "its own decision only");
+            assertTrue(e.actions().stream().allMatch(x -> x.call().equals(e.call())));
+        }
+    }
+
+    /** A saved pin applied by a call run beside its request (a video's clip, say) keeps that request's id (#1134). */
+    @Test void aPinUnderACallBesideItsRequestKeepsTheRequestsId() throws Exception {
+        withRules();
+        Access access = server.access();
+        String request = java.util.UUID.randomUUID().toString();
+        int before = asked.size();
+        access.runAs(Caller.of("alice"), request,
+                () -> access.savedPin(CHAT, () -> access.check(resolved(CHAT), org.fornax4j.Gate.Kind.PIN)));
+        Action pin = asked.get(before);
+        assertEquals(request, pin.request());
+        assertNotEquals(request, pin.call(), "a call id of its own");
     }
 
     // ---- observe (#1222) ----
@@ -3615,6 +3696,7 @@ class AccessTest {
      * one without the totals for a caller refused {@code observe}, decided in its clip's own call; the whole one for a
      * caller allowed it. Its holder ({@link #noRoom}'s {@code CHAT:a}) is no model the server keeps, so with rules it is
      * hidden from both ({@link Access#knowing}): the two compose, its size not in the sum without the totals either.
+     * The {@code observe} carries the clip's call id and its request's id (#1134), and is in the clip's record.
      */
     @Test void aClipRefusedForWantOfMemoryFailsWithoutTheTotals() throws Exception {
         var refused = noRoom();
@@ -3626,6 +3708,8 @@ class AccessTest {
         for (boolean observes : List.of(false, true)) {
             decide = (c, a) -> a.kind().equals("observe") && !observes ? Decision.refuse("not an operator")
                     : Decision.allow();
+            asked.clear();
+            records.clear();
             var r = sendAs("POST", "/v1/videos", "{\"model\": \"" + VIDEO + "\", \"prompt\": \"a kiln\", \"frames\": 9}",
                     "alice");
             assertEquals(200, r.statusCode(), r.body());
@@ -3638,6 +3722,21 @@ class AccessTest {
             Map<?, ?> error = (Map<?, ?>) job.get("error");
             assertEquals("insufficient_memory", error.get("code"), job.toString());
             assertEquals(observes ? whole : withoutTotals, error.get("message"), job.toString());
+            List<Action> observed = asked.stream().filter(x -> x.kind().equals("observe")).toList();
+            assertEquals(1, observed.size(), "observe asked once, by the clip: " + asked);
+            Action observe = observed.getFirst();
+            assertNotEquals(observe.request(), observe.call(), "asked in the clip's call, under its request");
+            Event clip = null, request = null;
+            while (clip == null || request == null) {
+                Event e = records.poll(10, TimeUnit.SECONDS);
+                assertNotNull(e, "the request's record and its clip's: " + request + ", " + clip);
+                if (e.call().equals(observe.call())) clip = e;
+                if (e.call().equals(observe.request())) request = e;
+            }
+            assertEquals(observe.request(), clip.request(), "the clip's record has its request's id");
+            assertEquals(observe.request(), request.request(), "and that is the id of the request that made the job");
+            assertTrue(clip.actions().contains(observe), clip.toString());
+            assertFalse(request.actions().contains(observe), request.toString());
         }
     }
 
