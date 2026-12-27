@@ -159,6 +159,13 @@ public final class SharedServer {
      *       crashed server's, given to another process since) is left alone, and said as not running.
      *   <li>It is then proved once more, by the process handle that is signalled, so a server that stopped meanwhile,
      *       its pid given to another process, isn't taken for it.
+     *   <li>Its pid is then shown to own the socket listening on the port that answered: on Linux from
+     *       {@code /proc/net/tcp} and the pid's {@code /proc/<pid>/fd}, on macOS by {@code lsof}. The proof shows only
+     *       that whatever listens there holds the token, and {@code server.json}'s pid is the file's word: a server
+     *       started in a Flatpak or Snap sandbox writes its pid there in the sandbox's numbering, another process's
+     *       outside it. Stop acts only on a process shown to own the server's socket; where that can't be shown
+     *       (elsewhere, or {@code lsof} missing), the result is {@link StopResult.Outcome#COULD_NOT_STOP} and nothing
+     *       is signalled or asked of the service manager.
      *   <li>One that runs under the account's service manager is stopped through it, so that the manager doesn't start
      *       it again at once: on Linux, a Fornax4j unit of the user's systemd that its cgroup puts it in (the user unit
      *       {@code fornax4j-<line>.service}, or the transient unit {@code fornax server --detach} gave it), by
@@ -174,20 +181,21 @@ public final class SharedServer {
      * {@code server.json} behind: there a running server is a {@link StopResult.Outcome#COULD_NOT_STOP}.
      *
      * @return what was done, never null: {@link StopResult.Outcome#STOPPED}, {@link StopResult.Outcome#NOT_RUNNING}, or
-     *         {@link StopResult.Outcome#COULD_NOT_STOP} with the reason (a server too busy to prove itself, a service
-     *         manager that refused, one still running at the end of the wait, a config that isn't taken), each with
-     *         words for a person
+     *         {@link StopResult.Outcome#COULD_NOT_STOP} with the reason (a server too busy to prove itself, a pid not
+     *         shown to own its socket, a service manager that refused, one still running at the end of the wait, a
+     *         config that isn't taken), each with words for a person
      */
     public static StopResult stop(Options options) {
         return SharedServerStop.stop(Objects.requireNonNull(options, "options"), Environment.current(),
-                org.fornax4j.api.internal.ServiceManager.Host.REAL);
+                org.fornax4j.api.internal.ServiceManager.Host.REAL, org.fornax4j.api.internal.SocketOwner.REAL);
     }
 
     /**
      * What {@link #stop} did.
      *
      * @param outcome stopped, not running, or couldn't stop it
-     * @param pid     the server's process id, as its {@code server.json} names it and it proved; 0 when none proved itself
+     * @param pid     the server's process id, as its {@code server.json} names it, once the server proved itself (shown
+     *                to own the server's socket only when it was stopped); 0 when none proved itself
      * @param reason  what was done, or why not, in words for a person: never null, and never the token
      */
     public record StopResult(Outcome outcome, long pid, String reason) {

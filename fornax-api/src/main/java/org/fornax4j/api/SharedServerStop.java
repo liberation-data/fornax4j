@@ -9,6 +9,7 @@ import org.fornax4j.api.SharedServerException.StartTimedOut;
 import org.fornax4j.api.internal.ServiceManager;
 import org.fornax4j.api.internal.ServiceManager.Done;
 import org.fornax4j.api.internal.ServiceManager.Host;
+import org.fornax4j.api.internal.SocketOwner;
 
 import java.nio.file.Path;
 import java.time.Duration;
@@ -22,8 +23,10 @@ import java.util.concurrent.TimeoutException;
 
 /**
  * {@link SharedServer#stop(SharedServer.Options)}'s work (#1383): the server found and proved as connect proves it,
- * then stopped through the account's service manager when it runs under one, else by SIGTERM to its pid, and waited
- * for. What it asks of the service manager goes through a {@link Host}, so the tests put a stand-in there.
+ * its pid shown to own the socket the server answered on ({@link SocketOwner}), then stopped through the account's
+ * service manager when it runs under one, else by SIGTERM to its pid, and waited for. What it asks of the service
+ * manager goes through a {@link Host}, and the socket's owner is asked of a {@link SocketOwner}, so the tests put
+ * stand-ins there.
  */
 final class SharedServerStop {
     private SharedServerStop() {}
@@ -34,7 +37,7 @@ final class SharedServerStop {
     /** How long, once the process has ended, its {@code server.json} is looked at again before it counts as left. */
     static final Duration FILE_GRACE = Duration.ofSeconds(2);
 
-    static StopResult stop(SharedServer.Options o, Environment env, Host h) {
+    static StopResult stop(SharedServer.Options o, Environment env, Host h, SocketOwner owner) {
         long deadline = System.nanoTime() + o.timeout().toNanos();
         Path data;
         try {
@@ -71,6 +74,14 @@ final class SharedServerStop {
                     ? couldnt(pid, who + " didn't prove itself a second time; it wasn't stopped: try again")
                     : new StopResult(Outcome.NOT_RUNNING, pid, who + " had stopped already");
         ProcessHandle server = found.get();
+        // the proof shows only that whatever listens on the port holds the token; the pid is server.json's word, which
+        // a server in a Flatpak or Snap sandbox writes in its own pid namespace, another process's here. So nothing is
+        // done to the pid, nor its cgroup or agent read to choose how, until it is shown to own that listening socket
+        SocketOwner.Check owns = owner.check(pid, s.url().getHost(), s.port());
+        if (!owns.owns())
+            return couldnt(pid, who + " answered as the server, but pid " + pid + " couldn't be shown to own the socket "
+                    + "it answered on: " + owns.why() + "; it wasn't stopped, as nothing is signalled that isn't shown "
+                    + "to be the server");
 
         String how;
         Via via = via(s, env.osName(), h);

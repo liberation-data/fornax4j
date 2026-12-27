@@ -640,12 +640,16 @@ running.
 **Stopping it.** `SharedServer.stop()` (or `stop(Options)`, for the server of a `dataDir` of its own) stops the
 server and waits for it to be gone, up to the options' `timeout`. It finds the server as `connect()` does, and stops it
 only once it has proved it holds its `server.json`'s token: a `server.json` naming a process that can't prove it (a
-crashed server's pid, given to another process since) is left alone. A server running under the login service is
+crashed server's pid, given to another process since) is left alone. It acts only on a process shown to own the
+socket the server answered on (from `/proc` on Linux, by `lsof` on macOS), as a server started in a Flatpak or Snap
+sandbox writes a pid that names another process outside it; where that can't be shown, it is `COULD_NOT_STOP` and
+nothing is signalled. A server running under the login service is
 stopped through it, so the service doesn't start it again at once: `systemctl --user stop` for a Fornax4j unit of the
 user's systemd (the installed one, or the one `--detach` made), `launchctl kill SIGTERM` for the line's launchd agent.
 Any other is sent SIGTERM, and stops as at Ctrl-C. Nothing more forceful is ever sent by `stop()` (a unit's own stop
 timeout, systemd's `TimeoutStopSec`, 90 s by default, may end it with SIGKILL). It returns a `StopResult`:
-`STOPPED`, `NOT_RUNNING`, or `COULD_NOT_STOP` (one too busy to prove itself, a service manager that refused, one
+`STOPPED`, `NOT_RUNNING`, or `COULD_NOT_STOP` (one too busy to prove itself, a pid not shown to own its socket, a
+service manager that refused, one
 still running when the wait ended), with a `reason` to show. Every app using the server loses its models, so ask the
 person first; a `Fornax` from `Fornax.shared()` joins or starts a server again at its next request. It isn't available
 on Windows yet: there a running server is `COULD_NOT_STOP`.

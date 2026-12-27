@@ -28,17 +28,19 @@ final class ServerStop {
 
             Stops the Fornax4j server running for a data directory: the shared server, which this user's apps share,
             unless --data-dir or FORNAX_DATA_DIR names another. It is found as apps find it, by its server.json, and
-            stopped only once it has proved it holds that file's token: a pid that can't prove it is left alone. One
-            running under its user unit (systemd) or launchd agent is stopped through it, so it isn't started again at
-            once; any other is sent SIGTERM, and stops as at Ctrl-C. Apps using it lose their models, and start or join
-            a server again at their next request. Linux and macOS.
+            stopped only once it has proved it holds that file's token and its pid is shown to own the socket it
+            answered on: a pid that can't be tied to the server is left alone. One running under its user unit
+            (systemd) or launchd agent is stopped through it, so it isn't started again at once; any other is sent
+            SIGTERM, and stops as at Ctrl-C. Apps using it lose their models, and start or join a server again at their
+            next request. Linux and macOS.
 
               --data-dir DIR   the data directory whose server to stop (default FORNAX_DATA_DIR, if set, else the
                                shared server's)
               --wait N         how long to wait for it to stop, in seconds (default %d)
 
             It prints what it did. Exit codes: 0 stopped, or none was running; 1 it wasn't stopped (one too busy to
-            prove itself, or still running when the wait ended), saying why; 2 a usage mistake."""
+            prove itself, a pid not shown to own its socket, or still running when the wait ended), saying why; 2 a
+            usage mistake."""
             .formatted(WAIT.toSeconds());
 
     static int run(Args a, PrintStream out) { return run(a, SharedServer::stop, out); }

@@ -1678,12 +1678,14 @@ every route: SIGTERM (`kill PID`).
 `fornax server stop` stops it, whichever route started it: the server of the data directory `--data-dir` names, else
 `FORNAX_DATA_DIR`'s, else the shared server's. It finds the server by its `server.json`, as apps do, and stops it only
 once it has proved it holds that file's token, so a `server.json` naming a process that isn't the server (a crashed
-server's pid, given to another process since) is left alone. A server in a Fornax4j unit of the user's systemd (the
+server's pid, given to another process since) is left alone; and it acts only on a process shown to own the socket
+the server answered on (from `/proc` on Linux, by `lsof` on macOS), never on a pid it can't tie to it, such as a
+sandboxed server's. A server in a Fornax4j unit of the user's systemd (the
 installed unit, or the one `systemd-run` made) is stopped with `systemctl --user stop <unit>`, and one that is the
 launchd agent's with `launchctl kill SIGTERM`, so the service doesn't start it again at once; any other is sent SIGTERM.
 It waits, up to `--wait N` seconds (30 by default), for the server to end and its `server.json` to go, and prints what
 it did. It exits 0 when the server stopped or none was running, 1 when it wasn't stopped (one too busy to prove itself,
-a service manager that refused, or one still running when the wait ended), saying why, and 2 for a usage mistake.
+a pid not shown to own its socket, a service manager that refused, or one still running when the wait ended), saying why, and 2 for a usage mistake.
 Apps from fornax-api do the same with `SharedServer.stop()`.
 
 On those two routes it is started through the same `fornax` launcher, from the same working directory, with the same
