@@ -466,9 +466,10 @@ const theme = 'vitesse-dark';
             .door .dl-button { align-self: flex-start; margin-top: auto; min-height: 44px; align-items: center; }
             .door .dl-button:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
             @media (max-width: 480px) { .doors { padding: 48px 16px 0; } .door { padding: 24px; } .door h2 { font-size: 24px; } }
-            /* The GPUs it runs on, under the video: what unified memory is for beside the three makers, and how each is tested.
+            /* The GPUs it runs on, under the video, on firelight so it stands apart from the sections either side: what unified memory is for beside the three makers, and how each is tested.
                Two columns as in the results section on a wide screen, the text over the makers on a narrow one. */
-            .gpus { padding: 48px 32px 0; }
+            .gpus { padding: 48px 32px; }
+            .gpus .gpu-band { color: var(--ink); }
             .card.gpu-band { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 48px; align-items: center; padding: 32px; }
             .gpu-text { display: flex; flex-direction: column; gap: 16px; }
             .gpu-band h2 { font-size: 30px; }
@@ -482,7 +483,7 @@ const theme = 'vitesse-dark';
             .gpu-band a { display: inline-block; padding: 8px 0; margin: -8px 0; white-space: nowrap; font-weight: 500; }
             .gpu-band a::after { content: ' →'; }
             @media (max-width: 860px) { .card.gpu-band { grid-template-columns: minmax(0, 1fr); gap: 24px; } .gpu-list { grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); } }
-            @media (max-width: 480px) { .gpus { padding: 48px 16px 0; } .card.gpu-band { padding: 24px; } .gpu-band h2 { font-size: 24px; } }
+            @media (max-width: 480px) { .gpus { padding: 32px 16px; } .card.gpu-band { padding: 24px; } .gpu-band h2 { font-size: 24px; } }
 
             .dark { background: var(--abyss); color: #f2e4d8; padding: 96px 32px; }
             /* Faint fire behind the dark section: a still of the fornax's flames (rendered with LTX-2.5, run with Fornax4j from the
@@ -788,7 +789,7 @@ const theme = 'vitesse-dark';
                 </section>
             )}
 
-            <section class="gpus" id="gpus" aria-labelledby="gpus-title">
+            <section class="fire gpus" id="gpus" aria-labelledby="gpus-title">
                 <div class="wrap card gpu-band">
                     <div class="gpu-text">
                         <p class="eyebrow">Your GPU</p>
