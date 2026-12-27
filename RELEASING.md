@@ -183,10 +183,15 @@ stdin. Then each signature is checked with `minisign -V` against `fornax4j-relea
 key `Minisign.FORNAX4J_KEY` builds in (MinisignTest checks they are the same). A dry run gets no key and signs with a
 throwaway one made in the step. `release-assets` attaches the manifest and every `.minisig`.
 
+`portal-token-check.yml` checks the key before a release does: in the `release` environment, with minisign from
+Ubuntu's archive (it logs the version), it signs a throwaway file with the environment's key and password, handled as
+the release handles them, and checks the signature's key id and the signature against `fornax4j-release.pub`. Run it
+after putting a new minisign key or password into the environment, as for any secret.
+
 If the step fails, nothing has been uploaded yet: fix it and run the job again (Re-run failed jobs, which asks for the
 approval again).
 - "isn't set in the release environment": put the secret in (`gh secret set MINISIGN_SECRET_KEY --env release <
-  key-file`, and the same for `MINISIGN_PASSWORD`), and run `portal-token-check.yml`, which checks each is set.
+  key-file`, and the same for `MINISIGN_PASSWORD`), and run `portal-token-check.yml` (below).
 - "Wrong password": `MINISIGN_PASSWORD` isn't the key file's password.
 - "doesn't verify with fornax4j-release.pub": the environment's key isn't the one whose public key is in the repository.
   Put the right key in. A new key is a change of its own: the new `fornax4j-release.pub`, `Minisign.FORNAX4J_KEY`,
@@ -334,7 +339,8 @@ reviewer. A dry run skips the environment, so it never has the token and can't s
 **Check it** after putting a new token (or any secret) into the environment, before the release that needs it:
 `gh workflow run portal-token-check.yml --ref main`, then approve it in `release`. It checks that each secret the
 publish job reads is set, then asks the Portal one authenticated, read-only question: whether `fornax-core` at the
-changelog's top version is published. Yes or no is the Portal accepting the token; nothing is uploaded. Anything else
+changelog's top version is published. Yes or no is the Portal accepting the token; nothing is uploaded. Then it signs
+a throwaway file with the minisign key and checks it against `fornax4j-release.pub` ([above](#our-own-repository)). Anything else
 fails it: an answer of 401 or 403 is a refused token, and a 429 or 5xx is the Portal unable to answer (run it again).
 
 **Moving a secret into the environment.** An environment secret wins over a repository secret of the same name, so

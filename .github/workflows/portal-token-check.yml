@@ -1,5 +1,6 @@
 # Checks the `release` environment's secrets without releasing or uploading anything (#1170): that each secret the
-# release's publish job reads is set, and that the Central Portal accepts the environment's Portal token. Run it by hand
+# release's publish job reads is set, that the Central Portal accepts the environment's Portal token, and that the
+# environment's minisign key signs, with Ubuntu's minisign, as the repository's fornax4j-release.pub (#1378). Run it by hand
 # on main after putting a new token or secret into the environment, before the release that needs it:
 #   gh workflow run portal-token-check.yml --ref main
 # then approve it, as any job in `release`. A dry run of release.yml can't show this: it skips the environment, so it
@@ -60,3 +61,45 @@ jobs:
           v=$(sed -n 's/^## \([0-9][0-9.]*\)\( .*\)\{0,1\}$/\1/p' CHANGELOG.md | head -1)
           .github/scripts/central.sh published org.fornax4j "$v" fornax-core
           echo "The Central Portal accepted the release environment's token" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # minisign from Ubuntu's own archive, as release.yml's publish job installs it, logging its version (the Microsoft
+      # apt source first, as there: #910).
+      - name: Install minisign
+        run: |
+          set -euo pipefail
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          sudo apt-get update -qq && sudo apt-get install -y -qq minisign > /dev/null
+          minisign -v
+
+      # The release's minisign key (#1378), used as the publish job's "Sign the downloads with minisign" uses it: a
+      # throwaway file signed in legacy mode with the environment's key and password, then checked against the
+      # repository's fornax4j-release.pub, key id and all. So this runner's minisign opens the key, the password is its
+      # own, and the key is the one apps pin, before a release needs them. The key file is readable by the runner's
+      # user alone and deleted when the step ends, however it ends; the password reaches minisign on its stdin.
+      - name: The minisign key signs as fornax4j-release.pub
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/minisign-check"
+          mkdir "$work"
+          trap 'rm -rf "$work"' EXIT
+          [ -n "$MINISIGN_SECRET_KEY" ] && [ -n "$MINISIGN_PASSWORD" ] || { echo "::error::the minisign key isn't set"; exit 1; }
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$work/key"
+          unset MINISIGN_SECRET_KEY
+          printf 'portal-token-check %s\n' "$GITHUB_RUN_ID" > "$work/check.txt"
+          # printf is bash's own, so the password is on no command line: minisign reads it from its stdin
+          printf '%s\n' "$MINISIGN_PASSWORD" | minisign -S -l -s "$work/key" -m "$work/check.txt" -x "$work/check.txt.minisig" \
+              -t "file:check.txt" > /dev/null \
+            || { echo "::error::minisign couldn't sign with the release environment's key: see above (a wrong MINISIGN_PASSWORD says \"Wrong password\")"; exit 1; }
+          unset MINISIGN_PASSWORD
+          # the key id, as minisign shows it: bytes 3 to 10 of the base64 line, little-endian, in hex
+          id() { sed -n 2p "$1" | base64 -d | od -An -tx1 -j2 -N8 | tr -d ' \n' | fold -w2 | tac | tr -d '\n' | tr a-f A-F; }
+          want=$(id fornax4j-release.pub) got=$(id "$work/check.txt.minisig")
+          [ "${#want}" = 16 ] && [ "$got" = "$want" ] \
+            || { echo "::error::the release environment's minisign key isn't fornax4j-release.pub's (key id $got, not $want)"; exit 1; }
+          minisign -V -p fornax4j-release.pub -m "$work/check.txt" -x "$work/check.txt.minisig" \
+            || { echo "::error::a signature by the release environment's minisign key doesn't verify with fornax4j-release.pub"; exit 1; }
+          echo "The release environment's minisign key signs as fornax4j-release.pub ($(sed -n 's/.*public key //p' fornax4j-release.pub))" | tee -a "$GITHUB_STEP_SUMMARY"
