@@ -228,7 +228,7 @@ name the manager in its prompts.
 can tell the person when it started Fornax4j.
 
 An app that found no server and went on without one joins one that starts later by calling `connect()` with
-`start(false)` from time to time, about once a minute: that joins a server that runs and starts none.
+`start(false)` from time to time: that joins a server that runs and starts none.
 
 ### The first-run offer
 
@@ -424,7 +424,7 @@ update the install. A running server is never passed over.
 <a id="rule-5-1" href="#rule-5-1">**Rule 5.1**</a> Each app registers its name and the range of
 Fornax4j versions it works with, so that update prompts can name the apps an update affects. Fornax4j owns the file and
 writes it. An app MUST NOT write the file itself, nor any other app's entry. How an app registers (a server route, or a
-`fornax` command for when no server runs) is under design on
+`fornax` command for when no server runs) is discussed on
 [#1023](https://github.com/liberation-data/fornax4j/issues/1023).
 
 The file, in Fornax4j's install folder:
@@ -485,7 +485,7 @@ The file, in Fornax4j's install folder:
 - <a id="rule-6-3" href="#rule-6-3">**Rule 6.3**</a> **Load, unload and pin through the server**
   ([Load, unload and pin](/docs/guides/openai-server/#load-unload-and-pin)). An app SHOULD pin only what the person
   asked to keep loaded.
-- **Asking by role and size.** An app may ask for "a chat model for summaries, the largest that fits this machine"
+- **Asking by role and size.** An app can ask for "a chat model for summaries, the largest that fits this machine"
   rather than a model's name, and Fornax4j picks from a role catalogue by the GPU memory free. Or it names a model from
   the [catalogue](/docs/models/).
 
@@ -562,12 +562,11 @@ none.
 
 ## 10. Platforms
 
-The contract covers Linux x86_64, macOS arm64 and Windows x86_64. On each, an app joins, starts and installs the
-shared server as sections 2 and 3 say. Intel Macs aren't supported.
+The contract covers Linux x86_64, macOS arm64 and Windows x86_64. Intel Macs aren't supported.
 
 On Windows, machine-wide settings are read from `%ProgramData%\fornax4j\shared-server.properties` and from Group
 Policy, under `HKLM\SOFTWARE\Policies\Fornax4j\SharedServer`. A key set in the registry wins over the same key in the
-file.
+file, and a key set only in the file still applies.
 
 ## 11. Common issues
 
@@ -659,12 +658,11 @@ here, its MUSTs always and its SHOULDs as RFC 2119 says.
 
 ## 13. Worked example
 
-[Liberation Mail](https://liberation-data.com/mail/), a Liberation Data app
-([code](https://github.com/liberation-data/mail)), is a client app written against this contract. On first run:
+A client app written against this contract does this on first run:
 
 1. It calls `Fornax.shared()`, which looks for the shared server (section 2).
 2. When none is installed, it shows the first-run offer, with the version, sizes and place (section 3). If the person
-   declines, the offer stays in its Settings › On-device AI.
+   declines, the offer stays in its settings.
 3. Once Fornax4j runs, it registers its name and version range (section 5), asks before each model download
-   (section 6), and sends `X-Fornax-Priority: background` for indexing the mailbox (section 7).
+   (section 6), and sends `X-Fornax-Priority: background` for work nobody waits for (section 7).
 4. On quitting, it leaves the shared server running (section 9).
