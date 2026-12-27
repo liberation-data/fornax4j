@@ -179,6 +179,14 @@ const ART = {
     songs: `<path d="M8 40 H112 M8 48 H112 M8 56 H112 M8 64 H112 M8 72 H112"/><ellipse cx="34" cy="76" rx="5.5" ry="4" transform="rotate(-20 34 76)"/><ellipse cx="60" cy="68" rx="5.5" ry="4" transform="rotate(-20 60 68)"/><path d="M39 74 V34 M65 66 V26 M39 34 L65 26"/><ellipse cx="88" cy="60" rx="5.5" ry="4" transform="rotate(-20 88 60)"/><path d="M93 58 V20 c2 8 10 10 9 20"/>`,
     video: `<g transform="rotate(-8 60 60)"><rect x="4" y="32" width="124" height="56" rx="4"/><path d="M12 39 h5 M26 39 h5 M40 39 h5 M54 39 h5 M68 39 h5 M82 39 h5 M96 39 h5 M110 39 h5 M12 81 h5 M26 81 h5 M40 81 h5 M54 81 h5 M68 81 h5 M82 81 h5 M96 81 h5 M110 81 h5"/><rect x="10" y="46" width="30" height="28" rx="2"/><rect x="46" y="46" width="30" height="28" rx="2"/><rect x="82" y="46" width="30" height="28" rx="2"/></g>`,
 };
+// The GPU band: a chip of our own for each maker, on a 48 px square (.gpu-chip strokes them). Not their marks.
+// AMD: a pinned chip with four cores. Apple silicon: a rounded package, its memory beside the die. NVIDIA: a die
+// with its own memory round it, on a card's edge.
+const CHIPS = {
+    amd: `<rect x="12" y="12" width="24" height="24" rx="2"/><rect x="17" y="17" width="6" height="6" rx="1"/><rect x="25" y="17" width="6" height="6" rx="1"/><rect x="17" y="25" width="6" height="6" rx="1"/><rect x="25" y="25" width="6" height="6" rx="1"/><path d="M18 12 V7 M24 12 V7 M30 12 V7 M18 36 V41 M24 36 V41 M30 36 V41 M12 18 H7 M12 24 H7 M12 30 H7 M36 18 H41 M36 24 H41 M36 30 H41"/>`,
+    apple: `<rect x="7" y="7" width="34" height="34" rx="9"/><rect x="13" y="14" width="13" height="20" rx="2"/><rect x="29" y="14" width="6" height="9" rx="1.5"/><rect x="29" y="25" width="6" height="9" rx="1.5"/>`,
+    nvidia: `<rect x="4" y="9" width="40" height="27" rx="2"/><rect x="17" y="15" width="14" height="15" rx="1"/><rect x="8" y="14" width="5" height="7" rx="1"/><rect x="8" y="24" width="5" height="7" rx="1"/><rect x="35" y="14" width="5" height="7" rx="1"/><rect x="35" y="24" width="5" height="7" rx="1"/><path d="M12 36 V41 M17 36 V41 M22 36 V41 M27 36 V41 M32 36 V41 M37 36 V41"/>`,
+};
 const photoVars = `--photo: ${photoLarge.css}; --photo-small: ${photoSmall.css}; --lines: url('${lines.src}');`;
 const logoSmall = await getImage({ src: logo, width: 144, format: 'png' });
 
@@ -458,6 +466,21 @@ const theme = 'vitesse-dark';
             .door .dl-button { align-self: flex-start; margin-top: auto; min-height: 44px; align-items: center; }
             .door .dl-button:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
             @media (max-width: 480px) { .doors { padding: 48px 16px 0; } .door { padding: 24px; } .door h2 { font-size: 24px; } }
+            /* The GPUs it runs on, under the doors: the three makers side by side, how each is tested, and what unified memory is for. */
+            .gpus { padding: 24px 32px 0; }
+            .gpu-band { padding: 32px; gap: 16px; }
+            .gpu-band h2 { font-size: 30px; }
+            .gpu-list { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 12px; }
+            .gpu-list li { display: grid; grid-template-columns: 40px minmax(0, 1fr); column-gap: 12px; row-gap: 4px; align-items: center; padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+            .gpu-list strong { font-size: 18px; color: var(--ink); align-self: end; }
+            .gpu-chip { grid-row: 1 / 3; width: 40px; height: 40px; fill: none; stroke: var(--ember); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+            .gpu-list span { grid-column: 2; align-self: start; font-size: 14px; line-height: 1.5; color: var(--muted); }
+            .gpu-band p { max-width: 68ch; }
+            .gpu-band strong { color: var(--ink); }
+            /* The link: a 44 px target without moving the line, as in the results lines. */
+            .gpu-band a { display: inline-block; padding: 8px 0; margin: -8px 0; white-space: nowrap; font-weight: 500; }
+            .gpu-band a::after { content: ' →'; }
+            @media (max-width: 480px) { .gpus { padding: 24px 16px 0; } .gpu-band { padding: 24px; } .gpu-band h2 { font-size: 24px; } }
 
             .dark { background: var(--abyss); color: #f2e4d8; padding: 96px 32px; }
             /* Faint fire behind the dark section: a still of the fornax's flames (rendered with LTX-2.5, run with Fornax4j from the
@@ -508,7 +531,7 @@ const theme = 'vitesse-dark';
             .engine-intro { margin: 0 0 16px; max-width: 68ch; font-size: 16px; line-height: 1.6; color: var(--muted); }
             .engine-notes { margin: 16px 0 0; max-width: 68ch; font-size: 14px; line-height: 1.6; color: var(--muted); }
 
-            /* Measured, runs on, compared: one line each, into the docs. */
+            /* Measured and compared: one line each, into the docs. */
             .results { padding: 48px 32px; background: #fff; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
             .result-lines { display: flex; flex-direction: column; gap: 16px; }
             .result-lines p { margin: 0; max-width: 68ch; font-size: 18px; line-height: 1.6; color: var(--muted); }
@@ -705,7 +728,7 @@ const theme = 'vitesse-dark';
                     <article class="card door">
                         <p class="eyebrow">In your JVM</p>
                         <h2>Use it in your code</h2>
-                        <p>Add one dependency to your Java or Kotlin project, and a model is an object. It runs in your process, on Metal, Vulkan or ROCm.</p>
+                        <p>Add one dependency to your Java or Kotlin project, and a model is an object. It runs in your process, on Metal, Vulkan, ROCm or CUDA.</p>
                         <p class="door-step"><code>var llm = new LlamaModel("qwen3-4b");</code></p>
                         <a class="dl-button" href="/docs/getting-started/">Get started</a>
                     </article>
@@ -729,6 +752,20 @@ const theme = 'vitesse-dark';
                         )}
                         <a class="dl-button primary" href={studioHref}>{studioLabel}</a>
                     </article>
+                </div>
+            </section>
+
+            <section class="gpus" id="gpus" aria-labelledby="gpus-title">
+                <div class="wrap card gpu-band">
+                    <p class="eyebrow">Your GPU</p>
+                    <h2 id="gpus-title">Runs on AMD, Apple silicon and NVIDIA.</h2>
+                    <ul class="gpu-list">
+                        <li><svg class="gpu-chip" viewBox="0 0 48 48" aria-hidden="true" set:html={CHIPS.amd} /><strong>AMD</strong><span>Vulkan and ROCm, tested every night</span></li>
+                        <li><svg class="gpu-chip" viewBox="0 0 48 48" aria-hidden="true" set:html={CHIPS.apple} /><strong>Apple silicon</strong><span>Metal, tested every night</span></li>
+                        <li><svg class="gpu-chip" viewBox="0 0 48 48" aria-hidden="true" set:html={CHIPS.nvidia} /><strong>NVIDIA</strong><span>CUDA, tested each week, or Vulkan</span></li>
+                    </ul>
+                    {/* Source of over 50 GB: catalogue-benchmarks.json, qwen-image-edit's peak GPU memory on the Strix Halo (Vulkan 51.7 GiB, HIP 50.0 GiB) */}
+                    <p><strong>Large models for less.</strong> A machine with lots of unified memory, such as an AMD Ryzen AI Max or a Mac, loads models a 16 or 24 GB card can’t, for less than a card with that much memory: Qwen-Image-Edit 2511 used over 50 GB on a Radeon 8060S. A dedicated NVIDIA card is the fastest for models that fit. <a href="/docs/platforms/">Set up on your platform</a></p>
                 </div>
             </section>
 
@@ -882,11 +919,10 @@ const theme = 'vitesse-dark';
                 </div>
             </section>
 
-            <section class="results" id="results" aria-label="Measured, platforms and comparison">
+            <section class="results" id="results" aria-label="Measured and compared">
                 <div class="wrap mchart-layout">
                 <div class="result-lines">
                     <p><strong>Measured.</strong> Qwen3 4B streams {Math.round(chatFornax.value)} tokens a second into a Java callback, within {chatGap}% of llama.cpp’s own <code>llama-bench</code>, on a Radeon 8060S with Vulkan. <a href="/docs/benchmarks/">Benchmarks</a></p>
-                    <p><strong>Runs on.</strong> Vulkan and ROCm on AMD, and Metal on Apple silicon, each tested every night. NVIDIA runs through Vulkan today; tested CUDA support is coming. <a href="/docs/platforms/">Set up on your platform</a></p>
                     {hasCompare && <p><strong>Compared.</strong> Next to ComfyUI, Ollama and LM Studio, with a source for every claim. <a href="/docs/compare/">How Fornax4j compares</a></p>}
                 </div>
                 <div class="mchart-col">
