@@ -2,7 +2,7 @@
 
 ## 0.4.10 (2026-12-27)
 
-The first signed release: each `fornax-cli` zip, `SHA256SUMS` and a new release manifest, `manifest.json`, have a
+The first release with signed downloads: each `fornax-cli` zip, `SHA256SUMS` and a new release manifest, `manifest.json`, have a
 minisign signature (`.minisig`) beside them on the release, by Fornax4j's release key, whose public key is
 `fornax4j-release.pub` (key id `B65C5F3976113F2A`) ([#1378](https://github.com/liberation-data/fornax4j/issues/1378)).
 CUDA on NVIDIA is supported and tested each week: the quick GPU test set runs on a 16 GB Tesla T4, with the libraries
@@ -59,8 +59,9 @@ on Windows fine-tune sets move to the app-data folder; and a new page sets out h
 - Each release's downloads are signed with [minisign](https://jedisct1.github.io/minisign/) by Fornax4j's release key
   (`fornax4j-release.pub`, key id `B65C5F3976113F2A`): each `fornax-cli` zip, `SHA256SUMS` and a new release manifest,
   `manifest.json`, which lists each platform's download with its size, unzipped size, SHA-256 and signature, as the
-  sharing spec describes. The latest is always at
-  `https://github.com/liberation-data/fornax4j/releases/latest/download/manifest.json`. Signatures are in minisign's
+  sharing spec describes. The latest is at
+  `https://github.com/liberation-data/fornax4j/releases/latest/download/manifest.json`, attached a little after its
+  release appears, once it is on Maven Central. Signatures are in minisign's
   legacy Ed25519 mode, which Java's own Ed25519 checks; fornax-api has the checker inside, for the installer to come.
   The CLI guide says how to check a download by hand with `minisign -V`
   ([#1378](https://github.com/liberation-data/fornax4j/issues/1378)).
