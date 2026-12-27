@@ -35,7 +35,8 @@ add `-Pfornax.backend=hip` (or `cuda`, `metal`, `cpu`) to a Gradle command, or c
 | [Metal](#metal) | Macs | passes the test suite nightly on an M2 Max; chat, images and songs [benchmarked](/docs/benchmarks/#across-backends); LTX video doesn't fit 32 GB |
 | [CPU](#cpu) | none | for checking a setup; slow |
 
-Start with Vulkan unless you have a reason not to; on NVIDIA, CUDA is the tested one. Reports and fixes for the untested backends are welcome.
+Start with Vulkan unless you have a reason not to; on NVIDIA, CUDA is the tested one.
+Reports and fixes for the untested backends are welcome.
 
 ## Vulkan
 
