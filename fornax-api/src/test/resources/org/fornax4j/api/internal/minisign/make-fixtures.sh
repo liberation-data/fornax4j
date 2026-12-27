@@ -2,8 +2,8 @@
 # Makes MinisignTest's fixtures with minisign (#1378): a throwaway key pair made here, whose public key (test.pub) is
 # kept and whose secret key is deleted at the end, so nothing can sign with it again; a file and its legacy signature
 # (minisign -S -l, as releases sign); the same with one byte changed in the file, the signature, the trusted comment or
-# its signature; a signature by a second throwaway key; a prehashed one (minisign -S without -l); and a truncated and a
-# garbled one. Run from this folder; it rewrites every fixture, as a new key can't sign the old ones. Made with Fedora
+# its signature; a signature by a second throwaway key; a prehashed one (minisign -S without -l); a truncated and a
+# garbled one; and a manifest.json signed as the release workflow signs one, "file:manifest.json version:0.4.10". Run from this folder; it rewrites every fixture, as a new key can't sign the old ones. Made with Fedora
 # 45's minisign 2.0.1 (-E, Ed25519 keys); minisign 0.11 makes the same.
 set -euo pipefail
 command -v minisign > /dev/null || { echo "needs minisign"; exit 1; }
@@ -34,5 +34,8 @@ sign "$tmp/other.key" other-key.minisig -l
 sign "$tmp/test.key" prehashed.minisig
 head -c 150 good.txt.minisig > truncated.minisig
 sed '2s/.*/not base64 at all!/' good.txt.minisig > garbled.minisig
+printf '{"format": 1, "version": "0.4.10"}\n' > manifest.json
+minisign -S -l -s "$tmp/test.key" -m manifest.json -x manifest.json.minisig -t "file:manifest.json version:0.4.10" > /dev/null
 minisign -V -q -p test.pub -m good.txt -x good.txt.minisig
+minisign -V -q -p test.pub -m manifest.json -x manifest.json.minisig
 echo "made with key $(sed -n 's/.*public key //p' test.pub)"

@@ -75,8 +75,7 @@ jobs:
       # same script (.github/scripts/minisign-sign.sh): a throwaway file signed in legacy mode with the environment's key
       # and password, then checked against the repository's fornax4j-release.pub, key id and all. So this runner's
       # minisign opens the key, the password is its own, and the key is the one apps pin, before a release needs them.
-      # The key file is readable by the runner's user alone and deleted when the script ends, however it ends; the
-      # password reaches minisign on its stdin.
+      # The key reaches minisign through a pipe and the password on its stdin: neither is written to disk.
       - name: The minisign key signs as fornax4j-release.pub
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}

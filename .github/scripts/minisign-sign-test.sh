@@ -2,13 +2,13 @@
 # minisign-sign.sh with keys made here: a release signs with the key it is given, each file's .minisig verifying with
 # the release's public key and naming the file and version; a release with no key or password, a wrong password, or a
 # key that isn't the release's fails; a dry run given a key fails, and otherwise signs with a throwaway key that
-# fornax4j-release.pub doesn't verify; the key file is gone afterwards; files it can't sign are refused; a throwaway key
-# minisign can't make or that is the release's, and a trusted comment other than the one asked for, fail; the key and
-# password reach no command it runs. A stand-in for fornax4j-release.pub (MINISIGN_TEST_RELEASE_PUB) is taken off
-# GitHub Actions alone. Needs minisign.
+# fornax4j-release.pub doesn't verify; nothing it leaves on disk holds the key; files it can't sign are refused; a
+# throwaway key minisign can't make or that is the release's, and a trusted comment other than the one asked for, fail;
+# the key and password reach no command it runs but minisign, and minisign neither on its command line. A stand-in for
+# fornax4j-release.pub (MINISIGN_TEST_RELEASE_PUB) is taken off GitHub Actions alone. Needs minisign.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
+rm=$(command -v rm) d=$(mktemp -d); trap '"$rm" -rf "${d:?}"' EXIT   # not the stand-in rm below
 unset GITHUB_ACTIONS MINISIGN_SECRET_KEY MINISIGN_PASSWORD MINISIGN_TEST_RELEASE_PUB DRY_RUN
 export TMPDIR=$d/tmp RUNNER_TEMP=$d/tmp
 mkdir "$TMPDIR"
@@ -39,23 +39,40 @@ for f in manifest.json "a b.zip"; do
   # legacy mode: algorithm Ed, which fornax-api's Minisign reads
   [ "$(sed -n 2p "$d/dist/$f.minisig" | base64 -d | head -c 2)" = Ed ] || bad "$f.minisig isn't legacy mode"
 done
-[ -z "$(ls -A "$TMPDIR")" ] || bad "the key's folder was left behind: $(ls -A "$TMPDIR")"
-# ... the key and password never reach the environment of any command it runs, nor a command line
+# ... and nothing on disk holds the key: minisign read it from a pipe. TMPDIR and RUNNER_TEMP are left empty, and the
+# only file with the key's secret line is the one it was read from here.
+keyline=$(sed -n 2p "$d/release.key")
+[ -z "$(ls -A "$TMPDIR")" ] || bad "it wrote in TMPDIR: $(ls -A "$TMPDIR")"
+[ "$(grep -rlF -- "$keyline" "$d")" = "$d/release.key" ] || bad "the key was written to disk: $(grep -rlF -- "$keyline" "$d")"
+# ... the key and password never reach the environment of any command it runs (under any name), nor a command line,
+# minisign's included; and no command but minisign gets fd 3, the key's pipe. printf and cat are here too: run from PATH
+# rather than as bash's builtins, they would be given the key or password as an argument.
 mkdir "$d/bin"
-for c in minisign dirname mktemp sed grep rm; do
-  printf '#!/usr/bin/env bash\n[ -z "${MINISIGN_SECRET_KEY:-}${MINISIGN_PASSWORD:-}" ] || { echo "%s was given the key in its environment"; exit 9; }\n[[ "$*" != *"pass word"* ]] || { echo "the password is on the command line"; exit 9; }\nexec %q "$@"\n' "$c" "$(command -v "$c")" > "$d/bin/$c"
+for c in minisign dirname mktemp sed grep rm printf cat; do
+  cat > "$d/bin/$c" << EOF
+#!/usr/bin/env bash
+for s in 'pass word' $(printf %q "$keyline"); do
+  [[ \$(export -p) != *"\$s"* ]] || { echo "$c was given a secret in its environment"; exit 9; }
+  [[ "\$*" != *"\$s"* ]] || { echo "$c was given a secret on its command line"; exit 9; }
+done
+[ $c = minisign ] || [ ! -e /dev/fd/3 ] || { echo "$c was given fd 3"; exit 9; }
+exec $(printf %q "$(command -v "$c")") "\$@"
+EOF
   chmod +x "$d/bin/$c"
 done
 fresh
 PATH=$d/bin:$PATH MINISIGN_SECRET_KEY=$(cat "$d/release.key") MINISIGN_PASSWORD='pass word' \
   expect 0 "manifest.json: signed" "$d/dist" 1.2.3 manifest.json
+fresh
+PATH=$d/bin:$PATH DRY_RUN=true expect 0 "manifest.json: signed" "$d/dist" 1.2.3 manifest.json
+rm -rf "${d:?}/bin"
 
 # a release with no key, no password, or the wrong password: refused, and nothing verifies
 fresh
 MINISIGN_PASSWORD=x expect 1 "MINISIGN_SECRET_KEY isn't set in the release environment" "$d/dist" 1.2.3 manifest.json
 MINISIGN_SECRET_KEY=$(cat "$d/release.key") expect 1 "MINISIGN_PASSWORD isn't set in the release environment" "$d/dist" 1.2.3 manifest.json
 MINISIGN_SECRET_KEY=$(cat "$d/release.key") MINISIGN_PASSWORD=wrong expect 1 "minisign couldn't sign manifest.json" "$d/dist" 1.2.3 manifest.json
-[ -z "$(ls -A "$TMPDIR")" ] || bad "the key's folder was left behind after a failure: $(ls -A "$TMPDIR")"
+[ -z "$(ls -A "$TMPDIR")" ] || bad "it wrote in TMPDIR on a failure: $(ls -A "$TMPDIR")"
 # ... signed by a key that isn't the release's: refused, before anything could be uploaded
 MINISIGN_SECRET_KEY=$(cat "$d/other.key") MINISIGN_PASSWORD=other \
   expect 1 "manifest.json.minisig doesn't verify with release.pub" "$d/dist" 1.2.3 manifest.json
@@ -104,7 +121,7 @@ FAKE=nokey PATH=$d/fake:$PATH DRY_RUN=true expect 1 "couldn't make a throwaway k
 FAKE=releasekey PATH=$d/fake:$PATH DRY_RUN=true expect 1 "the throwaway key is the release key" "$d/dist" 1.2.3 manifest.json
 FAKE=comment PATH=$d/fake:$PATH MINISIGN_SECRET_KEY=$(cat "$d/release.key") MINISIGN_PASSWORD='pass word' \
   expect 1 "manifest.json.minisig's trusted comment is 'file:other version:0'" "$d/dist" 1.2.3 manifest.json
-[ -z "$(ls -A "$TMPDIR")" ] || bad "the key's folder was left behind: $(ls -A "$TMPDIR")"
+[ -z "$(ls -A "$TMPDIR")" ] || bad "it left something in TMPDIR: $(ls -A "$TMPDIR")"
 
 # files it can't sign: missing, a path, no folder; and usage
 fresh

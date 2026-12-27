@@ -178,11 +178,12 @@ After building the `fornax-cli` downloads, the publish job writes the release ma
 tested by `scripts/release-manifest-test.sh` in CI), then "Sign the downloads with minisign"
 (`.github/scripts/minisign-sign.sh`, tested by `minisign-sign-test.sh` in CI) signs `manifest.json`, `SHA256SUMS` and
 each `fornax-cli` zip in legacy mode (`minisign -S -l`, so fornax-api's `Minisign` checks them with the JDK's Ed25519),
-with minisign from Ubuntu's archive (the step logs its version). The key file is written in `$RUNNER_TEMP` in that step
-alone, with umask 077, and deleted when the step ends; the password goes to minisign on its stdin. Then each signature is
-checked with `minisign -V` against `fornax4j-release.pub` at the repository's root, whose key `Minisign.FORNAX4J_KEY`
-builds in (MinisignTest checks they are the same). A dry run gets no key and signs with a
-throwaway one made in the step. `release-assets` attaches the manifest and every `.minisig`.
+with minisign from Ubuntu's archive (the step logs its version). The key goes to minisign through a pipe
+(`-s /dev/fd/3`) and the password on its stdin, so neither is written to disk or put on a command line, and the script
+runs nothing but minisign while it holds them. Then each signature is checked with `minisign -V` against
+`fornax4j-release.pub` at the repository's root, whose key `Minisign.FORNAX4J_KEY` builds in (MinisignTest checks they
+are the same). A dry run gets no key and signs with a throwaway one made in the step. `release-assets` checks each of
+those files' signature against `fornax4j-release.pub` again, then attaches exactly those files and their `.minisig`.
 
 `portal-token-check.yml` checks the key before a release does: in the `release` environment, with minisign from
 Ubuntu's archive (it logs the version), it signs a throwaway file with the environment's key and password, handled as

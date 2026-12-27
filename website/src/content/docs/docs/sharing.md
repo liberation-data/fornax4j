@@ -261,11 +261,15 @@ MUST NOT ask again at every start.
    from a mirror the app chose;
 2. check the manifest's signature with [minisign](https://jedisct1.github.io/minisign/) against Fornax4j's public key,
    which the app pins in its own code;
-3. check the archive's SHA-256 against the signed manifest, and its own signature against the same key;
+3. check the archive's SHA-256 against the signed manifest;
 4. on any mismatch, refuse to install, delete what it downloaded, and tell the person which check failed.
 
 <a id="rule-3-6" href="#rule-3-6">**Rule 3.6**</a> A `SHA256SUMS` from the same release page shows the bytes arrived
 whole, not who made them: an app MUST NOT take it in place of the signature.
+
+Each archive also has its own `.minisig` beside it, for people who check a download by hand with the minisign command
+line tool. The docs zip and the docs in one file have no `.minisig` of their own: their lines in `SHA256SUMS`, which is
+signed, cover them.
 
 ### The release manifest
 

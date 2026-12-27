@@ -35,7 +35,8 @@ import java.util.Objects;
  * </pre>
  *
  * {@link #verify} checks, in order, that it parses, that the algorithm is {@code Ed}, that the key id is this key's,
- * the file's signature, and the trusted comment's, and returns the trusted comment. Each failure is a
+ * the file's signature, and the trusted comment's, and returns the trusted comment; {@link #verifyManifest} also checks
+ * that comment names the manifest and the release asked for, so a caller needn't read it. Each failure is a
  * {@link Failure} naming the {@link Check} that failed. It reads the file whole, so it is for small files such as the
  * manifest; an archive is checked by the SHA-256 the checked manifest gives.
  *
@@ -77,7 +78,10 @@ public final class Minisign {
         KEY_ID,
         /** The file's signature doesn't match the file. */
         SIGNATURE,
-        /** The trusted comment's signature doesn't match it. */
+        /**
+         * The trusted comment's signature doesn't match it, or (in {@link #verifyManifest}) the comment isn't the one
+         * expected.
+         */
         TRUSTED_COMMENT
     }
 
@@ -177,6 +181,24 @@ public final class Minisign {
         if (!ed25519(global, signed))
             throw new Failure(Check.TRUSTED_COMMENT, "the trusted comment's signature doesn't match it");
         return comment;
+    }
+
+    /**
+     * Checks {@code signatureFile} as this key's signature of {@code manifest}, a release's {@code manifest.json}, as
+     * {@link #verify} does, and that its trusted comment is the one the release workflow signs it with,
+     * {@code file:manifest.json version:<version>}: so the manifest of another release, signed as that release's, or
+     * another file a release signs, is refused. {@code version} is the release the installer asked for (the sharing
+     * spec's Rule 3.7).
+     *
+     * @throws Failure naming the first check that failed; {@link Check#TRUSTED_COMMENT} when the trusted comment, whose
+     *     signature matches, names another file or version
+     */
+    public void verifyManifest(byte[] manifest, byte[] signatureFile, String version) throws Failure {
+        Objects.requireNonNull(version, "version");
+        String expected = "file:manifest.json version:" + version;
+        String comment = verify(manifest, signatureFile);
+        if (!comment.equals(expected))
+            throw new Failure(Check.TRUSTED_COMMENT, "the trusted comment is \"" + comment + "\", not \"" + expected + "\"");
     }
 
     /** Its four lines, split at \n (a \r before it dropped); one empty line after them at most, from the last \n. */
