@@ -423,9 +423,9 @@
     } ],
     "downloadBytes" : 4590807392,
     "memory" : {
-      "bytes" : 5508968870,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 7000796692,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, Vulkan"
     }
   }, {
     "id" : "qwen3-vl-4b",
