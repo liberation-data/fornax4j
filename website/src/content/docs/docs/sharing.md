@@ -508,7 +508,12 @@ The file, in Fornax4j's install folder:
   its own copy of a model the server has, and SHOULD download models through the server
   ([Downloading a model](/docs/guides/openai-server/#downloading-a-model)), so the person sees one download and one copy.
 - <a id="rule-6-2" href="#rule-6-2">**Rule 6.2**</a> **Ask before downloading.** A model is a separate step from
-  installing Fornax4j: the app MUST say its size and ask first.
+  installing Fornax4j: the app MUST say its size and ask first. Before it offers a catalogue model, an app SHOULD ask
+  the server whether this computer can run it and has room for it
+  ([`GET /v1/models/{id}/estimate`](/docs/guides/openai-server/#context-size), which answers for a model not
+  downloaded yet from the catalogue's figures): it SHOULD NOT turn on by default a feature whose model doesn't `fit`,
+  or whose download doesn't fit on disk (`disk_fits`), and it says the size of the download (`download_bytes`) when
+  it asks.
 - <a id="rule-6-3" href="#rule-6-3">**Rule 6.3**</a> **Load, unload and pin through the server**
   ([Load, unload and pin](/docs/guides/openai-server/#load-unload-and-pin)). An app SHOULD pin only what the person
   asked to keep loaded.

@@ -418,9 +418,14 @@ the code a load would be refused with. `pinFits()` says whether a pin with that 
 check: as a load that fits, and within the pin cap (`pinCapBytes()`) beside what the other pinned models hold
 (`pinnedBytes()`, the model's own pin counted as free if it is pinned), with the `pinReason()` where it wouldn't
 (`CONTEXT_TOO_LARGE`, `PIN_CAP_EXCEEDED`, `INSUFFICIENT_MEMORY`, in the order the pin checks), so an app can offer a
-size for a load but not for a pin. A pin refused for the pin cap is a `NoRoomException` whose `pinCapBytes()` says
+size for a load but not for a pin. A catalogue language model not downloaded yet is estimated too, from the
+catalogue: `sized()` says how (`FILES` for a model on disk, `MEASURED` or `ESTIMATED` for one sized by the catalogue's
+figure, which covers up to 10,240 tokens over all its slots, a larger size answered as `CONTEXT_TOO_LARGE` with
+`memoryBytes()` -1), `downloadBytes()` what its download still takes, `diskFreeBytes()` what is free where the models
+are kept, and `diskFits()` whether the download would find room, as the
+[server's estimate](/docs/guides/openai-server/#context-size) says them. A pin refused for the pin cap is a `NoRoomException` whose `pinCapBytes()` says
 the cap (-1 for any other refusal), and whose `available()` is what is left of it. A server leaves the estimate's
-`budgetBytes()`, `availableBytes()`, `pinCapBytes()` and `pinnedBytes()`, and a refusal's `available()`,
+`budgetBytes()`, `availableBytes()`, `pinCapBytes()`, `pinnedBytes()` and `diskFreeBytes()`, and a refusal's `available()`,
 `budgetBytes()` and `pinCapBytes()`, out for a caller its [access policy](/docs/guides/server-plugins/#rules-and-records)
 doesn't let `observe` it: they are -1 then, not said, never 0. A refusal's `limit()`, `BUDGET` or `PIN_CAP`, still says
 which refused it. A size past the trained window, or one for a model that takes none (an

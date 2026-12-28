@@ -2,6 +2,7 @@ package org.fornax4j.hub;
 
 import org.fornax4j.HfCache;
 import org.fornax4j.MemoryCheck;
+import org.fornax4j.internal.CatalogueFigures;
 import org.fornax4j.internal.Sizes;
 import org.fornax4j.hub.HubException.Reason;
 import org.fornax4j.hub.HubHttp.Cancel;
@@ -39,6 +40,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -87,6 +89,8 @@ public final class FornaxHub {
     private final ModelFolders folders;
     private final HubHttp http;
     private final long reserveBytes;
+    /** The usable bytes on the filesystem of a folder that exists: the disk's, or a test's own figure. */
+    private final java.util.function.ToLongFunction<Path> freeSpace;
     private final boolean offline;
     /** What makes this hub offline, as a refusal says it; null for online. */
     private final String offlineWhy;
@@ -114,6 +118,7 @@ public final class FornaxHub {
         HttpClient client = b.httpClient != null ? b.httpClient : HubHttp.defaultClient();
         this.http = new HubHttp(endpoint, token, client, b.retryDelay);
         this.reserveBytes = b.reserveBytes;
+        this.freeSpace = b.freeSpace;
         this.offline = b.offline != null ? b.offline : envFlag("HF_HUB_OFFLINE");
         this.offlineWhy = !offline ? null : b.offline == null ? RepoIndex.OFFLINE_ENV
                 : b.offlineWhy != null ? b.offlineWhy : RepoIndex.OFFLINE_GIVEN;
@@ -959,12 +964,62 @@ public final class FornaxHub {
             need += plan.items().stream().filter(PullPlan.Item::needed).mapToLong(i -> Math.max(0, i.size())).sum();
         if (need == 0) return;
         Files.createDirectories(cache.root());
-        var store = Files.getFileStore(cache.root());
-        long free = store.getUsableSpace();
+        long free;
+        try { free = freeSpace.applyAsLong(cache.root()); }
+        catch (UncheckedIOException e) { throw e.getCause(); }
         if (free - need < reserveBytes)
             throw new HubException(Reason.DISK_SPACE, null, plan.set().id() + " needs " + bytes(need) + " more in "
                     + cache.root() + ", which has " + bytes(free) + " free" + (reserveBytes > 0 ? " (and Fornax keeps " + bytes(reserveBytes) + " free)" : "")
                     + ". Free some space, evict a model, or point HF_HUB_CACHE at a bigger disk.");
+    }
+
+    /**
+     * What a pull of the set would still download, from the disk alone and the catalogue's sizes
+     * ({@link CatalogueFigures}), asking the Hub nothing: for each part that isn't on disk, its primary source's size,
+     * less what an interrupted download of it left (which a pull resumes). 0 for a set wholly on disk. Empty where the
+     * size of a part not on disk isn't known: a set the catalogue doesn't have, or a file at another commit than its.
+     */
+    public OptionalLong toDownload(ModelSet set) {
+        long need = 0;
+        for (PartStatus p : status(set).parts()) {
+            if (p.state() == State.PRESENT) continue;
+            Source s = p.part().primary();
+            OptionalLong size = p.state() == State.PARTIAL && p.size() >= 0 ? OptionalLong.of(p.size())
+                    : CatalogueFigures.bytes(s.repo(), s.revision(), s.file());
+            if (size.isEmpty()) return OptionalLong.empty();
+            need += Math.max(0, size.getAsLong() - p.bytesOnDisk());
+        }
+        return OptionalLong.of(need);
+    }
+
+    /**
+     * The bytes free on the disk the cache is on ({@link #cacheRoot}, or the nearest folder above it that exists, where
+     * it doesn't yet), as a pull's {@link #checkDisk} reads them; -1 where they can't be read.
+     */
+    public long freeBytes() {
+        Path at = cache.root().toAbsolutePath();
+        while (at != null && !Files.isDirectory(at)) at = at.getParent();
+        if (at == null) return -1;
+        try { return freeSpace.applyAsLong(at); }
+        catch (UncheckedIOException e) { return -1; }
+    }
+
+    /** The usable bytes on the disk of {@code folder}, which exists. */
+    private static long usableSpace(Path folder) {
+        try { return Files.getFileStore(folder).getUsableSpace(); }
+        catch (IOException e) { throw new UncheckedIOException(folder + ": " + e.getMessage(), e); }
+    }
+
+    /**
+     * Whether a pull that downloads this many bytes would find room, by {@link #checkDisk}'s rule: none to download
+     * always does; else the free bytes ({@link #freeBytes}) less them must leave the hub's reserve
+     * ({@link Builder#reserveBytes}). A cache whose disk can't link a blob into its snapshot copies it there as well,
+     * which this doesn't count (telling would write a probe into the cache); {@link #checkDisk} does.
+     */
+    public boolean hasRoom(long downloadBytes) {
+        if (downloadBytes <= 0) return true;
+        long free = freeBytes();
+        return free >= 0 && free - downloadBytes >= reserveBytes;
     }
 
     /**
@@ -1607,6 +1662,7 @@ public final class FornaxHub {
         private java.util.function.Supplier<HubToken.Found> token;
         private HttpClient httpClient;
         private long reserveBytes = 1_000_000_000L;
+        private java.util.function.ToLongFunction<Path> freeSpace = FornaxHub::usableSpace;
         private Boolean offline;
         private String offlineWhy;
         /** How the hub is made offline, as a Hub it can't reach says it, where {@link #offline} was given with it; null for the app's. */
@@ -1627,6 +1683,7 @@ public final class FornaxHub {
             c.token = token;
             c.httpClient = httpClient;
             c.reserveBytes = reserveBytes;
+            c.freeSpace = freeSpace;
             c.offline = offline;
             c.offlineWhy = offlineWhy;
             c.goOffline = goOffline;
@@ -1706,6 +1763,15 @@ public final class FornaxHub {
 
         /** Free space a pull leaves on the cache's disk; a pull that would leave less fails before it starts (default 1 GB). */
         public Builder reserveBytes(long bytes) { this.reserveBytes = bytes; return this; }
+
+        /**
+         * How the bytes free on a folder's disk are read, in place of the disk's own figure: for tests, which mustn't
+         * hang on the disk they run on.
+         */
+        Builder freeSpace(java.util.function.ToLongFunction<Path> freeSpace) {
+            this.freeSpace = Objects.requireNonNull(freeSpace, "freeSpace");
+            return this;
+        }
 
         /** No network: a pull of a missing part fails at once (default: whether {@code HF_HUB_OFFLINE} is set). */
         public Builder offline(boolean offline) { return offline(offline, null); }

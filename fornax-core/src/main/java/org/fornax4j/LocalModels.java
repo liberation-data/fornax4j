@@ -775,6 +775,19 @@ public final class LocalModels {
     }
 
     /**
+     * The catalogue set a name names for use while it isn't wholly on disk, found without files (nothing is fetched),
+     * whether or not it would be downloaded here: what the catalogue says of a model before its download is weighed by
+     * ({@link LocalRuntime#estimate}). Empty for a name that names no catalogue set, one of a kind the use doesn't
+     * take (as {@link #find} refuses it), a use whose models are named by file, or a set wholly on disk.
+     */
+    public Optional<Found> notDownloaded(String model, Capability use) {
+        if (!USES.contains(use)) return Optional.empty();
+        return ModelCatalog.byName(canonical(model, use)).filter(m -> fits(m.kind(), use))
+                .filter(m -> !hub.status(m).available())
+                .map(m -> new Found(key(use, m.id()), m.id(), use, Map.of(), m));
+    }
+
+    /**
      * The file of a model known by name (an embedding model, a reranker), if it is downloaded: at the commit its
      * reference pins, where it pins one ({@code bge-m3}), as another commit's file isn't the one a load would fetch, or
      * under another commit as the blob of the sha256 it was given for that reference; else in any snapshot;

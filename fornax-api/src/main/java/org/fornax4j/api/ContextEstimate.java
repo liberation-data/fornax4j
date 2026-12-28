@@ -31,13 +31,59 @@ package org.fornax4j.api;
  *                      {@link NoRoomException#pinCapBytes}; -1 from a server that didn't say
  * @param pinnedBytes   what the other pinned models hold of the pin cap now, the model asked about not counted; -1
  *                      from a server that didn't say
+ * @param sized         how {@code memoryBytes} was worked out: from the model's files on disk ({@link Sizing#FILES}),
+ *                      or, for a catalogue model not downloaded yet, from the catalogue's figure for it, measured
+ *                      ({@link Sizing#MEASURED}) or estimated from its download ({@link Sizing#ESTIMATED}). Null for a
+ *                      way a server gave that this client doesn't know
+ * @param downloadBytes what downloading the model still takes, in bytes: the catalogue's size of each of its files not
+ *                      on disk, less what an interrupted download of it left; 0 for a model on disk
+ * @param diskFreeBytes the bytes free on the disk the model cache is on; -1 from a server that didn't say
+ * @param diskFits      whether a download of the model would find room on that disk now, by the download's own check
+ *                      ({@code downloadBytes} within the free bytes, a reserve kept); true for a model on disk
  *
- * <p>A server leaves out {@code budgetBytes}, {@code availableBytes}, {@code pinCapBytes} and {@code pinnedBytes} for a
- * caller its access policy doesn't let see the server's memory ({@code observe}); they read as -1 then, not known,
- * never 0, which would say nothing is free. The other figures are always given.
+ * <p>The catalogue's figure for a model not downloaded doesn't grow with the context: it covers a language model's
+ * load at up to 10,240 tokens over all its slots, which the catalogue's measurements ran at. A size past that is answered
+ * as one too large to size: {@code memoryBytes} -1, neither a load nor a pin fitting, {@link Reason#CONTEXT_TOO_LARGE}.
+ * Once the model is downloaded, every size is sized from its files. A measured figure is the peak a whole process took
+ * running the model, so it is more than a load of it is held to, never less. The disk figures are the same for each
+ * size of one estimate.
+ *
+ * <p>A server leaves out {@code budgetBytes}, {@code availableBytes}, {@code pinCapBytes}, {@code pinnedBytes} and
+ * {@code diskFreeBytes} for a caller its access policy doesn't let see the server's memory ({@code observe}); they read
+ * as -1 then, not known, never 0, which would say nothing is free. The other figures are always given.
  */
 public record ContextEstimate(int contextLength, long memoryBytes, boolean fits, long budgetBytes, long availableBytes,
-        Reason reason, boolean pinFits, Reason pinReason, long pinCapBytes, long pinnedBytes) {
+        Reason reason, boolean pinFits, Reason pinReason, long pinCapBytes, long pinnedBytes, Sizing sized,
+        long downloadBytes, long diskFreeBytes, boolean diskFits) {
+
+    /**
+     * An estimate of a model on disk, sized from its files, with nothing to download: as an estimate was before it said
+     * how it was sized and what the disk has.
+     */
+    public ContextEstimate(int contextLength, long memoryBytes, boolean fits, long budgetBytes, long availableBytes,
+            Reason reason, boolean pinFits, Reason pinReason, long pinCapBytes, long pinnedBytes) {
+        this(contextLength, memoryBytes, fits, budgetBytes, availableBytes, reason, pinFits, pinReason, pinCapBytes,
+                pinnedBytes, Sizing.FILES, 0, -1, true);
+    }
+
+    /** How an estimate's {@code memoryBytes} was worked out, each as a server says it. */
+    public enum Sizing {
+        /** From the model's files on disk, as its load works it out ({@code files}). */
+        FILES,
+        /** From the catalogue's measured peak for a model not downloaded yet ({@code measured}). */
+        MEASURED,
+        /** From the catalogue's estimate for a model not downloaded yet, from its download's size ({@code estimated}). */
+        ESTIMATED;
+
+        /** The code a server says it by: {@code files}, {@code measured}, {@code estimated}. */
+        public String code() { return name().toLowerCase(java.util.Locale.ROOT); }
+
+        /** The way a server's code names, or null for a code this client doesn't know. */
+        public static Sizing of(String code) {
+            for (Sizing s : values()) if (s.code().equals(code)) return s;
+            return null;
+        }
+    }
 
     /** Why a load or pin with the size wouldn't be let in, each the code its refusal has on a server. */
     public enum Reason {
