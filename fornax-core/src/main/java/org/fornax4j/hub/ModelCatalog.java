@@ -209,6 +209,8 @@ public final class ModelCatalog {
             Map.entry("hy-mt3-1.8b", EnumSet.of(CHAT, TOOLS, GENERIC_TOOLS, TRANSLATION)),
             Map.entry("hy-mt3-7b", EnumSet.of(CHAT, TOOLS, GENERIC_TOOLS, TRANSLATION)),
             Map.entry("gpt-oss-120b", EnumSet.of(CHAT, TOOLS, THINKING)),
+            // its template takes thinking; declared with #1392's fix, which keeps it off when asked (#1403)
+            Map.entry("gemma4-e4b-q4", EnumSet.of(CHAT, TOOLS)),
             Map.entry("qwen3-vl-4b", EnumSet.of(CHAT, VISION, TOOLS)),
             Map.entry("paddleocr-vl", EnumSet.of(CHAT, VISION, TOOLS, GENERIC_TOOLS, OCR)),
             Map.entry("glm-ocr", EnumSet.of(CHAT, VISION, TOOLS, GENERIC_TOOLS, OCR)),
@@ -514,6 +516,10 @@ public final class ModelCatalog {
         // gpt-oss-120b: 63 GB, for 128 GB machines; it reasons first, as long as its reasoning effort says
         l.add(ModelSet.of("gpt-oss-120b", Kind.CHAT, "gpt-oss-120b", "llama.cpp",
                 GPT_OSS_120B.part("gguf", "gpt-oss-120b-MXFP4.gguf", "582bd40f6886200101f4c4ed9f25f3fe80cc14c86e9e2b37746cd8904a0c622d")));
+        // Gemma 4 E4B as Q4_0 (4.6 GB), text only: gemma4-e4b's repo and commit, the smaller build without its mmproj,
+        // for apps that want it for text work (#1403); with no mmproj it batches across slots
+        l.add(ModelSet.of("gemma4-e4b-q4", Kind.CHAT, "Gemma 4 E4B (Q4_0, text only)", "llama.cpp",
+                GEMMA4_E4B.part("gguf", "gemma-4-E4B-it-Q4_0.gguf", "a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2")));
 
         // vision (llama.cpp with mtmd): LlamaModel.Weights
         l.add(ModelSet.of("qwen3-vl-4b", Kind.VISION, "Qwen3-VL 4B", "llama.cpp",

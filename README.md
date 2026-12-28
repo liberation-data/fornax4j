@@ -381,14 +381,14 @@ fornax list                 # every alias, what is downloaded, and other GGUF mo
 
 The aliases are Fornax's model catalogue (`ModelCatalog`), with their sizes and licenses on the [Models
 page](https://fornax4j.org/docs/models/): `qwen3-0.6b`, `qwen3-4b`, `gpt-oss-20b`, `qwen3-coder-30b`, `hy-mt3-1.8b`,
-`hy-mt3-7b`, `deepseek-r1-8b`, `deepseek-r1-14b`, `deepseek-r1-32b`, `gpt-oss-120b`, `qwen3-vl-4b`, `paddleocr-vl`,
-`glm-ocr`, `lightonocr-2-1b`, `medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-e4b`, `gemma4-26b`,
-`qwen3.8-27b`, `inkling-2-mini`, `qwen4-35b`, `all-minilm-l6-v2`, `bge-small-en-v1.5`, `nomic-embed-text-v1.5`,
-`qwen3-embedding-0.6b`, `bge-m3`, `qwen3-reranker-0.6b`, `kokoro`, `zonos3-mini`, `voxcpm2`, `lfm3-audio`,
-`whisper-large-v3-turbo`, `whisper-base.en`, `qwen3-asr-0.6b`, `qwen3-asr-1.7b`, `lfm3-audio-asr`, `flux2-klein`,
-`flux3-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`, `ace-step-turbo`, `ace-step`,
-`ace-step-xl-turbo`, `ace-step-xl`, `yue2`, `ltx-2.5-distilled`, `ltx-2.5-dev`, `grounding-dino-tiny`, `sam2.1-tiny`,
-`sam2.1-small`, `florence-2-base` and `silero-vad`.
+`hy-mt3-7b`, `deepseek-r1-8b`, `deepseek-r1-14b`, `deepseek-r1-32b`, `gpt-oss-120b`, `gemma4-e4b-q4`, `qwen3-vl-4b`,
+`paddleocr-vl`, `glm-ocr`, `lightonocr-2-1b`, `medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-e4b`,
+`gemma4-26b`, `qwen3.8-27b`, `inkling-2-mini`, `qwen4-35b`, `all-minilm-l6-v2`, `bge-small-en-v1.5`,
+`nomic-embed-text-v1.5`, `qwen3-embedding-0.6b`, `bge-m3`, `qwen3-reranker-0.6b`, `kokoro`, `zonos3-mini`, `voxcpm2`,
+`lfm3-audio`, `whisper-large-v3-turbo`, `whisper-base.en`, `qwen3-asr-0.6b`, `qwen3-asr-1.7b`, `lfm3-audio-asr`,
+`flux2-klein`, `flux3-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`, `ace-step-turbo`,
+`ace-step`, `ace-step-xl-turbo`, `ace-step-xl`, `yue2`, `ltx-2.5-distilled`, `ltx-2.5-dev`, `grounding-dino-tiny`,
+`sam2.1-tiny`, `sam2.1-small`, `florence-2-base` and `silero-vad`.
 
 <!-- /catalogue:aliases -->
 `fornax pull` also takes a repo (`fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M`, or file names and globs).
