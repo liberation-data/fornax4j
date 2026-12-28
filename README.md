@@ -603,12 +603,13 @@ short or damaged) is no model, and is listed under `unreadable` with its `repo`,
 with a server; [#715](https://github.com/liberation-data/fornax4j/issues/715)). With a server, `GET /api/models` lists the server's
 models (its `GET /v1/models`), not this computer's cache (fornax-studio#90): each it serves for chat as `chat:<name>`,
 and each that also sees, as `vision:<name>` too, and each it serves for embeddings as `embedding:<name>`
-(fornax-studio#102), and each it serves for images (drawing or editing), songs, speech, transcription, stems or
-reranking as `image:`, `song:`, `speech:`, `transcription:`, `stems:` or `rerank:<name>`
-([#558](https://github.com/liberation-data/fornax4j/issues/558); not video, which Studio makes on its own computer), where `<name>` is the id of
+(fornax-studio#102), and each it serves for images (drawing or editing), songs, video, speech, transcription, stems or
+reranking as `image:`, `song:`, `video:`, `speech:`, `transcription:`, `stems:` or `rerank:<name>`
+([#558](https://github.com/liberation-data/fornax4j/issues/558)), where `<name>` is the id of
 Studio's preset or the catalogue's set it serves (`qwen3-4b`, `qwen3-vl-4b`, `qwen-image-2512`, `whisper-base.en`,
 whatever its spelling) and else the server's own name; `"server"` is set and `cacheRoot` null. Studio runs chat,
-vision, image, song and transcription models there (fornax-studio#143: `/api/image`, `/api/song` and `/api/transcribe`
+vision, image, song, video and transcription models there (`/api/video` as a job on the server's `/v1/videos`,
+[#1206](https://github.com/liberation-data/fornax4j/issues/1206); fornax-studio#143: `/api/image`, `/api/song` and `/api/transcribe`
 go to the server's `/v1/images/generations`, `/v1/images/edits`, `/v1/audio/songs` and `/v1/audio/transcriptions`
 through fornax-api, and write their results to Studio's outputs as a run here does, `ranOn` saying where); the rest
 (speech, stems, rerank) it loads, unloads and pins there for the server's other clients. A run on a server streams no
@@ -651,14 +652,13 @@ whatever `FORNAX_LOCAL` says: a model the server doesn't serve is refused, namin
 its JSON schema is the first vision model the server serves, downloaded here or not (with no server, the first one
 downloaded here), and a server that serves none is the same 409. A server that can't be reached, or that refuses the key, is the request's error, naming the
 server, and nothing runs here instead. Without a server, `FORNAX_LOCAL=off` refuses every model (a 400). With a server
-(provided, or set in Settings, usable or not), what has no remote path yet (video, which a server serves now but Studio doesn't send there
-yet, and setting the Hugging Face token, except with the server in Studio's backend (`FORNAX_STUDIO_ENGINE=server`),
+(provided, or set in Settings, usable or not), what has no remote path (setting the Hugging Face token, except with the server in Studio's backend (`FORNAX_STUDIO_ENGINE=server`),
 whose downloads use the token the app sets ([#797](https://github.com/liberation-data/fornax4j/issues/797))) isn't supported: its route
 answers `409 {"error": "Not supported in server mode yet", "code": "not_supported_in_server_mode", "feature": "<key>"}`
 before reading the request, and it never runs on this computer instead. Getting models goes to the server's disk
 through its download route (`POST /v1/models/{id}/download`), and nothing downloads to this computer: `/api/catalogue`
-lists the sets of every kind the server serves (chat, vision, image, song, speech and transcription, each with its
-`kind`, Qwen3-ASR's among them; not video) as the server has them
+lists the sets of every kind the server serves (chat, vision, image, song, video, speech and transcription, each with its
+`kind`, Qwen3-ASR's among them) as the server has them
 ([#560](https://github.com/liberation-data/fornax4j/issues/560)), `/api/models/pull` takes one of those sets' ids or
 aliases or a Hugging Face reference (`org/name[@revision][:TAG]`, never a URL or a path; an embedding, stems or rerank
 model, which the catalogue has no sets of, goes by its reference) and streams the server's progress, a set of several
@@ -668,7 +668,8 @@ the download there (which deletes its partial files), and a refusal's `reason` (
 `SERVER_ACCESS` for a repo the server's own Hugging Face access can't read, `INVALID` or `SERVER`) comes with a
 message that names the server. A server whose `/health` says `"downloads": false`
 (`--no-download-route`), or doesn't say (one older than the route), turns this off: `pull` is `off`, and its routes
-answer `409` with `"code": "off_on_server"`. `GET /api/placement`'s `features` says, for
+answer `409` with `"code": "off_on_server"`. A server whose `/health` says `"video": false` (it has no ffmpeg) turns
+`video` `off` the same way: a clip, and a video model's load or pin, is that 409. `GET /api/placement`'s `features` says, for
 each of `chat`, `tools`, `inspect`, `image`, `song`, `video`, `transcription`, `load`, `pull` and `hubToken`, whether
 it runs on the `server`, runs `local`ly, is `unsupported`, or is `off` on the server; the page goes by it rather than
 deciding for itself. Where the server's `/health` says its idle timeout (`idle_minutes`,

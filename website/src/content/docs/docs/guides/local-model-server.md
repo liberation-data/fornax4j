@@ -42,9 +42,9 @@ export FORNAX_URL=http://127.0.0.1:54154
 export FORNAX_KEY=...        # paste from Copy key
 ```
 
-Studio's windows keep working as before, except Video, which says "Not supported in server mode yet" while the setting
-is on. The windows and your apps share the same loaded models, so a model that Chat has loaded answers an app's request
-without loading again.
+Studio's windows keep working as before. Video makes its clip on the server as a job, as an app's `POST /v1/videos`
+does, and waits its turn behind theirs. The windows and your apps share the same loaded models, so a model that Chat
+has loaded answers an app's request without loading again.
 
 ## Models: get, load, pin
 
@@ -270,7 +270,14 @@ The setting for this is on its way to Settings.
 
 With the shared server:
 
-- **Video** says it needs Studio's own server.
+- **Video** runs on the shared server, as a job there (`POST /v1/videos`), like any app's. Models lists the server's
+  video models, loads and pins them there, and gets them there. The Video window shows the clip's progress as before,
+  and says when it waits behind other clips. Closing the window, or stopping the clip, deletes the job, which stops
+  the server's work. A video fine-tune kept on this computer isn't listed unless the server has it. The server makes
+  each set's clip by its own recipe, so it refuses a one-pass clip from the distilled set. The same goes for a server
+  named in Settings or by `FORNAX_SERVER`. A server needs ffmpeg to make a clip: where it has none, Studio shows video
+  as off there and says "This server can't make videos: it has no ffmpeg", and loads no video model on it. Install
+  ffmpeg where the server runs.
 - **Plugins** stay with Studio's own server. `FORNAX_STUDIO_PLUGINS`, `FORNAX_STUDIO_VOICE_PLUGIN` and
   `FORNAX_STUDIO_CORS_ORIGINS` aren't given to the shared server, and Studio's log says so when they're set.
 - **Hugging Face token.** Studio doesn't send the shared server its token. The server reads `HF_TOKEN`, then the file

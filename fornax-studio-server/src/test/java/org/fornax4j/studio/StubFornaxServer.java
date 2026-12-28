@@ -28,8 +28,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * /v1/models/{id}/load}, {@code /unload}, {@code /pin}, {@code DELETE .../pin}), which move a model in {@link #loaded} and
  * {@link #pinned}; and the routes fornax-api's typed calls take for images, songs and transcription
  * ({@code POST /v1/images/generations}, {@code /v1/images/edits}, {@code /v1/audio/songs} and
- * {@code /v1/audio/transcriptions}), answered in fornax-server's shapes ({@link #work}). It records the chats, model
- * routes and that work it was asked, and counts every request.
+ * {@code /v1/audio/transcriptions}), answered in fornax-server's shapes ({@link #work}); and a video job's routes
+ * ({@code POST /v1/videos}, its {@code GET}, {@code DELETE} and {@code /content}: {@link #video}), polled through the
+ * replies a test queues. It records the chats, model routes and that work it was asked, and counts every request.
  */
 final class StubFornaxServer implements AutoCloseable {
     /** What it serves: each model's name and traits, as {@code /v1/models} lists them. */
@@ -143,6 +144,22 @@ final class StubFornaxServer implements AutoCloseable {
     volatile boolean timesWords = true;
     /** The stems a stems request is answered with, by name, in order: HTDemucs' by default. */
     volatile List<String> stemNames = List.of("drums", "bass", "other", "vocals");
+
+    /** A video job's id, as fornax-server makes them. */
+    static final String VIDEO_ID = "video_0123456789abcdef01234567";
+    /**
+     * Each GET of the video job's answer, in turn, as the fields of the job besides its clip's ({@link #videoJob}); the
+     * last again once they run out. The POST answers {@code queued} first, at the line's second place.
+     */
+    final java.util.concurrent.ConcurrentLinkedQueue<String> videoPolls = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private volatile String lastVideoPoll = "\"status\":\"in_progress\",\"phase\":\"generating\",\"progress\":0,\"step\":0,\"steps\":8,\"stage\":1";
+    /** The POST's refusal in place of a job: its status, its body, and its {@code Retry-After} (or null); 0 for none. */
+    volatile int videoStatus;
+    volatile String videoBody, videoRetryAfter;
+    /** The video job's routes asked, in order, as "METHOD path". */
+    final List<String> videoAsks = new CopyOnWriteArrayList<>();
+    /** The clip the job's content is: an mp4's first box and a little more. */
+    static final byte[] MP4 = {0, 0, 0, 12, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 1, 2, 3};
 
     /** An estimate's memory for {@code n} tokens: the weights, a GB, and 64 KB a token of KV cache. */
     static long memory(int n) { return (1L << 30) + 65536L * n; }
@@ -260,6 +277,10 @@ final class StubFornaxServer implements AutoCloseable {
             if (action != null) {
                 manage(ex, action, java.net.URLDecoder.decode(raw.substring("/v1/models/".length(), raw.lastIndexOf('/')),
                         StandardCharsets.UTF_8));
+                return;
+            }
+            if (path.equals("/v1/videos") || path.startsWith("/v1/videos/")) {
+                video(ex, path);
                 return;
             }
             if (WORK.contains(path) && ex.getRequestMethod().equals("POST")) {
@@ -550,6 +571,48 @@ final class StubFornaxServer implements AutoCloseable {
                 send(ex, 200, Json.write(Json.obj("created", 0L, "data", data, "output_format", "png", "size", w + "x" + h)));
             }
         }
+    }
+
+    /**
+     * A video job's routes, as fornax-server's: the POST recorded in {@link #work} (its JSON fields, under its path) and
+     * answered with the job queued, or the refusal a test set ({@link #videoStatus}); the job's GET with the next of
+     * {@link #videoPolls}; its content with {@link #MP4}; and its DELETE as deleted. Every one recorded in
+     * {@link #videoAsks}.
+     */
+    private void video(HttpExchange ex, String path) throws IOException {
+        String method = ex.getRequestMethod();
+        videoAsks.add(method + " " + path);
+        String job = "/v1/videos/" + VIDEO_ID;
+        if (method.equals("POST") && path.equals("/v1/videos")) {
+            Map<String, Object> req = Json.object(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            req.put("path", path);
+            work.add(req);
+            if (videoStatus != 0) {
+                if (videoRetryAfter != null) ex.getResponseHeaders().set("Retry-After", videoRetryAfter);
+                send(ex, videoStatus, videoBody);
+            } else {
+                send(ex, 200, videoJob("\"status\":\"queued\",\"queue_position\":2"));
+            }
+        } else if (method.equals("GET") && path.equals(job)) {
+            String next = videoPolls.poll();
+            if (next != null) lastVideoPoll = next;
+            send(ex, 200, videoJob(lastVideoPoll));
+        } else if (method.equals("GET") && path.equals(job + "/content")) {
+            ex.getResponseHeaders().set("Content-Type", "video/mp4");
+            ex.sendResponseHeaders(200, MP4.length);
+            ex.getResponseBody().write(MP4);
+        } else if (method.equals("DELETE") && path.equals(job)) {
+            send(ex, 200, "{\"id\":\"" + VIDEO_ID + "\",\"object\":\"video.deleted\",\"deleted\":true}");
+        } else {
+            send(ex, 404, "{\"error\": {\"message\": \"no video here\", \"code\": \"video_not_found\"}}");
+        }
+    }
+
+    /** The job, as fornax-server gives it: the distilled set's, its clip 1344x896 of 9 frames, with {@code fields} besides. */
+    static String videoJob(String fields) {
+        return "{\"id\":\"" + VIDEO_ID + "\",\"object\":\"video\",\"model\":\"ltx-2.5-distilled\",\"size\":\"1344x896\","
+                + "\"draft_size\":\"672x448\",\"frames\":9,\"fps\":24,\"seconds\":0.375,\"seed\":7,\"audio\":true,"
+                + "\"stages\":2," + fields + "}";
     }
 
     /**

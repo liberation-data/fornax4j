@@ -83,12 +83,12 @@ import java.util.function.UnaryOperator;
  * ({@link #health}), by this, never reported, logged or given to a process the backend starts (fornax-sd's {@code Mp4}). With no server, {@code FORNAX_LOCAL=off} makes every model refuse; with one it
  * changes nothing, as then no model runs on this computer at all (fornax4j#417).
  *
- * <p>Each chat, tool-calling, vision, image, song and transcription request is placed on its own ({@link #place}): a
+ * <p>Each chat, tool-calling, vision, image, song, video and transcription request is placed on its own ({@link #place}): a
  * model the server serves, with the traits the request needs, runs there, and any other is refused
  * ({@link #MODEL_NOT_SERVED}), never run here. A server that can't be reached, refuses the key or fails is the request's
  * error, naming it, and nothing runs here instead; with a server set in Settings that can't be used, which was never
- * asked, every such request is an error naming the problem ({@link #SERVER_UNUSABLE}). Video has no remote path yet,
- * as no server serves it: with a server its route refuses it ({@link Features}), and it never runs here instead.
+ * asked, every such request is an error naming the problem ({@link #SERVER_UNUSABLE}). A video is made there as a
+ * job (fornax4j#1206).
  * Loading, unloading and pinning a model go to the server's model routes ({@link #manage}), as the server's health
  * says it has them ({@link #loads}).
  *
@@ -675,8 +675,7 @@ final class Placement implements AutoCloseable {
      * <p>With a server, nothing runs on this computer (fornax4j#417): a model the server doesn't serve is refused,
      * naming the server ({@link #MODEL_NOT_SERVED}), whatever {@code FORNAX_LOCAL} says; and with a server set in
      * Settings that can't be used, no model is placed at all ({@link #SERVER_UNUSABLE}). An explicit load doesn't come
-     * here: with a server it goes to the server's model routes ({@link #manage}). What has no remote path yet (video)
-     * doesn't either: with a server it is refused at its route ({@link Features}), and with none it runs here.
+     * here: with a server it goes to the server's model routes ({@link #manage}).
      *
      * @throws ServerFailure            when the server can't be reached, refuses the key, or fails: never run here instead
      * @throws InvalidServer            when the server set in Settings can't be used, or doesn't serve the model: never
@@ -841,12 +840,22 @@ final class Placement implements AutoCloseable {
      * @param idle         the server's idle timeout, where its health says it ({@link Idle}), so that Load and Pin can
      *                     say when a model unloads there
      * @param devices      what models run on there, as its health says ({@link #devices}): empty where it doesn't
+     * @param video        whether the server makes videos, as its health says ({@code "video"}, fornax4j#1206): false
+     *                     where it has no ffmpeg to encode a clip with, so that Studio says video is off there and
+     *                     sends it none; null where it doesn't say (a server from before the field), so that a clip is
+     *                     tried and the server's own refusal names it
      */
-    record Health(Boolean downloads, Boolean loads, Boolean contextSizes, Idle idle, List<Map<String, Object>> devices) {
+    record Health(Boolean downloads, Boolean loads, Boolean contextSizes, Idle idle, List<Map<String, Object>> devices,
+            Boolean video) {
         static final Health UNKNOWN = new Health(null, null, null);
 
         Health {
             devices = List.copyOf(devices);
+        }
+
+        /** What the server said, whether it makes videos not said. */
+        Health(Boolean downloads, Boolean loads, Boolean contextSizes, Idle idle, List<Map<String, Object>> devices) {
+            this(downloads, loads, contextSizes, idle, devices, null);
         }
 
         /** What the server said, its idle timeout and devices not said. */
@@ -908,10 +917,10 @@ final class Placement implements AutoCloseable {
     }
 
     /**
-     * The server's {@code GET /health}, as {@link #downloads} and {@link #loads} read it. Asked each time, for at most
-     * {@link #askTimeout}, with the server's key (its health needs one when the server has keys), sent to that server
-     * alone, as no redirect is followed. Only the fields' types are read, and nothing the server says is shown but its
-     * devices' names, backends, types and labels ({@link #devices}).
+     * The server's {@code GET /health}, as {@link #downloads}, {@link #loads} and {@link Features} read it. Asked
+     * each time, for at most {@link #askTimeout}, with the server's key (its health needs one when the server has
+     * keys), sent to that server alone, as no redirect is followed. Only the fields' types are read, and nothing the
+     * server says is shown but its devices' names, backends, types and labels ({@link #devices}).
      */
     Health health() {
         Link l = link;   // not joined here: a status polled while the shared server is down mustn't start it
@@ -926,7 +935,7 @@ final class Placement implements AutoCloseable {
             Map<String, Object> said = Json.object(r.body());
             return new Health(said.get("downloads") instanceof Boolean b ? b : Boolean.FALSE,
                     said.get("load") instanceof String, Boolean.TRUE.equals(said.get("context_sizes")), Idle.of(said),
-                    devices(said));
+                    devices(said), said.get("video") instanceof Boolean v ? v : null);
         } catch (IOException | IllegalArgumentException e) {   // can't be reached, or answered with something else
             return Health.UNKNOWN;
         } catch (InterruptedException e) {

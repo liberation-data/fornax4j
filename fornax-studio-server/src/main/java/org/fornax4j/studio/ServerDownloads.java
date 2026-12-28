@@ -31,10 +31,9 @@ import java.util.function.Supplier;
  *
  * <p>The catalogue is the server's: a set is downloaded when the server lists it ready (not downloading, its last
  * download not failed), and downloading while its listing says so, whoever started it. Every set of a kind the server
- * serves is offered ({@link #offered}): chat, vision, embedding, image, song, speech and transcription, the kinds Studio
- * lists and manages there ({@link ServerModels#kinds}, #560), Qwen3-ASR's transcription sets among them (#553), and the
- * embedding sets (#671), which Studio runs only on a server; not video, which a server serves now (#554) but Studio
- * doesn't list or run there yet. The catalogue has no stems or rerank sets: a model outside the catalogue is got by
+ * serves is offered ({@link #offered}): chat, vision, embedding, image, song, video, speech and transcription, the kinds
+ * Studio lists and manages there ({@link ServerModels#kinds}, #560, #1206), Qwen3-ASR's transcription sets among them
+ * (#553), and the embedding sets (#671), which Studio runs only on a server. The catalogue has no stems or rerank sets: a model outside the catalogue is got by
  * its Hugging Face reference (an embedding model the server knows by a short name, {@link #embedding}, by that name,
  * #572, though each such name is the catalogue's embedding set's now). A set of
  * several files (an image model's diffusion model, VAE and text encoder; ACE-Step's with its LM) goes to the server by
@@ -51,17 +50,16 @@ import java.util.function.Supplier;
  */
 final class ServerDownloads implements ModelDownloads {
     /**
-     * Whether a catalogue set is offered to get on the server: one of a kind Studio lists there
-     * ({@link ServerModels#SERVER_KINDS}), so it is listed once it is there, that the server's download route takes, as
-     * a route of the server runs it ({@link ModelCatalog#hasServerEndpoint}, the server's own check, which refuses any
-     * other set with a 400 before anything downloads). Every set of those kinds, Qwen3-ASR's, the embedding sets and
-     * the reranker among them (#553, #671, #745); not
-     * video (served since #554, but not a kind Studio lists on a server yet), detection (served since #751, but not a
-     * kind Studio lists at all yet), segmentation or a voice activity detector.
+     * Whether a catalogue set is offered to get on the server: one of a kind Studio lists there ({@link #kind}), so it
+     * is listed once it is there, that the server's download route takes, as a route of the server runs it
+     * ({@link ModelCatalog#hasServerEndpoint}, the server's own check, which refuses any other set with a 400 before
+     * anything downloads). Every set of those kinds, Qwen3-ASR's, the embedding sets, the reranker and the video sets
+     * among them (#553, #671, #745, #1206); not detection (served since #751, but not a kind Studio lists at all yet),
+     * segmentation or a voice activity detector.
      */
     static boolean offered(ModelSet s) {
         Catalog.Kind kind = kind(s.kind());
-        return kind != null && ServerModels.SERVER_KINDS.contains(kind) && ModelCatalog.hasServerEndpoint(s.kind());
+        return kind != null && ModelCatalog.hasServerEndpoint(s.kind());
     }
 
     /** The kind Studio lists a catalogue set's model as ({@link Catalog.Kind}), or null for one it lists as none. */
@@ -300,7 +298,7 @@ final class ServerDownloads implements ModelDownloads {
         // a fine-tune of a catalogue set, which the server's download route assembles from its repo itself (#890)
         var tune = Pulls.fineTune(name, sets);
         if (tune.isPresent()) {
-            // as for its base: a fine-tune of a set the server doesn't serve (LTX-2.5's) would sit unused there
+            // as for its base: a fine-tune of a set the server doesn't serve would sit unused there
             ModelSet base = set(tune.get().base());
             if (!offered(base))
                 throw new IllegalArgumentException(tune.get() + " can't be downloaded to the server: a server runs no "
