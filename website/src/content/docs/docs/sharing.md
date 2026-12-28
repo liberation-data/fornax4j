@@ -408,7 +408,7 @@ launcher again, which picks them as it did. Started without one to go through (b
 `fornax.library.path` then its `FORNAX_LIBRARY_PATH`, as `-Dfornax.library.path` on the server's command line, and
 never in the server's environment, which takes no `FORNAX_LIBRARY_PATH` from its caller. An app that renders the
 launcher for natives it keeps as a folder rather than a `fornax-natives` jar MUST write that folder into the launcher
-(its `FORNAX_LIBRARY_PATH` placeholder), and SHOULD render the launcher again from the template it ships whenever it
+(its `@FORNAX_LIBRARY_PATH@` placeholder), and SHOULD render the launcher again from the template it ships whenever it
 updates, so that a launcher it wrote before isn't left behind with an older one's command line.
 
 ## 4. Versions and updates
