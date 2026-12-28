@@ -401,7 +401,7 @@
       "name" : "llama.cpp",
       "module" : "fornax-llama"
     },
-    "line" : "Google's small Gemma 4 as Q4_0, text only: smaller and quicker for text work.",
+    "line" : "Google's small Gemma 4 as Q4_0, text only: a smaller download for text work.",
     "capabilities" : [ "chat", "tools", "thinking" ],
     "segments" : [ "chat", "tools" ],
     "featured" : false,
