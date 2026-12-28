@@ -260,6 +260,77 @@ class SharedServerLaunchTest {
     }
 
     /**
+     * The folder of natives for {@link #aStudioStyleInstallsServerFindsItsNativesFolderWithoutALauncher}: the one
+     * {@value #STUDIO_NATIVES_ENV} names, read only, when it holds the llama library (a build/native folder, say), so
+     * that the server is seen to load them; else an empty folder of the test's, for the command line alone.
+     */
+    static final String STUDIO_NATIVES_ENV = "FORNAX_TEST_STUDIO_NATIVES";
+
+    /**
+     * A Studio-style install (#1404): its natives a folder, not a natives jar, named to a launcher of a version from
+     * before {@code -Dfornax.launcher} (as Fornax4j Studio wrote {@code ~/.local/bin/fornax}) as its
+     * {@code FORNAX_LIBRARY_PATH}, and no install record. An app's {@code SharedServer.connect()} finds that launcher,
+     * which runs {@code server --detach} with no launcher to start the server through again, so the server is this
+     * JVM's command line; the shared server's environment drops {@code FORNAX_LIBRARY_PATH}, so the natives reach it
+     * as {@code -Dfornax.library.path} on its command line, and it finds them.
+     */
+    @Test
+    @EnabledOnOs(value = OS.LINUX, disabledReason = "the server's command line is read from /proc")
+    void aStudioStyleInstallsServerFindsItsNativesFolderWithoutALauncher() throws Exception {
+        assumeFalse(Files.exists(Path.of("/etc/fornax4j", SharedLocations.FILE)), "a machine config here decides");
+        Path account = Files.createDirectories(tmp.resolve("account"));
+        TestAccountHome.point(account, account);
+        Path accountData = ServerDiscovery.defaultDataDir("Linux", n -> null, account.toString());
+        String given = System.getenv(STUDIO_NATIVES_ENV);
+        boolean real = given != null && Path.of(given).isAbsolute()
+                && Files.isRegularFile(Path.of(given, System.mapLibraryName("fornax_llama")));
+        Path natives = real ? Path.of(given)
+                : Files.createDirectories(tmp.resolve("studio/resources/server/native"));
+        // the launcher as an older Fornax4j Studio rendered it: no -Dfornax.launcher, so --detach has none to go through
+        Path old = tmp.resolve("studio/resources/server/fornax-cli/bin/fornax");
+        Files.createDirectories(old.getParent());
+        String script = Files.readString(install().resolve("bin/fornax"), StandardCharsets.UTF_8);
+        String self = "${self:+\"-D" + Detach.LAUNCHER_PROPERTY + "=$self\"} ";
+        assertTrue(script.contains(self), "the launcher passes " + self);
+        script = script.replace(self, "");
+        for (var e : Map.of("@FORNAX_JAVA@", java(), "@FORNAX_CLI_LIB@", TestAccountHome.lib(tmp, install()).toString(),
+                "@FORNAX_LIBRARY_PATH@", natives.toString()).entrySet())
+            script = script.replace("'" + e.getKey() + "'", "'" + e.getValue() + "'");
+        script = script.replaceFirst("\n", "\nJAVA_OPTS='" + DetachTest.SESSION + " -Duser.home=" + account + "'\n");
+        Files.writeString(old, script);
+        Files.setPosixFilePermissions(old, PosixFilePermissions.fromString("rwx------"));
+        Path launcher = wrapper(account.resolve(".local/bin/fornax"), old);
+
+        Run run = finish(begin(sandboxed(account, "box1")));
+        assertEquals(0, run.code(), run::toString);
+        long pid = run.pid();
+        started.add(pid);
+        assertEquals(1, runs(launcher), "started by ~/.local/bin/fornax");
+        var found = ServerDiscovery.find(accountData).orElseThrow(() -> new AssertionError("none in " + accountData));
+        assertEquals(pid, found.pid());
+        List<String> cmdline = List.of(Files.readString(Path.of("/proc", Long.toString(pid), "cmdline")).split("\0"));
+        assertTrue(cmdline.contains("-Dfornax.library.path=" + natives), cmdline.toString());
+        assertTrue(cmdline.stream().noneMatch(o -> o.startsWith("-D" + Detach.LAUNCHER_PROPERTY + "=")),
+                "no launcher to go through: " + cmdline);
+        List<String> env = List.of(Files.readString(Path.of("/proc", Long.toString(pid), "environ")).split("\0"));
+        assertTrue(env.stream().noneMatch(x -> x.startsWith("FORNAX_LIBRARY_PATH=")), "never in its environment");
+        if (!real) return;
+        // the natives load: the llama library lists the devices, and the log says none is missing
+        try (var http = java.net.http.HttpClient.newBuilder().proxy(java.net.http.HttpClient.Builder.NO_PROXY).build()) {
+            var health = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(found.url() + "/health"))
+                    .header("Authorization", "Bearer " + found.token().reveal()).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, health.statusCode(), health.body());
+            assertFalse(health.body().contains("\"devices\":[]"), "devices listed: " + health.body());
+        }
+        // the llama library found; a folder without ONNX Runtime (a build/native one) may say that is missing, and
+        // where it looked: the folder, as given
+        String log = Files.readString(ServerDiscovery.hostDir(accountData).resolve(Detach.LOG_NAME));
+        assertFalse(log.contains("could not find " + System.mapLibraryName("fornax_llama")), log);
+        assertFalse(log.contains("searched []"), "a search with no folder: " + log);
+    }
+
+    /**
      * An app's JVM in the sandbox {@code box} under tmp: its own {@code HOME} and {@code user.home},
      * {@code HF_HOME}, {@code HF_HUB_CACHE}, {@code XDG_DATA_HOME} and {@code XDG_CACHE_HOME}, a {@code PATH} of the
      * system's folders alone, no {@code FORNAX_DATA_DIR}, so the data directory is the shared server's, and a
