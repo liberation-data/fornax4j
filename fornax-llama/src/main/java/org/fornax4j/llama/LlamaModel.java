@@ -450,6 +450,12 @@ public final class LlamaModel implements FailableModel, GpuWork {
          */
         DEEPSEEK_R1_32B("unsloth/DeepSeek-R1-Distill-Qwen-32B-GGUF", "DeepSeek-R1-Distill-Qwen-32B-Q4_K_M.gguf", null),
         /**
+         * IBM Granite 4.2 8B (Q4_K_M, 5.3 GB): dense, text only, a 128K-token context, for 16 GB machines; it calls tools.
+         * It reasons before answering unless {@link Options#withThinking withThinking(false)} asks it not to, and
+         * {@link Options#withReasoningEffort withReasoningEffort("low")} shortens it. Apache-2.0.
+         */
+        GRANITE_4_2_8B("ibm-granite/granite-4.2-8b-GGUF", "granite-4.2-8b-Q4_K_M.gguf", null),
+        /**
          * Tencent Hy-MT3 1.8B (Q4_K_M, 1.3 GB): translation between 102 languages, as a chat model with no system
          * prompt. Ask in its card's form, the language by its full name: {@code "Translate the following text into
          * French. Note that you should only output the translated result without any additional explanation:\n\n"}

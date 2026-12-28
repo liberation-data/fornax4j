@@ -150,6 +150,15 @@ DeepSeek's own large models (V3, R1, V4) are far too big for a desktop. Their ar
 `deepseek2`) is tested on DeepSeek-V2-Lite-Chat, a 16B mixture of experts. That GGUF predates llama.cpp's
 compressed (MLA) KV cache, so only the uncompressed path is tested.
 
+### Granite 4.2 8B
+
+IBM's Granite 4.2 8B (`granite-4.2-8b`, `LlamaModel.Weights.GRANITE_4_2_8B`) is a dense 8B model, text only, with a
+128K-token context: about 5.3 GB at Q4_K_M, for 16 GB machines. Apache-2.0. It reasons in a `<think>` block before it
+answers, and the reasoning comes back in `Result.reasoning()`, apart from the answer. Unlike the DeepSeek-R1 distills,
+its template has a switch: `withThinking(false)` has it answer at once, and `withReasoningEffort("low")` asks it to
+reason briefly. It calls tools in its template's own format (Qwen3-Coder's XML), which Fornax4j turns into OpenAI
+tool calls. IBM's card recommends temperature 1.0 and top-p 0.95 for every task.
+
 ### Models not in the catalogue
 
 Models not in the catalogue, such as Meta's Llama, run by reference: `fornax pull <org>/<repo>:<quant>`. Their licence

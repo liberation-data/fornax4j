@@ -103,6 +103,7 @@ public final class CatalogPage {
             Map.entry("qwen3-coder-30b", "A coding model that calls tools and answers without reasoning. For 32 GB."),
             Map.entry("hy-mt3-1.8b", "Tencent's translation model, 102 languages, small enough for any laptop."),
             Map.entry("hy-mt3-7b", "Tencent's larger translation model, 102 languages. For 16 GB."),
+            Map.entry("granite-4.2-8b", "IBM's Granite 4.2: reasons, then answers, and calls tools. 128K tokens, for 16 GB."),
             Map.entry("gpt-oss-120b", "OpenAI's larger open-weight model, for 128 GB machines."),
             Map.entry("qwen3-vl-4b", "Reads images and answers about them."),
             Map.entry("paddleocr-vl", "Reads a page's text, tables and formulas out of an image."),
