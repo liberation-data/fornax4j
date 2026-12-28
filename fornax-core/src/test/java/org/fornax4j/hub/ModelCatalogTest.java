@@ -141,6 +141,32 @@ class ModelCatalogTest {
     }
 
     /**
+     * gemma4-e4b-q4 (#1403) is gemma4-e4b's Q4_0 model alone: the same repo and commit, one gguf part and no mmproj, so
+     * a text-only chat set. It declares chat, tools and thinking, as gemma4-e4b does, but not images or audio, which need
+     * the mmproj it hasn't got.
+     */
+    @Test void gemma4E4bQ4IsGemma4E4bsQ4_0AloneForText() {
+        ModelSet q4 = ModelCatalog.require("gemma4-e4b-q4");
+        assertEquals(Kind.CHAT, q4.kind());
+        assertEquals("Gemma 4 E4B (Q4_0, text only)", q4.title());
+        assertEquals("llama.cpp", q4.engine());
+        assertEquals(List.of("gguf"), roles("gemma4-e4b-q4"));
+        Source gguf = q4.part("gguf").orElseThrow().primary();
+        Source q8 = ModelCatalog.require("gemma4-e4b").part("gguf").orElseThrow().primary();
+        assertEquals(List.of(q8.repo(), q8.revision()), List.of(gguf.repo(), gguf.revision()));
+        assertEquals("gemma-4-E4B-it-Q4_0.gguf", gguf.file());
+        assertEquals("a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2", gguf.sha256());
+        assertNull(q4.license());   // Apache-2.0: nothing to flag
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), ModelCatalog.declared(q4));
+        Set<Capability> e4b = new HashSet<>(ModelCatalog.declared(ModelCatalog.require("gemma4-e4b")));
+        e4b.removeAll(Set.of(Capability.VISION, Capability.AUDIO_INPUT));
+        assertEquals(e4b, ModelCatalog.declared(q4), "gemma4-e4b's, less what its mmproj gives");
+        assertEquals(Set.of(Capability.GENERIC_TOOLS), ModelCatalog.withoutTraits(q4));
+        assertFalse(ModelCatalog.thinksTooLong("gemma4-e4b-q4"));
+        assertTrue(q4.aliases().isEmpty(), "not a vision set, so no vision: alias");
+    }
+
+    /**
      * Qwen3 4B Instruct 2507's template takes thinking, but the model doesn't think; the catalogue's other chat models
      * that llama.cpp says think do. withoutTraits is what a template could give that the catalogue doesn't declare. A
      * set that isn't the catalogue's, even under its id, isn't known.

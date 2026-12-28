@@ -4,11 +4,11 @@
   "segments" : [ {
     "id" : "chat",
     "label" : "Chat",
-    "count" : 23
+    "count" : 24
   }, {
     "id" : "tools",
     "label" : "Tools",
-    "count" : 23
+    "count" : 24
   }, {
     "id" : "vision",
     "label" : "Vision",
@@ -390,6 +390,42 @@
       "bytes" : 76064815450,
       "basis" : "estimate",
       "note" : "estimate: 1.2 × the download"
+    }
+  }, {
+    "id" : "gemma4-e4b-q4",
+    "aliases" : [ ],
+    "title" : "Gemma 4 E4B (Q4_0, text only)",
+    "kind" : "chat",
+    "engine" : {
+      "id" : "llama.cpp",
+      "name" : "llama.cpp",
+      "module" : "fornax-llama"
+    },
+    "line" : "Google's small Gemma 4 as Q4_0, text only: a smaller download for text work.",
+    "capabilities" : [ "chat", "tools", "thinking" ],
+    "segments" : [ "chat", "tools" ],
+    "featured" : false,
+    "gated" : false,
+    "license" : {
+      "name" : "apache-2.0",
+      "note" : null
+    },
+    "hf" : {
+      "repo" : "ggml-org/gemma-4-E4B-it-GGUF",
+      "revision" : "8903cb408c7df39cde2ed15fac397e6d7be92951"
+    },
+    "files" : [ {
+      "role" : "gguf",
+      "repo" : "ggml-org/gemma-4-E4B-it-GGUF",
+      "file" : "gemma-4-E4B-it-Q4_0.gguf",
+      "revision" : "8903cb408c7df39cde2ed15fac397e6d7be92951",
+      "bytes" : 4590807392
+    } ],
+    "downloadBytes" : 4590807392,
+    "memory" : {
+      "bytes" : 7000796692,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, Vulkan"
     }
   }, {
     "id" : "qwen3-vl-4b",
@@ -2649,6 +2685,7 @@
     "ggml-org/gemma-4-E4B-it-GGUF@8903cb408c7df39cde2ed15fac397e6d7be92951" : {
       "license" : "apache-2.0",
       "files" : {
+        "gemma-4-E4B-it-Q4_0.gguf" : 4590807392,
         "gemma-4-E4B-it-Q8_0.gguf" : 8031237344,
         "mmproj-gemma-4-E4B-it-Q8_0.gguf" : 559874848
       }

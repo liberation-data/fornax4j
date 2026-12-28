@@ -113,6 +113,7 @@ public final class CatalogPage {
             Map.entry("qwen3.5-4b", "Chat and images in one small model."),
             Map.entry("qwen3.5-9b", "Chat and images, a step up from 4B."),
             Map.entry("gemma4-e4b", "Google's small Gemma 4: chat, images, and it hears audio too."),
+            Map.entry("gemma4-e4b-q4", "Google's small Gemma 4 as Q4_0, text only: a smaller download for text work."),
             Map.entry("gemma4-26b", "Google's Gemma 4 mixture of experts: chat and images."),
             Map.entry("qwen3.8-27b", "Chat and images, for 32 GB machines."),
             Map.entry("inkling-2-mini", "Chat and images, for 32 GB machines."),
