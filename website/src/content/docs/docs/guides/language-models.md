@@ -154,10 +154,14 @@ compressed (MLA) KV cache, so only the uncompressed path is tested.
 
 IBM's Granite 4.2 8B (`granite-4.2-8b`, `LlamaModel.Weights.GRANITE_4_2_8B`) is a dense 8B model, text only, with a
 128K-token context: about 5.3 GB at Q4_K_M, for 16 GB machines. Apache-2.0. It reasons in a `<think>` block before it
-answers, and the reasoning comes back in `Result.reasoning()`, apart from the answer. Unlike the DeepSeek-R1 distills,
-its template has a switch: `withThinking(false)` has it answer at once, and `withReasoningEffort("low")` asks it to
-reason briefly. It calls tools in its template's own format (Qwen3-Coder's XML), which Fornax4j turns into OpenAI
-tool calls. IBM's card recommends temperature 1.0 and top-p 0.95 for every task.
+answers, and the reasoning comes back in `Result.reasoning()`, apart from the answer. Unlike the DeepSeek-R1 distills',
+its template has a switch: with `withThinking(false)` it answers at once, with no reasoning, and with
+`withReasoningEffort("low")` it still reasons, but briefly (12 tokens in all, where the default effort took 124, for
+"What is 17 * 23?"). It calls tools in its template's own format (Qwen3-Coder's XML), reasoning first, and the calls
+come back as OpenAI tool calls; a JSON schema constrains its answer with thinking on or off. IBM's card recommends
+temperature 1.0 and top-p 0.95 for every task. Measured on the Radeon 8060S with Vulkan, with
+`fornax test granite-4.2-8b --max-tokens 256`: about 7 GB of GPU memory, and about 39 tokens a second (31 after an
+8,500-token prompt).
 
 ### Models not in the catalogue
 

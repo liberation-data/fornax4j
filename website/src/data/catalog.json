@@ -387,9 +387,9 @@
     } ],
     "downloadBytes" : 5347917952,
     "memory" : {
-      "bytes" : 6417501542,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 7634304369,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, Vulkan"
     }
   }, {
     "id" : "gpt-oss-120b",
