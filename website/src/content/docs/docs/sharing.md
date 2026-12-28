@@ -399,6 +399,18 @@ of whichever app started it. It is an offer, with its own yes.
 server, its install folder, its data directory or the model cache. Other apps use them. An app's uninstaller MAY remove
 only its own entry in the client registry (section 5), through Fornax4j.
 
+### Its natives
+
+<a id="rule-3-10" href="#rule-3-10">**Rule 3.10**</a> The shared server runs on the natives of the install it was
+started from, whoever starts it. `fornax server --detach` started by a launcher starts the server through that
+launcher again, which picks them as it did. Started without one to go through (by a launcher from before
+`-Dfornax.launcher`, or by `java -cp`), it passes the native library folders it runs on itself, its
+`fornax.library.path` then its `FORNAX_LIBRARY_PATH`, as `-Dfornax.library.path` on the server's command line, and
+never in the server's environment, which takes no `FORNAX_LIBRARY_PATH` from its caller. An app that renders the
+launcher for natives it keeps as a folder rather than a `fornax-natives` jar MUST write that folder into the launcher
+(its `@FORNAX_LIBRARY_PATH@` placeholder), and SHOULD render the launcher again from the template it ships whenever it
+updates, so that a launcher it wrote before isn't left behind with an older one's command line.
+
 ## 4. Versions and updates
 
 ### Compatibility lines
@@ -671,6 +683,7 @@ here, its MUSTs always and its SHOULDs as RFC 2119 says.
 - [Rule 3.7](#rule-3-7): the manifest's version and platform
 - [Rule 3.8](#rule-3-8): where the server goes, the install record and its folders
 - [Rule 3.9](#rule-3-9): uninstalling an app
+- [Rule 3.10](#rule-3-10): the server's natives, and a launcher an app renders
 - [Rule 4.1](#rule-4-1): the range of versions it works with
 - [Rule 4.2](#rule-4-2): the update prompt
 - [Rule 4.3](#rule-4-3): passing over an older install

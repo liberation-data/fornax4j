@@ -1,5 +1,6 @@
 package org.fornax4j.cli;
 
+import org.fornax4j.NativeLibrary;
 import org.fornax4j.api.ServerDiscovery;
 import org.fornax4j.api.SharedLocations;
 import org.fornax4j.api.internal.InstallRecord;
@@ -463,22 +464,53 @@ final class Detach {
 
     /**
      * The server's command, on any route but an installed unit's: {@code launcher} when there is one
-     * ({@link #launcher}); else this JVM's java with its JVM options ({@link #jvmOptions}) and {@link #CHILD_PROPERTY},
-     * its class path and main class; then {@code server} with {@code a}'s options ({@link #serverArgs}).
+     * ({@link #launcher}); else this JVM's java with its JVM options ({@link #jvmOptions}), its natives
+     * ({@link #nativesOption}) and {@link #CHILD_PROPERTY}, its class path and main class; then {@code server} with
+     * {@code a}'s options ({@link #serverArgs}).
      */
     static List<String> serverCommand(Args a, Path launcher) {
+        List<String> argv = ProcessHandle.current().info().arguments().map(Arrays::asList).orElse(List.of());
+        return serverCommand(a, launcher, Path.of(System.getProperty("java.home"), "bin", "java"), argv,
+                System.getProperty("java.class.path"), NativeLibrary.searchDirs());
+    }
+
+    /**
+     * {@link #serverCommand(Args, Path)} for a JVM whose java is {@code java}, whose command line without the java
+     * executable is {@code argv}, whose class path is {@code classPath}, and whose native library folders are
+     * {@code natives} ({@link NativeLibrary#searchDirs}).
+     */
+    static List<String> serverCommand(Args a, Path launcher, Path java, List<String> argv, String classPath,
+            List<String> natives) {
         if (launcher != null) {
             List<String> cmd = new ArrayList<>(List.of(launcher.toString()));
             cmd.addAll(serverArgs(a));
             return cmd;
         }
-        List<String> cmd = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString()));
-        List<String> argv = ProcessHandle.current().info().arguments().map(Arrays::asList).orElse(List.of());
-        cmd.addAll(jvmOptions(argv, Main.class.getName()));
+        List<String> cmd = new ArrayList<>(List.of(java.toString()));
+        for (String o : jvmOptions(argv, Main.class.getName()))
+            if (!o.startsWith(LIBRARY_PATH_OPTION)) cmd.add(o);   // given again, whole, below
+        String n = nativesOption(natives);
+        if (n != null) cmd.add(n);
         cmd.add("-D" + CHILD_PROPERTY + "=true");
-        cmd.addAll(List.of("-cp", System.getProperty("java.class.path"), Main.class.getName()));
+        cmd.addAll(List.of("-cp", classPath, Main.class.getName()));
         cmd.addAll(serverArgs(a));
         return cmd;
+    }
+
+    /** The JVM option that names the native library folders, {@code fornax.library.path}, up to its value. */
+    static final String LIBRARY_PATH_OPTION = "-Dfornax.library.path=";
+
+    /**
+     * The JVM option that gives a server started without a launcher the natives this command runs on (#1404):
+     * {@code -Dfornax.library.path=} the folders {@code natives}, this JVM's {@code fornax.library.path} then its
+     * {@code FORNAX_LIBRARY_PATH}, in that order; null when there are none, for a natives jar on the class path. An
+     * install that keeps its natives as a folder, not a natives jar (Fornax4j Studio's bundled Fornax4j), names it to a
+     * launcher of a version from before {@link #LAUNCHER_PROPERTY} as {@code FORNAX_LIBRARY_PATH}, which the shared
+     * server's environment never takes from its caller ({@link SharedLocations#serverEnvironment}): on the command
+     * line, as its java, jars and JVM options are, the server starts on that install's natives, whoever starts it.
+     */
+    static String nativesOption(List<String> natives) {
+        return natives.isEmpty() ? null : LIBRARY_PATH_OPTION + String.join(File.pathSeparator, natives);
     }
 
     /**

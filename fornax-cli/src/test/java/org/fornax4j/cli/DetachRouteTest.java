@@ -296,6 +296,33 @@ class DetachRouteTest {
                 cmd.subList(dashes + 1, cmd.size()));
     }
 
+    /**
+     * The transient unit of a server started without a launcher (#1404) runs it with the natives on its command line,
+     * as {@link Detach#serverCommand} gives them, a path with spaces kept whole, and never with
+     * {@code FORNAX_LIBRARY_PATH} in its environment: the shared server's environment drops it, so the unit isn't
+     * given it by name either.
+     */
+    @Test
+    void aTransientUnitWithoutALauncherCarriesTheNativesOnItsCommandLine() {
+        String natives = "/opt/Fornax Studio/resources/server/native";
+        Args a = Args.parse(List.of("--detach"), Server.OPTIONS, Server.FLAGS, Server.SHORT);
+        List<String> server = Detach.serverCommand(a, null, Path.of("/opt/Fornax Studio/resources/server/jre/bin/java"),
+                List.of("--enable-native-access=ALL-UNNAMED", Main.class.getName(), "server", "--detach"),
+                "/opt/Fornax Studio/resources/server/fornax-cli/lib/fornax-cli-0.4.9.jar", List.of(natives));
+        var shared = new org.fornax4j.api.SharedLocations(Path.of("/home/jb/.local/share/fornax/server"), "the default",
+                Path.of("/home/jb/.cache/huggingface"), "the default", List.of(), "the default");
+        Map<String, String> env = new HashMap<>(Map.of("FORNAX_LIBRARY_PATH", natives, "PATH", "/usr/bin"));
+        Detach.environment(env, null, shared.dataDir(), null, shared);
+        List<String> names = DetachRoute.passedOn(env);
+        assertFalse(names.contains("FORNAX_LIBRARY_PATH"), names.toString());
+        List<String> cmd = DetachRoute.systemdRun(Path.of("/usr/bin/systemd-run"), "fornax4j-0.4-0123abcd.service",
+                Path.of("/d/hosts/box/server.log"), shared.dataDir(), names, List.of(), server);
+        List<String> line = cmd.subList(cmd.indexOf("--") + 1, cmd.size());
+        assertEquals(server, line);
+        assertTrue(line.contains("-Dfornax.library.path=" + natives), line.toString());
+        assertTrue(cmd.stream().noneMatch(s -> s.startsWith("--setenv=FORNAX_LIBRARY_PATH")), cmd.toString());
+    }
+
     @Test
     void aLineGivenAsAVersionIsReadAsTheBuildsWouldBe() {
         assertEquals("0.0", DetachRoute.line("0.0"));
