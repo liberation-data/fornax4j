@@ -86,6 +86,33 @@ class DiskRoomTest {
         assertEquals(OptionalLong.of(0), h.toDownload(VISION));
     }
 
+    /**
+     * What an interrupted download left of another source of a part (a mirror) isn't counted: a pull downloads the
+     * primary source's file, and resumes only that ({@link FornaxHub#plan}).
+     */
+    @Test void aPartialDownloadOfAnotherSourceIsNotResumed() throws Exception {
+        Part mmproj = VISION.parts().get(1);
+        Source s = mmproj.primary();
+        Source mirror = new Source("someone/mirror-GGUF", s.file(), "main");
+        ModelSet set = ModelSet.of("mirrored", Kind.CHAT, "mirrored", "llama.cpp", new Part(mmproj.role(), List.of(s, mirror)));
+        FornaxHub h = hub(1L << 40, 0);
+        String etag = "0".repeat(64);
+        h.cacheLayout().writePending(mirror.repo(), etag, mirror.file(), size(mmproj));
+        Path incomplete = h.cacheLayout().incomplete(mirror.repo(), etag);
+        Files.createDirectories(incomplete.getParent());
+        Files.write(incomplete, new byte[1000]);
+        assertEquals(ModelStatus.State.PARTIAL, h.status(set).parts().get(0).state(), "the mirror's partial, by status");
+        assertEquals(OptionalLong.of(size(mmproj)), h.toDownload(set), "the primary's file, whole");
+    }
+
+    /** Every catalogue model the catalogue has a memory figure for can be weighed before its download: all pinned, all sized. */
+    @Test void everyCatalogueModelWithFiguresIsSizedForDownload() {
+        FornaxHub h = hub(1L << 40, 0);
+        for (ModelSet m : ModelCatalog.all())
+            if (CatalogueFigures.memory(m.id()).isPresent())
+                assertTrue(h.toDownload(m).orElse(0) > 0, m.id() + " has no download size");
+    }
+
     /** A set the catalogue has no sizes for isn't guessed at. */
     @Test void aSetWithoutTheCataloguesSizesIsNotKnown() {
         ModelSet other = ModelSet.of("other", Kind.CHAT, "other", "llama.cpp", Part.of("gguf", "someone/x-GGUF", "x.gguf"));

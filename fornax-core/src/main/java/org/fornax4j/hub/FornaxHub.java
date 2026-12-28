@@ -772,31 +772,47 @@ public final class FornaxHub {
         List<Part> parts = set.parts();
         for (int i = 0; i < parts.size(); i++) {
             Part p = parts.get(i);
+            int index = i;
             cancel.check();
-            Optional<Path> present = find(p);
-            if (present.isPresent()) {
-                items.add(new PullPlan.Item(p, present.get(), null, null, null, sizeOf(present.get()), sizeOf(present.get())));
-                continue;
-            }
-            Source s = p.primary();
-            if (s.pinned() && Files.isRegularFile(cache.blob(s.repo(), s.sha256()))) {   // no snapshot links it (or one has a copy)
-                long size = sizeOf(cache.blob(s.repo(), s.sha256()));
-                items.add(new PullPlan.Item(p, null, s, s.revision(), s.sha256(), size, size));
-                continue;
-            }
-            if (offline) throw new HubException(Reason.OFFLINE, s.repo(), set.id() + ": " + s.repo() + " " + s.file()
-                    + " is not on disk, and " + offlineWhy + "." + folders.whereToPut(s));
-            listener.progress(new PullProgress(set, p, i, parts.size(), Phase.CHECKING, 0, -1, 0, -1, 0));
-            RemoteFile rf = http.head(s, cancel);
-            if (s.sha256() != null && !s.sha256().equals(rf.etag()))   // the download is checked against rf's etag: so, this
-                throw new HubException(Reason.CHECKSUM_MISMATCH, s.repo(), s.repo() + " " + s.file() + " at " + s.revision()
-                        + ": the Hub gives its hash as " + rf.etag() + ", but " + set.id() + " names it with " + s.sha256()
-                        + ". Nothing was downloaded.");
-            Path blob = cache.blob(s.repo(), rf.etag());
-            long onDisk = isComplete(blob, rf.size()) ? sizeOf(blob) : sizeOrZero(cache.incomplete(s.repo(), rf.etag()));
-            items.add(new PullPlan.Item(p, null, s, rf.commit(), rf.etag(), rf.size(), onDisk));
+            items.add(planPart(p, s -> {
+                if (offline) throw new HubException(Reason.OFFLINE, s.repo(), set.id() + ": " + s.repo() + " " + s.file()
+                        + " is not on disk, and " + offlineWhy + "." + folders.whereToPut(s));
+                listener.progress(new PullProgress(set, p, index, parts.size(), Phase.CHECKING, 0, -1, 0, -1, 0));
+                RemoteFile rf = http.head(s, cancel);
+                if (s.sha256() != null && !s.sha256().equals(rf.etag()))   // the download is checked against rf's etag: so, this
+                    throw new HubException(Reason.CHECKSUM_MISMATCH, s.repo(), s.repo() + " " + s.file() + " at " + s.revision()
+                            + ": the Hub gives its hash as " + rf.etag() + ", but " + set.id() + " names it with " + s.sha256()
+                            + ". Nothing was downloaded.");
+                return rf;
+            }));
         }
         return new PullPlan(set, items);
+    }
+
+    /** Where a part's primary source's file is to be had: its commit, etag and size; null where that isn't known. */
+    @FunctionalInterface
+    private interface Remote { RemoteFile of(Source s) throws IOException; }
+
+    /**
+     * One part of a plan, the one rule a pull ({@link #plan}, with the Hub's answers) and an estimate
+     * ({@link #toDownload}, with the catalogue's pins) both decide by, so they can't drift: on disk as it is; a pinned
+     * source whose blob is in the cache (no snapshot links it, or one has a copy) as on disk, for the pull to link;
+     * else its primary source's file as {@code remote} gives it, less what an interrupted download of that file left.
+     * {@code remote} is asked only for a part in neither place; null where it returns null.
+     */
+    private PullPlan.Item planPart(Part p, Remote remote) throws IOException {
+        Optional<Path> present = find(p);
+        if (present.isPresent()) return new PullPlan.Item(p, present.get(), null, null, null, sizeOf(present.get()), sizeOf(present.get()));
+        Source s = p.primary();
+        if (s.pinned() && Files.isRegularFile(cache.blob(s.repo(), s.sha256()))) {
+            long size = sizeOf(cache.blob(s.repo(), s.sha256()));
+            return new PullPlan.Item(p, null, s, s.revision(), s.sha256(), size, size);
+        }
+        RemoteFile rf = remote.of(s);
+        if (rf == null) return null;
+        Path blob = cache.blob(s.repo(), rf.etag());
+        long onDisk = isComplete(blob, rf.size()) ? sizeOf(blob) : sizeOrZero(cache.incomplete(s.repo(), rf.etag()));
+        return new PullPlan.Item(p, null, s, rf.commit(), rf.etag(), rf.size(), onDisk);
     }
 
     /**
@@ -974,24 +990,30 @@ public final class FornaxHub {
     }
 
     /**
-     * What a pull of the set would still download, from the disk alone and the catalogue's sizes
-     * ({@link CatalogueFigures}), asking the Hub nothing: for each part that isn't on disk, its primary source's size,
-     * less what an interrupted download of it left (which a pull resumes); none for a pinned file whose blob is in the
-     * cache already, which a pull only links ({@link #plan}). 0 for a set wholly on disk. Empty where the
-     * size of a part not on disk isn't known: a set the catalogue doesn't have, or a file at another commit than its.
+     * What a pull of the set would still download, from the disk alone and the catalogue's pins, asking the Hub
+     * nothing: {@link #plan}'s own rule ({@link #planPart}), with each file not on disk taken as its source pins it (its
+     * commit and SHA-256, which a download is checked against) at the size the catalogue gives it
+     * ({@link CatalogueFigures}). So a pinned file whose blob is in the cache counts none (a pull only links it), and one
+     * an interrupted download left part of counts what is missing (a pull resumes it). 0 for a set wholly on disk.
+     * Empty where a part not on disk isn't pinned, or the catalogue has no size for it: a set the catalogue doesn't have.
      */
     public OptionalLong toDownload(ModelSet set) {
         long need = 0;
-        for (PartStatus p : status(set).parts()) {
-            if (p.state() == State.PRESENT) continue;
-            Source s = p.part().primary();
-            if (s.pinned() && Files.isRegularFile(cache.blob(s.repo(), s.sha256()))) continue;   // linked, as plan() has it
-            OptionalLong size = p.state() == State.PARTIAL && p.size() >= 0 ? OptionalLong.of(p.size())
-                    : CatalogueFigures.bytes(s.repo(), s.revision(), s.file());
-            if (size.isEmpty()) return OptionalLong.empty();
-            need += Math.max(0, size.getAsLong() - p.bytesOnDisk());
+        for (Part p : set.parts()) {
+            PullPlan.Item item;
+            try { item = planPart(p, FornaxHub::pinnedFile); }
+            catch (IOException e) { throw new UncheckedIOException(e); }   // the pins' Remote throws none
+            if (item == null) return OptionalLong.empty();
+            need += item.bytesToDownload();
         }
         return OptionalLong.of(need);
+    }
+
+    /** A source's file as its pins say it, at the catalogue's size; null for one not pinned, or of no known size. */
+    private static RemoteFile pinnedFile(Source s) {
+        if (!s.pinned()) return null;
+        OptionalLong size = CatalogueFigures.bytes(s.repo(), s.revision(), s.file());
+        return size.isEmpty() ? null : new RemoteFile(s, s.revision(), s.sha256(), size.getAsLong());
     }
 
     /**
