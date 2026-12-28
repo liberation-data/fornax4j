@@ -976,7 +976,8 @@ public final class FornaxHub {
     /**
      * What a pull of the set would still download, from the disk alone and the catalogue's sizes
      * ({@link CatalogueFigures}), asking the Hub nothing: for each part that isn't on disk, its primary source's size,
-     * less what an interrupted download of it left (which a pull resumes). 0 for a set wholly on disk. Empty where the
+     * less what an interrupted download of it left (which a pull resumes); none for a pinned file whose blob is in the
+     * cache already, which a pull only links ({@link #plan}). 0 for a set wholly on disk. Empty where the
      * size of a part not on disk isn't known: a set the catalogue doesn't have, or a file at another commit than its.
      */
     public OptionalLong toDownload(ModelSet set) {
@@ -984,6 +985,7 @@ public final class FornaxHub {
         for (PartStatus p : status(set).parts()) {
             if (p.state() == State.PRESENT) continue;
             Source s = p.part().primary();
+            if (s.pinned() && Files.isRegularFile(cache.blob(s.repo(), s.sha256()))) continue;   // linked, as plan() has it
             OptionalLong size = p.state() == State.PARTIAL && p.size() >= 0 ? OptionalLong.of(p.size())
                     : CatalogueFigures.bytes(s.repo(), s.revision(), s.file());
             if (size.isEmpty()) return OptionalLong.empty();

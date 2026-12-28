@@ -70,6 +70,22 @@ class DiskRoomTest {
         assertEquals(OptionalLong.of(size(mmproj) - 1000), h.toDownload(VISION));
     }
 
+    /**
+     * A pinned file whose blob is in the cache, with no snapshot linking it (a pull stopped before it linked the blob),
+     * is downloaded no more: a pull links it, as its plan says.
+     */
+    @Test void aPinnedBlobInTheCacheIsNotDownloadedAgain() throws Exception {
+        Part model = VISION.parts().get(0), mmproj = VISION.parts().get(1);
+        inFolder(model);
+        FornaxHub h = hub(1L << 40, 0);
+        Source s = mmproj.primary();
+        Path blob = h.cacheLayout().blob(s.repo(), s.sha256());
+        Files.createDirectories(blob.getParent());
+        Files.write(blob, new byte[16]);
+        assertEquals(0, h.plan(VISION).bytesToDownload(), "as a pull plans it");
+        assertEquals(OptionalLong.of(0), h.toDownload(VISION));
+    }
+
     /** A set the catalogue has no sizes for isn't guessed at. */
     @Test void aSetWithoutTheCataloguesSizesIsNotKnown() {
         ModelSet other = ModelSet.of("other", Kind.CHAT, "other", "llama.cpp", Part.of("gguf", "someone/x-GGUF", "x.gguf"));
