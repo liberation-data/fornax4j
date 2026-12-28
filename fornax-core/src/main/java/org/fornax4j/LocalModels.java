@@ -1010,6 +1010,27 @@ public final class LocalModels {
     }
 
     /**
+     * The files a download of {@code set} would fetch, resolved from the disk and the catalogue alone, asking the Hub
+     * nothing: each part on disk as it is there, each other part as its source pins it (its commit and SHA-256, which a
+     * download is checked against, so it is the file a download would fetch). What a {@link Gate} decides an estimate
+     * of a catalogue model not downloaded on ({@link LocalRuntime#estimate}), which mustn't touch the network. Empty
+     * for a set with a part not on disk that its source doesn't pin.
+     *
+     * @throws UncheckedIOException when the disk fails
+     */
+    Optional<Resolved> resolvePinned(ModelSet set, Capability use) {
+        List<Resolved.File> out = new java.util.ArrayList<>();
+        for (var p : hub.status(set).parts()) {
+            String role = p.part().role();
+            if (p.state() == org.fornax4j.hub.ModelStatus.State.PRESENT) { out.add(onDisk(role, p.path(), p.part())); continue; }
+            ModelSet.Source s = p.part().primary();
+            if (!s.pinned()) return Optional.empty();
+            out.add(Resolved.File.hub(role, s.repo(), s.revision(), s.file(), Resolved.By.SHA256, s.sha256(), null, hashes));
+        }
+        return Optional.of(new Resolved(set.id(), use, out, null, set, false));
+    }
+
+    /**
      * A file on disk, in {@code role}, resolved as {@link #resolve} resolves a path's ({@link Resolved.File}: by its
      * content hash in the Hub cache, else by its real path), as a file run beside a model: what a {@link Gate} decides a
      * file put in place of a model's own ({@link Found#withFile}) on.

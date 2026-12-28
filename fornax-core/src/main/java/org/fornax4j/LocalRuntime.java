@@ -914,7 +914,8 @@ public final class LocalRuntime implements AutoCloseable {
      *
      * <p>A catalogue model not wholly on disk is sized from the catalogue instead ({@link CatalogueFigures}: its
      * measured peak, else its estimate), whether or not this runtime would download it, and weighed as one on disk is;
-     * with a gate, decided on as the files its download would fetch. That figure covers up to
+     * with a gate, decided on as the files its download would fetch, as the catalogue pins them, the Hub asked nothing
+     * ({@link LocalModels#resolvePinned}). That figure covers up to
      * {@link CatalogueFigures#CONTEXT} tokens over all of the model's slots, so a size past that is answered as one too
      * large to size ({@code memoryBytes} -1, {@link ContextEstimate.Reason#CONTEXT_TOO_LARGE}). Each estimate says how
      * it was sized ({@link ContextEstimate#sized}), and what its download still takes of the hub's disk and whether that
@@ -942,12 +943,8 @@ public final class LocalRuntime implements AutoCloseable {
                 catalogue = CatalogueFigures.memory(f.id()).orElse(null);
                 if (catalogue == null || toDownload.isEmpty()) throw e;
                 download = toDownload.getAsLong();
-                if (g.gate() != null) {   // decided on as its download would be: the files it would fetch
-                    Resolved r;
-                    try { r = models.resolveDownload(f.set(), use); }
-                    catch (java.io.UncheckedIOException x) { throw e; }   // offline, or the Hub unreachable: not known here
-                    decide(g.gate(), r, Gate.Kind.ESTIMATE);
-                }
+                if (g.gate() != null)   // decided on as the files its download would fetch, as the catalogue pins them
+                    decide(g.gate(), models.resolvePinned(f.set(), use).orElseThrow(() -> e), Gate.Kind.ESTIMATE);
             }
             runnable(f, loadable.get());
         } catch (IllegalArgumentException e) { throw refused(e); }

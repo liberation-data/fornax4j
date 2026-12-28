@@ -1346,8 +1346,9 @@ so it is more than a load of it is held to, never less, and it doesn't grow with
 tokens over all the model's slots (`context_length` times `--parallel`), the longer of the measurements' contexts,
 which the default 8192 is within. A size past that can't be sized before the download, and is answered as one too
 large to size: `memory_bytes` `-1`, `fits` and `pin_fits` `false`, `context_too_large`. Once the model is downloaded,
-each size is sized from its files. A model not on disk that the catalogue doesn't have (a Hub reference not
-downloaded) is a `404`, as for a load.
+each size is sized from its files. The Hub isn't asked: the figures, and the files an access policy decides the
+estimate on (those a download would fetch, at the commit and hash the catalogue pins), come with the server. A model
+not on disk that the catalogue doesn't have (a Hub reference not downloaded) is a `404`, as for a load.
 
 `download_bytes` is what downloading the model still takes: the catalogue's size of each of its files not in the
 model cache or a model folder, less what an interrupted download of it left, which a download resumes; `0` for a model
