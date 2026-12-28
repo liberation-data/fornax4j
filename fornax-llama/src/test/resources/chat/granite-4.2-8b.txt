@@ -1,0 +1,2 @@
+What is the capital of France? Answer in one word.	Okay, the user is asking for the capital of France and wants a one-word answer. I need to keep it simple. The capital of France is Paris. That's one word. No extra words. Just "Paris".	
+Name the largest planet in the solar system.	Okay, the user is asking for the largest planet in the solar system. That's a straightforward astronomy question. I know Jupiter is the largest planet. I should just state that clearly. No need for extra info unless they ask. Keep it	

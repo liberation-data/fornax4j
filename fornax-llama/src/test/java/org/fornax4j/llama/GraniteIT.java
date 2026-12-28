@@ -39,6 +39,9 @@ class GraniteIT {
     @AfterAll
     static void close() { if (model != null) model.close(); }
 
+    /** The same reasoning and answer as llama.cpp's own llama-server on the same file ({@code chat/granite-4.2-8b.txt}). */
+    @Test void answersAsLlamaServerDoes() { ChatReference.check("granite-4.2-8b", model); }
+
     /** Its template calls tools in a format of its own and takes thinking, as the catalogue declares. */
     @Test void listsTheTraitsItsTemplateHas() {
         assertEquals(Set.of(Capability.TOOLS, Capability.THINKING), ChatTemplates.SHARED.traits(gguf));
