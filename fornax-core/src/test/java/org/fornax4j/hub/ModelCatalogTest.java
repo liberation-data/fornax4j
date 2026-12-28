@@ -142,8 +142,8 @@ class ModelCatalogTest {
 
     /**
      * gemma4-e4b-q4 (#1403) is gemma4-e4b's Q4_0 model alone: the same repo and commit, one gguf part and no mmproj, so
-     * a text-only chat set. It declares chat and tools, not thinking (until #1392), nor images or audio, which need the
-     * mmproj it hasn't got.
+     * a text-only chat set. It declares chat, tools and thinking, as gemma4-e4b does, but not images or audio, which need
+     * the mmproj it hasn't got.
      */
     @Test void gemma4E4bQ4IsGemma4E4bsQ4_0AloneForText() {
         ModelSet q4 = ModelCatalog.require("gemma4-e4b-q4");
@@ -157,8 +157,11 @@ class ModelCatalogTest {
         assertEquals("gemma-4-E4B-it-Q4_0.gguf", gguf.file());
         assertEquals("a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2", gguf.sha256());
         assertNull(q4.license());   // Apache-2.0: nothing to flag
-        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS), ModelCatalog.declared(q4));
-        assertEquals(Set.of(Capability.GENERIC_TOOLS, Capability.THINKING), ModelCatalog.withoutTraits(q4));
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), ModelCatalog.declared(q4));
+        Set<Capability> e4b = new HashSet<>(ModelCatalog.declared(ModelCatalog.require("gemma4-e4b")));
+        e4b.removeAll(Set.of(Capability.VISION, Capability.AUDIO_INPUT));
+        assertEquals(e4b, ModelCatalog.declared(q4), "gemma4-e4b's, less what its mmproj gives");
+        assertEquals(Set.of(Capability.GENERIC_TOOLS), ModelCatalog.withoutTraits(q4));
         assertFalse(ModelCatalog.thinksTooLong("gemma4-e4b-q4"));
         assertTrue(q4.aliases().isEmpty(), "not a vision set, so no vision: alias");
     }

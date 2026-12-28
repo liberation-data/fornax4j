@@ -209,8 +209,7 @@ public final class ModelCatalog {
             Map.entry("hy-mt3-1.8b", EnumSet.of(CHAT, TOOLS, GENERIC_TOOLS, TRANSLATION)),
             Map.entry("hy-mt3-7b", EnumSet.of(CHAT, TOOLS, GENERIC_TOOLS, TRANSLATION)),
             Map.entry("gpt-oss-120b", EnumSet.of(CHAT, TOOLS, THINKING)),
-            // its template takes thinking; declared with #1392's fix, which keeps it off when asked (#1403)
-            Map.entry("gemma4-e4b-q4", EnumSet.of(CHAT, TOOLS)),
+            Map.entry("gemma4-e4b-q4", EnumSet.of(CHAT, TOOLS, THINKING)),   // gemma4-e4b's, less its mmproj's (#1403)
             Map.entry("qwen3-vl-4b", EnumSet.of(CHAT, VISION, TOOLS)),
             Map.entry("paddleocr-vl", EnumSet.of(CHAT, VISION, TOOLS, GENERIC_TOOLS, OCR)),
             Map.entry("glm-ocr", EnumSet.of(CHAT, VISION, TOOLS, GENERIC_TOOLS, OCR)),

@@ -283,7 +283,8 @@ models with the same files:
 
 The table is written from the catalogue (`./gradlew syncCatalog`), and the [Models page](/docs/models/) lists each
 model with its sizes, memory and license. `hy-mt3-1.8b` and `hy-mt3-7b` are chat models made for translation, and
-`gemma4-e4b` hears audio too. `ace-step` and `ace-step-xl` have the 4B lyric LM, which writes a song's words.
+`gemma4-e4b` hears audio too; `gemma4-e4b-q4` is its smaller Q4_0 model alone, without the mmproj, for text.
+`ace-step` and `ace-step-xl` have the 4B lyric LM, which writes a song's words.
 `qwen3-asr-0.6b` and `qwen3-asr-1.7b` give text only, with no word times. The `EMBEDDING` sets are
 text embedding models, which Fornax4j Server serves at `/v1/embeddings` and Java loads by name
 ([embeddings guide](/docs/guides/embeddings/)); Fornax4j Studio gets them only for a server. So is the `RERANK` set,
