@@ -1,8 +1,9 @@
 /**
- * The sharing spec (docs/sharing.md) states each rule once, numbered in its body, and its conformance checklist only
- * names and links those numbers, so the checklist can't say something the rules don't. Each check on a small fixture
- * first, then on the real page: every MUST or SHOULD in the body is inside a numbered rule, each rule is numbered once
- * in its own section, and the checklist lists each rule once and restates none. Run with `npm test`.
+ * F4J-001, the Fornax4j Shared Runtime Specification (docs/sharing.md), states each rule once, numbered in its body,
+ * and its conformance checklist only names and links those numbers, so the checklist can't say something the rules
+ * don't. Each check on a small fixture first, then on the real page: every MUST or SHOULD in the body is inside a
+ * numbered rule, each rule is numbered once in its own section, and the checklist lists each rule once and restates
+ * none. Run with `npm test`.
  *
  * The Markdown is read by the parser that renders the site, Sätteri, as Astro and Starlight set it up for docs pages,
  * so the test sees the same paragraphs, lists, quotes, tables, HTML and asides a reader does, and never splits blocks
@@ -311,7 +312,7 @@ test('a checklist that restates, adds, leaves out or reorders a rule fails', () 
 const PAGE = new URL('../content/docs/docs/sharing.md', import.meta.url);
 const release = process.env.FORNAX_DOCS_TAG;
 if (!existsSync(PAGE) && release) {
-    test('the sharing spec\'s page', { skip: `the docs of ${release} have no sharing spec yet` }, () => {});
+    test('F4J-001\'s page', { skip: `the docs of ${release} have no F4J-001 yet` }, () => {});
 } else {
     const page = parse(readFileSync(PAGE, 'utf8'));
     const headings = page.nodes.filter((n) => n.type === 'heading' && n.depth === 2).map(textOf);
@@ -323,7 +324,7 @@ if (!existsSync(PAGE) && release) {
     const rules = rulesOf(body);
     const ids = rules.map(([, s, n]) => `${s}.${n}`);
 
-    test('the sharing spec\'s body numbers its rules once each, in their own sections', () => {
+    test('F4J-001\'s body numbers its rules once each, in their own sections', () => {
         assert.ok(first >= 0 && first < list && list < after, `sections 1, 12 and 13 aren't found, in that order: ${headings}`);
         assert.ok(rules.length > 20, `only ${rules.length} rules`);
         assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), [], 'a rule numbered twice');
@@ -332,15 +333,15 @@ if (!existsSync(PAGE) && release) {
         }
     });
 
-    test('every MUST and SHOULD of the sharing spec\'s body is inside a numbered rule', () => {
+    test('every MUST and SHOULD of F4J-001\'s body is inside a numbered rule', () => {
         assert.deepEqual(looseOf(body), []);
     });
 
-    test('the sharing spec\'s checklist links each rule once, in order, and restates none', () => {
+    test('F4J-001\'s checklist links each rule once, in order, and restates none', () => {
         assert.deepEqual(checklistProblemsOf(checklist, ids), []);
     });
 
-    test('every link to a rule on the sharing spec goes to a rule there, and one that names a rule names that one', () => {
+    test('every link to a rule in F4J-001 goes to a rule there, and one that names a rule names that one', () => {
         const anchors = new Set(ids.map((id) => `#rule-${id.replace('.', '-')}`));
         for (const [link] of walk(page.nodes)) {
             if (link.type !== 'link') {

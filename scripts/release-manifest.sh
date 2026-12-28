@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# release-manifest.sh <dist dir> <version> [<released>]: writes <dist dir>/manifest.json, the release manifest the
-# sharing spec describes (website/src/content/docs/docs/sharing.md, "The release manifest", #1378), for the fornax-cli
+# release-manifest.sh <dist dir> <version> [<released>]: writes <dist dir>/manifest.json, the release manifest
+# F4J-001 describes (website/src/content/docs/docs/sharing.md, "The release manifest", #1378), for the fornax-cli
 # downloads in <dist dir>. The release's publish job runs it once it has built them, then signs the manifest with
 # minisign; release-assets attaches both to the GitHub release.
 #

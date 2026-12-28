@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# release-manifest.sh on a made-up release folder (#1378): the manifest has the spec's fields, an entry per fornax-cli
+# release-manifest.sh on a made-up release folder (#1378): the manifest has F4J-001's fields, an entry per fornax-cli
 # zip keyed by its platform, with the zip's URL, size, unzipped size, SHA-256 and signature URL; 0.y is the line before
 # 1.0 and the major version from 1.0; the docs and SHA256SUMS beside the zips are left out; no zip, a zip that names no
 # platform or can't be read, a bad version or time are refused; and arguments it can't take are a usage error.

@@ -1,6 +1,6 @@
 ---
-title: How every app shares Fornax4j
-description: The contract for apps that use Fornax4j on a desktop machine, a draft until 1.0. Find and join the one shared server, offer to install it when there is none, update it, share its models and the GPU, and opt out.
+title: Fornax4j Shared Runtime Specification (F4J-001)
+description: How every app shares Fornax4j. The contract for apps that use Fornax4j on a desktop machine, a draft until 1.0. Find and join the one shared server, offer to install it when there is none, update it, share its models and the GPU, and opt out.
 ---
 
 Fornax4j is a shared resource on each machine. Every app that uses it is a client of one Fornax4j Server per account,
@@ -8,13 +8,13 @@ not the owner of a private copy, so each model is downloaded once, loaded once a
 order. This page is the contract an app follows to take part, in any language. The words MUST, MUST NOT, SHOULD and
 MAY mean what [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) says they mean.
 
-This page is a draft until Fornax4j 1.0. Until then it may change in any way, and its changes aren't tracked or
-versioned.
+This page is the Fornax4j Shared Runtime Specification, F4J-001. It is a draft until Fornax4j 1.0, when it becomes
+F4J-001 1.0, versioned from then. Until then it may change in any way, and its changes aren't tracked or versioned.
 
 ## 1. Spec version and status
 
-- **Draft until Fornax4j 1.0.** Before 1.0 any part of this spec may change, and changes aren't tracked or
-  versioned. From 1.0 the spec is versioned. Its design is discussed on
+- **Draft until Fornax4j 1.0, when it becomes F4J-001 1.0, versioned from then.** Before 1.0 any part of this spec
+  may change, and changes aren't tracked or versioned. Its design is discussed on
   [#1024](https://github.com/liberation-data/fornax4j/issues/1024).
 - **Java 22 or newer for fornax-api.** fornax-api is compiled for Java 22 (class file version 66), so an app on Java 21
   or older can't load it. A client in another language needs no Java: the server runs on its own Java (section 3).
@@ -399,6 +399,18 @@ of whichever app started it. It is an offer, with its own yes.
 server, its install folder, its data directory or the model cache. Other apps use them. An app's uninstaller MAY remove
 only its own entry in the client registry (section 5), through Fornax4j.
 
+### Its natives
+
+<a id="rule-3-10" href="#rule-3-10">**Rule 3.10**</a> The shared server runs on the natives of the install it was
+started from, whoever starts it. `fornax server --detach` started by a launcher starts the server through that
+launcher again, which picks them as it did. Started without one to go through (by a launcher from before
+`-Dfornax.launcher`, or by `java -cp`), it passes the native library folders it runs on itself, its
+`fornax.library.path` then its `FORNAX_LIBRARY_PATH`, as `-Dfornax.library.path` on the server's command line, and
+never in the server's environment, which takes no `FORNAX_LIBRARY_PATH` from its caller. An app that renders the
+launcher for natives it keeps as a folder rather than a `fornax-natives` jar MUST write that folder into the launcher
+(its `@FORNAX_LIBRARY_PATH@` placeholder), and SHOULD render the launcher again from the template it ships whenever it
+updates, so that a launcher it wrote before isn't left behind with an older one's command line.
+
 ## 4. Versions and updates
 
 ### Compatibility lines
@@ -671,6 +683,7 @@ here, its MUSTs always and its SHOULDs as RFC 2119 says.
 - [Rule 3.7](#rule-3-7): the manifest's version and platform
 - [Rule 3.8](#rule-3-8): where the server goes, the install record and its folders
 - [Rule 3.9](#rule-3-9): uninstalling an app
+- [Rule 3.10](#rule-3-10): the server's natives, and a launcher an app renders
 - [Rule 4.1](#rule-4-1): the range of versions it works with
 - [Rule 4.2](#rule-4-2): the update prompt
 - [Rule 4.3](#rule-4-3): passing over an older install
