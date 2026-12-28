@@ -19,8 +19,8 @@ import java.util.regex.Pattern;
 
 /**
  * Checks a <a href="https://jedisct1.github.io/minisign/">minisign</a> signature with the JDK's Ed25519 (#1378): the
- * check an installer makes on a release's {@code manifest.json} before it trusts the SHA-256 of each archive in it (the
- * sharing spec, "What the installer checks"). {@link #FORNAX4J} holds Fornax4j's release key, the one the release
+ * check an installer makes on a release's {@code manifest.json} before it trusts the SHA-256 of each archive in it
+ * (F4J-001, "What the installer checks"). {@link #FORNAX4J} holds Fornax4j's release key, the one the release
  * workflow signs with; {@link #of} takes another, for tests.
  *
  * <p>Releases sign in minisign's legacy mode ({@code minisign -S -l}), so the signature is Ed25519 over the file
@@ -200,7 +200,7 @@ public final class Minisign {
      * the manifest is without reading the still-unchecked JSON: for the latest manifest, it asked for no version.
      *
      * <p>The installer then checks the returned version equals the manifest's own {@code version} field, and, when it
-     * asked for a version, that one (the sharing spec's Rule 3.7): so another release's manifest, signed as that
+     * asked for a version, that one (F4J-001, Rule 3.7): so another release's manifest, signed as that
      * release's, is refused.
      *
      * @return the version the trusted comment names
