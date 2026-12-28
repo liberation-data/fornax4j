@@ -1043,7 +1043,7 @@ jobs:
           acct=$(getent passwd "$(id -un)" | cut -d: -f6)
           "$acct/.local/bin/fornax" --version | grep -Fx "fornax $VERSION"
 
-      # The release manifest (#1378): manifest.json, as the sharing spec describes it, for the fornax-cli downloads
+      # The release manifest (#1378): manifest.json, as F4J-001 describes it, for the fornax-cli downloads
       # above: an entry per platform with its URL, size, unzipped size, SHA-256 and signature's URL. release-assets
       # attaches it, so releases/latest/download/manifest.json is always the latest release's.
       - name: Write the release manifest

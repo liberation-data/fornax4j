@@ -418,6 +418,7 @@ class ServerModelsTest {
         EVERY_KIND.put("speech:kokoro", "kokoro");
         EVERY_KIND.put("transcription:whisper-base.en", "whisper-base.en");
         EVERY_KIND.put("stems:" + STEMS, STEMS);
+        EVERY_KIND.put("video:ltx-2.5-distilled", "ltx-2.5-distilled");
         EVERY_KIND.put("rerank:" + RERANKER, RERANKER);
     }
 
@@ -429,7 +430,7 @@ class ServerModelsTest {
         expected.add("chat:qwen3-0.6b");
         assertEquals(expected.stream().sorted().toList(), ids.stream().map(String::valueOf).sorted().toList(),
                 "each by its preset's id where it is one of this computer's, else the set's or the server's name;"
-                        + " no video model, which no server serves yet (#554)");
+                        + " a video model too (#1206)");
 
         // kind, capabilities in the server's spelling, and the preset's name, engine and settings
         Object[][] rows = {
@@ -442,6 +443,7 @@ class ServerModelsTest {
                         "Whisper base.en", "whisper.cpp"},
                 {"stems:" + STEMS, "stems", List.of("stems"), STEMS, "stems.cpp"},
                 {"rerank:" + RERANKER, "rerank", List.of("rerank"), RERANKER, "llama.cpp"},
+                {"video:ltx-2.5-distilled", "video", List.of("video"), "LTX-2.5 22B (recommended)", "stable-diffusion.cpp"},
         };
         for (Object[] row : rows) {
             var m = listed((String) row[0]);
@@ -467,6 +469,9 @@ class ServerModelsTest {
         assertEquals(3L, ((Map<String, Object>) listed("image:qwen-image-edit").get("defaults")).get("maxRefImages"));
         assertEquals(4L, ((Map<String, Object>) listed("image:flux2-klein").get("defaults")).get("maxRefImages"));
         assertNull(((Map<String, Object>) listed("image:qwen-image-2512").get("defaults")).get("maxRefImages"));
+        // a video preset's size and recipe, as the Video window reads them (#1206)
+        var video = (Map<String, Object>) listed("video:ltx-2.5-distilled").get("defaults");
+        assertEquals(List.of(true, true), List.of(video.get("twoStage"), video.get("cfgFixed")), video.toString());
         assertEquals(true, ((Map<String, Object>) listed("transcription:whisper-base.en").get("defaults")).get("words"));
         assertEquals(Map.of(), listed("speech:kokoro").get("defaults"));
 
@@ -554,18 +559,17 @@ class ServerModelsTest {
         }
     }
 
-    /** A model listed as one kind isn't reached by an id of another; video, which no server serves yet, isn't an id. */
+    /** A model listed as one kind isn't reached by an id of another. */
     @Test void aModelIsManagedOnlyAsTheKindItIsListedAs() throws Exception {
         serveEveryKind();
-        for (String id : List.of("chat:kokoro", "image:kokoro", "speech:qwen3-0.6b", "rerank:qwen-image", "image:ace-step-turbo")) {
+        for (String id : List.of("chat:kokoro", "image:kokoro", "speech:qwen3-0.6b", "rerank:qwen-image", "image:ace-step-turbo",
+                "video:qwen-image", "image:ltx-2.5-distilled")) {
             for (String path : List.of("/api/models/load", "/api/models/unload")) {
                 var r = call("POST", path, Json.write(Json.obj("id", id)));
                 assertEquals(409, r.statusCode(), id + " " + path + ": " + r.body());
                 assertEquals(Placement.MODEL_NOT_SERVED, Json.object(r.body()).get("code"), id);
             }
         }
-        var r = call("POST", "/api/models/load", Json.write(Json.obj("id", "video:ltx-2.5-distilled")));
-        assertEquals(400, r.statusCode(), r.body());
         assertEquals(List.of(), remote.manages, "nothing asked of the server");
     }
 

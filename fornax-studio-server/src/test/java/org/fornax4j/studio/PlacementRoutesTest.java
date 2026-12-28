@@ -87,8 +87,7 @@ class PlacementRoutesTest {
      * shows, and nothing runs here instead (fornax4j#417); what only reads stays open.
      */
     @Test void withAServerWhatHasNoRemotePathIsRefusedBeforeItsBodyIsRead() throws Exception {
-        String[][] refused = {{"/api/video", "video"}, {"/api/hub/token", "hubToken"}};
-        for (String[] r : refused) assertNotSupported("POST", r[0], "not json", r[1]);
+        assertNotSupported("POST", "/api/hub/token", "not json", "hubToken");
         assertNotSupported("POST", "/api/hub/token", "{\"token\": \"hf_x\"}", "hubToken");
         assertEquals(Json.obj("tokenSet", false), Json.object(call("GET", "/api/hub", null).body()), "no token was set");
         assertEquals(200, call("GET", "/api/models", null).statusCode());

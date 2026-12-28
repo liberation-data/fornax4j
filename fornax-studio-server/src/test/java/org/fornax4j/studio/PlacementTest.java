@@ -48,7 +48,7 @@ class PlacementTest {
      * token) isn't supported.
      */
     static final Map<String, Object> SERVER_FEATURES = Json.obj("chat", "server", "tools", "server", "inspect", "server",
-            "image", "server", "song", "server", "video", "unsupported", "transcription", "server", "stems", "server",
+            "image", "server", "song", "server", "video", "server", "transcription", "server", "stems", "server",
             "load", "server", "pull", "server", "hubToken", "unsupported");
 
     /**
@@ -70,11 +70,30 @@ class PlacementTest {
         try (var p = of("FORNAX_SERVER", "not a url", Placement.MARKER, "settings")) {
             assertTrue(p.onServer());
             assertEquals(SERVER_FEATURES, Features.of(p, p.health()));
-            var e = assertThrows(Features.NotSupported.class, () -> Features.require(p, Features.Feature.VIDEO));
+            var e = assertThrows(Features.NotSupported.class, () -> Features.require(p, Features.Feature.HUB_TOKEN));
             assertEquals(Features.NOT_SUPPORTED, e.getMessage());
             Features.require(p, Features.Feature.CHAT);   // chat goes to the placement, which says why it can't
             Features.require(p, Features.Feature.IMAGE);   // and so does an image (fornax-studio#143)
+            Features.require(p, Features.Feature.VIDEO);   // and a video (fornax4j#1206)
         }
+    }
+
+    /**
+     * Video is off on a server whose health says it makes none (no ffmpeg there, fornax4j#1206), and only then: one that
+     * says it does, or doesn't say, is sent the clip. With no server, video runs here whatever a health said.
+     */
+    @Test void videoIsOffWhereTheServersHealthSaysItMakesNone() {
+        var none = new Placement.Health(true, true, true, Placement.Idle.UNSAID, List.of(), false);
+        try (var p = of("FORNAX_SERVER", "not a url", Placement.MARKER, "settings")) {
+            assertEquals("off", Features.of(p, none).get("video"));
+            var off = new HashMap<>(SERVER_FEATURES);
+            off.put("video", "off");
+            assertEquals(off, Features.of(p, none), "the rest as before");
+            for (Boolean said : Arrays.asList(true, null))
+                assertEquals("server", Features.of(p, new Placement.Health(true, true, true, Placement.Idle.UNSAID,
+                        List.of(), said)).get("video"), String.valueOf(said));
+        }
+        try (var p = Placement.here()) { assertEquals("local", Features.of(p, none).get("video")); }
     }
 
     // ---- where it runs ----
