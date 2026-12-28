@@ -66,12 +66,18 @@ class Gemma4E4bQ4IT {
         assertNull(Json.get(r, "message", "reasoning_content"), "thought with thinking off: " + r);
     }
 
+    /** A question it thinks about: asked something trivial with thinking on, Gemma 4 answers without a thought. */
+    static final String PUZZLE = """
+            {"messages": [{"role": "user", "content": "A bat and a ball cost $1.10 in total. The bat costs $1.00 more \
+            than the ball. How much does the ball cost?"}],
+             "temperature": 0, "seed": 1, "max_tokens": %d}""";
+
     @Test
     void keepsItsThoughtApartFromTheAnswer() {
-        Object r = chat(CAPITAL.formatted(2048), true);
+        Object r = chat(PUZZLE.formatted(2048), true);
         assertEquals("stop", Json.get(r, "finish_reason"), String.valueOf(r));
         String text = (String) Json.get(r, "message", "content");
-        assertTrue(text.toLowerCase(Locale.ROOT).contains("paris"), text);
+        assertTrue(text.contains("0.05") || text.contains("5 cents"), text);
         assertFalse(text.contains("<|channel>") || text.contains("<channel|>"), "its thought in the answer: " + text);
         Object reasoning = Json.get(r, "message", "reasoning_content");
         assertTrue(reasoning instanceof String t && !t.isBlank(), "no reasoning_content: " + r);
