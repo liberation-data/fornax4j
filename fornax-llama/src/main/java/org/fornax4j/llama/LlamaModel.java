@@ -667,11 +667,12 @@ public final class LlamaModel implements FailableModel, GpuWork {
      * temperature <= 0 means greedy. seed -1 means random. maxTokens <= 0 means until end-of-turn or context full.
      *
      * <p>{@code thinking} false asks a model whose chat template can turn its reasoning off (Qwen3.5, Qwen3's hybrids,
-     * OCRia-1) to answer without it, as {@code "enable_thinking": false} does in a {@link #chatJson} request. A model
+     * OCRia-1, Granite 4.2) to answer without it, as {@code "enable_thinking": false} does in a {@link #chatJson} request. A model
      * with no such switch ignores it. true, the default, leaves the template as it is.
      *
      * <p>{@code reasoningEffort} is how long a model whose template takes it reasons: "low", "medium" or "high"
-     * (gpt-oss). null, the default, leaves it to the template; a model whose template doesn't take it ignores it.
+     * (gpt-oss; Granite 4.2's template reads "low" alone, and reasons as by default at the others). null, the default,
+     * leaves it to the template; a model whose template doesn't take it ignores it.
      *
      * <p>{@code frequencyPenalty} is OpenAI's {@code frequency_penalty}, from -2 to 2, as a {@link #chatJson} request's:
      * above 0 the model repeats itself less. null, the default, is none; 0 is none too. A chat only: {@link #complete}

@@ -84,8 +84,8 @@ context: send the whole conversation every time, with earlier replies as `Messag
 | `topP` | 0.9 | nucleus sampling |
 | `minP` | 0.05 | min-p sampling |
 | `seed` | -1 | -1 means random |
-| `thinking` | `true` | `false` asks a thinking model to answer without reasoning, where its chat template can turn it off (Qwen3.5, Qwen3's hybrids); other models ignore it |
-| `reasoningEffort` | `null` | `"low"`, `"medium"` or `"high"`: how long a model whose template takes it reasons (gpt-oss); `null` leaves it to the template |
+| `thinking` | `true` | `false` asks a thinking model to answer without reasoning, where its chat template can turn it off (Qwen3.5, Qwen3's hybrids, Granite 4.2); other models ignore it |
+| `reasoningEffort` | `null` | `"low"`, `"medium"` or `"high"`: how long a model whose template takes it reasons (gpt-oss; Granite 4.2 reads `"low"` alone); `null` leaves it to the template |
 
 <!-- snippet: LanguageModels#options -->
 ```java
