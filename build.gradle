@@ -54,7 +54,9 @@ allprojects {
 
 def osName = System.getProperty('os.name').toLowerCase()
 def os = osName.contains('mac') ? 'macos' : osName.contains('win') ? 'windows' : 'linux'  // as native/build.sh names it
-def arch = System.getProperty('os.arch').replace('amd64', 'x86_64').replace('aarch64', 'arm64')
+// as native/build.sh names it too, by `uname -m`: x86_64, and aarch64 on Linux but arm64 on macOS
+def arch = System.getProperty('os.arch').replace('amd64', 'x86_64')
+if (os == 'macos') arch = arch.replace('aarch64', 'arm64')
 def nativeDir = file("build/native/${os}-${arch}-${findProperty('fornax.backend')}")
 
 // ./gradlew resolveDependencies: downloads every external dependency of every resolvable configuration in every
