@@ -3884,6 +3884,31 @@ class AccessTest {
     }
 
     /**
+     * Once the policy fails on one model a load unloaded, its report decides on no more, as a 409's holders don't
+     * (#733): each would wait for the policy as long, so every model after it is left out unasked.
+     */
+    @Test void aLoadsReportDecidesOnNoMoreModelsOnceThePolicyFails() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherLoaded(f -> f.id().equals(CHAT) ? 600 * MB : 450 * MB);   // both idle ones go to make room for the chat
+        assertEquals(200, sendAs("POST", "/v1/models/" + THIRD + "/load", null, "admin").statusCode());
+        var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        decide = (c, a) -> {
+            if (!c.name().equals("alice") || !a.kind().equals("info") || a.model().equals(CHAT)) return Decision.allow();
+            asked.add(a.model());
+            if (a.model().equals(OTHER)) throw new IllegalStateException("down");
+            return Decision.allow();
+        };
+        String ask = "{\"model\": \"" + CHAT + "\", \"stream\": true, \"messages\": [{\"role\": \"user\", "
+                + "\"content\": \"Hi\"}]}";
+
+        var r = sendAs("POST", "/v1/chat/completions", ask, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.body().contains("\"unloaded\":[]}"), "the one it failed on, and the one after: " + r.body());
+        assertEquals(List.of(OTHER), asked, "the first unloaded, then no more");
+    }
+
+    /**
      * A model loaded whose files are gone from disk since is still decided on, as what it was decided on when loaded:
      * it is hidden from a caller the rules refuse, not named because its files can no longer be read.
      */

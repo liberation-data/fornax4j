@@ -205,6 +205,8 @@ class ModelPoolChurnTest {
                     () -> { loaded.incrementAndGet(); return new Fake(); }));
             assertEquals(0, loaded.get(), "its loader never ran");
             assertEquals(0, pool.loadedBytes());
+            assertTrue(pool.room("b", 100).fits(), "its reservation given back: the whole budget is free");
+            assertEquals(0, entry(pool, "a").churn().loads(), "no load counted");
             pool.acquire("b", 100, Fake::new).close();   // the whole budget: a's reservation was given back
         }
     }
