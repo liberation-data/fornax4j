@@ -69,17 +69,20 @@ final class SaveFolders {
      */
     record Folder(Path path, boolean studioMade, String place) {
         /**
-         * Writes the file {@code name} here with {@code writer}: in a folder Studio made, created first as an empty
-         * file only its owner can read and write, so it is never readable by others while it is written. Should the
-         * writer fail, a file left empty is removed, and the failure thrown.
+         * Writes the file {@code name} here with {@code writer}, which must write into the file it is given, not make it
+         * again: created first, new ({@code CREATE_NEW}: a file already there, the person's own included, is never
+         * written over, {@link java.nio.file.FileAlreadyExistsException}), and in a folder Studio made as one only its
+         * owner can read and write, so it is never readable by others while it is written. Should the writer fail, the
+         * file it made is removed, and the failure thrown.
          */
         Path write(String name, Writer writer) throws IOException {
             Path file = path.resolve(name);
             if (studioMade && posix(path)) Files.createFile(file, PRIVATE_FILE);
+            else Files.createFile(file);
             try {
                 writer.write(file);
             } catch (IOException | RuntimeException | Error e) {
-                try { if (Files.isRegularFile(file) && Files.size(file) == 0) Files.delete(file); }
+                try { Files.deleteIfExists(file); }   // the one made above: nothing else is at this name
                 catch (IOException ignored) { /* the failure is what is said */ }
                 throw e;
             }

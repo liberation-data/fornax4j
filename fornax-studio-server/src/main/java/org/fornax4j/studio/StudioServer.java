@@ -140,7 +140,7 @@ import java.util.regex.Pattern;
  * POST /api/stems                  splits a WAV into its stems on the server (status, done | error); with no server, refused (needs a server)
  *                                  Image, song, video and stems take saveTo, a place's id (GET /api/settings/files): what they make is written to that folder, else to the kind's in Settings → Files,
  *                                  else to the outputs ({@link SaveFolders}); a place unknown, gone or not writable is a 409 (code save_folder_unusable, place) saying how to fix it, before any work starts
- * GET  /api/outputs/{file}         an image, song, video or stem made, from the studio's home, or one this backend wrote to a place since it started
+ * GET  /api/outputs/{file}         an image, song, video or stem made, from the studio's home, or one this backend wrote to a place since it started (while it is the file written there: not one replaced or changed since)
  * GET  /api/catalogue              Fornax's model sets: what of each is on disk (with a server, on its disk), capabilities (as the catalogue declares them), licence, gated, downloading; and following, the references being downloaded
  * POST /api/models/plan  {id, with?, token?}   what getting one would download (with a set's optional groups, as a pull takes with), and the free disk ({@link Pulls#plan}; with a server, -1: the server checks its own); 403 (reason, termsUrl) for a gated repo, or (reason TOKEN_REFUSED) a token the Hub refused for a repo that isn't gated, 503 (reason OFFLINE) under HF_HUB_OFFLINE for one not on disk, 502 for another answer from the Hub
  * POST /api/models/lookup  {name, token?}   a Hugging Face reference's (or, for an embedding model a server knows by a short name, bge-m3, its pinned reference's: the id the answer gives) files, size, licence (as its card states it, or null), gated, architecture, kind and poolingType (from the start of its GGUF: what the listing will say it is, and its pooling type; null when not read) and cardUnreadable (why the card couldn't be read, too large included, or null) ({@link Lookups#lookup}); 403 gated (or TOKEN_REFUSED, as for a plan), 404 no such repo or revision, 503 (reason OFFLINE) under HF_HUB_OFFLINE, the Hub not asked, 422 (reason NOT_GGUF, ARCHITECTURE or ENCODER) one Studio wouldn't run, 400 not a reference or a tag that matches several models
@@ -307,7 +307,34 @@ public final class StudioServer {
      * Outputs written this run outside the outputs folder (to a place), by name, so that {@code /api/outputs/{name}}
      * serves them: only what this backend wrote, never another file in the person's folder.
      */
-    private final Map<String, Path> madeElsewhere = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Made> madeElsewhere = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * A file written to a place: where, and its file key, size and time then, so a file replaced or changed there since
+     * is not served.
+     */
+    private record Made(Path file, Object key) {
+        static Made of(Path file) { return new Made(file, key(file)); }
+
+        /**
+         * The file key, size and modified time of {@code file} itself, not of what a link there names (the key TRUE
+         * where the file system has none); null for no regular file there.
+         */
+        static Object key(Path file) {
+            try {
+                var a = Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes.class, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                return !a.isRegularFile() ? null
+                        : List.of(a.fileKey() != null ? a.fileKey() : Boolean.TRUE, a.size(), a.lastModifiedTime());
+            } catch (IOException e) { return null; }
+        }
+
+        /** The file, while it is still the one written (a regular file, not a link, as it was); else null. */
+        Path current() {
+            Object now = key(file);
+            return now != null && now.equals(key) ? file : null;
+        }
+    }
+
     /** The secret every request but health must carry, or null for none ({@code FORNAX_STUDIO_SECRET}). */
     private final byte[] secret;
     static final String SECRET_HEADER = "X-Fornax-Studio-Secret";
@@ -1426,7 +1453,8 @@ public final class StudioServer {
                 var img = lease.model().paint(request, (s, n, secs) -> sse.stream("progress", Json.obj("step", s, "steps", n, "secondsPerStep", secs)));
                 double seconds = (System.nanoTime() - t0) / 1e9;
                 String name = "image-" + stamp() + ".png";
-                Path file = saved(out, name, f -> ImageIO.write(img, "png", f.toFile()));
+                // into the file made, not ImageIO.write(File), which deletes it and makes it again with the umask
+                Path file = saved(out, name, f -> { try (var o = Files.newOutputStream(f)) { ImageIO.write(img, "png", o); } });
                 sse.send("done", Json.obj("url", "/api/outputs/" + name, "file", file.toString(),
                         "width", width, "height", height, "steps", steps, "cfg", cfg, "seed", seed, "seconds", seconds,
                         "secondsPerStep", seconds / Math.max(1, steps), "refImages", refs.size(), "stub", studio.stubbed(Catalog.Kind.image),
@@ -2458,7 +2486,10 @@ public final class StudioServer {
         String name = ex.getRequestURI().getPath().substring("/api/outputs/".length());
         if (!OUTPUT_NAME.matcher(name).matches()) { error(ex, 404, Json.obj("error", "not found")); return; }
         Path file = studio.outputs().resolve(name);
-        if (!Files.isRegularFile(file)) file = madeElsewhere.get(name);   // written to a place this run (saved)
+        if (!Files.isRegularFile(file)) {   // written to a place this run (saved), and not replaced there since
+            Made made = madeElsewhere.get(name);
+            file = made == null ? null : made.current();
+        }
         if (file == null || !Files.isRegularFile(file)) { error(ex, 404, Json.obj("error", "not found")); return; }
         String type = name.endsWith(".png") ? "image/png" : name.endsWith(".wav") ? "audio/wav"
                 : name.endsWith(".mp4") ? "video/mp4" : "application/json";
@@ -2840,7 +2871,7 @@ public final class StudioServer {
      */
     private Path saved(SaveFolders.Folder out, String name, SaveFolders.Writer writer) throws IOException {
         Path file = out.write(name, writer);
-        if (!out.path().equals(studio.outputs())) madeElsewhere.put(name, file);
+        if (!out.path().equals(studio.outputs())) madeElsewhere.put(name, Made.of(file));
         return file;
     }
 

@@ -96,6 +96,32 @@ class SaveFoldersRoutesTest {
                 "only what this backend wrote is served from a place");
     }
 
+    /** A file Studio wrote to a place, replaced there since (by another file, or a link to one), is no longer served. */
+    @Test void aReplacedFileInAPlaceIsNotServed() throws Exception {
+        Path chosen = Files.createDirectories(dir.resolve("chosen"));
+        String place = addPlace(chosen);
+        Path secret = Files.writeString(dir.resolve("secret.txt"), "not Studio's");
+        for (boolean link : new boolean[] {false, true}) {
+            var done = event(call("POST", "/api/image", IMAGE + ", \"saveTo\": \"" + place + "\"}").body(), "done");
+            Path file = Path.of((String) done.get("file"));
+            assertEquals(200, call("GET", (String) done.get("url"), null).statusCode());
+            Files.delete(file);
+            if (link) {
+                try { Files.createSymbolicLink(file, secret); }
+                catch (UnsupportedOperationException | java.io.IOException e) { continue; }
+            } else Files.writeString(file, "not Studio's");
+            assertEquals(404, call("GET", (String) done.get("url"), null).statusCode(), link ? "a link" : "another file");
+        }
+    }
+
+    /** An image written to a folder Studio made stays 0600: its writer doesn't make the file again with the umask. */
+    @Test void anImageInTheOutputsIsPrivate() throws Exception {
+        var done = event(call("POST", "/api/image", IMAGE + "}").body(), "done");
+        Path file = Path.of((String) done.get("file"));
+        if (SaveFolders.posix(file))
+            assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(file)));
+    }
+
     @Test void settingsChooseTheKindsFolderAndNoSaveToKeepsTheOutputs() throws Exception {
         var none = event(call("POST", "/api/image", IMAGE + "}").body(), "done");
         assertEquals(studio.outputs(), Path.of((String) none.get("file")).getParent(), "the default, as before the migration");

@@ -214,6 +214,33 @@ class SaveFoldersTest {
         assertEquals("rwxr-x---", mode(folders(false).resolve(SaveFolders.Kind.IMAGE, null).path()), "set on create only");
     }
 
+    /** Never over a file already there, the person's own in a folder they chose included; and that file is kept. */
+    @Test void aFileAlreadyThereIsNeverWrittenOverNorRemoved() throws Exception {
+        var f = folders(false);
+        Path chosen = Files.createDirectories(dir.resolve("chosen"));
+        String id = add(f, chosen);
+        for (var out : List.of(f.resolve(SaveFolders.Kind.IMAGE, id), f.resolve(SaveFolders.Kind.IMAGE, null))) {
+            Path mine = Files.writeString(out.path().resolve("image-1.png"), "mine");
+            Path empty = Files.createFile(out.path().resolve("image-2.png"));
+            assertThrows(java.nio.file.FileAlreadyExistsException.class,
+                    () -> out.write("image-1.png", p -> Files.write(p, new byte[] {1})));
+            assertEquals("mine", Files.readString(mine), out.path().toString());
+            assertThrows(IOException.class, () -> out.write("image-2.png", p -> { throw new IOException("failed"); }));
+            assertTrue(Files.exists(empty), "an empty file it didn't make is left: " + out.path());
+        }
+    }
+
+    @Test void aWriterThatFailsPartWayLeavesNothingInAChosenFolder() throws Exception {
+        var f = folders(false);
+        Path chosen = Files.createDirectories(dir.resolve("chosen"));
+        var out = f.resolve(SaveFolders.Kind.VIDEO, add(f, chosen));
+        assertThrows(IOException.class, () -> out.write("video-1.mp4", p -> {
+            Files.write(p, new byte[] {1, 2});
+            throw new IOException("ffmpeg failed");
+        }));
+        assertFalse(Files.exists(chosen.resolve("video-1.mp4")), "its own half-written file removed");
+    }
+
     @Test void aWriterThatFailsLeavesNoEmptyFile() throws Exception {
         var out = folders(false).resolve(SaveFolders.Kind.VIDEO, null);
         assertThrows(IllegalStateException.class, () -> out.write("video-1.mp4", p -> { throw new IllegalStateException("ffmpeg failed"); }));
