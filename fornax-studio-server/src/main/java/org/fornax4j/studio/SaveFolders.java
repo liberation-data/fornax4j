@@ -100,6 +100,8 @@ final class SaveFolders {
         static final String UNUSABLE = "save_folder_unusable";
         /** FORNAX_STUDIO_HOME is set: every output goes to its outputs, and no place can be chosen. */
         static final String HOME_SET = "home_set";
+        /** A video for a place with no ffmpeg: its frames can't be kept there, so it isn't made. */
+        static final String NEEDS_FFMPEG = "needs_ffmpeg";
 
         final String code;
         final String place;

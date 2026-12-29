@@ -139,7 +139,7 @@ import java.util.regex.Pattern;
  * POST /api/transcribe             speech to text from a WAV, with Whisper or Qwen3-ASR (status, progress, done | error); with a server, there (status, done | error)
  * POST /api/stems                  splits a WAV into its stems on the server (status, done | error); with no server, refused (needs a server)
  *                                  Image, song, video and stems take saveTo, a place's id (GET /api/settings/files): what they make is written to that folder, else to the kind's in Settings → Files,
- *                                  else to the outputs ({@link SaveFolders}); a place unknown, gone or not writable is a 409 (code save_folder_unusable, place) saying how to fix it, before any work starts
+ *                                  else to the outputs ({@link SaveFolders}); a place unknown, gone or not writable is a 409 (code save_folder_unusable, place) saying how to fix it, before any work starts; a video for a place with no ffmpeg is a 409 needs_ffmpeg, as its frames can't be kept there
  * GET  /api/outputs/{file}         an image, song, video or stem made, from the studio's home, or one this backend wrote to a place since it started (while it is the file written there: not one replaced or changed since)
  * GET  /api/catalogue              Fornax's model sets: what of each is on disk (with a server, on its disk), capabilities (as the catalogue declares them), licence, gated, downloading; and following, the references being downloaded
  * POST /api/models/plan  {id, with?, token?}   what getting one would download (with a set's optional groups, as a pull takes with), and the free disk ({@link Pulls#plan}; with a server, -1: the server checks its own); 403 (reason, termsUrl) for a gated repo, or (reason TOKEN_REFUSED) a token the Hub refused for a repo that isn't gated, 503 (reason OFFLINE) under HF_HUB_OFFLINE for one not on disk, 502 for another answer from the Hub
@@ -365,7 +365,7 @@ public final class StudioServer {
         this(studio, port, Mp4.find(setting("fornax.studio.ffmpeg", "FORNAX_STUDIO_FFMPEG", "")));
     }
 
-    /** ffmpeg: the one that makes a video's .mp4, or null for none (a video then fails, saying where its frames are). */
+    /** ffmpeg: the one that makes a video's .mp4, or null for none (a video then fails, saying where its frames are; one for a place is refused before any work). */
     StudioServer(Studio studio, int port, String ffmpeg) throws IOException {
         this(studio, port, ffmpeg, Pulls.standard(studio.catalog()));
     }
@@ -1833,6 +1833,11 @@ public final class StudioServer {
             videoOnServer(ex, req, out);
             return;
         }
+        // the outputs keep a clip's frames when there is no ffmpeg to make its mp4; a place doesn't, so it would be lost
+        if (!out.studioMade() && ffmpeg == null)
+            throw new SaveFolders.Refused(SaveFolders.Refused.NEEDS_FFMPEG, out.place(), "Saving a video to " + out.path()
+                    + " needs ffmpeg, which writes its mp4, and none was found: install ffmpeg (on the PATH, or set "
+                    + "FORNAX_STUDIO_FFMPEG), or save it to Studio's outputs.");
         var m = studio.model(Json.str(req, "model", ""), Catalog.Kind.video);
         var d = m.defaults();
         String prompt = Json.str(req, "prompt", "").trim();
@@ -1881,8 +1886,7 @@ public final class StudioServer {
                     // folder while it runs, and stay there should ffmpeg fail
                     file = saved(out, name, f -> {
                         if (out.studioMade()) Mp4.write(video, f, ffmpeg);
-                        else if (ffmpeg == null) throw new IllegalStateException(Mp4.NO_FFMPEG);
-                        else Files.write(f, Mp4.encode(video, ffmpeg, true));
+                        else Files.write(f, Mp4.encode(video, ffmpeg, true));   // ffmpeg checked before any work
                     });
                 } catch (IOException e) {
                     throw new java.io.UncheckedIOException(e);
