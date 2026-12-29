@@ -344,7 +344,7 @@ out=$(NATIVES_PROPERTIES=$real "$here/natives-central.sh" natives check 2>&1) &&
 if grep -q '^artifact\.sha256\.' "$real"; then want=1 text="delete those lines"; else want=0 text="isn't on Maven Central"; fi
 [ "$rc" = "$want" ] && [[ $out == *"$text"* ]] || { echo "FAILED: the real natives.properties: $rc $out"; exit 1; }
 # artifact.inputs hashes these files' bytes (settings.gradle): a CRLF checkout would fail every build
-for f in native/build.sh native/engines.properties native/exports.map native/fornax_engine.h fornax-llama/native/fornax_llama.cpp; do
+for f in native/build.sh native/winpthreads.sh native/engines.properties native/exports.map native/fornax_engine.h fornax-llama/native/fornax_llama.cpp; do
   [ "$(git -C "$here/.." check-attr eol "$f")" = "$f: eol: lf" ] || { echo "FAILED: $f isn't eol=lf in .gitattributes"; exit 1; }
 done
 out=$("$here/natives-central.sh" nonsense check 2>&1) && rc=0 || rc=$?
