@@ -1081,8 +1081,14 @@ public final class FornaxHub {
         }
     }
 
-    /** A file an import takes: named by an absolute path, there, and a regular file (a link to one is followed). */
-    static void requireImportable(Path file) {
+    /**
+     * Refuses a file {@link #importFile} wouldn't take, before anything is read or written: one not named by an absolute
+     * path, not there, a folder, or not a regular file (a link to one is followed). For a server that checks a path it is
+     * sent before it asks for the import.
+     *
+     * @throws IllegalArgumentException saying which
+     */
+    public static void requireImportable(Path file) {
         Objects.requireNonNull(file, "file");
         if (!file.isAbsolute()) throw new IllegalArgumentException("the file to import is named by an absolute path, not " + file);
         java.nio.file.attribute.BasicFileAttributes a;

@@ -119,6 +119,10 @@ import java.util.function.Function;
  *       or its download stopped, its partial files deleted ({@link Builder#downloadRoute}); a model named by reference
  *       served from then on, and saved in the {@link Builder#dataDir}, if any, to be served again at start while its
  *       files are in the cache ({@link SavedRequested})</li>
+ *   <li>{@code POST /v1/models/{id}/import}: a model file on this machine ({@code {"path", "pin"}}) put into the cache
+ *       only as the bytes the catalogue pins for the model, and pinned after if asked; its {@code outcome}
+ *       ({@code written}, {@code present}, {@code wrong}, {@code other}) in the reply, its progress in
+ *       {@code GET /v1/models}; behind the same key and switch as a download ({@link #importModel})</li>
  *   <li>{@code POST /v1/embeddings}: a string or an array of them, as floats or base64</li>
  *   <li>{@code POST /v1/rerank}: documents scored against a query by a reranker, best first, in the shape llama-server,
  *       Jina and Cohere use ({@code query}, {@code documents}, {@code top_n}; {@code results} of {@code index} and
@@ -847,6 +851,8 @@ public final class FornaxServer implements AutoCloseable {
                 if (post) return ex -> download(ex, id);
                 if (method.equals("DELETE")) return ex -> cancelDownload(ex, id);
             }
+            if (rest.endsWith("/import") && rest.length() > "/import".length() && post)
+                return ex -> importModel(ex, rest.substring(0, rest.length() - "/import".length()));
             if (rest.endsWith("/estimate") && rest.length() > "/estimate".length() && get) {
                 String id = rest.substring(0, rest.length() - "/estimate".length());
                 return ex -> estimate(ex, id);
@@ -1131,7 +1137,7 @@ public final class FornaxServer implements AutoCloseable {
      */
     static String allowed(String path) {
         if (path.startsWith("/v1/models/") && path.lastIndexOf('/') > "/v1/models/".length() - 1) {
-            if (path.endsWith("/load") || path.endsWith("/unload")) return "GET, HEAD, POST";
+            if (path.endsWith("/load") || path.endsWith("/unload") || path.endsWith("/import")) return "GET, HEAD, POST";
             if (path.endsWith("/pin") || path.endsWith("/download")) return "GET, HEAD, POST, DELETE";
         }
         if (path.equals("/v1/videos")) return "GET, HEAD, POST";
@@ -1597,6 +1603,55 @@ public final class FornaxServer implements AutoCloseable {
         if (!downloadRoute) throw routeOff();
         json(ex, 200, listed(engines.cancelDownload(id)));
     }
+
+    /**
+     * Imports a model file on this machine into the server's cache ({@link Engines#importModel}): the body
+     * {@code {"path": "<absolute path>", "pin": false}}, and the reply, once the file is in place, found or refused, a 200
+     * with the model as {@code GET /v1/models} lists it after and {@code "import": {"outcome", "message"}}, the outcome
+     * {@code written}, {@code present}, {@code wrong} or {@code other}. With {@code "pin": true} the model is then pinned,
+     * as {@code POST /v1/models/{id}/pin} pins it (saved where there is a data directory), whatever was found; a pin that
+     * doesn't fit is refused as that route refuses it, the file imported all the same. Turned off with the download routes
+     * ({@link Builder#downloadRoute}), and behind the same key. The path names a file on the server's machine, which it
+     * reads: it must be absolute and a regular file (a link to one is followed), or it is a 400 on {@code path}
+     * ({@code invalid_path}), and nothing is read. What it holds is only ever placed as the catalogue's bytes for the
+     * model, never as anything else: bytes with another sha256 are a 400 ({@code checksum_mismatch}), with nothing left
+     * of them. While bytes are placed, the listing has the model downloading, with how far; a failure then is its
+     * {@code state.error}, as a download's is.
+     */
+    private void importModel(HttpExchange ex, String id) throws IOException {
+        if (!downloadRoute) throw routeOff();
+        Map<String, Object> body = Json.object(body(ex));
+        if (!(body.get("path") instanceof String path) || path.isBlank())
+            throw ApiError.badRequest("path must be the absolute path of a model file on the server's machine", "path");
+        Object pin = body.getOrDefault("pin", false);
+        if (!(pin instanceof Boolean pinned)) throw ApiError.badRequest("pin must be true or false", "pin");
+        java.nio.file.Path file;
+        try {
+            file = java.nio.file.Path.of(path);
+            org.fornax4j.hub.FornaxHub.requireImportable(file);
+        } catch (java.nio.file.InvalidPathException e) {
+            throw new ApiError(400, "invalid_request_error", "not a path: " + path, "path", INVALID_PATH);
+        } catch (IllegalArgumentException e) {
+            throw new ApiError(400, "invalid_request_error", e.getMessage(), "path", INVALID_PATH);
+        }
+        Engines.Imported r = engines.importModel(id, file);
+        Map<String, Object> out;
+        if (pinned) {
+            String model = r.model().id();
+            Engines.Listed m;
+            try { m = engines.manage(model, LocalProvider.Action.PIN, 0); }
+            catch (ApiError e) { throw e.about(model, pinned(model)); }
+            if (pins != null) pins.changed(engines, m.id(), LocalProvider.Action.PIN, 0, m.contextLength());
+            out = listed(m);
+        } else {
+            out = listed(r.model());
+        }
+        out.put("import", Json.obj("outcome", r.outcome().name().toLowerCase(Locale.ROOT), "message", r.message()));
+        json(ex, 200, out);
+    }
+
+    /** The code of an import's path that isn't an absolute path to a regular file it can read. */
+    static final String INVALID_PATH = "invalid_path";
 
     private static ApiError routeOff() {
         return new ApiError(404, "invalid_request_error", "this server doesn't download models: it was started with "

@@ -1239,6 +1239,32 @@ final class ProviderEngines implements Engines {
         return l != null ? l : listed(id, models.use(id), pooled());   // not on disk: as one not loaded
     }
 
+    /**
+     * Through the runtime ({@link LocalRuntime#importModel}), but only a model a route here serves ({@link #requireRoute}),
+     * as a download is. What the import refuses is a 400: a name the catalogue doesn't pin {@code model_not_importable},
+     * a file it can't read {@code invalid_path}, bytes that aren't the catalogue's {@code checksum_mismatch}, each on
+     * {@code path} but the first; the disk's and the cache's refusals as {@link ApiError#download} says (a 409
+     * {@code insufficient_disk}, a 500 {@code cache_not_writable}).
+     */
+    @Override public Imported importModel(String model, java.nio.file.Path file) {
+        requireRoute(model);
+        org.fornax4j.hub.ImportResult r;
+        try { r = runtime.importModel(model, file); }
+        catch (IllegalArgumentException e) {
+            if (e.getCause() instanceof java.io.IOException)
+                throw new ApiError(400, "invalid_request_error", e.getMessage(), "path", FornaxServer.INVALID_PATH);
+            throw new ApiError(400, "invalid_request_error", e.getMessage(), null, NOT_IMPORTABLE);
+        } catch (org.fornax4j.hub.HubException e) {
+            if (e.reason() == org.fornax4j.hub.HubException.Reason.CHECKSUM_MISMATCH)
+                throw new ApiError(400, "invalid_request_error", e.getMessage(), "path", "checksum_mismatch");
+            throw ApiError.download(e);
+        } catch (java.io.IOException e) { throw ApiError.download(e); }
+        catch (UncheckedIOException e) { throw ApiError.download(e.getCause()); }   // the disk, resolving it for the gate
+        String id = r.set().id();
+        Listed l = listedNow(id);
+        return new Imported(l != null ? l : listed(id, models.use(id), pooled()), r.outcome(), r.message());
+    }
+
     /** The model by id as {@link #models} lists it now, or null. */
     private Listed listedNow(String id) {
         for (Listed l : models()) if (l.id().equals(id)) return l;
