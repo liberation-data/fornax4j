@@ -10,8 +10,8 @@ This page takes you from a fresh clone to a song, its lyrics and its cover art, 
 Then it shows what your own application needs.
 
 :::note[Just want to use Fornax4j in your app?]
-You don't need to build anything on Linux or Windows with Vulkan, or on a Mac. [Set up on your platform](/docs/platforms/)
-has the steps for each platform, including ROCm and CUDA. This page builds Fornax4j from source.
+You don't need to build anything on Linux with Vulkan or on a Mac. [Set up on your platform](/docs/platforms/) has the
+steps for each platform, including ROCm and CUDA. This page builds Fornax4j from source.
 :::
 
 :::tip[Just want to try the models?]
@@ -34,8 +34,8 @@ and fetches Java if you have none: `jbang fornax@fornax4j`. [Installing it](/doc
 
 - **JDK 25**, to build Fornax4j. Apps that use Fornax4j need Java 22 or newer, where the Foreign Function & Memory API is
   final.
-- **CMake, Ninja and a C++17 compiler**, to build the engines. On Windows, MSYS2's UCRT64 toolchain (see
-  [Building the natives yourself](/docs/platforms/#building-the-natives-yourself)).
+- **CMake, Ninja and a C++17 compiler**, to build the engines. On Windows, MSYS2's UCRT64 toolchain (experimental: see
+  [Platforms](/docs/platforms/#windows)).
 - **The SDK for your GPU backend.** For Vulkan, the Vulkan headers, `glslc` and SPIRV-Headers. On Fedora:
 
   ```sh
@@ -165,7 +165,7 @@ java -Dfornax.library.path="$PWD/build/native/linux-x86_64-vulkan" \
      --enable-native-access=ALL-UNNAMED -jar your-app.jar
 ```
 
-Fornax4j looks for each library (`libfornax_llama.so`, `.dylib` on macOS, `fornax_llama.dll` on Windows) in this order:
+Fornax4j looks for each library (`libfornax_llama.so`, or `.dylib` on macOS) in this order:
 
 1. `-Dfornax.<name>.lib=<file>`: an exact file, for example `-Dfornax.fornax_llama.lib=/opt/fornax/libfornax_llama.so`;
 2. each directory in `-Dfornax.library.path` (separated by your platform's path separator);

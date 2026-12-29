@@ -42,16 +42,14 @@ The natives, one jar per platform and GPU backend, each with all seven engines' 
 |---|---|---|
 | `fornax-natives-linux-x86_64-vulkan` | Linux x86-64 (glibc 2.39 or newer: Ubuntu 24.04, Fedora 40 or newer) | Vulkan (AMD, Intel, NVIDIA) |
 | `fornax-natives-macos-aarch64-metal` | macOS 13.3 or newer on Apple silicon | Metal |
-| `fornax-natives-windows-x86_64-vulkan` | Windows 10 or 11 on x86-64 | Vulkan (AMD, Intel, NVIDIA) |
-| `fornax-natives-windows-x86_64-cpu` | Windows 10 or 11 on x86-64 | none: the CPU, for a machine with no GPU |
 
-`fornax-natives` is a POM that depends on the one for the building machine (Maven only): on Windows, the Vulkan one.
+`fornax-natives` is a POM that depends on the one for the building machine (Maven only).
 
 The natives jars have a version of their own: the release that last changed them, which may be an earlier one than the
 rest. The BOM names it, so give a natives jar no version of its own, as below. Fornax4j refuses to load natives built
 from other sources than the ones its release names, and says which version it needs.
 
-On Linux and Windows, the GPU's Vulkan driver must be installed; on Linux it usually is. The Linux natives jar is about 130 MB.
+On Linux, the GPU's Vulkan driver must be installed; it usually is. The Linux natives jar is about 130 MB.
 
 The Java packages keep their names: `org.fornax4j`, `org.fornax4j.llama` and so on.
 
@@ -60,12 +58,8 @@ The Java packages keep their names: `org.fornax4j`, `org.fornax4j.llama` and so 
 In `build.gradle.kts`, pick the natives jar for the machine that builds:
 
 ```kotlin
-val os = System.getProperty("os.name")
-val fornaxNatives = when {
-    os.startsWith("Mac") -> "macos-aarch64-metal"
-    os.startsWith("Windows") -> "windows-x86_64-vulkan"
-    else -> "linux-x86_64-vulkan"
-}
+val fornaxNatives =
+    if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64-metal" else "linux-x86_64-vulkan"
 
 dependencies {
     implementation(platform("org.fornax4j:fornax-bom:0.4.10"))  // versions for everything below

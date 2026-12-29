@@ -1,12 +1,12 @@
 ---
 title: Set up on your platform
-description: Fornax4j step by step for each platform - Linux with Vulkan or ROCm, macOS with Metal, Windows with Vulkan, NVIDIA with CUDA.
+description: Fornax4j step by step for each platform - Linux with Vulkan or ROCm, macOS with Metal, NVIDIA with CUDA - and where Windows stands.
 ---
 
 import { Steps } from '@astrojs/starlight/components';
 
-Find your machine below and follow its steps. On Linux or Windows with any GPU, and on an Apple silicon Mac, you add Fornax4j
-from Maven Central and you're done. ROCm and CUDA mean building the engines once for your GPU.
+Find your machine below and follow its steps. On Linux with any GPU, and on an Apple silicon Mac, you add Fornax4j from Maven Central
+and you're done. ROCm and CUDA mean building the engines once for your GPU.
 
 | Platform | GPU | Natives | State |
 |---|---|---|---|
@@ -15,7 +15,7 @@ from Maven Central and you're done. ROCm and CUDA mean building the engines once
 | [Linux, ROCm](#linux-amd-with-rocm) | AMD | build them yourself | tested nightly |
 | [macOS, Metal](#macos-with-metal) | Apple silicon | published | tested nightly |
 | [NVIDIA, CUDA](#nvidia-with-cuda) | NVIDIA | build them yourself | tested weekly |
-| [Windows, Vulkan](#windows-amd-intel-or-nvidia-with-vulkan) | AMD, Intel, NVIDIA | published | tested in CI on a software Vulkan driver |
+| [Windows](#windows) | | build them yourself (experimental) | not tested on a GPU yet |
 
 Just want to try the models, with no code? [Fornax4j Studio](/docs/getting-started/#fornax4j-studio) installs on Linux
 and macOS. Or install the [`fornax` command](/docs/guides/cli/), on Linux x86_64 (Vulkan) or an Apple silicon Mac
@@ -157,42 +157,15 @@ tested yet): see [there](#linux-amd-intel-or-nvidia-with-vulkan).
 
 </Steps>
 
-## Windows: AMD, Intel or NVIDIA, with Vulkan
+## Windows
 
-Windows 10 or 11 on x86-64. One natives jar covers AMD, Intel and NVIDIA GPUs through Vulkan. CI builds it on every
-change and generates text with it, in process and in an isolated worker JVM; with no GPU on the runners, it runs on
-Mesa's software Vulkan driver, lavapipe.
-
-<Steps>
-
-1. **Check the GPU driver.** Install your GPU maker's own driver, which brings Vulkan: [Installing GPU drivers](/docs/gpu-drivers/#windows)
-   says which. `vulkaninfo --summary` should list your GPU. With no GPU, Fornax4j stops rather than run the Vulkan
-   build on the CPU, and says what to install.
-
-2. **Add Fornax4j to your build**: an engine module and the Windows natives jar. With Gradle:
-
-   ```kotlin
-   dependencies {
-       implementation(platform("org.fornax4j:fornax-bom:0.4.10"))
-       implementation("org.fornax4j:fornax-llama")
-       runtimeOnly("org.fornax4j:fornax-natives-windows-x86_64-vulkan")
-   }
-   ```
-
-   With Maven, `fornax-natives` brings in this jar on Windows: see [Maven and Gradle](/docs/maven-and-gradle/).
-
-3. **Run on Java 22 or newer**, with `--enable-native-access=ALL-UNNAMED`. The first call unpacks the natives jar
-   into `%LOCALAPPDATA%\fornax\cache`.
-
-</Steps>
-
-There's also a CPU build, `fornax-natives-windows-x86_64-cpu`, for a machine with no GPU. Name it in place of the
-Vulkan jar, or beside it with `-Dfornax.backend=cpu`.
-
-### Building the natives yourself
-
-`native/build.sh` builds the engines as DLLs in [MSYS2](https://www.msys2.org/)'s UCRT64 shell, for the CPU and Vulkan
-backends. Load them with `-Dfornax.library.path` and the full path of `build\native\windows-x86_64-<backend>`.
+There's no Windows natives jar yet, but `native/build.sh` builds the engines as DLLs in [MSYS2](https://www.msys2.org/)'s
+UCRT64 shell (experimental: CI builds the CPU and Vulkan backends, loads both from Java, and generates text with a
+small model on each, in process and in an isolated worker JVM; with no GPU on the runners, the Vulkan build runs on
+Mesa's software Vulkan driver, lavapipe, named with `GGML_VK_VISIBLE_DEVICES=0`: lavapipe is a CPU, so without that
+Fornax4j refuses it, as it would any Vulkan build with no GPU). Load them with
+`-Dfornax.library.path` and the full path of `build\native\windows-x86_64-<backend>`. Published natives follow in
+[#121](https://github.com/liberation-data/fornax4j/issues/121).
 
 Set `git config --global core.autocrlf false` before cloning, in Git for Windows and in MSYS2's git (which clones
 the engines): with Windows line endings, Fornax4j's patches to the engines don't apply. Then, in the UCRT64 shell:
