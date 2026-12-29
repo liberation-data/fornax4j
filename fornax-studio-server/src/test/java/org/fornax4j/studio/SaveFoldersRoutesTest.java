@@ -152,6 +152,41 @@ class SaveFoldersRoutesTest {
     }
 
     /**
+     * A video made here goes to the place saveTo names, the mp4 alone there and served, and one in the outputs stays
+     * 0600 though ffmpeg writes it; with an ffmpeg that writes its last argument, so no real one is needed.
+     */
+    @Test void aVideoMadeHereGoesToThePlaceAloneAndInTheOutputsStaysPrivate() throws Exception {
+        Path chosen = Files.createDirectories(dir.resolve("chosen"));
+        String place = addPlace(chosen);
+        Path fake = dir.resolve("fake-ffmpeg");
+        Files.writeString(fake, "#!/bin/sh\nfor a; do last=$a; done\nprintf mp4 > \"$last\"\n");
+        assertTrue(fake.toFile().setExecutable(true));
+        var working = new StudioServer(studio, 0, fake.toString());
+        working.folders = server.folders;
+        working.start();
+        try {
+            for (String saveTo : new String[] {place, null}) {
+                var r = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + working.port() + "/api/video"))
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\","
+                                + "\"width\": 160, \"height\": 128, \"frames\": 9, \"fps\": 8, \"steps\": 1, \"twoStage\": false"
+                                + (saveTo == null ? "" : ", \"saveTo\": \"" + saveTo + "\"") + "}")).build(), HttpResponse.BodyHandlers.ofString());
+                Path file = Path.of((String) event(r.body(), "done").get("file"));
+                assertEquals(saveTo == null ? studio.outputs() : chosen.toRealPath(), file.getParent(), r.body());
+                assertEquals("mp4", Files.readString(file));
+                assertEquals(1, count(file.getParent()), "the mp4 alone, its frames gone: " + file.getParent());
+                var served = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + working.port()
+                        + event(r.body(), "done").get("url"))).build(), HttpResponse.BodyHandlers.ofString());
+                assertEquals(200, served.statusCode());
+                assertEquals("mp4", served.body());
+                if (saveTo == null && SaveFolders.posix(file))
+                    assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(file)));
+            }
+        } finally {
+            working.stop();
+        }
+    }
+
+    /**
      * With no ffmpeg, a video for a place is refused before any work: its frames can't be kept in the person's folder,
      * as they are in the outputs, so a clip made would be lost when its mp4 can't be.
      */

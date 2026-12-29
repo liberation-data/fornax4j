@@ -859,4 +859,32 @@ class ServerRunsTest {
         assertEquals(remote.url(), detected.get("ranOn"));
         assertNull(remote.work.getLast().get("language"));
     }
+
+    // ---- save locations (fornax-studio#321) ----
+
+    /**
+     * Each output made on the server, image, song, video and every stem, goes to the place saveTo names, as one made
+     * here does, nothing of it in the outputs, and is served from there.
+     */
+    @Test void whatTheServerMakesGoesToThePlaceSaveToNames() throws Exception {
+        server.folders = new SaveFolders(dir.resolve("state").resolve(MemorySetting.FILE), studio.outputs(), false, Map.of());
+        Path chosen = Files.createDirectories(dir.resolve("chosen"));
+        var added = call("POST", "/api/settings/files", Json.write(Json.obj("add", chosen.toString())));
+        assertEquals(200, added.statusCode(), added.body());
+        String place = (String) Json.object(added.body()).get("added");
+        remote.videoPolls.add("\"status\":\"completed\",\"progress\":100");
+        List<Map<String, Object>> made = new ArrayList<>();
+        made.add(event(post("/api/image", Json.obj("model", "image:qwen-image-2512", "prompt", "a fox", "saveTo", place)).body(), "done"));
+        made.add(event(post("/api/song", Json.obj("model", "song:acestep-turbo", "caption", "folk", "duration", 1, "saveTo", place)).body(), "done"));
+        made.add(event(post("/api/video", clip("saveTo", place)).body(), "done"));
+        @SuppressWarnings("unchecked") var stems = (List<Map<String, Object>>) event(post("/api/stems",
+                Json.obj("model", "stems:htdemucs", "audio", wav(1), "saveTo", place)).body(), "done").get("stems");
+        made.addAll(stems);
+        assertEquals(7, made.size());
+        for (var done : made) {
+            assertEquals(chosen.toRealPath(), Path.of((String) done.get("file")).getParent(), done.toString());
+            output(done);
+        }
+        assertEquals(List.of(), Files.list(studio.outputs()).toList(), "nothing in the outputs");
+    }
 }
