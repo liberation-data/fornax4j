@@ -3909,6 +3909,29 @@ class AccessTest {
     }
 
     /**
+     * With rules, a load's report made with no call bound names no model it unloaded (#733): whoever hears it isn't
+     * known, so nothing is told rather than everything, and the policy isn't asked on no one's behalf.
+     */
+    @Test void aLoadsReportWithNoCallBoundNamesNothing() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherLoaded(f -> 600 * MB);
+        var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        decide = (c, a) -> {
+            if (a.kind().equals("info") && a.model().equals(OTHER)) asked.add(c.name());
+            return Decision.allow();
+        };
+        var runtime = engines.runtime();
+        String other = runtime.poolKey(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, OTHER));
+        var loading = new org.fornax4j.ModelPool.Loading("CHAT:" + CHAT, 600 * MB,
+                List.of(new org.fornax4j.ModelPool.Unloaded(other, 600 * MB, null)), Duration.ofSeconds(1), false);
+
+        assertNull(Access.current(), "no call bound on the test's thread");
+        assertEquals(List.of(), runtime.report(CHAT, loading).unloaded(), "named with no one to tell it to");
+        assertEquals(List.of(), asked, "the policy asked on no one's behalf");
+    }
+
+    /**
      * A load whose report no one is told (a chat that isn't streamed) asks the policy nothing about the models it
      * unloaded (#733): no wait on the policy for a report that goes nowhere, and no decision recorded for the call about
      * a model it was never told of.
