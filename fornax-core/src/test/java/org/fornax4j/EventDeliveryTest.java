@@ -149,4 +149,28 @@ class EventDeliveryTest {
         Thread.sleep(200);
         assertEquals(0, told.get());
     }
+
+    /** A report still waiting when the last event is queued is dropped too, though events before it are still given. */
+    @Test
+    void aReportWaitingWhenTheLastEventIsQueuedIsDropped() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        List<ListenEvent> given = new CopyOnWriteArrayList<>();
+        var told = new AtomicInteger();
+        var d = new EventDelivery("fornax-events-test-progress-over", e -> {
+            given.add(e);
+            entered.countDown();
+            ListeningTest.awaitIn(release, 20);
+        }, t -> {});
+        d.start();
+        d.event(new ListenEvent.SpeechStarted(0));
+        assertTrue(entered.await(20, TimeUnit.SECONDS));
+        d.progress(told::incrementAndGet);
+        d.event(new ListenEvent.SpeechEnded(1));
+        d.end();
+        release.countDown();
+        ListeningTest.await(() -> given.size() == 2, "the events before the end given");
+        Thread.sleep(100);   // a report would come by now
+        assertEquals(0, told.get(), "nothing told once the last event is queued");
+    }
 }
