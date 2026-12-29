@@ -965,6 +965,42 @@ class InProcessProviderTest {
         }
     }
 
+    /**
+     * A call that loads its model is told, as the load begins, what the pool unloaded to make room for it, by id, and
+     * about how long the load will take (#733): nothing unloaded where there was room, the model it evicted where there
+     * wasn't, and an estimate from its size until it has loaded before.
+     */
+    @Test
+    void aCallsLoadReportsWhatItUnloaded() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            String a = chatGguf("a.gguf").toString(), b = chatGguf("b.gguf").toString();
+            List<org.fornax4j.api.LoadReport> reports = new CopyOnWriteArrayList<>();
+            LoadListener reporting = LoadListener.reporting(reports::add, took -> {});
+            p.call(a, Capability.CHAT, reporting, (Engine e) -> null);
+            assertEquals(1, reports.size());
+            assertEquals(a, reports.getFirst().model(), "by id");
+            assertEquals(List.of(), reports.getFirst().unloaded(), "there was room");
+            long aBytes = p.pool().entries().getFirst().sizeBytes();
+            assertEquals(org.fornax4j.internal.LoadEstimate.of(aBytes), reports.getFirst().expectedLoad(),
+                    "never loaded: the estimate from its size");
+
+            // b, its file as large as a's, takes the whole budget: it fits only with a unloaded, and never over it
+            p.extraBytes = p.pool().room("b", 0).budgetBytes() - aBytes;
+            p.call(b, Capability.CHAT, reporting, (Engine e) -> null);
+            assertEquals(2, reports.size());
+            var report = reports.get(1);
+            assertEquals(b, report.model());
+            assertEquals(1, report.unloaded().size(), "" + report);
+            assertEquals(a, report.unloaded().getFirst().model(), "by id, not by pool key");
+            assertEquals(aBytes, report.unloaded().getFirst().bytes());
+            assertNotNull(report.unloaded().getFirst().reload(), "a's load was timed");
+            assertNull(report.unloaded().getFirst().expected(), "no one expects it back yet: it loads on its next use");
+
+            p.call(b, Capability.CHAT, reporting, (Engine e) -> null);
+            assertEquals(2, reports.size(), "loaded already: no load, no report");
+        }
+    }
+
     /** An async call's answer can carry its timing (a chat's Reply::withTiming), its listener still told the load. */
     @Test
     void anAsyncCallsAnswerIsStampedWithItsTiming() throws Exception {

@@ -449,14 +449,14 @@ final class Fake extends InProcessProvider implements Transcripts, JsonChat, Sep
             return call(id(), Capability.VIDEO, (Engine e) -> film(id(), e, request, p -> {}, null));
         }
 
-        /** As fornax-sd's: checked first, then the clip off the caller's thread, its load told as LOADING. */
+        /** As fornax-sd's: checked first, then the clip off the caller's thread, its load told as LOADING, with its report. */
         @Override public CompletableFuture<Video> videoAsync(VideoRequest request,
                 java.util.function.Consumer<VideoProgress> progress) {
             need(Capability.VIDEO);
             Requests.video(request);
             videoAsked.incrementAndGet();
-            LoadListener loads = LoadListener.of(() -> progress.accept(new VideoProgress(VideoProgress.Phase.LOADING,
-                    0, 0, 0, 1, 1, 0)), took -> {});
+            LoadListener loads = LoadListener.reporting(report -> progress.accept(new VideoProgress(
+                    VideoProgress.Phase.LOADING, 0, 0, 0, 1, 1, 0, null, report)), took -> {});
             return callAsync(id(), Capability.VIDEO, loads,
                     (Engine e, CompletableFuture<Video> out) -> film(id(), e, request, progress, out));
         }

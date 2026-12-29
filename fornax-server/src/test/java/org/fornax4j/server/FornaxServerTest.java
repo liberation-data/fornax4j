@@ -820,6 +820,26 @@ class FornaxServerTest {
     }
 
     /**
+     * A streamed chat whose load reports what it unloaded says so in a comment just before the load's own (#733), which
+     * other clients skip as they skip the rest, and fornax-api's client gives with its LOADING delta.
+     */
+    @Test void aStreamedChatsLoadReportIsACommentBeforeTheLoads() throws Exception {
+        String ask = "{\"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}";
+        engines.coldLoad = java.time.Duration.ofMillis(5);
+        engines.coldReport = new org.fornax4j.api.LoadReport("qwen3-4b", List.of(
+                new org.fornax4j.api.LoadReport.Unloaded("bge-m3", 2_000_000L, java.time.Duration.ofMillis(500))),
+                java.time.Duration.ofSeconds(2));
+        var cold = post("/v1/chat/completions", ask);
+        assertEquals(200, cold.statusCode());
+        assertTrue(cold.body().startsWith(": fornax load-report {\"model\":\"qwen3-4b\",\"expected_seconds\":2.0,"
+                + "\"unloaded\":[{\"id\":\"bge-m3\",\"bytes\":2000000,\"reload_seconds\":0.5,\"expected\":null}]}\n\n"
+                + ": fornax loading\n\n: fornax loaded 0.005\n\ndata: "), cold.body());
+        StringBuilder text = new StringBuilder();
+        for (Object e : events(cold.body())) if (get(e, "choices", 0, "delta", "content") instanceof String c) text.append(c);
+        assertEquals("Hello!", text.toString(), "the data as ever, after the comments");
+    }
+
+    /**
      * A model that fails as it loads, after the load's comment sent the status: an error event, with no loaded comment
      * and no [DONE].
      */

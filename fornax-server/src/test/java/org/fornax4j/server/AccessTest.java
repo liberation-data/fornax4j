@@ -3857,6 +3857,33 @@ class AccessTest {
     }
 
     /**
+     * A load's report names no model it unloaded that its caller may not know of (#733), as a 409's holders don't: a
+     * streamed chat that unloads the hidden model to make room reports nothing unloaded to her, and the model to a
+     * caller who may know of it. Hidden by the decision a listing makes, which is no refusal of her request.
+     */
+    @Test void aLoadsReportNamesNoModelItsCallerMayNotKnowOf() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherHiddenFromAlice();
+        otherLoaded(f -> 600 * MB);   // with the chat's 600 MB, over the 1 GB budget: the idle one goes
+        String ask = "{\"model\": \"" + CHAT + "\", \"stream\": true, \"messages\": [{\"role\": \"user\", "
+                + "\"content\": \"Hi\"}]}";
+
+        var r = sendAs("POST", "/v1/chat/completions", ask, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.body().startsWith(": fornax load-report {\"model\":\"" + CHAT + "\",\"expected_seconds\":"), r.body());
+        assertTrue(r.body().contains("\"unloaded\":[]}"), "the hidden model left out: " + r.body());
+        assertFalse(r.body().contains(OTHER), "names the hidden model: " + r.body());
+        assertEquals(Event.Outcome.COMPLETED, recordOf("alice", 200, CHAT).outcome(), "no refusal of her request");
+
+        assertEquals(200, sendAs("POST", "/v1/models/" + CHAT + "/unload", null, "admin").statusCode());
+        otherLoaded(f -> 600 * MB);
+        var told = sendAs("POST", "/v1/chat/completions", ask, "admin");
+        assertEquals(200, told.statusCode(), told.body());
+        assertTrue(told.body().contains("\"unloaded\":[{\"id\":\"" + OTHER + "\""), "named to her: " + told.body());
+    }
+
+    /**
      * A model loaded whose files are gone from disk since is still decided on, as what it was decided on when loaded:
      * it is hidden from a caller the rules refuse, not named because its files can no longer be read.
      */

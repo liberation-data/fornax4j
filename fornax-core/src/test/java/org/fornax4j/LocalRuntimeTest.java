@@ -809,4 +809,31 @@ class LocalRuntimeTest {
             assertEquals(LocalRuntime.Sizes.UNKNOWN, r.sizes(a.toString(), Capability.CHAT), "gone");
         }
     }
+
+    /**
+     * A pool's load as a report tells it (#733): the models it unloaded by id, a variant as the model it is a variant
+     * of and merged with it, those the host says its caller may not know of left out, and the expected time as the pool
+     * said it.
+     */
+    @Test
+    void aLoadsReportNamesWhatItUnloadedByIdAndOnlyWhatItsCallerMayKnowOf() {
+        try (var r = new LocalRuntime(settings(List.of()))) {
+            var loading = new ModelPool.Loading("VIDEO:ltx", 30, List.of(
+                    new ModelPool.Unloaded("CHAT:qwen3-4b", 10, java.time.Duration.ofSeconds(2)),
+                    new ModelPool.Unloaded("IMAGE:flux2-klein (with llm /models/encoder.gguf)", 7, null),
+                    new ModelPool.Unloaded("IMAGE:flux2-klein", 5, java.time.Duration.ofSeconds(4)),
+                    new ModelPool.Unloaded("CHAT:secret", 3, null)), java.time.Duration.ofSeconds(9), true);
+            r.reportsUnloaded(key -> !key.equals("CHAT:secret"));
+            org.fornax4j.api.LoadReport report = r.report("ltx", loading);
+            assertEquals("ltx", report.model());
+            assertEquals(java.time.Duration.ofSeconds(9), report.expectedLoad());
+            assertEquals(List.of(
+                    new org.fornax4j.api.LoadReport.Unloaded("qwen3-4b", 10, java.time.Duration.ofSeconds(2)),
+                    new org.fornax4j.api.LoadReport.Unloaded("flux2-klein", 12, java.time.Duration.ofSeconds(4))),
+                    report.unloaded(), "by id, the variant with its model; the hidden one left out");
+
+            r.reportsUnloaded(key -> { throw new IllegalStateException("a policy that is down, on purpose"); });
+            assertEquals(List.of(), r.report("ltx", loading).unloaded(), "what can't be decided isn't told");
+        }
+    }
 }
