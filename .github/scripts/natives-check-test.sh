@@ -11,7 +11,9 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
 lib() {  # lib <dir> <name> [function...]: lib<name>.so exporting each function (and one of its own)
   local dir=$1 name=$2; shift 2
-  { echo "int ${name//-/_}_own(void) { return 0; }"; for f in "$@"; do echo "int $f(void) { return 1; }"; done; } > "$tmp/$name.c"
+  # Its own function calls into libc, so the library needs glibc even where the linker drops unused libraries
+  # (Ubuntu links --as-needed), as every real engine does.
+  { echo "#include <string.h>"; echo "int ${name//-/_}_own(const char *s) { return (int) strlen(s); }"; for f in "$@"; do echo "int $f(void) { return 1; }"; done; } > "$tmp/$name.c"
   "$CC" -shared -fPIC -o "$dir/lib$name.so" "$tmp/$name.c"
 }
 set_of_libs() {  # set_of_libs <dir>: every engine's library, as native/build.sh leaves them
