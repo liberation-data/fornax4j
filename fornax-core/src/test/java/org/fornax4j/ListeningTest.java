@@ -799,6 +799,15 @@ class ListeningTest {
         feed(t, at48, CHUNK * 3);
         t.finish().get(20, TimeUnit.SECONDS);
         nearZero(t);
+
+        for (int rate : new int[] {8_000, 44_100}) {   // rates 16 kHz doesn't divide: down and up
+            float[] at = new float[(int) ((long) at16.length * rate / RATE)];
+            for (int i = 0; i < at.length; i++) at[i] = at16[(int) ((long) i * RATE / rate)];
+            var u = open(ListenOptions.of(rate));
+            feed(u, at, rate / 50);
+            u.finish().get(20, TimeUnit.SECONDS);
+            nearZero(u);
+        }
     }
 
     /** Closed or failed, it owes nothing. */
@@ -868,12 +877,36 @@ class ListeningTest {
     @Test
     void aProgressListenerThatThrowsEndsTheStream() throws Exception {
         var thrown = new IllegalStateException("the meter's bug");
-        var s = open(ListenOptions.of(RATE).withProgress(Duration.ofMillis(100), p -> { throw thrown; }));
+        var told = new AtomicInteger();
+        var s = open(ListenOptions.of(RATE).withProgress(Duration.ofMillis(100), p -> {
+            told.incrementAndGet();
+            throw thrown;
+        }));
         await(() -> !events.all.isEmpty() && events.all.getLast() instanceof ListenEvent.Failed, "the Failed");
         assertSame(thrown, ((ListenEvent.Failed) events.all.getLast()).error());
         assertTrue(done.await(20, TimeUnit.SECONDS));
         assertFalse(s.tellingProgress(), "cancelled with the failure");
         assertEquals(Duration.ZERO, s.backlog().orElseThrow());
+        Thread.sleep(400);
+        assertEquals(1, told.get(), "nothing told after the Failed");
+    }
+
+    /** A listener slower than its interval isn't flooded: the tellings due meanwhile are one, given once it returns. */
+    @Test
+    void aSlowListenerIsToldOnceForTheTellingsItMissed() throws Exception {
+        var release = new CountDownLatch(1);
+        var told = new AtomicInteger();
+        open(ListenOptions.of(RATE).withProgress(Duration.ofMillis(100), p -> {
+            if (told.incrementAndGet() == 1) {
+                try { release.await(); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+            }
+        }));
+        await(() -> told.get() == 1, "the first telling");
+        Thread.sleep(800);   // some eight tellings due meanwhile
+        release.countDown();
+        await(() -> told.get() >= 2, "the one waiting");
+        Thread.sleep(50);
+        assertTrue(told.get() <= 3, "one waited, not each missed: " + told.get());
     }
 
     /** The stream holds its window and its backlog, at the audio's rate. */

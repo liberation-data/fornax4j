@@ -292,7 +292,7 @@ final class Listening implements TranscriptionStream {
     /**
      * The audio fed that the detector hasn't heard yet: zero once closed or failed. Converted to 16 kHz as it is read,
      * so a caller's rate doesn't scale it; and the two counts, written on different threads, can be read a feed or a
-     * frame apart, so it never goes below zero. The resampler's millisecond or two of lag counts in it.
+     * frame apart, so it never goes below zero. The resampler's few milliseconds of lag count in it.
      */
     @Override public Optional<Duration> backlog() {
         synchronized (lock) { if (!going()) return Optional.of(Duration.ZERO); }
