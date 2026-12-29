@@ -1,0 +1,18 @@
+# shellcheck shell=bash
+# Sourced by native/build.sh and native/ffmpeg/build.sh, which link MinGW-w64's winpthreads into each Windows DLL they
+# build. winpthreads' licences (MIT, and BSD-3-Clause for the parts from Lockless Inc.) ask for its notice to go with
+# binary copies, so each build puts the toolchain's COPYING beside its DLLs as WINPTHREADS-COPYING, which their jars
+# carry (build.gradle), and fails without it. native/winpthreads-test.sh tests it.
+
+# winpthreads_copying <compiler> <destination>: copies the COPYING that MSYS2's winpthreads packages install under the
+# compiler's prefix (share/licenses/<package>/, the same file in each) to <destination>; fails, saying so, when the
+# toolchain has none.
+winpthreads_copying() {
+    local compiler licenses copying
+    compiler=$(command -v "$1" 2> /dev/null) || { echo "no compiler '$1': its toolchain's winpthreads licence goes with the DLLs" >&2; return 1; }
+    licenses=$(dirname "$compiler")/../share/licenses
+    # || true: a find that fails (no such folder) gets the message below, not a silent exit through set -e
+    copying=$(find "$licenses" -ipath '*winpthread*' -iname 'COPYING*' -type f 2> /dev/null | LC_ALL=C sort | head -1 || true)
+    [ -n "$copying" ] || { echo "no winpthreads licence under $licenses: winpthread is linked into the DLLs, and its notice goes with them" >&2; return 1; }
+    cp "$copying" "$2"
+}

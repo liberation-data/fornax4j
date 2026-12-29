@@ -39,6 +39,8 @@ export LC_ALL=C   # sort and comm agree on order
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
+# shellcheck source=native/winpthreads.sh
+. "$ROOT/native/winpthreads.sh"   # winpthreads_copying: the licence of what Windows' DLLs link in, as native/build.sh's
 LIBS="avutil swresample avcodec avformat"   # each needs only those before it
 
 prop() { awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2) }' "$2"; }
@@ -425,11 +427,7 @@ build() {
     cp "$tarball" "$out/"           # the exact source, for the -sources jar
     cp "$src/LICENSE.md" "$out/"    # ffmpeg's own summary of its licensing
     if [ "$OS" = windows ]; then    # winpthread is linked into the DLLs: its notice ships with them, or nothing does
-        # MSYS2's winpthreads and libwinpthread packages each install the same COPYING in share/licenses/<package>/.
-        # || true: a find that fails (no such folder) gets the message below, not a silent exit through set -e
-        copying=$(find "$(dirname "$(command -v gcc)")/../share/licenses" -ipath '*winpthread*' -iname 'COPYING*' 2> /dev/null | head -1 || true)
-        [ -n "$copying" ] || { echo "ffmpeg: no winpthreads licence under the toolchain's share/licenses" >&2; exit 1; }
-        cp "$copying" "$out/WINPTHREADS-COPYING"
+        winpthreads_copying gcc "$out/WINPTHREADS-COPYING" || { echo "ffmpeg: no WINPTHREADS-COPYING" >&2; exit 1; }
     fi
     echo "${args[*]/#--prefix=*/--prefix=<work>/install}" > "$work/configure.args"
     source_txt "$out" "$work" "$platform" || exit 1

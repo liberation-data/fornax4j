@@ -145,7 +145,8 @@ name (`unzip` the jar and run `sha256sum * | sha256sum` in that folder to check 
 at once after it, in a pull request of their own, as for ONNX Runtime.
 
 **Changing ffmpeg or the shim** (its version, tarball or commit, `platforms`, `configure`, the allowlist, `build.sh`,
-`probe.c`, `COPYING.LGPLv2.1`, `NOTICE`, or `fornax_av.c`, `fornax_av.h`, `shim_test.c` and `fornax_av_sandbox.c` in `native/ffmpeg/`): every
+`probe.c`, `COPYING.LGPLv2.1`, `NOTICE`, or `fornax_av.c`, `fornax_av.h`, `shim_test.c` and `fornax_av_sandbox.c` in `native/ffmpeg/`,
+or `native/winpthreads.sh`, which `build.sh` sources): every
 build fails until `artifact.inputs` in `ffmpeg.properties` is the hash of the new inputs, and its message gives the
 hash. In the same pull request, raise `artifact.version` (a new ffmpeg version starts again at `-1`; anything else
 raises the build number), set `artifact.inputs`, and delete the `artifact.sha256` lines. A new release tarball needs
@@ -377,7 +378,7 @@ fornax-core is built knowing the hash its engines bind to. Loading from a native
 none (0.4.3's and earlier), fails with a message naming both versions: one built from other sources may not export the
 functions this fornax-core calls. Libraries from a folder (`fornax.library.path`, `FORNAX_LIBRARY_PATH`) aren't checked.
 
-**Changing the native sources** (`native/build.sh`, `engines.properties`, `exports.map`, the headers in `native/`, the
+**Changing the native sources** (`native/build.sh`, `native/winpthreads.sh`, `engines.properties`, `exports.map`, the headers in `native/`, the
 patches in `native/patches/`, or a module's shim in `fornax-*/native/`): every build fails until `artifact.inputs` in
 `natives.properties` is the hash of the new inputs, and its message gives the hash. The first such change in a
 release's cycle also sets `artifact.version` to that release (the message says so) and deletes the `artifact.sha256`

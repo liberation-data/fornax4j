@@ -96,9 +96,15 @@ fi
 
 COMMON="-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_SHARED_LIBS=OFF $COMMON_OS ${CMAKE_EXTRA:-}"
 
-# winpthread linked in on Windows, like the GCC runtime; dlopen is POSIX only.
+# winpthread linked in on Windows, like the GCC runtime; dlopen is POSIX only. Its licence goes beside the DLLs, as
+# WINPTHREADS-COPYING, for the natives jar (build.gradle): taken first, so a toolchain without it builds nothing.
 THREADS=-lpthread; DL=-ldl
-[ "$OS" = windows ] && { THREADS="-Wl,-Bstatic -lwinpthread -Wl,-Bdynamic"; DL=""; }
+if [ "$OS" = windows ]; then
+    THREADS="-Wl,-Bstatic -lwinpthread -Wl,-Bdynamic"; DL=""
+    # shellcheck source=native/winpthreads.sh
+    . "$ROOT/native/winpthreads.sh"
+    winpthreads_copying "$CXX" "$OUT/WINPTHREADS-COPYING" || exit 1
+fi
 
 ggml_archives() {  # every static ggml lib under a build dir, as one link group (they reference each other)
     group $(find "$1" \( -name 'libggml*.a' -o -name 'ggml*.a' \) | sort)   # ggml names them without lib on Windows

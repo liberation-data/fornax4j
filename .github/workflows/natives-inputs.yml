@@ -10,6 +10,7 @@ on:
     paths:
       - native/natives.properties
       - native/build.sh
+      - native/winpthreads.sh
       - native/engines.properties
       - native/exports.map
       - native/*.h

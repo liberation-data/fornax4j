@@ -439,6 +439,7 @@ configure(subprojects.findAll { it.name.startsWith('fornax-ffmpeg-') }) { p ->
                     'fornax_av.c', 'fornax_av.h', 'shim_test.c', 'fornax_av_sandbox.c'
             into 'native/ffmpeg'
         }
+        from(rootProject.file('native/winpthreads.sh')) { into 'native' }   // build.sh sources it
         doFirst {
             def file = new File(dir, tarball)
             if (!file.isFile()) throw new GradleException("$platform: no $tarball in $dir, the source its libraries were built from")
@@ -499,6 +500,14 @@ configure(subprojects.findAll { it.name.startsWith('fornax-natives-') }) { p ->
         // The name the JDK would derive from the file name has a segment that starts with a digit ("64"), which the
         // module path rejects, so name it: org.fornax4j.natives.linux_x86_64_vulkan.
         manifest { attributes 'Automatic-Module-Name': "org.fornax4j.natives.${platform.replace('-', '_')}" }
+        // Windows' DLLs link winpthread in (native/build.sh), so its licence, which build.sh copied from the toolchain,
+        // goes beside the NOTICE (#896); a Windows jar without it fails, as the ffmpeg jars do.
+        if (ext == 'dll') {
+            from(libs) { include 'WINPTHREADS-COPYING'; into 'META-INF' }
+            doFirst {
+                if (!new File(libs, 'WINPTHREADS-COPYING').isFile()) throw new GradleException("$platform: no WINPTHREADS-COPYING in $libs: winpthread is linked into its DLLs (run native/build.sh again)")
+            }
+        }
         // A release ships every engine; a local build may have only some of them.
         def required = providers.gradleProperty('fornax.natives.require').map { it.toBoolean() }.getOrElse(false)
         if (required) doFirst {

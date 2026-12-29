@@ -18,6 +18,7 @@ on:
   pull_request:
     paths:
       - native/ffmpeg/**
+      - native/winpthreads.sh
       - fornax-av/**
       - .github/workflows/ffmpeg.yml
       - .github/jdk-pins.txt
