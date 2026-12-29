@@ -1290,4 +1290,40 @@ class FornaxHubTest {
         }
         assertThrows(CancellationException.class, () -> t.result().join());
     }
+
+    /**
+     * A plan asks the Hub only about the parts not on disk, each with a CHECKING event at its own index; takes a pinned
+     * part's commit, hash and size from the Hub's answer, less what an interrupted download of it left, which the pull
+     * resumes; and offline refuses at the first part not on disk, naming it, asking nothing (#1408).
+     */
+    @Test void aPlanAsksOnlyForMissingPartsAtTheirIndexAndResumesThePrimarysPartial() throws Exception {
+        var a = fake.add(REPO, "a.gguf", 2_000, true);
+        var b = fake.add(REPO, "b.gguf", 3_000, true);
+        hub().pull(set("a", Part.of("a", REPO, "a.gguf")), PullListener.NONE);
+        String commit = FakeHub.commit(REPO);
+        var set = set("ab", Part.of("a", REPO, "a.gguf"),
+                new Part("b", List.of(new ModelSet.Source(REPO, "b.gguf", commit, b.etag()))));
+        Path incomplete = new CacheLayout(cache).incomplete(REPO, b.etag());
+        Files.createDirectories(incomplete.getParent());
+        Files.write(incomplete, java.util.Arrays.copyOf(b.content(), 700));
+
+        int heads = fake.heads.get();
+        var e = assertThrows(HubException.class, () -> hub(fake.token).offline(true).build().plan(set));
+        assertEquals(Reason.OFFLINE, e.reason());
+        assertTrue(e.getMessage().startsWith("ab: " + REPO + " b.gguf is not on disk, and "), e.getMessage());
+        assertEquals(heads, fake.heads.get(), "offline asks nothing");
+
+        var item = hub().plan(set).items().get(1);
+        assertEquals(List.of(commit, b.etag(), 3_000L, 700L, 2_300L),
+                List.of(item.commit(), item.etag(), item.size(), item.bytesOnDisk(), item.bytesToDownload()));
+        assertEquals(heads + 1, fake.heads.get(), "one request, for the missing part only");
+
+        List<PullProgress> events = Collections.synchronizedList(new ArrayList<>());
+        Path p = hub().pull(set, events::add).get("b");
+        var checks = events.stream().filter(x -> x.phase() == Phase.CHECKING).map(x -> List.of(x.part().role(), x.index(), x.count())).toList();
+        assertEquals(List.of(List.<Object>of("b", 1, 2)), checks);
+        assertArrayEquals(b.content(), Files.readAllBytes(p));
+        assertTrue(fake.ranges.contains(b.etag() + " bytes=700-"), fake.ranges.toString());
+        assertNotNull(a);
+    }
 }

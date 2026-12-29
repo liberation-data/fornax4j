@@ -1326,12 +1326,42 @@ window it isn't, else as a load is held (`memory_bytes` within `available_bytes`
 own pin counted as free if it is pinned. So a size may fit for a load and not for a pin, as 8192 tokens don't above,
 beside an 8.5 GB pinned model. `pin_reason` says why a pin wouldn't be let in, as the pin checks, in this order:
 `context_too_large`, `pin_cap_exceeded` (its refusal is the `insufficient_memory` 409 with `pin_cap_bytes`), then
-`insufficient_memory`. A model not on disk is a `404`, and one that takes no size a `400`, as for a load. Nothing is
-loaded or unloaded.
+`insufficient_memory`. One that takes no size is a `400`, as for a load. Nothing is loaded, unloaded or
+downloaded.
+
+Each entry also says how it was sized, and what the model's download would take of the disk, so that an app can ask,
+before it offers a model, whether this computer can run it and has room for it:
+
+```json
+{"context_length": 8192, "memory_bytes": 5465345884, "fits": true, "budget_bytes": 25769803776,
+ "available_bytes": 17179869184, "pin_fits": true, "pin_cap_bytes": 12884901888, "pinned_bytes": 0,
+ "sized": "measured", "download_bytes": 2497281120, "disk_free_bytes": 214748364800, "disk_fits": true}
+```
+
+`sized` is `files` for a model on disk, sized from its files as above. A [catalogue](/docs/models/) language model
+that isn't downloaded yet is answered too, sized from the catalogue: by the largest peak memory
+[measured](/docs/catalogue-benchmarks/) for it (`measured`), else by 1.2 times its download (`estimated`), and weighed
+against the budget and the pin cap as a model on disk is. That figure is the whole process's peak running the model,
+so it is more than a load of it is held to, never less, and it doesn't grow with the context: it covers up to 10,240
+tokens over all the model's slots (`context_length` times `--parallel`), the longer of the measurements' contexts,
+which the default 8192 is within. A size past that can't be sized before the download, and is answered as one too
+large to size: `memory_bytes` `-1`, `fits` and `pin_fits` `false`, `context_too_large`. Once the model is downloaded,
+each size is sized from its files. The Hub isn't asked: the figures, and the files an access policy decides the
+estimate on (those a download would fetch, at the commit and hash the catalogue pins), come with the server. A model
+not on disk that the catalogue doesn't have (a Hub reference not downloaded) is a `404`, as for a load.
+
+`download_bytes` is what downloading the model still takes: the catalogue's size of each of its files not in the
+model cache or a model folder, less what an interrupted download of it left, which a download resumes; `0` for a model
+on disk. `disk_free_bytes` is what is free on the disk the model cache is on, and `disk_fits` says whether a
+[download](#downloading-a-model) would find room there now, by the download's own check: `download_bytes` within the
+free bytes, with the server's reserve (1 GB) kept. It is always `true` for a model on disk. Where the cache's disk
+can't link a file into its snapshot, a download also copies it there; `disk_fits` doesn't count that copy, and the
+download itself still refuses for it. These are the same for every size of one answer.
+
 With an [access policy](/docs/guides/server-plugins/#rules-and-records), a caller it doesn't let `observe` the
-server gets each size without the server-wide totals, `budget_bytes`, `available_bytes`, `pin_cap_bytes` and
-`pinned_bytes`, which tell how much the server's other callers hold: `context_length`, `memory_bytes`, `fits` and
-`pin_fits`, with their reasons, stay.
+server gets each size without the server-wide totals, `budget_bytes`, `available_bytes`, `pin_cap_bytes`,
+`pinned_bytes` and `disk_free_bytes`, which tell how much the server's other callers hold: `context_length`,
+`memory_bytes`, `fits` and `pin_fits`, with their reasons, `sized`, `download_bytes` and `disk_fits` stay.
 
 ### Downloading a model
 
