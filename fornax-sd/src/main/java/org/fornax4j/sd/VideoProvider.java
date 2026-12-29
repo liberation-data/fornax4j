@@ -259,6 +259,8 @@ public final class VideoProvider extends InProcessProvider {
                     progress.accept(new VideoProgress(Phase.LOADING, 0, 0, 0, 1, stages, 0, null, report));
                 }
 
+                @Override public boolean reports() { return true; }
+
                 @Override public void loaded(java.time.Duration took) {}
             };
             return callAsync(id(), Capability.VIDEO, loads,

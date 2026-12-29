@@ -37,9 +37,18 @@ public interface LoadListener {
      * {@link #loading()}, with what the pool unloaded to make room for the load and about how long it will take
      * ({@link LoadReport}): what {@code InProcessProvider} tells, once room is made and before its loader runs, on the
      * thread that loads it. By default, {@link #loading()}: a listener with nothing to say of the report tells the load
-     * as ever. One that says it overrides this, and is then told {@link #loading()} only by a caller with no report.
+     * as ever. One that says it overrides this and {@link #reports}, and is then told {@link #loading()} only by a
+     * caller with no report.
      */
     default void loading(LoadReport report) { loading(); }
+
+    /**
+     * Whether this says a load's report ({@link #loading(LoadReport)}), so that one is made for it: a report asks
+     * whoever decides what its caller may know of about each model the load unloaded (a server's access policy), which
+     * isn't asked for a report no one hears. False by default: a listener that overrides
+     * {@link #loading(LoadReport)} to say it returns true.
+     */
+    default boolean reports() { return false; }
 
     /** The model has loaded, in {@code took}, and the call runs on it next. */
     void loaded(Duration took);
@@ -84,6 +93,8 @@ public interface LoadListener {
 
         @Override public void loading(LoadReport report) { loads.loading(report); }
 
+        @Override public boolean reports() { return loads.reports(); }
+
         @Override public void loaded(Duration took) { loads.loaded(took); }
 
         @Override public void timed(CallTiming timing) { loads.timed(timing); }
@@ -109,6 +120,8 @@ public interface LoadListener {
             @Override public void loading() { loading.accept(null); }
 
             @Override public void loading(LoadReport report) { loading.accept(report); }
+
+            @Override public boolean reports() { return true; }
 
             @Override public void loaded(Duration took) { loaded.accept(took); }
         };
