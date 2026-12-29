@@ -821,6 +821,10 @@ class ListeningTest {
         assertTrue(s.backlog().orElseThrow().compareTo(Duration.ofSeconds(1)) > 0);
         s.close();
         assertEquals(Duration.ZERO, s.backlog().orElseThrow());
+
+        var failed = open(ListenOptions.of(RATE));
+        failed.feed(new float[61 * RATE]);   // past what it holds: it fails at once, none of this heard
+        assertEquals(Duration.ZERO, failed.backlog().orElseThrow());
     }
 
     /** With no listener, no timer: nothing is told, and nothing is scheduled to. */

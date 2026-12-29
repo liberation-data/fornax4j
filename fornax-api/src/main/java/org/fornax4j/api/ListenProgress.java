@@ -12,7 +12,8 @@ import java.util.Objects;
  *                  read it is stuck in counted as it goes on. Near zero on a stream that keeps up, through speech,
  *                  silence and endpointing alike: those are heard as the audio comes, and only work owed counts.
  *                  {@link TranscriptionStream#backlog()} says the same
- * @param processed how far into the audio the stream has heard: the time, from its start, its next event can be at
+ * @param processed how far into the audio, from its start, the voice detector has heard; an event still to come may be
+ *                  timed before it, as a {@link ListenEvent.Final} settles speech heard already
  * @throws IllegalArgumentException for a duration that is negative
  * @throws NullPointerException     for one that is null
  */

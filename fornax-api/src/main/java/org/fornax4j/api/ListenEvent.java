@@ -68,7 +68,8 @@ public sealed interface ListenEvent {
     /**
      * The stream failed, and this is its last event: the model failed ({@link ModelFailedException}), the
      * transcription fell too far behind the audio to keep it, the callback fell too far behind the events (a thousand
-     * waiting for it), or the caller's own callback threw ({@code error} is what it threw). Audio fed afterwards is ignored, and {@link TranscriptionStream#finish()}'s futures fail with
+     * waiting for it), or the caller's own callback or {@link ListenOptions#onProgress} listener threw ({@code error} is
+     * what it threw). Audio fed afterwards is ignored, and {@link TranscriptionStream#finish()}'s futures fail with
      * {@code error}, those asked for before and after alike.
      */
     record Failed(Throwable error) implements ListenEvent {
