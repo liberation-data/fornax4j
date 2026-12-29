@@ -9,7 +9,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -103,5 +105,73 @@ class Gemma4E4bQ4IT {
         Object answer = Json.parse((String) Json.get(r, "message", "content"));
         assertEquals("paris", ((String) Json.get(answer, "city")).toLowerCase(Locale.ROOT));
         assertEquals("france", ((String) Json.get(answer, "country")).toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * With thinking off it never thinks before a schema's answer (#1392). Gemma 4's template only turns thinking on:
+     * off, its generation prompt ({@code <|turn>model\n}) leaves the thought channel unopened but not closed, and
+     * llama.cpp's Gemma 4 grammar allows a whole thought before the JSON, so E4B often opens {@code <|channel>thought}
+     * by itself: 11 of 20 seeds asked by the user alone, about one in three behind a long system message. The default
+     * temperature, as a server's clients send it, over 20 seeds each.
+     */
+    @Test
+    void neverThinksBeforeASchemaWithThinkingOff() {
+        assertNoThought(List.of(Map.of("role", "user", "content", THREAD)));
+    }
+
+    /** The same behind a long system message, with a strict schema of several fields, as a mail client sends it. */
+    @Test
+    void neverThinksBeforeASchemaBehindASystemMessage() {
+        assertNoThought(List.of(Map.of("role", "system", "content", SUMMARISER), Map.of("role", "user", "content", THREAD)));
+    }
+
+    static final String THREAD = """
+            Summarise this email thread.
+            From: Ana <ana@example.org> To: Ben <ben@example.org> Subject: Venue for the March offsite
+            Ben, the hotel in Leeds can hold 40 of us on the 12th and 13th, but they want a deposit of 2,000 pounds by \
+            Friday. The other option, the conference centre in York, is cheaper but only has the 19th free. Which do you \
+            prefer? I need to tell finance today.
+            From: Ben To: Ana
+            Leeds, if finance agrees to the deposit. The 19th clashes with the release. Can you also ask whether the \
+            hotel does a vegetarian lunch? Priya asked last time.
+            From: Ana To: Ben
+            Finance agreed. Deposit paid this morning, and the hotel says yes to vegetarian lunches. I'll send the \
+            agenda next week.""";
+
+    static final String SUMMARISER = """
+            You are an assistant that summarises email threads for a busy reader. You read the whole thread, oldest \
+            message first, and write what the reader needs to know without opening it.
+
+            Write the summary in plain English, in the third person, in at most three sentences. Name people by their \
+            first names. Keep figures, dates and amounts exactly as the thread gives them. Do not invent facts that \
+            the thread does not state, and do not give advice.
+
+            Then say what, if anything, the reader must do next, in one short sentence, or "Nothing" when the thread \
+            asks nothing of them. Finally give the thread a status: "open" while a question in it is unanswered, \
+            "decided" once it settles something, or "info" when it only informs.
+
+            Answer with JSON only, as the schema gives it.""";
+
+    static final Map<String, Object> SUMMARY = Map.of("type", "object", "additionalProperties", false,
+            "properties", Map.of("summary", Map.of("type", "string"), "next", Map.of("type", "string"),
+                    "status", Map.of("type", "string")),
+            "required", List.of("summary", "next", "status"));
+
+    /** Asks with the messages 20 times, one seed each, and fails on any reply that thought or isn't the schema's JSON. */
+    static void assertNoThought(List<Map<String, String>> messages) {
+        List<String> thought = new ArrayList<>();
+        for (int seed = 1; seed <= 20; seed++) {
+            Map<String, Object> req = new LinkedHashMap<>();
+            req.put("messages", messages);
+            req.put("json_schema", SUMMARY);
+            req.put("seed", seed);
+            req.put("max_tokens", 1536);
+            Object r = chat(Json.write(req), false);
+            assertEquals("stop", Json.get(r, "finish_reason"), String.valueOf(r));
+            if (Json.get(r, "message", "reasoning_content") != null) thought.add("seed " + seed);
+            Object answer = Json.parse((String) Json.get(r, "message", "content"));
+            assertInstanceOf(String.class, Json.get(answer, "summary"), String.valueOf(r));
+        }
+        assertEquals(List.of(), thought, "thought with thinking off");
     }
 }
