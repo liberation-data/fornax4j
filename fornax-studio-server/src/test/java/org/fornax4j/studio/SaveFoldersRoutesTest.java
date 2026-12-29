@@ -40,6 +40,10 @@ class SaveFoldersRoutesTest {
         put(cache, "Comfy-Org/z_image_turbo", "split_files/text_encoders/qwen_3_4b.safetensors");
         for (String f : List.of("Qwen3-Embedding-0.6B-Q8_0.gguf", "acestep-v15-turbo-Q8_0.gguf", "vae-BF16.gguf"))
             put(cache, "Serveurperso/ACE-Step-1.5-GGUF", f);
+        for (String f : List.of("diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors",
+                "text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors", "vae/ltx-2.5-video-vae-conv-bf16.safetensors",
+                "vae/ltx-2.5-audio-vae-bf16.safetensors", "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"))
+            put(cache, "Lightricks/LTX-2.5", f);
         studio = new Studio(new Catalog(cache), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("home/outputs"));
         server = new StudioServer(studio, 0);
         server.folders = new SaveFolders(dir.resolve("state").resolve(MemorySetting.FILE), studio.outputs(), false,
@@ -120,6 +124,31 @@ class SaveFoldersRoutesTest {
         Path file = Path.of((String) done.get("file"));
         if (SaveFolders.posix(file))
             assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(file)));
+    }
+
+    /**
+     * A video for a place is encoded apart from it: its frames and sound never appear in the person's folder, nor are
+     * left there when ffmpeg fails.
+     */
+    @Test void aVideoLeavesNoFramesInAPlace() throws Exception {
+        Path chosen = Files.createDirectories(dir.resolve("chosen"));
+        String place = addPlace(chosen);
+        Path fake = dir.resolve("fake-ffmpeg");
+        Files.writeString(fake, "#!/bin/sh\nexit 1\n");
+        assertTrue(fake.toFile().setExecutable(true));
+        var failing = new StudioServer(studio, 0, fake.toString());
+        failing.folders = server.folders;
+        failing.start();
+        try {
+            var r = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + failing.port() + "/api/video"))
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\","
+                            + "\"width\": 160, \"height\": 128, \"frames\": 9, \"fps\": 8, \"steps\": 1, \"twoStage\": false,"
+                            + "\"saveTo\": \"" + place + "\"}")).build(), HttpResponse.BodyHandlers.ofString());
+            assertTrue(r.body().contains("event: error"), r.body());
+            assertEquals(0, count(chosen), "nothing left in the place");
+        } finally {
+            failing.stop();
+        }
     }
 
     @Test void settingsChooseTheKindsFolderAndNoSaveToKeepsTheOutputs() throws Exception {
