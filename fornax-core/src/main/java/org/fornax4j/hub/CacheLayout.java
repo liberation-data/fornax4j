@@ -130,7 +130,7 @@ final class CacheLayout {
             }
         }
         Path part = copying(file);
-        copy(blob, part, (b, n) -> {}, copied);
+        copy(blob, part, (b, n) -> {}, copied, Long.MAX_VALUE);
         Files.move(part, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         return file;
     }
@@ -142,17 +142,21 @@ final class CacheLayout {
      * Copies {@code from} into {@code to} (made, or emptied), {@link FornaxHub#COPY_CHUNK} at a time: each chunk given to
      * {@code seen}, then {@code copied} told the bytes so far, which may throw to stop it (a cancel). Whatever it throws,
      * {@code to} is deleted. A blob copied into its snapshot where links fail ({@link #link}), and a file imported into
-     * the cache, hashed as it is copied ({@link FornaxHub#importFile}), are copied so.
+     * the cache, hashed as it is copied ({@link FornaxHub#importFile}), are copied so. No more than {@code max} bytes are
+     * read, so a file that never ends ({@code /dev/zero}) or grew after it was checked is not read on.
+     *
+     * @return the bytes copied
      */
-    static void copy(Path from, Path to, Chunks seen, LongConsumer copied) throws IOException {
+    static long copy(Path from, Path to, Chunks seen, LongConsumer copied, long max) throws IOException {
         try (InputStream in = Files.newInputStream(from); OutputStream out = Files.newOutputStream(to)) {
             byte[] buf = new byte[FornaxHub.COPY_CHUNK];
             long done = 0;
-            for (int n; (n = in.read(buf)) > 0; ) {
+            for (int n; done < max && (n = in.read(buf, 0, (int) Math.min(buf.length, max - done))) > 0; ) {
                 seen.seen(buf, n);
                 out.write(buf, 0, n);
                 copied.accept(done += n);
             }
+            return done;
         } catch (IOException | RuntimeException | Error e) {
             Files.deleteIfExists(to);
             throw e;

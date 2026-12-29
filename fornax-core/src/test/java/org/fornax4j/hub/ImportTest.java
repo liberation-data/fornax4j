@@ -182,6 +182,39 @@ class ImportTest {
         assertEquals(List.of(), leftOf(REPO));
     }
 
+    /**
+     * A file swapped after it was checked, for {@code /dev/zero} (which never ends) or a bigger file: the read stops one
+     * byte past the size it had, and it is refused, nothing left. Nor does a mismatch tell the file's own sha256, which
+     * would tell a caller the hash of any file the server can read.
+     */
+    @Test void aFileSwappedAfterTheCheckIsReadNoFurtherThanItsSize() throws Exception {
+        Path app = appFile(bytes);
+        Path endless = Files.exists(Path.of("/dev/zero")) ? Path.of("/dev/zero") : appFile(random(3 * FornaxHub.COPY_CHUNK, 4));
+        for (boolean clones : List.of(false, true)) {
+            FornaxHub hub = hub();
+            hub.cacheLayout().cloner = (from, to) -> {
+                try {
+                    Files.delete(from);
+                    if (clones) { Files.write(to, random(3 * FornaxHub.COPY_CHUNK, 7)); Files.write(from, bytes); return true; }
+                    Files.createSymbolicLink(from, endless);
+                    return false;
+                } catch (IOException x) { throw new java.io.UncheckedIOException(x); }
+            };
+            AtomicLong most = new AtomicLong();
+            var e = assertThrows(HubException.class, () -> hub.importFile(set, app, n -> {
+                most.accumulateAndGet(n, Math::max);
+                if (n > bytes.length + 1) throw new IllegalStateException("read on past its size: " + n);
+            }), "clones " + clones);
+            assertEquals(Reason.CHECKSUM_MISMATCH, e.reason());
+            assertTrue(most.get() <= bytes.length + 1, "read " + most.get());
+            assertEquals(List.of(), leftOf(REPO));
+            Files.deleteIfExists(app);
+            appFile(bytes);
+        }
+        var e = assertThrows(HubException.class, () -> hub().importFile(set, appFile(random(300_000, 2)), n -> {}));
+        assertFalse(e.getMessage().contains(sha256(random(300_000, 2))), e.getMessage());
+    }
+
     /** WRONG: the commit's entry links to another blob. It is left as it is, and nothing is written. */
     @Test void anEntryLinkedToAnotherBlobIsWrongAndLeftAlone() throws Exception {
         byte[] other = random(1000, 9);

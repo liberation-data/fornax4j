@@ -1200,12 +1200,15 @@ public final class FornaxHub {
         HubHttp.Digest digest = HubHttp.Digest.sha256();
         long written;
         try {
+            // the size it had when checked bounds what is read: a file swapped since (for /dev/zero, a bigger one) is refused
             if (cache.cloner.cloneFile(from, incomplete)) {
                 written = 0;
+                if (sizeOf(incomplete) != size) throw changed(s, from);
                 digest.hash(incomplete, cancel, placed);   // the cache's own file: what is checked is what is placed
             } else {
                 requireRoom(set.id(), cache.links() ? size : 2 * size);   // where links fail, its snapshot gets a copy too
-                CacheLayout.copy(from, incomplete, digest::update, n -> { cancel.check(); placed.accept(n); });
+                if (CacheLayout.copy(from, incomplete, digest::update, n -> { cancel.check(); placed.accept(n); }, size + 1) != size)
+                    throw changed(s, from);
                 written = size;
             }
         } catch (IOException | RuntimeException | Error e) {
@@ -1215,10 +1218,15 @@ public final class FornaxHub {
         if (!digest.matches(s.sha256())) {
             Files.deleteIfExists(incomplete);
             throw new HubException(Reason.CHECKSUM_MISMATCH, s.repo(), from.getFileName() + " isn't " + describe(s)
-                    + ": its sha256 is " + digest.hex() + ", and Fornax4j's catalogue pins " + s.sha256()
-                    + ". Nothing was placed.");
+                    + ": its sha256 isn't the " + s.sha256() + " Fornax4j's catalogue pins. Nothing was placed.");
         }
         return written;
+    }
+
+    /** A file whose size isn't the one it had when {@link #importFile} checked it: not the bytes checked, so refused. */
+    private static HubException changed(Source s, Path from) {
+        return new HubException(Reason.CHECKSUM_MISMATCH, s.repo(), from.getFileName() + " isn't " + describe(s)
+                + ": it changed while it was imported, its size no longer the one it had. Nothing was placed.");
     }
 
     /**
