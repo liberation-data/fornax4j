@@ -484,6 +484,7 @@ sha256 as it is written; it is cloned where the file system can, else copied, ne
 true)` pins the model after, whatever was found. Its `ModelImport` says what the import found (`outcome()`) and the
 model as listed after (`model()`):
 
+<!-- snippet: FornaxApi#importModel -->
 ```java
 import org.fornax4j.api.ModelImport;
 

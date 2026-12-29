@@ -48,6 +48,9 @@ import org.fornax4j.api.NoRoomException;
 import org.fornax4j.api.Download;
 import org.fornax4j.api.NoDiskSpaceException;
 // --8<-- [end:download]
+// --8<-- [start:importModel]
+import org.fornax4j.api.ModelImport;
+// --8<-- [end:importModel]
 // --8<-- [start:timeouts]
 import org.fornax4j.api.Fornax;
 import org.fornax4j.api.FornaxConfig;
@@ -236,6 +239,16 @@ class FornaxApi {
             System.out.println(e.getMessage());      // what it needs, and what is free
         }
         // --8<-- [end:download]
+    }
+
+    void importModel(Fornax fornax) {
+        // --8<-- [start:importModel]
+        ModelImport m = fornax.importModel("all-minilm-l6-v2", Path.of("/opt/some-app/models/all-MiniLM-L6-v2.Q8_0.gguf"));
+        switch (m.outcome()) {
+            case WRITTEN, PRESENT -> System.out.println(m.id() + " is in the cache");   // m.inCache()
+            case WRONG, OTHER -> System.out.println(m.message());   // something else in its place, left as it is
+        }
+        // --8<-- [end:importModel]
     }
 
     void timeouts() {
