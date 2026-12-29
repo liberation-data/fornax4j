@@ -498,7 +498,9 @@ switch (m.outcome()) {
 `PRESENT` reads none of the file, so an app can import at every start. Bytes that aren't the catalogue's, a path that
 isn't absolute or a regular file, or a name the catalogue doesn't pin are an `IllegalArgumentException` in-process; on
 a server they are a `ServerInvalidRequestException` whose code is `checksum_mismatch`, `invalid_path` or
-`model_not_importable`. A disk without room for a copy is a `NoDiskSpaceException`. With `fornax.server` it calls the
+`model_not_importable`. A disk without room for a copy is a `NoDiskSpaceException`. A cancel of the model's
+download while bytes are placed (on a server, `DELETE /v1/models/{id}/download`) stops it with a
+`CancellationException`, nothing of it left in the cache. With `fornax.server` it calls the
 server's import route, and `file` is a path on the server's machine
 ([server guide](/docs/guides/openai-server/#importing-a-model-file)).
 

@@ -439,6 +439,24 @@ class ImportTest {
     }
 
     /**
+     * An import interrupted while it copies (a cancel of the model's download, which interrupts its thread) is
+     * cancelled, as one interrupted before it starts is: the file's read stopped by the interrupt isn't the cache
+     * failing ({@code cache_not_writable}). Nothing is left.
+     */
+    @Test void anImportInterruptedWhileItCopiesIsCancelled() throws Exception {
+        Path app = appFile(random(4 * FornaxHub.COPY_CHUNK, 6));
+        ModelSet big = set(REPO, FILE, COMMIT, sha256(Files.readAllBytes(app)));
+        FornaxHub h = hub(cache, List.of(big));
+        h.cacheLayout().cloner = (from, to) -> false;
+        try {
+            assertThrows(CancellationException.class, () -> h.importFile(big, app, n -> Thread.currentThread().interrupt()));
+        } finally {
+            Thread.interrupted();
+        }
+        assertEquals(List.of(), leftOf(REPO));
+    }
+
+    /**
      * An import asks no Hub, so no failure of it is told as the Hub not reached ({@code hub_unreachable}, a pull's
      * reading of a bare I/O failure): the cache failing is {@code cache_not_writable}, the file gone part way an
      * {@link FornaxHub.ImportPathException}. Nothing is left of either.
@@ -496,6 +514,30 @@ class ImportTest {
             assertTrue(failed.failed());
             assertEquals("checksum_mismatch", org.fornax4j.Downloads.code(failed.cause()));
         }
+    }
+
+    /**
+     * A cancel of the set's download while an import places bytes ({@link org.fornax4j.Downloads#cancel}, as
+     * {@code DELETE /v1/models/{id}/download} asks) stops it with a {@link CancellationException}, the server's 409
+     * {@code import_cancelled}: not kept as a failure, its thread not left interrupted, nothing left in the cache.
+     */
+    @Test void aCancelStopsAnImportUnderWay() throws Exception {
+        Path app = appFile(random(4 * FornaxHub.COPY_CHUNK, 9));
+        ModelSet big = set(REPO, FILE, COMMIT, sha256(Files.readAllBytes(app)));
+        FornaxHub h = hub(cache, List.of(big));
+        h.cacheLayout().cloner = (from, to) -> false;
+        try (var downloads = new org.fornax4j.Downloads(1)) {
+            assertThrows(CancellationException.class, () -> downloads.importing(big, h, Files.size(app),
+                    placed -> h.importFile(big, app, n -> {
+                        placed.accept(n);
+                        downloads.cancel(big.id(), true);
+                    })));
+            assertFalse(Thread.currentThread().isInterrupted(), "its cancel's interrupt spent");
+            assertTrue(downloads.status(big.id()).isEmpty(), "a cancel isn't kept as a failure");
+        } finally {
+            Thread.interrupted();
+        }
+        assertEquals(List.of(), leftOf(REPO));
     }
 
     // ---- what it takes ----
