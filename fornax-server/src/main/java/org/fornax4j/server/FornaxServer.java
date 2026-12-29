@@ -1613,7 +1613,8 @@ public final class FornaxServer implements AutoCloseable {
      * doesn't fit is refused as that route refuses it, the file imported all the same. Turned off with the download routes
      * ({@link Builder#downloadRoute}), and behind the same key. The path names a file on the server's machine, which it
      * reads: it must be absolute and a regular file (a link to one is followed), or it is a 400 on {@code path}
-     * ({@code invalid_path}), and nothing is read. What it holds is only ever placed as the catalogue's bytes for the
+     * ({@code invalid_path}), and nothing is read; the file is looked at only once the access policy lets the import
+     * through, as a download ({@code Gate.Kind.DOWNLOAD}), so a caller it refuses learns nothing of which paths exist. What it holds is only ever placed as the catalogue's bytes for the
      * model, never as anything else: bytes with another sha256 are a 400 ({@code checksum_mismatch}), with nothing left
      * of them. While bytes are placed, the listing has the model downloading, with how far; a failure then is its
      * {@code state.error}, as a download's is.
@@ -1625,15 +1626,14 @@ public final class FornaxServer implements AutoCloseable {
             throw ApiError.badRequest("path must be the absolute path of a model file on the server's machine", "path");
         Object pin = body.getOrDefault("pin", false);
         if (!(pin instanceof Boolean pinned)) throw ApiError.badRequest("pin must be true or false", "pin");
-        java.nio.file.Path file;
-        try {
-            file = java.nio.file.Path.of(path);
-            org.fornax4j.hub.FornaxHub.requireImportable(file);
-        } catch (java.nio.file.InvalidPathException e) {
+        java.nio.file.Path file;   // only its spelling here: the file is looked at once the gate lets the import through
+        try { file = java.nio.file.Path.of(path); }
+        catch (java.nio.file.InvalidPathException e) {
             throw new ApiError(400, "invalid_request_error", "not a path: " + path, "path", INVALID_PATH);
-        } catch (IllegalArgumentException e) {
-            throw new ApiError(400, "invalid_request_error", e.getMessage(), "path", INVALID_PATH);
         }
+        if (!file.isAbsolute())
+            throw new ApiError(400, "invalid_request_error", "the file to import is named by an absolute path, not " + path,
+                    "path", INVALID_PATH);
         Engines.Imported r = engines.importModel(id, file);
         Map<String, Object> out;
         if (pinned) {

@@ -1877,8 +1877,9 @@ public final class LocalRuntime implements AutoCloseable {
      * or a pinned reference to one of the catalogue's files ({@link FornaxHub#importable}), whose pin alone says what
      * the file must be. Listed as the model's download while it places bytes, its failure kept as a download's is
      * ({@link Downloads#importing}). Once the cache has the model ({@code WRITTEN} or {@code PRESENT}), it is served as
-     * one downloaded here is ({@link #requested}). With a {@link Gate}, decided on first, as a download of it is
-     * ({@link Gate.Kind#DOWNLOAD}): it fills the cache as one does. Nothing is loaded.
+     * one downloaded here is ({@link #requested}). With a {@link Gate}, decided on first, before the file is looked at,
+     * as a download of it is ({@link Gate.Kind#DOWNLOAD}): it fills the cache as one does. Decided on the catalogue's
+     * pins alone, never asking the Hub, so an offline machine imports too. Nothing is loaded.
      *
      * @throws IllegalArgumentException as {@link FornaxHub#importable} and {@link FornaxHub#importFile} refuse a name or
      *                                  a file
@@ -1889,7 +1890,7 @@ public final class LocalRuntime implements AutoCloseable {
     public ImportResult importModel(String name, Path file) throws IOException {
         ModelSet set = settings.hub().importable(name);
         Gate g = gating().gate();
-        if (g != null) decide(g, models.resolveDownload(set, models.use(set.id())), Gate.Kind.DOWNLOAD);
+        if (g != null) decide(g, models.resolveImport(set, models.use(set.id())), Gate.Kind.DOWNLOAD);   // the pins alone
         long size = -1;
         try { if (file != null && file.isAbsolute()) size = java.nio.file.Files.size(file); }
         catch (IOException e) { /* the import says what is wrong with it */ }

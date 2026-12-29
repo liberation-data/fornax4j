@@ -1241,7 +1241,7 @@ final class ProviderEngines implements Engines {
 
     /**
      * Through the runtime ({@link LocalRuntime#importModel}), but only a model a route here serves ({@link #requireRoute}),
-     * as a download is. What the import refuses is a 400: a name the catalogue doesn't pin {@code model_not_importable},
+     * as a download is; its gate decides before the file is looked at. What the import refuses is a 400: a name the catalogue doesn't pin {@code model_not_importable},
      * a file it can't read {@code invalid_path}, bytes that aren't the catalogue's {@code checksum_mismatch}, each on
      * {@code path} but the first; the disk's and the cache's refusals as {@link ApiError#download} says (a 409
      * {@code insufficient_disk}, a 500 {@code cache_not_writable}).
@@ -1250,9 +1250,9 @@ final class ProviderEngines implements Engines {
         requireRoute(model);
         org.fornax4j.hub.ImportResult r;
         try { r = runtime.importModel(model, file); }
-        catch (IllegalArgumentException e) {
-            if (e.getCause() instanceof java.io.IOException)
-                throw new ApiError(400, "invalid_request_error", e.getMessage(), "path", FornaxServer.INVALID_PATH);
+        catch (org.fornax4j.hub.FornaxHub.ImportPathException e) {   // looked at only once the gate let it through
+            throw new ApiError(400, "invalid_request_error", e.getMessage(), "path", FornaxServer.INVALID_PATH);
+        } catch (IllegalArgumentException e) {
             throw new ApiError(400, "invalid_request_error", e.getMessage(), null, NOT_IMPORTABLE);
         } catch (org.fornax4j.hub.HubException e) {
             if (e.reason() == org.fornax4j.hub.HubException.Reason.CHECKSUM_MISMATCH)

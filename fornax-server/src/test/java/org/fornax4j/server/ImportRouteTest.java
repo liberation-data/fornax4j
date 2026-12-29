@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * {@code POST /v1/models/{id}/import} with stand-in engines (#1415), as the download route's tests are: the body's path
  * and pin to the engines, the model as listed with its import's outcome back; behind the key, off with the download
- * routes, and a path that isn't an absolute one to a regular file refused before the engines are asked anything.
+ * routes, and a path that isn't an absolute one to a regular file refused.
  */
 class ImportRouteTest {
     static final String KEY = "the-key";
@@ -91,8 +91,11 @@ class ImportRouteTest {
         assertEquals(List.of("PIN all-minilm-l6-v2", "PIN all-minilm-l6-v2"), engines.managed);
     }
 
-    /** A path that isn't absolute, a folder, nothing there, none, or a pin that isn't a boolean: a 400, the engines unasked. */
-    @Test void aBadPathIsA400BeforeTheEnginesAreAsked() throws Exception {
+    /**
+     * A path that isn't absolute, a folder, nothing there, none, or a pin that isn't a boolean: a 400, nothing imported.
+     * The folder and nothing there are the engines' to find, once their gate has decided ({@code AccessTest}).
+     */
+    @Test void aBadPathIsA400AndNothingIsImported() throws Exception {
         record Bad(String body, String param, String code) {}
         for (Bad bad : List.of(new Bad(body("models/x.gguf", null), "path", "invalid_path"),
                 new Bad(body(dir.toString(), null), "path", "invalid_path"),

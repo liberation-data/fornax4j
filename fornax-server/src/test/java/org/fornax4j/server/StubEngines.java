@@ -650,9 +650,16 @@ class StubEngines implements Engines {
     volatile org.fornax4j.api.ModelImport.Outcome importFinds = org.fornax4j.api.ModelImport.Outcome.WRITTEN;
     volatile RuntimeException importFails;
 
-    /** Records it; the model is listed not loaded, with what {@link #importFinds} says. "missing" names nothing. */
+    /**
+     * Records it; the model is listed not loaded, with what {@link #importFinds} says. "missing" names nothing; a file
+     * that isn't one is a 400 {@code invalid_path}, as the runtime's import refuses it once its gate has decided.
+     */
     @Override public Imported importModel(String model, java.nio.file.Path file) {
         if (model.equals("missing")) throw new ApiError(400, "invalid_request_error", "missing isn't pinned", null, NOT_IMPORTABLE);
+        try { org.fornax4j.hub.FornaxHub.requireImportable(file); }
+        catch (org.fornax4j.hub.FornaxHub.ImportPathException e) {
+            throw new ApiError(400, "invalid_request_error", e.getMessage(), "path", FornaxServer.INVALID_PATH);
+        }
         RuntimeException fails = importFails;
         if (fails != null) throw fails;
         imports.add("IMPORT " + model + " " + file);

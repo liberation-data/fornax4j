@@ -1034,6 +1034,38 @@ class AccessTest {
         assertEquals(List.of(), fake.loaded);
     }
 
+    /**
+     * An import is decided on as a download before its path is looked at (#1415): a caller the policy refuses downloads
+     * gets the refusal whether or not a file is there, so it can't learn which paths exist on the server's machine; one
+     * allowed is told what is wrong with the path. Decided on the catalogue's pins, so the offline hub isn't asked.
+     */
+    @Test void anImportIsDecidedOnBeforeItsPathIsLookedAt() throws Exception {
+        withRules();
+        decide = (c, a) -> a.kind().equals("download") ? Decision.refuse("no downloads") : Decision.allow();
+        Path there = Files.write(dir.resolve("all-MiniLM-L6-v2.Q8_0.gguf"), new byte[] {1, 2, 3});
+        for (Path p : List.of(dir.resolve("missing.gguf"), dir, there)) {
+            var r = sendAs("POST", "/v1/models/all-minilm-l6-v2/import",
+                    "{\"path\": " + org.fornax4j.api.internal.Json.write(p.toString()) + "}", "alice");
+            assertEquals(403, r.statusCode(), p + ": " + r.body());
+            assertNotEquals(FornaxServer.INVALID_PATH, get(org.fornax4j.Json.parse(r.body()), "error", "code"), p + ": " + r.body());
+        }
+        assertTrue(askedOn("download", "all-minilm-l6-v2"), "asked: " + asked);
+
+        decide = (c, a) -> Decision.allow();   // a caller allowed is told what is wrong with the path
+        for (Path p : List.of(dir.resolve("missing.gguf"), dir)) {
+            var r = sendAs("POST", "/v1/models/all-minilm-l6-v2/import",
+                    "{\"path\": " + org.fornax4j.api.internal.Json.write(p.toString()) + "}", "alice");
+            assertEquals(400, r.statusCode(), p + ": " + r.body());
+            assertEquals(FornaxServer.INVALID_PATH, get(org.fornax4j.Json.parse(r.body()), "error", "code"), p + ": " + r.body());
+            assertEquals("path", get(org.fornax4j.Json.parse(r.body()), "error", "param"), p + ": " + r.body());
+        }
+        // decided on the catalogue's pins alone: the offline hub isn't asked about a file not in the cache
+        var wrong = sendAs("POST", "/v1/models/all-minilm-l6-v2/import",
+                "{\"path\": " + org.fornax4j.api.internal.Json.write(there.toString()) + "}", "alice");
+        assertEquals(400, wrong.statusCode(), wrong.body());
+        assertEquals("checksum_mismatch", get(org.fornax4j.Json.parse(wrong.body()), "error", "code"), wrong.body());
+    }
+
     /** The path of {@code id}'s main file in the model folder, as {@code -m} names it. */
     private String fileOf(String id) throws Exception {
         return dir.resolve("models").resolve(ModelCatalog.require(id).parts().getFirst().primary().file()).toRealPath()

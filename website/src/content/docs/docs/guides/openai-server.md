@@ -1450,7 +1450,8 @@ was found; a pin that doesn't fit is refused as that route refuses it, the impor
 placed, the listing has the model `downloading`, with how far, and a failure is its `state.error`, as a download's is.
 
 The route is behind the server's key, and off with the download routes: with `--no-download-route` it is a `404`
-(`download_route_off`). fornax-api's `Fornax.importModel` calls it when `fornax.server` names the server
+(`download_route_off`). Where a plugin [decides access](/docs/guides/server-plugins/#rules-and-records), the import is decided as a download of the
+model before the path is looked at, so a caller it refuses gets its `403` whether or not anything is at the path. fornax-api's `Fornax.importModel` calls it when `fornax.server` names the server
 ([fornax-api guide](/docs/guides/fornax-api/#importing-a-model-file)), and `fornax models import` when the shared
 server runs ([CLI guide](/docs/guides/cli/#fornax-models-import)).
 

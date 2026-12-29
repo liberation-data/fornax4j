@@ -541,6 +541,8 @@ The file, in Fornax4j's install folder:
   - The server MUST read no more of the file than the size it had when checked, plus one byte: a file swapped since
     for one that never ends (`/dev/zero`) or a bigger one is refused the same way.
   - The route MUST be behind the same API key as `/download`, and MUST be off wherever `/download` is off.
+  - Where an access policy decides, it MUST decide the import as a download of the model before the path is looked
+    at: a caller it refuses is refused alike whether or not anything is at the path.
   - An entry already in the file's place that isn't the catalogue's bytes, or isn't a file of the cache's layout, MUST
     be left as it is, and said (`wrong`, `other`).
 

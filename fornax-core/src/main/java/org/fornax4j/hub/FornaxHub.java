@@ -1031,8 +1031,8 @@ public final class FornaxHub {
      * the file has; else name it by its pinned reference. {@code placed} is told the bytes copied or hashed so far, on
      * this thread; an interrupt stops it, leaving nothing.
      *
-     * @throws IllegalArgumentException for a file that isn't named by an absolute path, isn't there, isn't a regular
-     *                                  file (a folder) or can't be read; for a part the catalogue doesn't pin to a commit
+     * @throws IllegalArgumentException an {@link ImportPathException} for a file that isn't named by an absolute path,
+     *                                  isn't there, isn't a regular file (a folder) or can't be read; for a part the catalogue doesn't pin to a commit
      *                                  and sha256; and for a set of several files none or several of which have its name
      * @throws HubException ({@link HubException.Reason#CHECKSUM_MISMATCH}) for a file whose bytes aren't the
      *                      catalogue's, and nothing is left of it; {@link HubException.Reason#CACHE_NOT_WRITABLE} for a
@@ -1077,26 +1077,39 @@ public final class FornaxHub {
         } catch (java.nio.file.AccessDeniedException e) {   // the file to read, or the cache to write
             if (Files.isReadable(file)) throw new HubException(Reason.CACHE_NOT_WRITABLE, s.repo(), "the cache can't be written: "
                     + cache.root() + ": " + CacheLayout.why(e), e);
-            throw new IllegalArgumentException(file + " can't be read here: " + CacheLayout.why(e), e);
+            throw new ImportPathException(file + " can't be read here: " + CacheLayout.why(e), e);
         }
     }
 
     /**
      * Refuses a file {@link #importFile} wouldn't take, before anything is read or written: one not named by an absolute
-     * path, not there, a folder, or not a regular file (a link to one is followed). For a server that checks a path it is
-     * sent before it asks for the import.
+     * path, not there, a folder, or not a regular file (a link to one is followed).
      *
-     * @throws IllegalArgumentException saying which
+     * @throws ImportPathException saying which
      */
     public static void requireImportable(Path file) {
         Objects.requireNonNull(file, "file");
-        if (!file.isAbsolute()) throw new IllegalArgumentException("the file to import is named by an absolute path, not " + file);
+        if (!file.isAbsolute()) throw new ImportPathException("the file to import is named by an absolute path, not " + file);
         java.nio.file.attribute.BasicFileAttributes a;
         try { a = Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes.class); }
-        catch (NoSuchFileException e) { throw new IllegalArgumentException("there is no file at " + file, e); }
-        catch (IOException e) { throw new IllegalArgumentException(file + " can't be read here: " + CacheLayout.why(e), e); }
-        if (a.isDirectory()) throw new IllegalArgumentException(file + " is a folder: an import takes one model file");
-        if (!a.isRegularFile()) throw new IllegalArgumentException(file + " isn't a regular file: an import takes one model file");
+        catch (NoSuchFileException e) { throw new ImportPathException("there is no file at " + file, e); }
+        catch (IOException e) { throw new ImportPathException(file + " can't be read here: " + CacheLayout.why(e), e); }
+        if (a.isDirectory()) throw new ImportPathException(file + " is a folder: an import takes one model file");
+        if (!a.isRegularFile()) throw new ImportPathException(file + " isn't a regular file: an import takes one model file");
+    }
+
+    /**
+     * {@link #importFile}'s refusal of the file itself, not of the name or the set: one not named by an absolute path,
+     * not there, not a regular file, or one that can't be read. Its own type so that a server tells it apart from a
+     * name it can't import ({@code invalid_path}), and only once its gate has let the import through, so a caller it
+     * refuses learns nothing of the server's files.
+     */
+    public static final class ImportPathException extends IllegalArgumentException {
+        private static final long serialVersionUID = 1L;
+
+        ImportPathException(String message) { super(message); }
+
+        ImportPathException(String message, Throwable cause) { super(message, cause); }
     }
 
     /** The set's part a file is: its only one, else the one whose file has the file's name. */

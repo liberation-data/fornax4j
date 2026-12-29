@@ -997,6 +997,19 @@ public final class LocalModels {
     }
 
     /**
+     * {@link #resolveDownload} for an import ({@link LocalRuntime#importModel}): each file by the repo, commit and
+     * SHA-256 the catalogue pins it to, from the catalogue alone, never the Hub or the disk, so a gate decides an
+     * import on an offline machine, or one whose file isn't in the cache, as it decides one whose file is. A set with a
+     * part not pinned (which the import refuses) as a download of it.
+     */
+    Resolved resolveImport(ModelSet set, Capability use) {
+        if (!set.parts().stream().allMatch(p -> p.primary().pinned())) return resolveDownload(set, use);
+        List<Resolved.File> files = set.parts().stream().map(p -> Resolved.File.hub(p.role(), p.primary().repo(),
+                p.primary().revision(), p.primary().file(), Resolved.By.SHA256, p.primary().sha256(), null, hashes)).toList();
+        return new Resolved(set.id(), use, files, null, set, false);
+    }
+
+    /**
      * A file on disk, in {@code role}, resolved as {@link #resolve} resolves a path's ({@link Resolved.File}: by its
      * content hash in the Hub cache, else by its real path), as a file run beside a model: what a {@link Gate} decides a
      * file put in place of a model's own ({@link Found#withFile}) on.
