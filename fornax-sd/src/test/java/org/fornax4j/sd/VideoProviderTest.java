@@ -296,6 +296,9 @@ class VideoProviderTest {
 
             assertEquals(Phase.LOADING, told.getFirst().phase(), "it loaded the set");
             assertEquals(0, told.getFirst().fraction());
+            assertNotNull(told.getFirst().loadReport(), "the load's report, what it unloaded and how long it takes (#733)");
+            assertEquals(DISTILLED, told.getFirst().loadReport().model());
+            assertEquals(List.of(), told.getFirst().loadReport().unloaded(), "there was room");
             var steps = told.stream().filter(t -> t.phase() == Phase.GENERATING).toList();
             assertEquals(8 + 3, steps.size());
             assertEquals(List.of(1, 8, 1, 2), List.of(steps.getFirst().stage(), steps.getFirst().steps(),

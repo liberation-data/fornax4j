@@ -3909,6 +3909,29 @@ class AccessTest {
     }
 
     /**
+     * A load whose report no one is told (a chat that isn't streamed) asks the policy nothing about the models it
+     * unloaded (#733): no wait on the policy for a report that goes nowhere, and no decision recorded for the call about
+     * a model it was never told of.
+     */
+    @Test void aLoadsReportNoOneHearsAsksThePolicyNothing() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherLoaded(f -> 600 * MB);   // with the chat's 600 MB, over the 1 GB budget: the idle one goes
+        var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        decide = (c, a) -> {
+            if (c.name().equals("alice") && a.kind().equals("info") && a.model().equals(OTHER)) asked.add(a.model());
+            return Decision.allow();
+        };
+        String ask = "{\"model\": \"" + CHAT + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}";
+
+        var r = sendAs("POST", "/v1/chat/completions", ask, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        var other = sendAs("GET", "/v1/models/" + OTHER, null, "admin");
+        assertTrue(other.body().contains("\"not_loaded\""), "the idle one went to make room: " + other.body());
+        assertEquals(List.of(), asked, "asked about a model for a report no one hears");
+    }
+
+    /**
      * A model loaded whose files are gone from disk since is still decided on, as what it was decided on when loaded:
      * it is hidden from a caller the rules refuse, not named because its files can no longer be read.
      */
