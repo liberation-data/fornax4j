@@ -43,6 +43,7 @@ class ClipMeasuresTest {
         var smears = List.of(sharp, sharp, sharp, sharp, soft, soft, soft);
         assertEquals(1, ClipMeasures.endOverStart(ClipMeasures.sharpnessAlong(holds), 3), 1e-9);
         assertTrue(ClipMeasures.endOverStart(ClipMeasures.sharpnessAlong(smears), 3) < 0.3);
+        assertEquals(1, ClipMeasures.endOverStart(new double[]{9, 1, 1, 1, 1, 1, 1}, 3), 1e-9, "frame 0 is left out");
         assertThrows(IllegalArgumentException.class, () -> ClipMeasures.endOverStart(new double[6], 3));
     }
 

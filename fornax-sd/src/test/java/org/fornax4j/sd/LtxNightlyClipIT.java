@@ -59,7 +59,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * room keeps the frame's sharpness. HIP hasn't been measured (it runs by night only), nor Metal: toptop has 32 GB and
  * no LTX-2.5, so it skips there.
  *
- * <p>The clip, its measures and settings are written to {@code build/ltx-nightly-clip/} (an .mp4 with an ffmpeg, its
+ * <p>The clip, its measures and settings are written to {@code build/ltx-nightly-clip/<natives>/} (an .mp4 with an ffmpeg, its
  * frames without), so a failure can be looked at. About 75 s on Vulkan, loading included (the clip alone
  * about 40 s), at 43 GB at peak (38 GB of it on the GPU).
  */
@@ -203,7 +203,8 @@ class LtxNightlyClipIT {
             String settings = String.format("%dx%d, %d frames at %d fps, %d steps, seed %d, distilled sigmas, euler; %.0f s",
                     WIDTH, HEIGHT, FRAMES, FPS, STEPS, SEED, (System.nanoTime() - start) / 1e9);
             System.out.println("LTX nightly clip: " + settings + "\n" + m);
-            Path kept = Path.of("build/ltx-nightly-clip").toAbsolutePath();
+            // by natives (".../linux-x86_64-vulkan"): the nightly's HIP run keeps Vulkan's clip
+            Path kept = Path.of("build/ltx-nightly-clip", Path.of(System.getProperty("fornax.library.path", "natives")).getFileName().toString()).toAbsolutePath();
             keep(video, m, kept, "clip", settings);
             String see = "; the clip is in " + kept + "\n" + m;
             assertAll(
