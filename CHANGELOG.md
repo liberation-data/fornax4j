@@ -1,5 +1,108 @@
 # Changelog
 
+## 0.4.11 (2026-12-30)
+
+An app can now ask a server before offering a model whether this computer can run it, even a catalogue model not yet
+downloaded, and what its download would take of the disk ([#1408](https://github.com/liberation-data/fornax4j/issues/1408)).
+Gemma 4 E4B comes as a smaller text-only Q4_0 too, `gemma4-e4b-q4`
+([#1403](https://github.com/liberation-data/fornax4j/issues/1403)). The shared server can be stopped from any app,
+the same way on every platform (`fornax server stop`, `SharedServer.stop()`), and Fornax4j Studio makes videos on the
+shared server. A server plugin's decisions name the call each is for. The Windows natives jars carry winpthreads'
+licence, and `NOTICE` names the code the engines compile in.
+
+### Behaviour changes
+
+- A server plugin's `Action` and `Event` have a new last component, `call`: a plugin that deconstructs either with a
+  record pattern, or calls its canonical constructor, needs it; accessors and the constructors kept without `call` are
+  unchanged. `Action`'s equality now takes in `call`, so a policy that caches decisions by `Action` caches them per
+  call, not per request ([#1134](https://github.com/liberation-data/fornax4j/issues/1134)).
+- `GET /v1/models/{id}/estimate` answers for a catalogue language model that isn't downloaded yet, where it was a 404,
+  and every estimate carries the new `sized`, `download_bytes`, `disk_free_bytes` and `disk_fits`
+  ([#1408](https://github.com/liberation-data/fornax4j/issues/1408)).
+- `fornax-jitllm` runs on jitllm 3.3.0, which needs a TornadoVM 8.3.1 (or newer) SDK
+  ([#1388](https://github.com/liberation-data/fornax4j/issues/1388)).
+
+### Models
+
+- Gemma 4 E4B as Q4_0, text only, is in the catalogue as `gemma4-e4b-q4` (4.6 GB): `gemma4-e4b`'s repo and commit,
+  its smaller model without the mmproj, for apps that want it for text work. It declares chat, tools and thinking, as
+  `gemma4-e4b` does, so a request's `enable_thinking: false` reaches its template and any thought comes in
+  `reasoning_content` ([#1403](https://github.com/liberation-data/fornax4j/issues/1403)).
+- `GET /v1/models/{id}/estimate` and fornax-api's `Fornax.estimate` answer for a catalogue language model that isn't
+  downloaded yet, so that an app can tell before it offers a model whether this computer can run it. The model is
+  sized from the catalogue: the largest peak memory measured for it, else 1.2 times its download. That figure is
+  weighed against the budget and the pin cap as a model on disk is (the Hub asked nothing, an access policy deciding
+  on the files the catalogue pins), and covers up to 10,240 tokens over all the model's slots. A larger size is
+  answered as one too large to size (`memory_bytes` -1, `context_too_large`) until the model is downloaded. Each
+  estimate now says how it was sized, `sized` (`files`, `measured` or `estimated`; `ContextEstimate.sized()`), and
+  what the model's download would take of the disk: `download_bytes` (its files not on disk, less what an
+  interrupted download left), `disk_free_bytes` (free where the model cache is, left out for a caller its access
+  policy doesn't let `observe` the server) and `disk_fits` (whether the download would find room, by the download's
+  own check). `ContextEstimate` gains the four as components. Its constructor without them stays, as an estimate of a
+  model on disk. fornax-api reads an older server's estimates, which leave them out, as sized from the files with
+  nothing to download. F4J-001, Rule 6.2 now says an app asks this before it offers a model
+  ([#1408](https://github.com/liberation-data/fornax4j/issues/1408)).
+
+### The shared server
+
+- `fornax server stop` and fornax-api's `SharedServer.stop()` stop the running shared server (or the server of a data
+  directory named). The server stops itself: it is found as `connect()` finds it, proving it holds its `server.json`'s
+  token, then asked with that token, `POST /v1/shutdown`, a new route that takes the discovery token alone (never an
+  API key or a keys file's key, nor anyone on a server without keys, nor anyone when discovery is off), answers 202,
+  then closes as at Ctrl-C and exits 0. Nothing is signalled, so it works the same on every platform. It waits for the
+  server to go and says what it did: stopped, not running, or not stopped, with the reason; a server from before this
+  release answers 404, and is named with its version and pid, to stop with `kill`. `FornaxServer.Builder` gains
+  `shutdownTimeout`, which `fornax server` sets from `--shutdown-seconds`
+  ([#1383](https://github.com/liberation-data/fornax4j/issues/1383)).
+- A shared server started without a launcher to go through again (`fornax server --detach` run by a launcher from
+  before `-Dfornax.launcher`, such as the `~/.local/bin/fornax` an older Fornax4j Studio wrote, or by `java -cp`) runs
+  on the natives the command runs on: their folders go on its command line as `-Dfornax.library.path`, never in its
+  environment. An install that keeps its natives as a folder rather than a natives jar, such as Studio's bundled
+  Fornax4j, no longer starts a shared server that can't find `libfornax_llama`
+  ([#1404](https://github.com/liberation-data/fornax4j/issues/1404)).
+- The sharing spec (`/docs/sharing/`) is now F4J-001, the Fornax4j Shared Runtime Specification, a draft until
+  Fornax4j 1.0, when it becomes F4J-001 1.0; its URL and rule anchors are unchanged
+  ([#1396](https://github.com/liberation-data/fornax4j/issues/1396)).
+
+### Server plugins
+
+- A server plugin's `Action` and `Event` carry `call()`, the id of the call each is decided for and records: a
+  random UUID, the request's id for a request's own call, and one of its own for a call run later or beside it under
+  the same request (a video's clip, a saved pin decided as `(server)`). A policy that keeps its own account of what it
+  allowed matches each decision to its record by it, even when several calls under one request decide the same action
+  at once. `Action` and `Event` keep their constructors without `call`, which set it to `request`
+  ([#1134](https://github.com/liberation-data/fornax4j/issues/1134)).
+
+### Fornax4j Studio
+
+- Fornax4j Studio makes videos on the shared server, and on any other server it uses: `/api/video` sends the clip there as
+  a job (`POST /v1/videos`, through fornax-api's `VideoMaker`), tells the page its progress as a clip made on Studio's
+  own server does, with a `queued` status while it waits behind other clips, and fetches the mp4 into Studio's
+  outputs. Leaving the page deletes the job, which stops the server's work. The first and end frames are sent too. The
+  placement's `features.video` is `server`. Video models are listed, loaded, pinned and got on the server like the
+  other kinds, by Studio's ids (`video:ltx-2.5-distilled` is the server's `ltx-2.5-distilled`). With the shared server,
+  this computer's video models are no longer listed beside the server's. A server whose `/health` says
+  `"video": false` (it has no ffmpeg) has `features.video` `off`: a clip, and a video model's load or pin, is refused
+  before anything is sent there (409, `off_on_server`), saying "This server can't make videos: it has no ffmpeg"
+  ([#1206](https://github.com/liberation-data/fornax4j/issues/1206)).
+- fornax-studio-server's `POST /api/server/stop` stops the shared server for Studio's Stop server, holding Studio off
+  it so that nothing of Studio's starts it again, until the new `POST /api/server/start`; `GET /api/placement` says
+  `stopped` meanwhile ([#1383](https://github.com/liberation-data/fornax4j/issues/1383)).
+
+### Natives
+
+- The Windows natives jars carry winpthreads' licence, as `META-INF/WINPTHREADS-COPYING`: its DLLs link MinGW-w64's
+  winpthreads in, as the ffmpeg jars' do. `native/build.sh` takes it from the toolchain, the same way
+  `native/ffmpeg/build.sh` does, and fails without it, and so does the jar. The `NOTICE` now also names the third-party
+  code the engines' libraries compile in beside the engines themselves: JSON for Modern C++, Wuffs, libwebp, libwebm,
+  Oniguruma, utf8proc, darts-clone, miniz, yyjson, Vulkan-Hpp, and parts of llamafile and YaRN in ggml
+  ([#896](https://github.com/liberation-data/fornax4j/issues/896)).
+
+### The skills plugin
+
+- The skills plugin (0.2.25) runs Fornax4j 0.4.10 through JBang when there's no `fornax` 0.3.14 or newer on your `PATH`
+  ([#1389](https://github.com/liberation-data/fornax4j/issues/1389)).
+
 ## 0.4.10 (2026-12-27)
 
 The first release with signed downloads: each `fornax-cli` zip, `SHA256SUMS` and a new release manifest, `manifest.json`, have a
