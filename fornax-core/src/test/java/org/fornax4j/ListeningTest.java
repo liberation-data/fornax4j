@@ -827,6 +827,18 @@ class ListeningTest {
         assertEquals(Duration.ZERO, failed.backlog().orElseThrow());
     }
 
+    /**
+     * The audio fed less that heard, at 16 kHz whatever the caller's rate; read on two threads a feed apart, heard may
+     * be ahead of fed for a moment, which is none behind, never a negative backlog.
+     */
+    @Test
+    void behindIsCountedAtSixteenKilohertzAndNeverBelowZero() {
+        assertEquals(16_000, Listening.behind(48_000, 48_000, 0));
+        assertEquals(8_000, Listening.behind(44_100, 44_100, 8_000));
+        assertEquals(0, Listening.behind(8_000, 8_000, 16_000));
+        assertEquals(0, Listening.behind(320, 16_000, 512), "heard read after a feed it hasn't seen counted");
+    }
+
     /** With no listener, no timer: nothing is told, and nothing is scheduled to. */
     @Test
     void noListenerKeepsNoTimer() {

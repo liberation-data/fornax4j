@@ -21,7 +21,6 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
@@ -62,8 +61,9 @@ import java.util.function.Consumer;
  * is queued, plus a read the worker is stuck in, as the audio piles up behind it. The window kept for reading isn't
  * owed, and silence is heard as it comes, so a stream that keeps up stays near zero. With {@link
  * ListenOptions#onProgress} the shared {@link Clock} asks for it every {@link ListenOptions#progressEvery}, and the
- * event thread tells it, in order with the events: so a worker stuck in a read is still reported, and the callback
- * sees one thread. One telling waits at a time ({@link #progressWaiting}), so a slow callback isn't flooded.
+ * event thread tells it, in a slot of its own ({@link EventDelivery#progress}): so a worker stuck in a read is still
+ * reported, the callback sees one thread, and a slow callback is given the latest report once, its Partials still
+ * replaced by the next.
  */
 final class Listening implements TranscriptionStream {
     /** The rate the detector and the decoder take. */
@@ -118,8 +118,6 @@ final class Listening implements TranscriptionStream {
     private volatile long fedFrames;
     /** The progress telling scheduled on the {@link Clock}, cancelled once the stream stops; null for none. */
     private volatile ScheduledFuture<?> progress;
-    /** Whether a progress telling waits for the event thread: at most one does. */
-    private final AtomicBoolean progressWaiting = new AtomicBoolean();
     /** The flushes asked for whose futures haven't completed: guarded by lock. */
     private final List<CompletableFuture<Void>> flushes = new ArrayList<>();
     private boolean closed;                                           // guarded by lock
@@ -295,21 +293,27 @@ final class Listening implements TranscriptionStream {
      * frame apart, so it never goes below zero. The resampler's few milliseconds of lag count in it.
      */
     @Override public Optional<Duration> backlog() {
-        synchronized (lock) { if (!going()) return Optional.of(Duration.ZERO); }
-        long behind = fedFrames * RATE / options.sampleRate() - now;
-        return Optional.of(duration(Math.max(0, behind)));
+        return Optional.of(duration(owed(now)));
     }
+
+    /** {@link #backlog()} in samples at 16 kHz, against {@code heard}: zero once stopped. */
+    private long owed(long heard) {
+        synchronized (lock) { if (!going()) return 0; }
+        return behind(fedFrames, options.sampleRate(), heard);
+    }
+
+    /** The audio fed, at {@code rate}, less that heard, at 16 kHz: never below zero, as the two may be read apart. */
+    static long behind(long fedFrames, int rate, long heard) { return Math.max(0, fedFrames * RATE / rate - heard); }
 
     /** The progress telling: from the {@link Clock}, handed to the event thread, which reads and tells it there. */
     private void tellProgress() {
         synchronized (lock) { if (!going()) return; }
-        if (!progressWaiting.compareAndSet(false, true)) return;   // one waits already: it will tell the latest
-        delivery.then(() -> {
-            progressWaiting.set(false);
-            synchronized (lock) { if (!going()) return; }   // stopped meanwhile, or run here as delivery has ended
-            var p = new ListenProgress(backlog().orElseThrow(), duration(now));
-            try { options.onProgress().accept(p); }
-            catch (RuntimeException | Error t) { fail(t); }   // as the event callback's own throw fails the stream
+        delivery.progress(() -> {   // in place of one still waiting
+            synchronized (lock) { if (!going()) return; }   // stopped meanwhile
+            try {
+                long heard = now;   // read once, so the report agrees with itself
+                options.onProgress().accept(new ListenProgress(duration(owed(heard)), duration(heard)));
+            } catch (RuntimeException | Error t) { fail(t); }   // as the event callback's own throw fails the stream
         });
     }
 

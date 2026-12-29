@@ -308,8 +308,9 @@ silence. `stream.backlog()` says how far behind the audio it is: the audio fed t
 stream that keeps up, through speech and silence alike. To be told it as it goes, open the stream with
 `withProgress(Duration.ofSeconds(1), p -> ...)`: each `ListenProgress` has the `backlog()` and how far into the audio
 the stream has heard (`processed()`), on the events' thread, and it comes even while the model is stuck in a long
-read. A listener with a threshold can show "listening is slow" well before the stream falls the 30 s behind that
-fails it.
+read. Like the event callback, the listener should return quickly, and one that throws fails the stream; a listener
+that falls behind is given the latest report, once. Once the stream is closed or has failed, the backlog is zero. A
+listener with a threshold can show "listening is slow" well before the stream falls the 30 s behind that fails it.
 
 **What it needs.** The Whisper models only, and in-process only for now: a Fornax4j Server's client refuses `listen`
 with `UnsupportedByServerException`, and Qwen3-ASR and LFM3-Audio with `UnsupportedCapabilityException`. The voice
