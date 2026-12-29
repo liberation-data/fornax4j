@@ -320,6 +320,24 @@ fornax rm unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M   # a model pulled by refer
 A model whose files are all another's (`ace-step-turbo`'s are all in `ace-step`) would lose them when that one is
 removed. `fornax rm` names it and asks first; without a terminal it refuses, and `--yes` removes them anyway.
 
+### fornax models import
+
+```sh
+fornax models import all-minilm-l6-v2 ./models/all-MiniLM-L6-v2.Q8_0.gguf          # a model file you have, into the cache
+fornax models import all-minilm-l6-v2 ./models/all-MiniLM-L6-v2.Q8_0.gguf --pin    # and pinned in the running server
+```
+
+`fornax models import <model> <file>` puts a model file you already have (one an app ships, say) into the cache, so
+nothing downloads it again. `<model>` is a catalogue id or a pinned reference to one of its files
+(`org/name@<commit>:<file>`), and the file is placed only if its sha256 is the one Fornax4j's catalogue pins; else it
+stops, with nothing left in the cache. The file is cloned where the cache's file system can (a reflink on Btrfs or XFS,
+a clone on APFS, which takes no room) and copied elsewhere; never hard-linked, so your file stays your own. When the
+shared server runs, the import goes through it ([Importing a model file](/docs/guides/openai-server/#importing-a-model-file)),
+and `--pin` pins the model there after; else it is done here, into the cache `fornax pull` fills, and `--pin` is
+refused. It says what it found: `written`, `present` (in the cache already: nothing read), or `wrong` or `other`
+(something else is in the file's place, left as it is; exit code 1, and `fornax rm <model>` then an import puts it
+right).
+
 [Bring any model](/docs/guides/bring-any-model/) walks through a model that isn't in the catalogue, from `fornax pull`
 to running it. For one, the Hugging Face CLI (`hf download <repo> <file>...`) also works as a fallback:
 both use the same Hugging Face cache, so `fornax` sees what it downloads, and the other way round. For a catalogue

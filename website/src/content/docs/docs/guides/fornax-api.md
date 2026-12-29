@@ -475,6 +475,32 @@ downloader, else an `IllegalStateException` that says what the Hub or the disk r
 switch on that, never the message) and `message`, and `failure(id)` gives the exception above. It is gone once the
 model's next download starts or the model is on disk, and a cancelled download leaves none.
 
+### Importing a model file
+
+`importModel(id, file)` puts a model file the app already has (one it ships) into the cache, so it isn't downloaded:
+`id` is a catalogue id or a pinned reference to one of its files (`org/name@<commit>:<file>`), and `file` an absolute
+path to a regular file. The file is placed only as the bytes Fornax4j's catalogue pins for that file, checked by its
+sha256 as it is written; it is cloned where the file system can, else copied, never hard-linked. `importModel(id, file,
+true)` pins the model after, whatever was found. Its `ModelImport` says what the import found (`outcome()`) and the
+model as listed after (`model()`):
+
+```java
+import org.fornax4j.api.ModelImport;
+
+ModelImport m = fornax.importModel("all-minilm-l6-v2", Path.of("/opt/some-app/models/all-MiniLM-L6-v2.Q8_0.gguf"));
+switch (m.outcome()) {
+    case WRITTEN, PRESENT -> System.out.println(m.id() + " is in the cache");   // m.inCache()
+    case WRONG, OTHER -> System.out.println(m.message());   // something else in its place, left as it is
+}
+```
+
+`PRESENT` reads none of the file, so an app can import at every start. Bytes that aren't the catalogue's, a path that
+isn't absolute or a regular file, or a name the catalogue doesn't pin are an `IllegalArgumentException` in-process; on
+a server they are a `ServerInvalidRequestException` whose code is `checksum_mismatch`, `invalid_path` or
+`model_not_importable`. A disk without room for a copy is a `NoDiskSpaceException`. With `fornax.server` it calls the
+server's import route, and `file` is a path on the server's machine
+([server guide](/docs/guides/openai-server/#importing-a-model-file)).
+
 ## Join the shared server
 
 Several apps on one machine can share one [Fornax4j Server](/docs/guides/openai-server/), so each model is loaded once
