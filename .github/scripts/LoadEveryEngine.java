@@ -1,5 +1,6 @@
 // Loads each engine's native library through Fornax's NativeLibrary, as an app would, and finds one C function in it:
-// a check that a platform's natives load and export Fornax's API (run by windows.yml, with -Dfornax.library.path).
+// a check that a platform's natives load and export Fornax's API (run by windows.yml, and by linux-natives.yml through
+// natives-smoke.sh, with -Dfornax.library.path).
 import java.lang.foreign.FunctionDescriptor;
 import java.util.Map;
 import org.fornax4j.NativeLibrary;
