@@ -76,6 +76,17 @@ jobs:
           shellcheck -S warning -x scripts/natives-central.sh scripts/natives-central-test.sh
           scripts/natives-central-test.sh
 
+      # The checks the natives builds run on what they built (release.yml's natives job, linux-natives.yml): every
+      # engine's library there with what Java binds and nothing missing that it needs (natives-check.sh, on libraries
+      # the C compiler makes here), and loaded from Java with a model run, the Vulkan build refused with no GPU and then
+      # on lavapipe (natives-smoke.sh, with a stand-in java). The natives workflows run them on real builds.
+      - name: Test the natives checks
+        run: |
+          shellcheck -S warning .github/scripts/natives-check.sh .github/scripts/natives-check-test.sh \
+            .github/scripts/natives-smoke.sh .github/scripts/natives-smoke-test.sh
+          .github/scripts/natives-check-test.sh
+          .github/scripts/natives-smoke-test.sh
+
       # The release manifest the publish job writes for the fornax-cli downloads (#1378), on a made-up release folder.
       - name: Test the release manifest
         run: |
