@@ -102,6 +102,18 @@ class BundledNativesTest {
         }
     }
 
+    /**
+     * The selector POM (fornax-natives/build.gradle) names the backend this loader prefers for each OS and arch, from a
+     * copy of {@link BundledNatives#BACKENDS}: the two orders are one, or Maven would bring in a jar the loader passes over.
+     */
+    @Test
+    void theSelectorPomPrefersTheBackendsInTheLoadersOrder() throws IOException {
+        String gradle = Files.readString(Path.of(System.getProperty("user.dir")).getParent().resolve("fornax-natives/build.gradle"));
+        var m = java.util.regex.Pattern.compile("(?m)^def preferred = \\[(.*)]$").matcher(gradle);
+        assertTrue(m.find(), "no `def preferred = [...]` in fornax-natives/build.gradle");
+        assertEquals(BundledNatives.BACKENDS, Stream.of(m.group(1).split(",")).map(s -> s.trim().replace("'", "")).toList());
+    }
+
     @Test
     void findsBackendsAcrossSeveralJars() throws IOException {
         try (var loader = loader(

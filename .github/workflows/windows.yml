@@ -224,7 +224,8 @@ jobs:
       # The natives jar as an app takes it: on the classpath, with no fornax.library.path, so BundledNatives names the
       # platform (windows-x86_64), unpacks natives.tar.xz into the cache, checks each DLL against natives.sha256 and the
       # stamp against fornax-core's, and NativeLibrary loads the DLLs from there. xz is fornax-core's one dependency
-      # outside the JDK; packing the jar put it in Gradle's cache.
+      # outside the JDK; packing the jar put it in Gradle's cache, at the version build.gradle names (Spotless brings
+      # another one there too, xz 1.9).
       - name: Load the DLLs from the natives jar
         shell: pwsh
         run: |
@@ -232,8 +233,11 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $p = 'windows-x86_64-${{ matrix.backend }}'
           $core = (Get-ChildItem fornax-core/build/libs/fornax-core-*.jar | Where-Object { $_.Name -notmatch 'sources|javadoc' } | Select-Object -First 1).FullName
-          $xz = @(Get-ChildItem "$env:USERPROFILE/.gradle/caches/modules-2/files-2.1/org.tukaani/xz" -Recurse -Filter 'xz-*.jar' | Where-Object { $_.Name -notmatch 'sources|javadoc' })
-          if ($xz.Count -ne 1) { throw "expected one org.tukaani:xz jar in Gradle's cache, found $($xz.Count)" }
+          $xzVersion = @(Select-String -Path build.gradle -Pattern "implementation 'org\.tukaani:xz:([^']+)'")
+          if ($xzVersion.Count -ne 1) { throw "expected one org.tukaani:xz dependency in build.gradle, found $($xzVersion.Count)" }
+          $v = $xzVersion[0].Matches[0].Groups[1].Value
+          $xz = @(Get-ChildItem "$env:USERPROFILE/.gradle/caches/modules-2/files-2.1/org.tukaani/xz/$v" -Recurse -Filter "xz-$v.jar")
+          if ($xz.Count -ne 1) { throw "expected one org.tukaani:xz $v jar in Gradle's cache, found $($xz.Count)" }
           $cache = "$env:RUNNER_TEMP/fornax-cache"
           Remove-Item Env:FORNAX_LIBRARY_PATH -ErrorAction SilentlyContinue
           $env:FORNAX_VERBOSE = '1'
