@@ -405,6 +405,42 @@ class ImportTest {
         assertEquals(List.of(), leftOf(REPO));
     }
 
+    // ---- listed as a download ----
+
+    /**
+     * Through {@link org.fornax4j.Downloads#importing}: listed as the set's download while it places bytes, its progress
+     * told; a failure kept as a download's is, until the next; a file in place never listed at all.
+     */
+    @Test void anImportIsListedAsADownloadWhileItPlacesBytes() throws Exception {
+        FornaxHub hub = hub();
+        Path app = appFile(bytes);
+        try (var downloads = new org.fornax4j.Downloads(1)) {
+            List<org.fornax4j.Downloads.Status> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+            ImportResult r = downloads.importing(set, hub, bytes.length, placed -> hub.importFile(set, app, n -> {
+                placed.accept(n);
+                seen.add(downloads.status(set.id()).orElseThrow());
+            }));
+            assertEquals(Outcome.WRITTEN, r.outcome());
+            assertFalse(seen.isEmpty());
+            assertEquals(bytes.length, seen.getLast().downloadedBytes());
+            assertEquals(bytes.length, seen.getLast().totalBytes());
+            assertTrue(downloads.status(set.id()).isEmpty(), "done: no longer listed");
+
+            ImportResult again = downloads.importing(set, hub, bytes.length, placed -> hub.importFile(set, app, placed));
+            assertEquals(Outcome.PRESENT, again.outcome());
+            assertTrue(downloads.statuses().isEmpty(), "a file in place is never listed");
+
+            ModelSet other = set(REPO, "other.gguf", COMMIT, sha256(random(10, 7)));
+            Path wrong = appFile(random(300_000, 8));
+            FornaxHub both = hub(cache, List.of(set, other));
+            assertThrows(HubException.class, () -> downloads.importing(other, both, 300_000,
+                    placed -> both.importFile(other, wrong, placed)));
+            var failed = downloads.status(other.id()).orElseThrow();
+            assertTrue(failed.failed());
+            assertEquals("checksum_mismatch", org.fornax4j.Downloads.code(failed.cause()));
+        }
+    }
+
     // ---- what it takes ----
 
     /** A catalogue id or alias, or a pinned reference to one of its files; the pin always the catalogue's. */

@@ -5,6 +5,7 @@ import org.fornax4j.api.internal.Requests;
 import org.fornax4j.api.internal.SharedState;
 import org.fornax4j.api.spi.LocalProvider;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -522,6 +523,54 @@ public final class Fornax implements AutoCloseable {
         for (LocalProvider p : providers()) {
             Download d = p.download(id, progress);
             if (d != null) return d;
+        }
+        if (providers().isEmpty()) throw noProvider(null);
+        throw noModel(id);
+    }
+
+    /** {@link #importModel(String, Path, boolean)}, without pinning it. */
+    public ModelImport importModel(String id, Path file) { return importModel(id, file, false); }
+
+    /**
+     * Puts a model file the app has on disk (one it ships in its bundle, say) into the Hugging Face cache, where the
+     * config puts the model: on a Fornax4j Server ({@code POST /v1/models/{id}/import}), into its own cache, which reads
+     * the file at that path on its machine; or in-process. So the shared server, {@code fornax} and other apps find the
+     * model without downloading it again. {@code id} is a catalogue id ({@code all-minilm-l6-v2}) or a pinned reference
+     * to one of the catalogue's files ({@code org/name@<commit>:<file>}): the repo, commit, path and sha256 the file must
+     * have are always the catalogue's, never the caller's. The file is cloned into the cache where its file system can
+     * (a reflink, a clone on APFS), else copied; hashed either way, and placed only when its sha256 is the catalogue's,
+     * else nothing is left of it. Never a hard link: the app's file stays its own. What the cache had decides the
+     * {@link ModelImport.Outcome}: {@code PRESENT} (found with a few stats, nothing read: cheap enough to call at every
+     * start), {@code WRITTEN}, or {@code WRONG} or {@code OTHER}, where something else is in its place, which is left as
+     * it is. With {@code pin}, the model is pinned after ({@link #pin}), whatever was found. Blocks until it is in place;
+     * {@link #models} lists it as {@link ModelInfo.State#DOWNLOADING} while bytes are placed, and a failure of it as a
+     * download's ({@link ModelInfo#downloadError}).
+     *
+     * @throws IllegalArgumentException  in-process, for a file that isn't named by an absolute path, isn't a regular
+     *                                   file or can't be read, or whose bytes aren't the catalogue's, and a name the
+     *                                   catalogue doesn't pin
+     * @throws ServerInvalidRequestException from a server, for those (its {@code code}: {@code invalid_path},
+     *                                   {@code checksum_mismatch}, {@code model_not_importable})
+     * @throws UnknownModelException     for a name that names no model there
+     * @throws NoDiskSpaceException      if the disk hasn't room for a copy
+     * @throws NoRoomException           for a pin that doesn't fit, as {@link #pin} throws
+     * @throws ServerRefusedException    from a server that refuses the key (a 401 or 403)
+     * @throws ServerFailedException     from a server that turns downloads off ({@code download_route_off}), one from
+     *                                   before imports ({@code POST /v1/models/{id}/import} unknown to it), or one that
+     *                                   fails otherwise (a folder in its cache that is a link), in its own words
+     * @throws UnexpectedReplyException  from a server that answers with something that isn't an import
+     * @throws ServerUnreachableException for a server that can't be reached
+     * @throws IllegalStateException     if it would run in-process and no engine module is here, and as the cache
+     *                                   refuses it in-process
+     */
+    public ModelImport importModel(String id, Path file, boolean pin) {
+        Objects.requireNonNull(id, "id");
+        Objects.requireNonNull(file, "file");
+        FornaxConfig.Target target = config.target(id);
+        if (target.server() != null) return server(target).importModel(id, file, pin);
+        for (LocalProvider p : providers()) {
+            ModelImport m = p.importModel(id, file, pin);
+            if (m != null) return m;
         }
         if (providers().isEmpty()) throw noProvider(null);
         throw noModel(id);

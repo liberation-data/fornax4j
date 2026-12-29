@@ -642,6 +642,25 @@ final class RemoteServer {
         });
     }
 
+    /**
+     * Imports a file on the server's machine into the server's cache ({@code POST /v1/models/{id}/import}, its body
+     * {@code {"path": "<absolute path>", "pin": <pin>}}), with this server's key: the reply once the file is in place (or
+     * found, or refused), the model as {@code GET /v1/models} lists it with the import's {@code outcome} and
+     * {@code message} in its {@code import} field. A reply without them, or with an outcome this client doesn't know, is
+     * the server's fault.
+     */
+    ModelImport importModel(String id, java.nio.file.Path file, boolean pin) {
+        Replied r = json(post(modelPath(id) + "/import", Json.obj("path", file.toString(), "pin", pin)));
+        Map<String, Object> listed = Json.map(r.json());
+        ModelInfo m = info(listed);
+        Map<String, Object> told = listed == null ? null : Json.map(listed.get("import"));
+        if (m == null || told == null || !(told.get("outcome") instanceof String o)) throw notA(r.at(), "an import");
+        ModelImport.Outcome outcome;
+        try { outcome = ModelImport.Outcome.valueOf(o.toUpperCase(java.util.Locale.ROOT)); }
+        catch (IllegalArgumentException e) { throw notA(r.at(), "an import (its outcome is " + o + ")"); }
+        return new ModelImport(m.id(), outcome, m, told.get("message") instanceof String msg ? msg : "");
+    }
+
     /** What a model's listing says its last download failed with ({@code state.error}), else null. */
     private static RuntimeException failure(Map<String, Object> listed, String id) {
         ModelInfo.DownloadError error = downloadError(listed, id);
