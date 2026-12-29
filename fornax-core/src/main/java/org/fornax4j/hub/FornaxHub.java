@@ -914,35 +914,305 @@ public final class FornaxHub {
     private Path fetch(PullPlan.Item item, int index, Progress progress, Cancel cancel) throws IOException {
         Source s = item.source();
         String repo = s.repo(), etag = item.etag();
-        Path blob = cache.blob(repo, etag), part = cache.incomplete(repo, etag);
+        Path part = cache.incomplete(repo, etag);
         RemoteFile rf = new RemoteFile(s, item.commit(), etag, item.size());
         try (BlobLock lock = BlobLock.acquire(cache.lock(repo, etag), cancel,
                 () -> progress.event(index, Phase.WAITING, sizeOrZero(part), item.size(), false))) {
-            // The note names the file until it is linked, so that evict knows whose lock a part-copy is under
-            cache.writePending(repo, etag, s.file(), item.size());
-            if (!isComplete(blob, item.size())) {
-                progress.started(index, sizeOrZero(part));
-                try {
-                    http.download(rf, part, bytes -> progress.event(index, Phase.DOWNLOADING, bytes, item.size(), false), cancel);
-                } catch (HubException e) {   // a bad download is deleted: so is its note; one that couldn't reach the Hub keeps it
-                    if (e.reason() != Reason.UNREACHABLE && !Files.exists(part)) Files.deleteIfExists(cache.pending(repo, etag));
-                    throw e;
-                }
-                Files.move(part, blob, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            }
-            Path file;
-            try {
-                file = cache.link(repo, item.commit(), s.file(), etag, n -> {
-                    cancel.check();   // a copy deletes what it made when this throws
-                    progress.event(index, Phase.COPYING, n, item.size(), n <= COPY_CHUNK);
-                });
-            } finally {
-                Files.deleteIfExists(cache.pending(repo, etag));
-            }
-            if (!CacheLayout.isCommit(s.revision())) cache.writeRef(repo, s.revision(), item.commit());
-            progress.event(index, Phase.DONE, item.size() >= 0 ? item.size() : sizeOf(blob), item.size(), true);
+            Path file = place(s, item.commit(), etag, item.size(), true, incomplete -> {
+                progress.started(index, sizeOrZero(incomplete));
+                http.download(rf, incomplete, bytes -> progress.event(index, Phase.DOWNLOADING, bytes, item.size(), false), cancel);
+            }, n -> {
+                cancel.check();   // a copy deletes what it made when this throws
+                progress.event(index, Phase.COPYING, n, item.size(), n <= COPY_CHUNK);
+            });
+            progress.event(index, Phase.DONE, item.size() >= 0 ? item.size() : sizeOf(cache.blob(repo, etag)), item.size(), true);
             return file;
         }
+    }
+
+    /** Makes a blob's {@code .incomplete} file whole, for {@link #place} to move into place: a download, or an import. */
+    private interface BlobWriter { void write(Path incomplete) throws IOException; }
+
+    /**
+     * Places one file in the cache, under its blob's lock, which the caller holds: the one placement a pull's download
+     * ({@link #fetch}) and an import ({@link #importFile}) share. The {@code .pending} note names the file until it is
+     * linked, so that status shows it partial and evict knows whose lock a part-copy is under; unless the blob is whole
+     * already (a concurrent pull made it), {@code writer} makes {@code blobs/<etag>.incomplete}, which is moved into
+     * place as the blob; then the snapshot entry is linked to it (a copy where links fail, {@code copied} told its bytes),
+     * and a branch's ref written. A download that fails keeps its partial file and note to be resumed
+     * ({@code resumable}), unless it failed for a bad file (deleted, so its note goes too) rather than for a Hub not
+     * reached; an import keeps nothing. {@code replace}: a blob there already that isn't whole is replaced, as a
+     * download's resumed file is checked whole; an import makes new only, and a blob that appears meanwhile (a writer
+     * outside these locks) is kept, as it is named by its hash too.
+     */
+    private Path place(Source s, String commit, String etag, long size, boolean resumable, BlobWriter writer,
+                       java.util.function.LongConsumer copied) throws IOException {
+        String repo = s.repo();
+        Path blob = cache.blob(repo, etag), part = cache.incomplete(repo, etag);
+        cache.writePending(repo, etag, s.file(), size);
+        if (!isComplete(blob, size)) {
+            try {
+                writer.write(part);
+            } catch (IOException | RuntimeException | Error e) {
+                boolean unreached = e instanceof HubException h && h.reason() == Reason.UNREACHABLE;
+                boolean keep = resumable && (!(e instanceof HubException) || unreached || Files.exists(part));
+                if (!keep) Files.deleteIfExists(cache.pending(repo, etag));
+                throw e;
+            }
+            if (resumable) Files.move(part, blob, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            else if (Files.exists(blob, LinkOption.NOFOLLOW_LINKS)) Files.deleteIfExists(part);
+            else Files.move(part, blob, StandardCopyOption.ATOMIC_MOVE);
+        }
+        Path file;
+        try {
+            file = cache.link(repo, commit, s.file(), etag, copied);
+        } finally {
+            Files.deleteIfExists(cache.pending(repo, etag));
+        }
+        if (!CacheLayout.isCommit(s.revision())) cache.writeRef(repo, s.revision(), commit);
+        return file;
+    }
+
+    // ---- import ----
+
+    /**
+     * The set a name names for {@link #importFile}, from this hub's catalogue alone: a catalogue id or alias
+     * ({@code all-minilm-l6-v2}), or a pinned reference to one of the catalogue's files, {@code org/name@<commit>:<file>}
+     * at the commit the catalogue pins it to, as {@link org.fornax4j.LocalRuntime#EMBEDDINGS} names them (a set of that
+     * one file, its id the reference). The repo, commit, path and sha256 an import checks against are always the
+     * catalogue's: a name outside it has no sha256 here, and is refused.
+     *
+     * @throws IllegalArgumentException for a name that is neither, naming what is
+     */
+    public ModelSet importable(String name) {
+        Objects.requireNonNull(name, "name");
+        String n = name.strip();
+        Optional<ModelSet> own = catalogue.stream().filter(m -> m.isNamed(n)).findFirst();
+        if (own.isPresent()) return own.get();
+        Optional<ModelRef> ref = ModelRef.tryParse(n);
+        String pinned = " (org/name@<commit>:<file>, at the commit Fornax4j's catalogue pins it to)";
+        if (ref.isEmpty() || ref.get().revision() == null || !CacheLayout.isCommit(ref.get().revision()) || ref.get().tag() == null)
+            throw new IllegalArgumentException(n + " isn't a model of Fornax4j's catalogue: an import takes a catalogue id"
+                    + " or a pinned reference to one of its files" + pinned + ", as its sha256 is the catalogue's");
+        ModelRef r = ref.get();
+        for (ModelSet m : catalogue)
+            for (Part p : m.allParts())
+                for (Source s : p.sources())
+                    if (s.pinned() && s.repo().equals(r.repo()) && s.revision().equals(r.revision())
+                            && (s.file().equals(r.tag()) || s.fileName().equals(r.tag()))) {
+                        String role = GgufFiles.isGguf(s.file()) ? "gguf" : "model";
+                        return new ModelSet(r.toString(), m.kind(), r.toString(), r.repo(), List.of(new Part(role, List.of(s))),
+                                null, false, List.of());
+                    }
+        throw new IllegalArgumentException(n + " isn't a file Fornax4j's catalogue pins, so its sha256 isn't known here:"
+                + " an import takes a catalogue id or a pinned reference to one of its files" + pinned);
+    }
+
+    /**
+     * Puts a model file the caller has on disk ({@code file}: one an app ships in its bundle, say) into the Hugging Face
+     * cache, in the layout a pull leaves, so that this hub, {@code fornax}, the shared server and Python's tools find
+     * it without downloading it: {@code blobs/<sha256>}, its snapshot entry {@code snapshots/<commit>/<path>} linked to
+     * it (a copy where links fail), under the same lock a pull of it takes, so a pull and an import of one file never
+     * race. Only bytes that are the catalogue's are placed: the repo, commit, path and sha256 are the part's pin in this
+     * hub's catalogue ({@link #importable}), never the caller's. The file is cloned into {@code blobs/<sha256>.incomplete}
+     * where the cache's file system can (a reflink on Btrfs or XFS, a clone on APFS: no room taken, and the cache's
+     * file is its own), else streamed into it; either way hashed as the cache has it, and moved into place only when
+     * the hash matches. Never a hard link: an app's file is often read-only, signed, or on another volume, and a hard
+     * link would share its inode, so a change to either would be a change to both.
+     *
+     * <p>What is in the cache already decides, and is said ({@link ImportResult#outcome}):
+     * {@link org.fornax4j.api.ModelImport.Outcome#PRESENT} for the entry linked to the blob of its sha256 (or a copy of
+     * the blob's size, where links fail), found with a stat of each folder on the way ({@link CacheLayout#refuseLinkedFolders}),
+     * of the blob and of the entry, and the entry's link read, never the file's bytes or the blob's: an app may import its
+     * file at every start; {@code WRONG} for an entry linked to another blob, or a copy of another size or hash;
+     * {@code OTHER} for something there that isn't a file of the layout (a folder, a link out of the blobs). Those two are
+     * left as they are, and nothing is written. A blob of the sha256 already there with no entry (another commit's) is
+     * linked, as a pull links it, and is {@code WRITTEN} with no bytes. A set of several files takes the one whose name
+     * the file has; else name it by its pinned reference. {@code placed} is told the bytes copied or hashed so far, on
+     * this thread; an interrupt stops it, leaving nothing.
+     *
+     * @throws IllegalArgumentException for a file that isn't named by an absolute path, isn't there, isn't a regular
+     *                                  file (a folder) or can't be read; for a part the catalogue doesn't pin to a commit
+     *                                  and sha256; and for a set of several files none or several of which have its name
+     * @throws HubException ({@link HubException.Reason#CHECKSUM_MISMATCH}) for a file whose bytes aren't the
+     *                      catalogue's, and nothing is left of it; {@link HubException.Reason#CACHE_NOT_WRITABLE} for a
+     *                      folder below the cache's root that is a link, or a cache that can't be written;
+     *                      {@link HubException.Reason#DISK_SPACE} where a copy wouldn't leave the hub's reserve free
+     * @throws java.util.concurrent.CancellationException once interrupted
+     */
+    @SuppressWarnings("try")   // the lock is held for the block, not used in it
+    public ImportResult importFile(ModelSet set, Path file, java.util.function.LongConsumer placed) throws IOException {
+        Objects.requireNonNull(set, "set");
+        Objects.requireNonNull(placed, "placed");
+        requireImportable(file);
+        Source s = importPart(set, file).primary();
+        if (!s.pinned())
+            throw new IllegalArgumentException(set.id() + ": Fornax4j's catalogue doesn't pin " + s.repo() + " " + s.file()
+                    + " to a commit and sha256, so a file can't be checked against it");
+        cache.refuseLinkedFolders(s.repo(), s.revision(), s.file());
+        Inspected first = inspect(s);   // without the lock, which a file in place never needs
+        if (first.settled()) return first.result(set, s);
+        Cancel cancel = new Cancel();
+        try (BlobLock lock = BlobLock.acquire(cache.lock(s.repo(), s.sha256()), cancel, () -> {})) {
+            cache.refuseLinkedFolders(s.repo(), s.revision(), s.file());   // again: it may have waited for a pull
+            Inspected now = inspect(s);
+            if (now.found() == Found.HASH_ENTRY) now = hashed(s, now.at(), cancel);
+            if (now.settled()) return now.result(set, s);
+            Path blob = cache.blob(s.repo(), s.sha256());
+            boolean blobThere = Files.isRegularFile(blob, LinkOption.NOFOLLOW_LINKS);
+            long size = blobThere ? sizeOf(blob) : sizeOf(file);
+            long[] written = {0};
+            Path entry;
+            try {
+                entry = place(s, s.revision(), s.sha256(), size, false,
+                        incomplete -> written[0] = writeImport(set, s, file, incomplete, size, placed, cancel), n -> cancel.check());
+            } catch (IOException | RuntimeException | Error e) {
+                prune(s.repo());   // nothing left of it: not even the folders it made
+                throw e;
+            }
+            return new ImportResult(org.fornax4j.api.ModelImport.Outcome.WRITTEN, set, s, entry, written[0],
+                    blobThere ? describe(s) + ": linked into its snapshot, to the blob of its sha256 already in the cache"
+                            : describe(s) + ": placed in the cache, its sha256 checked"
+                            + (written[0] == 0 ? " (a clone of the file, which takes no room of its own)" : ""));
+        } catch (java.nio.file.AccessDeniedException e) {   // the file to read, or the cache to write
+            if (Files.isReadable(file)) throw new HubException(Reason.CACHE_NOT_WRITABLE, s.repo(), "the cache can't be written: "
+                    + cache.root() + ": " + CacheLayout.why(e), e);
+            throw new IllegalArgumentException(file + " can't be read here: " + CacheLayout.why(e), e);
+        }
+    }
+
+    /** A file an import takes: named by an absolute path, there, and a regular file (a link to one is followed). */
+    static void requireImportable(Path file) {
+        Objects.requireNonNull(file, "file");
+        if (!file.isAbsolute()) throw new IllegalArgumentException("the file to import is named by an absolute path, not " + file);
+        java.nio.file.attribute.BasicFileAttributes a;
+        try { a = Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes.class); }
+        catch (NoSuchFileException e) { throw new IllegalArgumentException("there is no file at " + file, e); }
+        catch (IOException e) { throw new IllegalArgumentException(file + " can't be read here: " + CacheLayout.why(e), e); }
+        if (a.isDirectory()) throw new IllegalArgumentException(file + " is a folder: an import takes one model file");
+        if (!a.isRegularFile()) throw new IllegalArgumentException(file + " isn't a regular file: an import takes one model file");
+    }
+
+    /** The set's part a file is: its only one, else the one whose file has the file's name. */
+    private static Part importPart(ModelSet set, Path file) {
+        List<Part> parts = set.parts();
+        if (parts.size() == 1) return parts.get(0);
+        String name = file.getFileName().toString();
+        List<Part> named = parts.stream().filter(p -> p.primary().fileName().equals(name)).toList();
+        if (named.size() == 1) return named.get(0);
+        throw new IllegalArgumentException(set.id() + " has " + parts.size() + " files, " + (named.isEmpty() ? "none" : "several")
+                + " of them named " + name + ": import each by its pinned reference, " + String.join(", ", parts.stream()
+                .map(p -> new ModelRef(p.primary().repo(), p.primary().revision(), p.primary().file()).toString()).toList()));
+    }
+
+    /** "org/name file at <commit>". */
+    private static String describe(Source s) { return s.repo() + " " + s.file() + " at " + s.revision(); }
+
+    /** What {@link #inspect} finds of an import's file in the cache. */
+    private enum Found {
+        /** Its entry and blob are there, whole. */
+        PRESENT,
+        /** An entry or blob of another file is in its place. */
+        WRONG,
+        /** Something that isn't a file of the cache's layout is in its place. */
+        OTHER,
+        /** A copy of its size is there, where links fail, with no blob of its sha256 to say it is the file: to hash. */
+        HASH_ENTRY,
+        /** Nothing in its place, or only its blob or only its entry's link: to place. */
+        PLACE
+    }
+
+    /** What an import found, where ({@code at}), in words. */
+    private record Inspected(Found found, Path at, String message) {
+        boolean settled() { return found == Found.PRESENT || found == Found.WRONG || found == Found.OTHER; }
+
+        ImportResult result(ModelSet set, Source s) {
+            return new ImportResult(org.fornax4j.api.ModelImport.Outcome.valueOf(found.name()), set, s, at, 0, message);
+        }
+    }
+
+    /**
+     * What is in the cache of an import's file, from stats and the entry's link alone, never a file's bytes: its blob
+     * ({@code blobs/<sha256>}) and its snapshot entry. A blob that is there is the file (it is named by its hash, and only
+     * moved into place checked), as a pull's plan takes it.
+     */
+    private Inspected inspect(Source s) throws IOException {
+        String repo = s.repo();
+        Path entry = cache.snapshotFile(repo, s.revision(), s.file()), blob = cache.blob(repo, s.sha256());
+        var b = attributes(blob);
+        if (b != null && !b.isRegularFile())
+            return new Inspected(Found.OTHER, blob, describe(s) + ": its blob, " + blob.getFileName() + ", isn't a file;"
+                    + " it is left as it is");
+        var e = attributes(entry);
+        if (e == null) return new Inspected(Found.PLACE, entry, "");
+        if (e.isSymbolicLink()) {
+            Path target = cache.blobOf(repo, entry);   // null for a link out of the repo's blobs
+            String name = target == null ? null : target.getFileName().toString();
+            if (name == null || !CacheLayout.isSha256(name) && !name.matches("[0-9a-f]{40}"))
+                return new Inspected(Found.OTHER, entry, describe(s) + ": its snapshot entry is a link out of the cache's blobs;"
+                        + " it is left as it is");
+            if (!name.equals(s.sha256()))
+                return new Inspected(Found.WRONG, entry, describe(s) + ": its snapshot entry links to another blob, " + name
+                        + ", not the sha256 the catalogue pins, " + s.sha256() + "; it is left as it is");
+            if (b == null) return new Inspected(Found.PLACE, entry, "");   // its blob to write
+            return new Inspected(Found.PRESENT, entry, describe(s) + ": in the cache already, whole");
+        }
+        if (e.isRegularFile()) {   // a copy of its blob, where links fail
+            if (b == null) return new Inspected(Found.HASH_ENTRY, entry, "");
+            if (b.size() == e.size()) return new Inspected(Found.PRESENT, entry, describe(s) + ": in the cache already, whole");
+            return new Inspected(Found.WRONG, entry, describe(s) + ": its snapshot entry is a copy of " + e.size()
+                    + " bytes, not the " + b.size() + " of its blob; it is left as it is");
+        }
+        return new Inspected(Found.OTHER, entry, describe(s) + ": its snapshot entry isn't a file or a link to its blob;"
+                + " it is left as it is");
+    }
+
+    /** A copy found with no blob to say what it is ({@link Found#HASH_ENTRY}), hashed: present, or wrong. */
+    private static Inspected hashed(Source s, Path entry, Cancel cancel) throws IOException {
+        HubHttp.Digest d = HubHttp.Digest.sha256();
+        d.hash(entry, cancel, n -> {});
+        if (d.matches(s.sha256())) return new Inspected(Found.PRESENT, entry, describe(s) + ": in the cache already, whole");
+        return new Inspected(Found.WRONG, entry, describe(s) + ": its snapshot entry is a copy whose sha256 is " + d.hex()
+                + ", not the " + s.sha256() + " the catalogue pins; it is left as it is");
+    }
+
+    private static java.nio.file.attribute.BasicFileAttributes attributes(Path p) throws IOException {
+        try { return Files.readAttributes(p, java.nio.file.attribute.BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS); }
+        catch (NoSuchFileException e) { return null; }
+    }
+
+    /**
+     * An import's {@code .incomplete} file, made whole: a clone of the file where the cache's file system makes one, else
+     * a copy, the disk checked for room first; either way hashed, and deleted unless it is the catalogue's bytes.
+     *
+     * @return the bytes copied: 0 for a clone
+     */
+    private long writeImport(ModelSet set, Source s, Path from, Path incomplete, long size,
+                             java.util.function.LongConsumer placed, Cancel cancel) throws IOException {
+        Files.createDirectories(incomplete.getParent());
+        Files.deleteIfExists(incomplete);   // what a download stopped left: this makes the whole file
+        HubHttp.Digest digest = HubHttp.Digest.sha256();
+        long written;
+        try {
+            if (cache.cloner.cloneFile(from, incomplete)) {
+                written = 0;
+                digest.hash(incomplete, cancel, placed);   // the cache's own file: what is checked is what is placed
+            } else {
+                requireRoom(set.id(), cache.links() ? size : 2 * size);   // where links fail, its snapshot gets a copy too
+                CacheLayout.copy(from, incomplete, digest::update, n -> { cancel.check(); placed.accept(n); });
+                written = size;
+            }
+        } catch (IOException | RuntimeException | Error e) {
+            Files.deleteIfExists(incomplete);
+            throw e;
+        }
+        if (!digest.matches(s.sha256())) {
+            Files.deleteIfExists(incomplete);
+            throw new HubException(Reason.CHECKSUM_MISMATCH, s.repo(), from.getFileName() + " isn't " + describe(s)
+                    + ": its sha256 is " + digest.hex() + ", and Fornax4j's catalogue pins " + s.sha256()
+                    + ". Nothing was placed.");
+        }
+        return written;
     }
 
     /**
@@ -957,12 +1227,17 @@ public final class FornaxHub {
         long need = plan.bytesToDownload();
         if (!cache.links())   // each file fetched is copied into its snapshot too, beside its blob
             need += plan.items().stream().filter(PullPlan.Item::needed).mapToLong(i -> Math.max(0, i.size())).sum();
-        if (need == 0) return;
+        requireRoom(plan.set().id(), need);
+    }
+
+    /** Refuses {@code need} more bytes in the cache where they wouldn't leave the hub's reserve free: a pull's, an import's. */
+    private void requireRoom(String id, long need) throws IOException {
+        if (need <= 0) return;
         Files.createDirectories(cache.root());
         var store = Files.getFileStore(cache.root());
         long free = store.getUsableSpace();
         if (free - need < reserveBytes)
-            throw new HubException(Reason.DISK_SPACE, null, plan.set().id() + " needs " + bytes(need) + " more in "
+            throw new HubException(Reason.DISK_SPACE, null, id + " needs " + bytes(need) + " more in "
                     + cache.root() + ", which has " + bytes(free) + " free" + (reserveBytes > 0 ? " (and Fornax keeps " + bytes(reserveBytes) + " free)" : "")
                     + ". Free some space, evict a model, or point HF_HUB_CACHE at a bigger disk.");
     }

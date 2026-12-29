@@ -322,20 +322,31 @@ final class HubHttp {
 
         /** The digest to check {@code f} against, or null when its etag is neither kind (or a git blob of unknown size). */
         static Digest of(RemoteFile f) {
-            if (CacheLayout.isSha256(f.etag())) return new Digest("sha256", "SHA-256", new byte[0]);
+            if (CacheLayout.isSha256(f.etag())) return sha256();
             if (f.etag().matches("[0-9a-f]{40}") && f.size() >= 0)
                 return new Digest("git blob sha1", "SHA-1", ("blob " + f.size() + "\0").getBytes(StandardCharsets.US_ASCII));
             return null;
         }
 
+        /** A sha256 of a file's contents, as an LFS file's etag is: what an import is checked against. */
+        static Digest sha256() { return new Digest("sha256", "SHA-256", new byte[0]); }
+
         void reset() { md.reset(); md.update(prefix); hex = null; }
 
         void update(byte[] b, int n) { md.update(b, 0, n); }
 
-        void hash(Path file, Cancel cancel) throws IOException {
+        void hash(Path file, Cancel cancel) throws IOException { hash(file, cancel, n -> {}); }
+
+        /** {@link #update}s with the file's bytes, {@code read} told how many so far after each chunk. */
+        void hash(Path file, Cancel cancel, LongConsumer read) throws IOException {
             try (InputStream in = Files.newInputStream(file)) {
                 byte[] buf = new byte[1 << 20];
-                for (int n; (n = in.read(buf)) > 0; ) { cancel.check(); md.update(buf, 0, n); }
+                long done = 0;
+                for (int n; (n = in.read(buf)) > 0; ) {
+                    cancel.check();
+                    md.update(buf, 0, n);
+                    read.accept(done += n);
+                }
             }
         }
 

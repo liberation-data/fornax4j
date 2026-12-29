@@ -85,9 +85,24 @@ final class CacheLayout {
     void writeRef(String repo, String name, String commit) throws IOException {
         Path p = repoDir(repo).resolve("refs").resolve(name);
         Files.createDirectories(p.getParent());
-        Path tmp = Files.createTempFile(p.getParent(), ".ref", ".tmp");
-        Files.writeString(tmp, commit);   // no trailing newline, like huggingface_hub
-        Files.move(tmp, p, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        writeWhole(p, commit);   // no trailing newline, like huggingface_hub
+    }
+
+    /**
+     * Writes a small file whole and then moves it into place, so a reader never sees half of one: from a temporary file
+     * of its own beside it, so that two writers at once (two pulls of one ref, of one fine-tune) each move a whole file
+     * into place, the last one's staying. The temporary file starts with a dot, so that a scan of the folder (a ref's,
+     * the fine-tunes') passes over one a killed writer left. A ref ({@link #writeRef}) and a fine-tune's manifest
+     * ({@link FineTunes}) are written so.
+     */
+    static void writeWhole(Path target, String text) throws IOException {
+        Path tmp = Files.createTempFile(target.getParent(), "." + target.getFileName(), ".tmp");
+        try {
+            Files.writeString(tmp, text, StandardCharsets.UTF_8);
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
     }
 
     /** Points {@code snapshots/<commit>/<path>} at {@code blobs/<etag>} with a relative symlink, or a copy where links fail. */
@@ -115,19 +130,71 @@ final class CacheLayout {
             }
         }
         Path part = copying(file);
-        try (InputStream in = Files.newInputStream(blob); OutputStream out = Files.newOutputStream(part)) {
+        copy(blob, part, (b, n) -> {}, copied);
+        Files.move(part, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        return file;
+    }
+
+    /** What sees each chunk {@link #copy} copies, in order: a digest, for a copy checked as it is made. */
+    interface Chunks { void seen(byte[] chunk, int length); }
+
+    /**
+     * Copies {@code from} into {@code to} (made, or emptied), {@link FornaxHub#COPY_CHUNK} at a time: each chunk given to
+     * {@code seen}, then {@code copied} told the bytes so far, which may throw to stop it (a cancel). Whatever it throws,
+     * {@code to} is deleted. A blob copied into its snapshot where links fail ({@link #link}), and a file imported into
+     * the cache, hashed as it is copied ({@link FornaxHub#importFile}), are copied so.
+     */
+    static void copy(Path from, Path to, Chunks seen, LongConsumer copied) throws IOException {
+        try (InputStream in = Files.newInputStream(from); OutputStream out = Files.newOutputStream(to)) {
             byte[] buf = new byte[FornaxHub.COPY_CHUNK];
             long done = 0;
             for (int n; (n = in.read(buf)) > 0; ) {
+                seen.seen(buf, n);
                 out.write(buf, 0, n);
                 copied.accept(done += n);
             }
-        } catch (IOException | RuntimeException e) {
-            Files.deleteIfExists(part);
+        } catch (IOException | RuntimeException | Error e) {
+            Files.deleteIfExists(to);
             throw e;
         }
-        Files.move(part, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        return file;
+    }
+
+    /** How a file is cloned into the cache where its file system can ({@link Reflink#cloneFile}): replaced in tests. */
+    interface Cloner { boolean cloneFile(Path from, Path to); }
+
+    /** {@link Reflink#cloneFile}, unless a test has put another in its place. */
+    volatile Cloner cloner = Reflink::cloneFile;
+
+    /**
+     * Refuses a cache whose folders for {@code repo}'s file {@code path} at {@code commit} are links (or junctions, or
+     * anything but folders) where they exist: {@code models--org--name}, its {@code blobs}, its {@code snapshots}, the
+     * commit's snapshot and the folders in it on the way to the file, and {@code .locks} and the repo's folder in it. A
+     * link there would have the folders made and the files moved through it, outside the cache. Only the root itself may
+     * be a link, as a cache moved to another disk is. A stat of each, no more: an import that finds its file in place
+     * makes this check each time ({@link FornaxHub#importFile}).
+     *
+     * @throws HubException ({@link HubException.Reason#CACHE_NOT_WRITABLE}) naming the first such folder
+     */
+    void refuseLinkedFolders(String repo, String commit, String path) throws HubException {
+        List<Path> folders = new ArrayList<>(List.of(root.resolve(".locks"), lockDir(repo), repoDir(repo),
+                repoDir(repo).resolve("blobs"), snapshots(repo)));
+        Path snapshot = snapshots(repo).resolve(commit);
+        folders.add(snapshot);
+        Path entry = snapshot.resolve(path);
+        for (Path p = entry.getParent(); p != null && p.startsWith(snapshot) && !p.equals(snapshot); p = p.getParent())
+            folders.add(p);
+        for (Path f : folders) {
+            java.nio.file.attribute.BasicFileAttributes a;
+            try { a = Files.readAttributes(f, java.nio.file.attribute.BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS); }
+            catch (NoSuchFileException absent) { continue; }
+            catch (IOException e) {
+                throw new HubException(HubException.Reason.CACHE_NOT_WRITABLE, repo, f + " can't be read: " + why(e), e);
+            }
+            if (!a.isDirectory() || a.isSymbolicLink() || a.isOther())
+                throw new HubException(HubException.Reason.CACHE_NOT_WRITABLE, repo, f + (a.isSymbolicLink() || a.isOther()
+                        ? " is a link: only the cache's folder itself may be one, not the folders in it" : " isn't a folder")
+                        + ", so nothing is placed through it. Nothing was written.");
+        }
     }
 
     /** Where {@link #link} copies a snapshot entry before moving it into place; a JVM killed mid-copy leaves it. */
