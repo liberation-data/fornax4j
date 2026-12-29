@@ -760,9 +760,17 @@ public final class FornaxHub {
      * ({@link Source#pinned()}) whose blob is already in the cache needs no request: it is planned as on disk, for the
      * pull to link into the commit's snapshot, offline too.
      */
-    public PullPlan plan(ModelSet set) throws IOException { return plan(set, PullListener.NONE, new Cancel()); }
+    public PullPlan plan(ModelSet set) throws IOException { return plan(set, PullListener.NONE, new Cancel(), false); }
 
-    private PullPlan plan(ModelSet set, PullListener listener, Cancel cancel) throws IOException {
+    /**
+     * {@link #plan}, but a pinned source ({@link Source#pinned()}) not in the cache is planned from its pin alone, its
+     * commit and sha256, never asking the Hub (its size unknown, -1): what decides on a set without fetching it needs,
+     * an import's decision and a cancel's ({@link org.fornax4j.LocalRuntime#importModel}, {@code cancel}), offline too.
+     * A source not pinned is asked about as {@link #plan} asks.
+     */
+    public PullPlan planFromPins(ModelSet set) throws IOException { return plan(set, PullListener.NONE, new Cancel(), true); }
+
+    private PullPlan plan(ModelSet set, PullListener listener, Cancel cancel, boolean fromPins) throws IOException {
         List<PullPlan.Item> items = new ArrayList<>();
         List<Part> parts = set.parts();
         for (int i = 0; i < parts.size(); i++) {
@@ -777,6 +785,10 @@ public final class FornaxHub {
             if (s.pinned() && Files.isRegularFile(cache.blob(s.repo(), s.sha256()))) {   // no snapshot links it (or one has a copy)
                 long size = sizeOf(cache.blob(s.repo(), s.sha256()));
                 items.add(new PullPlan.Item(p, null, s, s.revision(), s.sha256(), size, size));
+                continue;
+            }
+            if (fromPins && s.pinned()) {   // what the pin says the Hub has: its size alone unknown until a pull asks
+                items.add(new PullPlan.Item(p, null, s, s.revision(), s.sha256(), -1, 0));
                 continue;
             }
             if (offline) throw new HubException(Reason.OFFLINE, s.repo(), set.id() + ": " + s.repo() + " " + s.file()
@@ -826,7 +838,7 @@ public final class FornaxHub {
      * ({@code mustKeep}), else as a run keeps it, logging that it couldn't.
      */
     private Map<String, Path> pull(ModelSet set, PullListener listener, Cancel cancel, boolean mustKeep) throws IOException {
-        PullPlan plan = plan(set, listener, cancel);
+        PullPlan plan = plan(set, listener, cancel, false);
         checkDisk(plan);
         Progress progress = new Progress(set, listener, plan);
         Map<String, Path> out = new LinkedHashMap<>();
@@ -1036,7 +1048,9 @@ public final class FornaxHub {
      *                                  and sha256; and for a set of several files none or several of which have its name
      * @throws HubException ({@link HubException.Reason#CHECKSUM_MISMATCH}) for a file whose bytes aren't the
      *                      catalogue's, and nothing is left of it; {@link HubException.Reason#CACHE_NOT_WRITABLE} for a
-     *                      folder below the cache's root that is a link, or a cache that can't be written;
+     *                      folder below the cache's root that is a link, or a cache that can't be written (any
+     *                      other failure of the disk, but the file's own, which is an {@link ImportPathException}: an
+     *                      import never fails as the Hub not reached, {@code hub_unreachable}, as a pull's I/O does);
      *                      {@link HubException.Reason#DISK_SPACE} where a copy wouldn't leave the hub's reserve free
      * @throws java.util.concurrent.CancellationException once interrupted
      */
@@ -1074,9 +1088,11 @@ public final class FornaxHub {
                     blobThere ? describe(s) + ": linked into its snapshot, to the blob of its sha256 already in the cache"
                             : describe(s) + ": placed in the cache, its sha256 checked"
                             + (written[0] == 0 ? " (a clone of the file, which takes no room of its own)" : ""));
-        } catch (java.nio.file.AccessDeniedException e) {   // the file to read, or the cache to write
-            if (Files.isReadable(file)) throw new HubException(Reason.CACHE_NOT_WRITABLE, s.repo(), "the cache can't be written: "
-                    + cache.root() + ": " + CacheLayout.why(e), e);
+        } catch (HubException e) {
+            throw e;
+        } catch (IOException e) {   // the file to read, or the cache to write: never the Hub's, which an import doesn't ask
+            if (Files.isReadable(file) && Files.isRegularFile(file)) throw new HubException(Reason.CACHE_NOT_WRITABLE, s.repo(),
+                    "the cache can't be written: " + cache.root() + ": " + CacheLayout.why(e), e);
             throw new ImportPathException(file + " can't be read here: " + CacheLayout.why(e), e);
         }
     }

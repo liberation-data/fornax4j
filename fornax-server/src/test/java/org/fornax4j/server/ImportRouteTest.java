@@ -127,6 +127,18 @@ class ImportRouteTest {
         assertEquals(List.of(), engines.managed, "nothing pinned for a refused import");
     }
 
+    /**
+     * An import stopped by a cancel of the model's download ({@code DELETE /v1/models/{id}/download}) answers its caller,
+     * still waiting, with a 409 {@code import_cancelled}: not the silence of a client gone, and nothing pinned.
+     */
+    @Test void aCancelledImportIsA409() throws Exception {
+        engines.importFails = new java.util.concurrent.CancellationException("cancelled");
+        var r = importing("all-minilm-l6-v2", body(file.toString(), true));
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(FornaxServer.IMPORT_CANCELLED, get(json(r), "error", "code"));
+        assertEquals(List.of(), engines.managed, "nothing pinned for a cancelled import");
+    }
+
     /** Behind the key, as every route but /health is: without it a 401, and the engines unasked. */
     @Test void theImportNeedsTheKey() throws Exception {
         var none = post(server, "/v1/models/all-minilm-l6-v2/import", body(file.toString(), null), null);

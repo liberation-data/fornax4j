@@ -444,6 +444,9 @@ public abstract class InProcessProvider implements LocalProvider {
             if (e.reason() == org.fornax4j.hub.HubException.Reason.CHECKSUM_MISMATCH) throw new IllegalArgumentException(e.getMessage(), e);
             throw Downloads.error(e).failure(runtime.downloadId(id));
         } catch (java.io.IOException e) { throw Downloads.error(e).failure(runtime.downloadId(id)); }
+        catch (java.io.UncheckedIOException e) {   // the disk, resolving it for the gate, as download() has it
+            throw Downloads.error(e.getCause()).failure(runtime.downloadId(id));
+        }
         String setId = r.set().id();
         ModelInfo m = pin ? manage(setId, Action.PIN, 0) : runtime.info(setId, models.use(setId), traits(setId, models.use(setId)));
         return new org.fornax4j.api.ModelImport(setId, r.outcome(), m, r.message());

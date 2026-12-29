@@ -1617,7 +1617,8 @@ public final class FornaxServer implements AutoCloseable {
      * through, as a download ({@code Gate.Kind.DOWNLOAD}), so a caller it refuses learns nothing of which paths exist. What it holds is only ever placed as the catalogue's bytes for the
      * model, never as anything else: bytes with another sha256 are a 400 ({@code checksum_mismatch}), with nothing left
      * of them. While bytes are placed, the listing has the model downloading, with how far; a failure then is its
-     * {@code state.error}, as a download's is.
+     * {@code state.error}, as a download's is; and {@code DELETE /v1/models/{id}/download} stops it, as it stops a
+     * download, the import answered with a 409 ({@code import_cancelled}).
      */
     private void importModel(HttpExchange ex, String id) throws IOException {
         if (!downloadRoute) throw routeOff();
@@ -1634,7 +1635,13 @@ public final class FornaxServer implements AutoCloseable {
         if (!file.isAbsolute())
             throw new ApiError(400, "invalid_request_error", "the file to import is named by an absolute path, not " + path,
                     "path", INVALID_PATH);
-        Engines.Imported r = engines.importModel(id, file);
+        Engines.Imported r;
+        // stopped by DELETE /v1/models/{id}/download, as a download is: its caller, still waiting, is told so
+        try { r = engines.importModel(id, file); }
+        catch (CancellationException e) {
+            throw new ApiError(409, "invalid_request_error", id + "'s import was cancelled: nothing was placed", null,
+                    IMPORT_CANCELLED);
+        }
         Map<String, Object> out;
         if (pinned) {
             String model = r.model().id();
@@ -1652,6 +1659,9 @@ public final class FornaxServer implements AutoCloseable {
 
     /** The code of an import's path that isn't an absolute path to a regular file it can read. */
     static final String INVALID_PATH = "invalid_path";
+
+    /** The code of an import stopped while it placed bytes, by a cancel of the model's download. */
+    static final String IMPORT_CANCELLED = "import_cancelled";
 
     private static ApiError routeOff() {
         return new ApiError(404, "invalid_request_error", "this server doesn't download models: it was started with "

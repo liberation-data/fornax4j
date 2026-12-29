@@ -562,6 +562,8 @@ public final class Fornax implements AutoCloseable {
      * @throws ServerUnreachableException for a server that can't be reached
      * @throws IllegalStateException     if it would run in-process and no engine module is here, and as the cache
      *                                   refuses it in-process
+     * @throws java.util.concurrent.CancellationException if a cancel of the model's download stops it, in-process or
+     *                                   on a server ({@code import_cancelled})
      */
     public ModelImport importModel(String id, Path file, boolean pin) {
         Objects.requireNonNull(id, "id");

@@ -2135,6 +2135,11 @@ class ProviderEnginesTest {
             assertEquals("model", refused.param);
             assertTrue(refused.getMessage().startsWith("qwen3-reranker-0.6b is a reranker, and this server's language engine"
                     + " doesn't rerank"), refused.getMessage());
+            // an import fills the cache as a download does: refused alike, before its path is looked at
+            ApiError imported = assertThrows(ApiError.class, () -> e.importModel("Qwen3-Reranker-0.6B", dir.resolve("none.gguf")));
+            assertEquals(400, imported.status, imported.getMessage());
+            assertEquals("model", imported.param);
+            assertEquals(refused.getMessage(), imported.getMessage());
         }
     }
 

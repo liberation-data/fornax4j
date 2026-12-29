@@ -1448,6 +1448,8 @@ import found:
 With `"pin": true` the model is pinned after, as [`POST /v1/models/{id}/pin`](#load-unload-and-pin) pins it, whatever
 was found; a pin that doesn't fit is refused as that route refuses it, the import done all the same. While bytes are
 placed, the listing has the model `downloading`, with how far, and a failure is its `state.error`, as a download's is.
+`DELETE /v1/models/{id}/download` stops it then, as it stops a download: the import answers `409`
+(`import_cancelled`), with nothing of it left in the cache.
 
 The route is behind the server's key, and off with the download routes: with `--no-download-route` it is a `404`
 (`download_route_off`). Where a plugin [decides access](/docs/guides/server-plugins/#rules-and-records), the import is decided as a download of the

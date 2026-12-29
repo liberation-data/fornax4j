@@ -97,6 +97,9 @@ class ImportModelsTest {
             status = 409;
             reply = "{\"error\":{\"message\":\"needs 9 GB more\",\"code\":\"insufficient_disk\",\"param\":\"model\"}}";
             assertThrows(NoDiskSpaceException.class, () -> f.importModel(ID, FILE));
+            status = 409;   // stopped by a cancel of the model's download: as in-process, a CancellationException
+            reply = "{\"error\":{\"message\":\"all-minilm-l6-v2's import was cancelled\",\"code\":\"import_cancelled\"}}";
+            assertThrows(java.util.concurrent.CancellationException.class, () -> f.importModel(ID, FILE));
             status = 404;
             reply = "{\"error\":{\"message\":\"this server doesn't download models\",\"code\":\"download_route_off\"}}";
             assertEquals("download_route_off", assertThrows(ServerFailedException.class, () -> f.importModel(ID, FILE)).code());

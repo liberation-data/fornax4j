@@ -438,6 +438,30 @@ class ImportTest {
         assertEquals(List.of(), leftOf(REPO));
     }
 
+    /**
+     * An import asks no Hub, so no failure of it is told as the Hub not reached ({@code hub_unreachable}, a pull's
+     * reading of a bare I/O failure): the cache failing is {@code cache_not_writable}, the file gone part way an
+     * {@link FornaxHub.ImportPathException}. Nothing is left of either.
+     */
+    @Test void anImportsFailuresAreTheCachesOrTheFilesNeverTheHubs() throws Exception {
+        FornaxHub hub = hub();
+        Path app = appFile(bytes);
+        Path stuck = cache.resolve("models--test-org--Embed-GGUF/blobs/" + sha256(bytes) + ".incomplete/x");
+        Files.createDirectories(stuck);   // where its .incomplete goes: a folder with something in it
+        var cacheFails = assertThrows(HubException.class, () -> hub.importFile(set, app, n -> {}));
+        assertEquals("cache_not_writable", org.fornax4j.Downloads.code(cacheFails), cacheFails.toString());
+        Files.delete(stuck);
+        Files.delete(stuck.getParent());
+
+        hub.cacheLayout().cloner = (from, to) -> {   // the file deleted once it was checked, before it is read
+            try { Files.delete(from); } catch (IOException e) { throw new java.io.UncheckedIOException(e); }
+            return false;
+        };
+        var gone = assertThrows(FornaxHub.ImportPathException.class, () -> hub.importFile(set, app, n -> {}));
+        assertTrue(gone.getMessage().contains("can't be read"), gone.getMessage());
+        assertEquals(List.of(), leftOf(REPO));
+    }
+
     // ---- listed as a download ----
 
     /**

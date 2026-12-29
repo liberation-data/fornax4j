@@ -1198,10 +1198,7 @@ final class ProviderEngines implements Engines {
      * {@link ApiError#download} says.
      */
     @Override public Download download(String model) {
-        requireRoute(model);
-        if (reranker == null && models.use(model.strip()) == Capability.RERANK
-                && (ModelRef.tryParse(model.strip()).isPresent() || ModelCatalog.byName(model.strip()).isPresent()))
-            checkReranker(ModelCatalog.byName(model.strip()).map(ModelSet::id).orElse(model.strip()));
+        requireFillable(model);
         Downloads.Download d;
         try { d = runtime.download(model); }
         catch (IllegalArgumentException e) { throw apiError(e); }
@@ -1214,6 +1211,18 @@ final class ProviderEngines implements Engines {
             l = listed(id, use, pooled());
         }
         return new Download(l, d != null);
+    }
+
+    /**
+     * Refuses a model no route here serves, before anything fills the cache with it, a download's or an import's: a
+     * catalogue set of a kind no endpoint takes ({@link #requireRoute}), or a reranker by reference or by its catalogue
+     * name where nothing reranks ({@link #checkReranker}), a 400 on {@code model}.
+     */
+    private void requireFillable(String model) {
+        requireRoute(model);
+        if (reranker == null && models.use(model.strip()) == Capability.RERANK
+                && (ModelRef.tryParse(model.strip()).isPresent() || ModelCatalog.byName(model.strip()).isPresent()))
+            checkReranker(ModelCatalog.byName(model.strip()).map(ModelSet::id).orElse(model.strip()));
     }
 
     /**
@@ -1240,14 +1249,14 @@ final class ProviderEngines implements Engines {
     }
 
     /**
-     * Through the runtime ({@link LocalRuntime#importModel}), but only a model a route here serves ({@link #requireRoute}),
+     * Through the runtime ({@link LocalRuntime#importModel}), but only a model a route here serves ({@link #requireFillable}),
      * as a download is; its gate decides before the file is looked at. What the import refuses is a 400: a name the catalogue doesn't pin {@code model_not_importable},
      * a file it can't read {@code invalid_path}, bytes that aren't the catalogue's {@code checksum_mismatch}, each on
      * {@code path} but the first; the disk's and the cache's refusals as {@link ApiError#download} says (a 409
      * {@code insufficient_disk}, a 500 {@code cache_not_writable}).
      */
     @Override public Imported importModel(String model, java.nio.file.Path file) {
-        requireRoute(model);
+        requireFillable(model);
         org.fornax4j.hub.ImportResult r;
         try { r = runtime.importModel(model, file); }
         catch (org.fornax4j.hub.FornaxHub.ImportPathException e) {   // looked at only once the gate let it through

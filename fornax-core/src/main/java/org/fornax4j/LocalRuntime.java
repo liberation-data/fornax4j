@@ -1860,7 +1860,7 @@ public final class LocalRuntime implements AutoCloseable {
             var active = downloads.active(id);
             if (r == null || active.isPresent() && !active.get().set().equals(models.pinned(r))) {
                 ModelSet set = active.isPresent() ? active.get().set() : models.downloadable(id);
-                r = models.resolveDownload(set, models.use(id));
+                r = models.resolveDownload(set, models.use(id), true);   // a cancel fetches nothing: the pins, not the Hub
             }
             decide(g.gate(), r, Gate.Kind.CANCEL);
         }
@@ -1890,7 +1890,7 @@ public final class LocalRuntime implements AutoCloseable {
     public ImportResult importModel(String name, Path file) throws IOException {
         ModelSet set = settings.hub().importable(name);
         Gate g = gating().gate();
-        if (g != null) decide(g, models.resolveImport(set, models.use(set.id())), Gate.Kind.DOWNLOAD);   // the pins alone
+        if (g != null) decide(g, models.resolveDownload(set, models.use(set.id()), true), Gate.Kind.DOWNLOAD);   // the pins alone
         long size = -1;
         try { if (file != null && file.isAbsolute()) size = java.nio.file.Files.size(file); }
         catch (IOException e) { /* the import says what is wrong with it */ }
