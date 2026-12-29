@@ -1417,8 +1417,8 @@ repo, the commit and the sha256 come from the catalogue, never from the caller. 
 sha256 are a `400` (`checksum_mismatch`, on `path`), with nothing left of them in the cache. Where the cache's file
 system can clone a file (a reflink on Btrfs or XFS, `clonefile` on APFS), the blob is a clone of it, which takes no room
 until either is changed, and is hashed all the same; elsewhere it is copied. It is never a hard link: the blob would
-share the app's file's owner and permissions, and the app's file may be read-only, signed, or on another volume. The
-import takes the same locks as a download of the same file, so an import and a download (or two imports) never write
+share the app's file's owner and permissions, and the app's file may be read-only, signed, or on another volume. Importing
+takes the same locks as a download of the same file, so an import and a download (or two imports) never write
 it twice.
 
 The path must be absolute and name a regular file (a link to one is followed): a relative path, a folder or nothing
@@ -1428,8 +1428,8 @@ root (the repo's folder, `blobs`, `snapshots` or the snapshot's folder) that is 
 (`cache_not_writable`), and nothing is placed through it; the cache's root may be a link. The disk's refusal is a `409`
 (`insufficient_disk`) as for a download, counted only where the file has to be copied.
 
-It answers `200`, once the file is placed, found or refused, with the model as `GET /v1/models` lists it and what the
-import found:
+It answers `200`, once the file is placed, found or refused, with the model as `GET /v1/models` lists it and what
+the import found:
 
 ```json
 {"id": "all-minilm-l6-v2", "object": "model", "kind": "embedding", "loaded": false,
