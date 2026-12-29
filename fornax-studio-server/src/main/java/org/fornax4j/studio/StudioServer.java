@@ -1877,7 +1877,13 @@ public final class StudioServer {
                 String name = "video-" + stamp() + ".mp4";
                 Path file;
                 try {
-                    file = saved(out, name, f -> Mp4.write(video, f, ffmpeg));
+                    // in a place, made apart (Mp4.encode): Mp4.write's frames and sound would sit in the person's
+                    // folder while it runs, and stay there should ffmpeg fail
+                    file = saved(out, name, f -> {
+                        if (out.studioMade()) Mp4.write(video, f, ffmpeg);
+                        else if (ffmpeg == null) throw new IllegalStateException(Mp4.NO_FFMPEG);
+                        else Files.write(f, Mp4.encode(video, ffmpeg, true));
+                    });
                 } catch (IOException e) {
                     throw new java.io.UncheckedIOException(e);
                 }
