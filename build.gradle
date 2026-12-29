@@ -1262,6 +1262,10 @@ project(':fornax-studio-server') {
     apply plugin: 'application'
     dependencies {
         testImplementation project(':fornax-core').sourceSets.test.output   // GgufHeaderTest.gguf, to write test headers; TestHttpServers
+        // SizedTestEngines: a real server in Studio's backend over engines that load nothing, to hold Studio's Load to
+        // the server's (#733); and the fixtures it is made from
+        testImplementation project(':fornax-server').sourceSets.test.output
+        testImplementation testFixtures(project(':fornax-server'))
         implementation project(':fornax-llama')
         implementation project(':fornax-sd')
         implementation project(':fornax-acestep')

@@ -177,46 +177,54 @@ class ModelRoutesTest {
     }
 
     /**
-     * An explicit load unloads nothing to make room: one that doesn't fit is a 409 that says what it needs, what is
-     * free and which models hold the rest, and the body says the model and that it isn't pinned.
+     * An explicit load makes room as a request's load does (#733): a fourth 300 MB model in the 1 GB budget unloads the
+     * idle one used longest ago, a pinned one never, and the server's log says which it unloaded for it. The answer is
+     * the model's listing, as ever.
      */
-    @Test void aLoadThatDoesntFitIsA409NamingTheHolders() throws Exception {
-        for (String m : List.of(CHAT, IMAGE, SPEECH)) assertEquals(200, post("/v1/models/" + m + "/load").statusCode());
+    @Test void loadRouteUnloadsIdleModels() throws Exception {
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+        for (String m : List.of(IMAGE, SPEECH)) assertEquals(200, post("/v1/models/" + m + "/load").statusCode());
+        var r = post("/v1/models/" + TRANSCRIPTION + "/load");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals("loaded", get(json(r), "state", "status"));
+        assertEquals(Set.of("CHAT:" + CHAT, "SPEECH:" + SPEECH, "TRANSCRIPTION:" + TRANSCRIPTION), loaded(),
+                "the idle unpinned one used longest ago went, the pinned one stayed");
+        assertTrue(logged.contains("unloaded " + IMAGE + " to make room for " + TRANSCRIPTION), logged.toString());
+
+        var pinned = post("/v1/models/" + IMAGE + "/load");
+        assertEquals(200, pinned.statusCode(), pinned.body());
+        assertEquals(Set.of("CHAT:" + CHAT, "TRANSCRIPTION:" + TRANSCRIPTION, "IMAGE:" + IMAGE), loaded());
+        assertTrue(logged.contains("unloaded " + SPEECH + " to make room for " + IMAGE), logged.toString());
+    }
+
+    /**
+     * A load that would go over the budget, with no idle model left to unload, while leaving the machine less than its
+     * free-memory floor (4 GiB on a 16 GiB machine), is a 409 that says what it needs, which models hold the rest and why
+     * it can't go over; nothing is loaded or unloaded for it. With more free, it loads over the budget.
+     */
+    @Test void aLoadThatWouldBreakTheFloorIsA409NamingTheHolders() throws Exception {
+        fake.extra = f -> f.id().equals(TRANSCRIPTION) ? 900 * MB : 300 * MB;
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+        free((4L << 30) + 100 * MB);   // 0.9 GB more would leave under 4 GiB
         var r = post("/v1/models/" + TRANSCRIPTION + "/load");
         assertEquals(409, r.statusCode(), r.body());
         assertEquals("insufficient_memory", get(json(r), "error", "code"));
         String message = (String) get(json(r), "error", "message");
-        assertTrue(message.startsWith(TRANSCRIPTION + " needs 0.3 GB"), message);
-        for (String m : List.of(CHAT, IMAGE, SPEECH)) assertTrue(message.contains(m + " (loaded, "), message);
-        assertTrue(message.contains("Nothing is unloaded"), message);
+        assertTrue(message.startsWith(TRANSCRIPTION + " needs 0.9 GB"), message);
+        assertTrue(message.contains(CHAT + " (pinned, "), message);
+        assertTrue(message.contains("under the 4 GB kept for the rest of it"), message);
         assertFalse(r.body().contains("CHAT:"), "named by id, not pool key: " + r.body());
         assertEquals(TRANSCRIPTION, get(json(r), "id"));
         assertEquals(false, get(json(r), "pinned"));
         assertEquals("false", r.headers().firstValue("x-should-retry").orElseThrow());
         assertEquals(List.of("error", "id", "pinned", "needed_bytes", "available_bytes", "budget_bytes", "holders",
                 "limit"), List.copyOf(((Map<?, ?>) json(r)).keySet()), "its fields as before, and limit last (#1222)");
-        assertEquals("budget", get(json(r), "limit"));
-        assertEquals(Set.of("CHAT:" + CHAT, "IMAGE:" + IMAGE, "SPEECH:" + SPEECH), loaded(), "nothing unloaded for it");
-    }
-
-    /**
-     * A load that fits in the budget but would leave the machine less than its free-memory floor (4 GiB on a 16 GiB
-     * machine) is a 409 that says so, and nothing is loaded; with more free, it loads.
-     */
-    @Test void aLoadThatWouldBreakTheFloorIsA409() throws Exception {
-        free((4L << 30) + 100 * MB);   // 0.3 GB more would leave under 4 GiB
-        var r = post("/v1/models/" + CHAT + "/load");
-        assertEquals(409, r.statusCode(), r.body());
-        assertEquals("insufficient_memory", get(json(r), "error", "code"));
-        String message = (String) get(json(r), "error", "message");
-        assertTrue(message.contains("under the 4 GB kept for the rest of it"), message);
         assertEquals("budget", get(json(r), "limit"), "the budget's refusal, the floor kept");
-        assertEquals(false, get(json(r), "pinned"));
-        assertEquals(409, post("/v1/models/" + CHAT + "/pin").statusCode(), "a pin is held to it too");
-        assertEquals(List.of(), fake.loaded);
+        assertEquals(Set.of("CHAT:" + CHAT), loaded(), "nothing loaded or unloaded for it");
 
         free(6L << 30);
-        assertEquals(200, post("/v1/models/" + CHAT + "/load").statusCode());
+        assertEquals(200, post("/v1/models/" + TRANSCRIPTION + "/load").statusCode());
+        assertEquals(Set.of("CHAT:" + CHAT, "TRANSCRIPTION:" + TRANSCRIPTION), loaded(), "over the budget, the floor held");
     }
 
     /**
