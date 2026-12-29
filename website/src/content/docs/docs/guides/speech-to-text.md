@@ -303,6 +303,14 @@ budget, as a call holds its own memory (about 19 MB at 16 kHz, 27 MB at 48 kHz, 
 when it closes. Between readings the model is free for other calls. A stream that falls 30 s behind fails rather
 than grow without bound.
 
+**Keeping up.** A model starved of its GPU or CPU, by another job on the machine, gives no events, which looks like
+silence. `stream.backlog()` says how far behind the audio it is: the audio fed that it hasn't heard yet, near zero on a
+stream that keeps up, through speech and silence alike. To be told it as it goes, open the stream with
+`withProgress(Duration.ofSeconds(1), p -> ...)`: each `ListenProgress` has the `backlog()` and how far into the audio
+the stream has heard (`processed()`), on the events' thread, and it comes even while the model is stuck in a long
+read. A listener with a threshold can show "listening is slow" well before the stream falls the 30 s behind that
+fails it.
+
 **What it needs.** The Whisper models only, and in-process only for now: a Fornax4j Server's client refuses `listen`
 with `UnsupportedByServerException`, and Qwen3-ASR and LFM3-Audio with `UnsupportedCapabilityException`. The voice
 detector is the catalogue's `silero-vad` (under 1 MB), downloaded with the model where downloads are allowed; where
