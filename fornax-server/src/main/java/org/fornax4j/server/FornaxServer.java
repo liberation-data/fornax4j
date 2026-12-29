@@ -415,9 +415,10 @@ public final class FornaxServer implements AutoCloseable {
                 provided.gate(access::check, access.decidesTogether() ? access::decideAll : null);
                 access.knows(provided::mayKnow);   // a call's errors name only the models its caller may know of
                 // and so does a load's report of what it unloaded, as the 409's holders are weighed (Access#knowing)
-                provided.reportsUnloaded(key -> {
+                // one predicate a report, so that a policy that fails on one model is asked of no more
+                provided.reportsUnloaded(() -> {
                     java.util.function.Predicate<String> knowing = Access.knowing();
-                    return knowing == null || knowing.test(key);
+                    return knowing == null ? key -> true : knowing;
                 });
             }
             // the pool's own, which a test's engines set apart from the builder's

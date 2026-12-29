@@ -1564,23 +1564,24 @@ public final class LocalRuntime implements AutoCloseable {
     }
 
     /**
-     * What tells whether a load's report may name a model it unloaded to the call's caller, by its pool key: by default,
-     * {@link #mayInform}, a gate's refusal or failure to decide a no ({@link #reportsUnloaded}).
+     * What gives, for each load's report, what tells whether it may name a model the load unloaded to the call's
+     * caller, by its pool key: by default, {@link #mayInform}, a gate's refusal or failure to decide a no
+     * ({@link #reportsUnloaded}).
      */
-    private volatile java.util.function.Predicate<String> tellsUnloaded = key -> {
-        try { return mayInform(key); }
-        catch (RuntimeException e) { return false; }   // what can't be decided isn't told
-    };
+    private volatile java.util.function.Supplier<? extends java.util.function.Predicate<String>> tellsUnloaded =
+            () -> this::mayInform;
 
     /**
-     * Sets what tells whether a load's report ({@link #report}) may name a model the load unloaded to the caller of the
-     * call bound on the thread, by its pool key: a host that keeps its own account of what its callers may know of
-     * (Fornax4j Server, as its errors name holders), so that a report names the models a refusal would. Asked on the
-     * call's thread, only for a load that unloaded something; a model it says no to, or throws for, is left out. By
-     * default {@link #mayInform}: every model without a gate.
+     * Sets what gives, for each load's report ({@link #report}), what tells whether it may name a model the load
+     * unloaded to the caller of the call bound on the thread, by its pool key: a host that keeps its own account of what
+     * its callers may know of (Fornax4j Server, as its errors name holders), so that a report names the models a refusal
+     * would. Asked once a report, on the call's thread, and only for a load that unloaded something; the predicate it
+     * gives is asked of each model in the order unloaded, so that one that stops deciding after a failure (a policy that
+     * is down) holds the load up once, not once a model. A model it says no to is left out; once it throws, so are the
+     * rest, unasked. By default {@link #mayInform}: every model without a gate.
      */
-    public void reportsUnloaded(java.util.function.Predicate<String> byPoolKey) {
-        this.tellsUnloaded = Objects.requireNonNull(byPoolKey, "byPoolKey");
+    public void reportsUnloaded(java.util.function.Supplier<? extends java.util.function.Predicate<String>> perReport) {
+        this.tellsUnloaded = Objects.requireNonNull(perReport, "perReport");
     }
 
     /**
@@ -1592,10 +1593,15 @@ public final class LocalRuntime implements AutoCloseable {
      */
     public org.fornax4j.api.LoadReport report(String id, ModelPool.Loading loading) {
         Map<String, org.fornax4j.api.LoadReport.Unloaded> byId = new LinkedHashMap<>();
+        java.util.function.Predicate<String> tells = null;
         for (ModelPool.Unloaded u : loading.unloaded()) {
             boolean told;
-            try { told = tellsUnloaded.test(u.key()); }
-            catch (RuntimeException e) { told = false; }
+            try {
+                if (tells == null) tells = tellsUnloaded.get();
+                told = tells.test(u.key());
+            } catch (RuntimeException e) {
+                break;   // what can't be decided isn't told, nor anything after it: each would wait as long
+            }
             if (!told) continue;
             String model = NoRoomException.id(LocalModels.variantOf(u.key()));
             byId.merge(model, new org.fornax4j.api.LoadReport.Unloaded(model, u.bytes(), u.lastLoad()),

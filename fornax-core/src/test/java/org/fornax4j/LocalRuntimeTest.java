@@ -823,7 +823,7 @@ class LocalRuntimeTest {
                     new ModelPool.Unloaded("IMAGE:flux2-klein (with llm /models/encoder.gguf)", 7, null),
                     new ModelPool.Unloaded("IMAGE:flux2-klein", 5, java.time.Duration.ofSeconds(4)),
                     new ModelPool.Unloaded("CHAT:secret", 3, null)), java.time.Duration.ofSeconds(9), true);
-            r.reportsUnloaded(key -> !key.equals("CHAT:secret"));
+            r.reportsUnloaded(() -> key -> !key.equals("CHAT:secret"));
             org.fornax4j.api.LoadReport report = r.report("ltx", loading);
             assertEquals("ltx", report.model());
             assertEquals(java.time.Duration.ofSeconds(9), report.expectedLoad());
@@ -832,7 +832,7 @@ class LocalRuntimeTest {
                     new org.fornax4j.api.LoadReport.Unloaded("flux2-klein", 12, java.time.Duration.ofSeconds(4))),
                     report.unloaded(), "by id, the variant with its model; the hidden one left out");
 
-            r.reportsUnloaded(key -> { throw new IllegalStateException("a policy that is down, on purpose"); });
+            r.reportsUnloaded(() -> key -> { throw new IllegalStateException("a policy that is down, on purpose"); });
             assertEquals(List.of(), r.report("ltx", loading).unloaded(), "what can't be decided isn't told");
         }
     }

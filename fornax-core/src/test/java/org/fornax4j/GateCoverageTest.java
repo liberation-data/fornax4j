@@ -159,7 +159,7 @@ class GateCoverageTest {
         NO_MODEL.put("LocalRuntime.runs(Capability,String)", "whether a provider runs an engine");
         NO_MODEL.put("LocalRuntime.leasable()", "the uses providers registered");
         NO_MODEL.put("LocalRuntime.callAdmission()", "how a call leases: a setting");
-        NO_MODEL.put("LocalRuntime.reportsUnloaded(Predicate)", "sets what a load's report may name");
+        NO_MODEL.put("LocalRuntime.reportsUnloaded(Supplier)", "sets what a load's report may name");
         NO_MODEL.put("LocalRuntime.report(String,Loading)",
                 "words a load already decided on; names what it unloaded only as reportsUnloaded allows");
         NO_MODEL.put("LocalRuntime.savedPins(Predicate)", "sets which ids a call pins; the call decides (pinsOnCall)");
