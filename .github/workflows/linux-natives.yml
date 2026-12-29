@@ -16,6 +16,7 @@ on:
       - 'settings.gradle'
       # The Java that loads the natives and runs the model (worker JVMs included), and the engine modules tested below
       - 'fornax-api/src/main/**'
+      - 'fornax-gpu-arbiter/src/main/**'
       - 'fornax-core/src/main/**'
       - 'fornax-llama/src/main/**'
       - 'fornax-tts/src/main/**'
