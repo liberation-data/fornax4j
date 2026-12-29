@@ -108,6 +108,32 @@ class EventDeliveryTest {
         d.close();
     }
 
+    /**
+     * A report slower than the ticks that ask for it finds the next report waiting each time it returns: an event
+     * queued meanwhile still goes next, rather than waiting behind report after report.
+     */
+    @Test
+    void aSlowReportDoesNotKeepTheEventsWaiting() throws Exception {
+        var reports = new AtomicInteger();
+        var reportsBeforeTheEvent = new AtomicInteger(-1);
+        var given = new CountDownLatch(1);
+        var d = new EventDelivery("fornax-events-test-progress-slow", e -> {
+            reportsBeforeTheEvent.set(reports.get());
+            given.countDown();
+        }, t -> {});
+        var report = new Runnable() {
+            @Override public void run() {
+                if (reports.incrementAndGet() == 1) d.event(new ListenEvent.SpeechStarted(0));
+                if (reports.get() < 50) d.progress(this);   // the next tick, due before this one returns
+            }
+        };
+        d.progress(report);
+        d.start();
+        assertTrue(given.await(20, TimeUnit.SECONDS));
+        assertEquals(1, reportsBeforeTheEvent.get(), "the event next after the report it was queued in");
+        d.close();
+    }
+
     /** Once the last event is queued, or once closed, a report is dropped: nothing is told after a stream's end. */
     @Test
     void progressAfterTheEndOrCloseIsDropped() throws Exception {
