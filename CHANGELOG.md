@@ -22,6 +22,12 @@ licence, and `NOTICE` names the code the engines compile in.
 - `fornax-jitllm` runs on jitllm 3.3.0, which needs a TornadoVM 8.3.1 (or newer) SDK
   ([#1388](https://github.com/liberation-data/fornax4j/issues/1388)).
 
+### Known issues
+
+- Gemma 4 sometimes still thinks when a request sends `enable_thinking: false` with a `json_schema` response format,
+  about one call in five, which makes those calls several times longer
+  ([#1392](https://github.com/liberation-data/fornax4j/issues/1392)).
+
 ### Models
 
 - Gemma 4 E4B as Q4_0, text only, is in the catalogue as `gemma4-e4b-q4` (4.6 GB): `gemma4-e4b`'s repo and commit,
