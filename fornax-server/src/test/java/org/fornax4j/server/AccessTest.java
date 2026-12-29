@@ -202,7 +202,8 @@ class AccessTest {
     /** {@link #start(List, UnaryOperator)} over {@code hub}, downloading from it if {@code downloads}. */
     private FornaxServer start(FornaxHub hub, boolean downloads, List<String> models, UnaryOperator<FornaxServer.Builder> b)
             throws Exception {
-        var settings = ProviderEnginesTest.settings(hub, models, 0, 1, PullListener.NONE, s -> {}, downloads);
+        // the runtime's log too: what an explicit load logs of what it unloaded (#733)
+        var settings = ProviderEnginesTest.settings(hub, models, 0, 1, PullListener.NONE, logged::add, downloads);
         if (pinCap >= 0) settings = new org.fornax4j.LocalRuntime.Settings(settings.hub(), settings.budgetBytes(), pinCap,
                 settings.idleTimeout(), settings.contextSize(), settings.parallel(), settings.fullWindowCache(),
                 settings.models(), settings.allowDownloads(), settings.loading(), settings.embeddings(),
@@ -4102,6 +4103,29 @@ class AccessTest {
         } while (!"failed".equals(get(json(job), "status")) && System.nanoTime() < deadline);
         assertEquals("insufficient_memory", get(json(job), "error", "code"), job.body());
         assertFalse(job.body().contains(OTHER), "names the hidden model: " + job.body());
+    }
+
+    /**
+     * An explicit load that unloads a model to make room (#733) logs which, naming only what its caller may know of, as
+     * its report and a 409's holders do: alice's load unloads {@link #OTHER}, hidden from her, and the log doesn't name
+     * it; the admin's, the same unload, does.
+     */
+    @Test void anExplicitLoadsUnloadsAreLoggedOnlyAsItsCallerMayKnowOfThem() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherHiddenFromAlice();
+        for (String caller : List.of("alice", "admin")) {
+            otherLoaded(f -> 600 * MB);   // 600 MB each: the two don't fit the 1 GB budget together
+            logged.clear();
+            var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, caller);
+            assertEquals(200, r.statusCode(), r.body());
+            assertFalse(engines.runtime().pool().entries().stream().anyMatch(e -> e.loaded()
+                    && e.key().equals(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, OTHER))),
+                    caller + ": the idle one was unloaded for it");
+            boolean named = logged.stream().anyMatch(l -> l.contains("unloaded " + OTHER));
+            assertEquals(caller.equals("admin"), named, caller + ": " + logged);
+            assertEquals(200, sendAs("POST", "/v1/models/" + CHAT + "/unload", null, "admin").statusCode());
+        }
     }
 
     /** With rules that hide nothing from the caller, the 409 is what it was, byte for byte. */

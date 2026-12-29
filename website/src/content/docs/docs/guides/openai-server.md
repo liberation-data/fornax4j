@@ -1438,7 +1438,8 @@ video), is a `409` and loads nothing:
 whether to load it: the same as its `size_bytes` in `GET /v1/models`. Like `insufficient_memory`, the 409 has `x-should-retry: false`, so OpenAI's SDKs don't send it
 again by themselves. A model loaded or pinned answers as ever. A request for a model that a `/load` or `/pin` is
 loading waits for that load and runs on it, or, if the load fails, is refused. Once a model is unloaded (with
-`/unload`, after `--idle-minutes`, or after it failed), requests for it are refused again until it is loaded.
+`/unload`, after `--idle-minutes`, to make room for another model's `/load` or `/pin` while it was idle and not
+pinned, or after it failed), requests for it are refused again until it is loaded: pin the models a client needs.
 
 Nothing is downloaded for a request either, `--allow-downloads` or not: a model not on disk is a 404 that says to
 download it (`fornax pull`) and then load it. With `--load explicit`, `--allow-downloads` only lets requests and the
