@@ -1511,8 +1511,8 @@ public final class LocalModels {
     }
 
     /**
-     * {@link #lease(Found, long, int, Function)}, loaded as {@code admission} allows: {@link ModelPool.Admission#STRICT}
-     * for an explicit load, which unloads nothing to make room.
+     * {@link #lease(Found, long, int, Function)}, loaded as {@code admission} allows:
+     * {@link ModelPool.Admission#EXISTING} for a call where models load only when told to, which loads nothing.
      *
      * @throws NoRoomException as {@link ModelPool#acquire(String, long, int, ModelPool.Admission, Supplier)} throws it
      */
@@ -1545,11 +1545,11 @@ public final class LocalModels {
     }
 
     /**
-     * Pins the model ({@link ModelPool#pin}), loading it strictly first unless it is loaded, sized and logged as
-     * {@link #lease(Found, long, int, Function)} sizes and logs it.
+     * Pins the model ({@link ModelPool#pin}), loading it first unless it is loaded (making room as a lease does), sized
+     * and logged as {@link #lease(Found, long, int, Function)} sizes and logs it.
      *
-     * @throws NoRoomException as {@link ModelPool#pin} throws it: it doesn't fit as things stand, or would take the
-     *                         pinned models over the pin cap
+     * @throws NoRoomException as {@link ModelPool#pin} throws it: it doesn't fit even with the idle unpinned models
+     *                         unloaded, or would take the pinned models over the pin cap
      */
     public <M extends AutoCloseable> void pin(Found f, long extraBytes, int slots, Function<Found, M> loader) {
         pin(f, extraBytes, slots, null, false, null, loader);

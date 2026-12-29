@@ -215,6 +215,8 @@ class ModelRoutesTest {
         assertTrue(message.contains("under the 4 GB kept for the rest of it"), message);
         assertFalse(r.body().contains("CHAT:"), "named by id, not pool key: " + r.body());
         assertEquals(TRANSCRIPTION, get(json(r), "id"));
+        assertEquals(get(listed(TRANSCRIPTION), "size_bytes"), get(json(r), "needed_bytes"),
+                "what the listing says loading it takes");
         assertEquals(false, get(json(r), "pinned"));
         assertEquals("false", r.headers().firstValue("x-should-retry").orElseThrow());
         assertEquals(List.of("error", "id", "pinned", "needed_bytes", "available_bytes", "budget_bytes", "holders",
@@ -500,7 +502,8 @@ class ModelRoutesTest {
     /**
      * /v1/models gives what loading each model on disk takes of the budget (size_bytes) and its files' bytes
      * (disk_bytes), loaded or not: a loaded model's size is what it holds, and a model not loaded's is what its load then
-     * holds, and what a load that doesn't fit says it needs. (A model not on disk has neither:
+     * holds, and what a load that doesn't fit says it needs ({@link #aLoadThatWouldBreakTheFloorIsA409NamingTheHolders}).
+     * (A model not on disk has neither:
      * {@link #aModelStartedWithButNotDownloadedIsA404ToLoadOrPin}.)
      */
     @Test void theListingSaysWhatLoadingEachModelTakes() throws Exception {
@@ -518,10 +521,9 @@ class ModelRoutesTest {
         assertEquals(200, post("/v1/models/" + IMAGE + "/load").statusCode());
         assertEquals(image, poolSize("IMAGE:" + IMAGE), "what its load then held");
         assertEquals(200, post("/v1/models/" + SPEECH + "/load").statusCode());
-        var full = post("/v1/models/" + TRANSCRIPTION + "/load");   // the 1 GB budget holds three
-        assertEquals(409, full.statusCode(), full.body());
-        assertEquals(((Number) byId.get(TRANSCRIPTION).get("size_bytes")).longValue(),
-                ((Number) get(json(full), "needed_bytes")).longValue(), "what the refusal says it needs");
+        assertEquals(200, post("/v1/models/" + TRANSCRIPTION + "/load").statusCode(), "the idle chat model unloaded for it");
+        assertEquals(((Number) byId.get(TRANSCRIPTION).get("size_bytes")).longValue(), poolSize("TRANSCRIPTION:" + TRANSCRIPTION),
+                "what its load then held");
     }
 
     /**
@@ -540,8 +542,11 @@ class ModelRoutesTest {
             assertEquals(200, r.statusCode(), r.body());
             assertEquals("loading", get(json(r), "state", "status"));
             assertTrue(((Number) get(json(r), "resident_bytes")).longValue() >= 300 * MB, r.body());
-            for (String m : List.of(IMAGE, SPEECH)) assertEquals(200, post("/v1/models/" + m + "/load").statusCode());
-            var r409 = post("/v1/models/" + TRANSCRIPTION + "/load");   // the 1 GB budget holds three
+            // a loading model is in use, and a pinned one stays: neither is unloaded to make room
+            assertEquals(200, post("/v1/models/" + IMAGE + "/pin").statusCode());
+            fake.extra = f -> f.id().equals(TRANSCRIPTION) ? 600 * MB : 300 * MB;
+            free((4L << 30) + 100 * MB);   // going over the budget would break the machine's floor
+            var r409 = post("/v1/models/" + TRANSCRIPTION + "/load");
             assertEquals(409, r409.statusCode(), r409.body());
             assertTrue(((String) get(json(r409), "error", "message")).contains(CHAT + " (in use, 0.3 GB)"), r409.body());
         } finally { gate.countDown(); }
@@ -1842,6 +1847,7 @@ class ModelRoutesTest {
      */
     @Test void aSizeThatDoesntFitIsA409WithTheBudgetAndTheWindow() throws Exception {
         sized();
+        free((4L << 30) + 100 * MB);   // going over the budget would break the machine's floor
         for (String action : List.of("load", "pin")) {
             var r = manage(CHAT, action, WINDOW);
             assertEquals(409, r.statusCode(), r.body());
@@ -2047,6 +2053,7 @@ class ModelRoutesTest {
      */
     @Test void anEstimateSaysWhatEachSizeTakesAndWhetherItFits() throws Exception {
         sized();
+        free((4L << 30) + 100 * MB);   // going over the budget would break the machine's floor
         var r = estimate(CHAT, "?context_length=4096");
         assertEquals(200, r.statusCode(), r.body());
         List<?> one = (List<?>) json(r);
@@ -2450,7 +2457,7 @@ class ModelRoutesTest {
      * An estimate says whether a pin at each size would be let in (#539), by the names {@code pin_fits},
      * {@code pin_reason}, {@code pin_cap_bytes} and {@code pinned_bytes}: 8192 tokens load in the 1 GB budget but are
      * over the 512 MB pin cap, and the pin is the 409 the estimate said, {@code insufficient_memory} with the cap; 4096
-     * are pinned. A refusal for the budget has no {@code pin_cap_bytes}.
+     * are pinned.
      */
     @Test void anEstimateSaysWhetherAPinFitsAndThePinAgrees() throws Exception {
         sized();
@@ -2475,23 +2482,19 @@ class ModelRoutesTest {
         var pinned = estimate(CHAT, "?context_length=4096");
         assertEquals(true, get(json(pinned), 0, "pin_fits"), "its own pin is free: " + pinned.body());
         assertEquals(0L, ((Number) get(json(pinned), 0, "pinned_bytes")).longValue());
-
-        assertEquals(200, send("DELETE", "/v1/models/" + CHAT + "/pin").statusCode());
-        assertEquals(200, post("/v1/models/" + CHAT + "/unload").statusCode());
-        for (String m : List.of(IMAGE, SPEECH, TRANSCRIPTION)) assertEquals(200, post("/v1/models/" + m + "/load").statusCode());
-        var short_ = estimate(CHAT, "?context_length=1024");
-        assertEquals("insufficient_memory", get(json(short_), 0, "pin_reason"), short_.body());
-        var budget = manage(CHAT, "pin", 1024);
-        assertEquals(409, budget.statusCode(), budget.body());
-        assertNull(get(json(budget), "pin_cap_bytes"), "the budget's refusal: " + budget.body());
+        // a pin refused for the budget, not the cap, with models in use: ModelsContract's
+        // aPinShortOfMemoryIsRefusedForTheBudgetNotTheCap, over these routes in RemoteModelsTest
     }
 
-    /** A loaded model's own memory is free for its estimate: what fits is what would fit once it is unloaded. */
+    /**
+     * A loaded model's own memory is free for its estimate: what fits is what would fit once it is unloaded. So is an
+     * idle model's, as a load unloads it to make room (#733); a pinned one's isn't.
+     */
     @Test void aLoadedModelsOwnMemoryCountsAsFreeInItsEstimate() throws Exception {
         sized();
-        for (String m : List.of(IMAGE, SPEECH)) assertEquals(200, post("/v1/models/" + m + "/load").statusCode());
-        long others = ((Number) get(listed(IMAGE), "resident_bytes")).longValue()
-                + ((Number) get(listed(SPEECH), "resident_bytes")).longValue();
+        assertEquals(200, post("/v1/models/" + IMAGE + "/pin").statusCode());
+        assertEquals(200, post("/v1/models/" + SPEECH + "/load").statusCode());
+        long others = ((Number) get(listed(IMAGE), "resident_bytes")).longValue();
         String q = "?context_length=4096";
         var before = estimate(CHAT, q);
         assertEquals((1L << 30) - others, ((Number) get(json(before), 0, "available_bytes")).longValue(), before.body());

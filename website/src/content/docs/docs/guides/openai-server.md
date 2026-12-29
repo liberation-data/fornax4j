@@ -1160,12 +1160,13 @@ A model on disk that no route here runs (a model the language engine refuses, a 
 a 400 on `model`, as a request for it is: loading it would only hold memory.
 
 A load reports `loading` and then `loaded` in `GET /v1/models` as a request's load does, and logs the same lines; the
-route answers once it has loaded. Nothing is unloaded to make room for a load or a pin: either fits in the budget and
-keeps the free-memory floor as things are, or it is a `409` (`insufficient_memory`) whose message says what the model
-needs, what is free and which models hold the rest, the pinned ones included. Pinned models may take at most
-`--pin-cap-gb` together (`.pinCapBytes(...)`; by default half the budget, and never more than all of it, which the
-server refuses at start): a pin past that is a `409` too, naming the pinned models. Only a request's load unloads idle models
-to make room, never pinned ones, least recently used first.
+route answers once it has loaded. A load or a pin makes room as a request's load does: idle models that aren't pinned
+are unloaded for it, least recently used first, never one in use, and the server's log says which ("unloaded qwen3-4b
+to make room for flux2-klein"). If it still doesn't fit, it goes over the budget only while the machine keeps its
+free-memory floor; otherwise it is a `409` (`insufficient_memory`) whose message says what the model needs, what is
+free and which models hold the rest, those in use and the pinned ones. Pinned models may take at most `--pin-cap-gb`
+together (`.pinCapBytes(...)`; by default half the budget, and never more than all of it, which the server refuses at
+start): a pin past that is a `409` too, naming the pinned models, and no unload makes room in the pin cap.
 
 An unload never stops a reply under way: it waits for the model's running requests (a stream runs to its end), then
 unloads it. A request that comes meanwhile waits for the unload, then loads the model again. Unloading a pinned model
@@ -1333,9 +1334,10 @@ One entry for each `context_length` asked, in order: at least one, at most 16, e
 route is a `400` on `context_length`. `memory_bytes` is what a load with that size takes of the budget, worked out as
 the load itself works it out, without loading anything; `-1` for a size past the window so large that it can't be
 sized at all. `budget_bytes` is the whole budget and `available_bytes` what
-is free of it now, as an `insufficient_memory` 409 names them, the model's own memory counted as free if it is loaded
-(as it would be unloaded before a load with another size). `fits` says whether a load would be let in now: past the
-window it isn't, else as a load is held (`memory_bytes` within `available_bytes`, and the free-memory floor kept). `reason` says why one doesn't fit: `context_too_large` (past `max_context_length`) or
+is free of it now, as an `insufficient_memory` 409 names them: the idle models that aren't pinned counted as free, as
+a load unloads them to make room, and the model's own memory too if it is loaded (as it would be unloaded before a
+load with another size). `fits` says whether a load would be let in now: past the window it isn't, else as a load is
+held (`memory_bytes` within `available_bytes`, or over the budget with the free-memory floor kept). `reason` says why one doesn't fit: `context_too_large` (past `max_context_length`) or
 `insufficient_memory`.
 
 `pin_fits` says the same for a pin, by the pin's own check: a load that fits, and `memory_bytes` beside

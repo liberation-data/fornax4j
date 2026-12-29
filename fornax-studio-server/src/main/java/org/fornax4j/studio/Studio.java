@@ -437,8 +437,8 @@ final class Studio implements AutoCloseable, ModelListing {
     }
 
     /**
-     * What loading the model with each size would take here, and whether the pool would let it in now (a strict load's
-     * check, the model itself counted unloaded: {@link ModelPool#room}), as {@link ModelListing#estimate} gives it.
+     * What loading the model with each size would take here, and whether the pool would let it in now (a load's check,
+     * the idle unpinned models it would unload and the model itself counted unloaded: {@link ModelPool#room}), as {@link ModelListing#estimate} gives it.
      */
     @Override public List<Map<String, Object>> estimate(String id, List<Integer> contextLengths) {
         int[] sizes = ModelListing.sizes(contextLengths);

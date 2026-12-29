@@ -108,7 +108,8 @@ import java.util.function.Function;
  *       model's with the context it has ({@code context_length}) and the longest it was trained for
  *       ({@code max_context_length})</li>
  *   <li>{@code POST /v1/models/{id}/load}, {@code /unload} and {@code /pin}, and {@code DELETE /v1/models/{id}/pin}:
- *       a model on disk loaded strictly (nothing unloaded for it), unloaded once its requests are done, pinned or
+ *       a model on disk loaded as a request loads it (idle unpinned models unloaded to make room, least recently used
+ *       first, never one in use; a pin within the pin cap too), unloaded once its requests are done, pinned or
  *       unpinned ({@link LocalProvider.Action}), a load or pin with the body's {@code context_length} if it has one;
  *       the pins saved in the {@link Builder#dataDir}, if any, with their sizes, and restored at start, before the
  *       models it starts with; a model named by reference that loads or pins is served from then on, as one

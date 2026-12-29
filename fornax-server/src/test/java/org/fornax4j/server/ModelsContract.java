@@ -787,39 +787,57 @@ abstract class ModelsContract {
     }
 
     /**
-     * A load that doesn't fit unloads nothing to make room: it is refused naming the model and the models holding the
-     * memory, by id, with their bytes, in the message and as figures.
+     * A load makes room as a call's load does (#733): a fourth model unloads the idle one used longest ago. One that
+     * can't fit even with the idle ones unloaded, beside a pinned model, going over the budget breaking the machine's
+     * floor, is refused naming the model and the models holding the memory, by id, with their bytes, in the message and
+     * as figures; nothing is unloaded for it.
      */
-    @Test void aLoadThatDoesntFitNamesItsHolders() {
-        for (String m : List.of(CHAT, IMAGE, SPEECH)) fornax.load(m);
+    @Test void aLoadMakesRoomAndOneThatCantIsRefusedNamingItsHolders() throws Exception {
+        for (String m : List.of(CHAT, IMAGE, SPEECH, TRANSCRIPTION)) fornax.load(m);
+        assertEquals(ModelInfo.State.NOT_LOADED, listed().get(CHAT).state(), "the idle one used longest ago went");
+        for (String m : List.of(IMAGE, SPEECH, TRANSCRIPTION)) assertEquals(ModelInfo.State.LOADED, listed().get(m).state(), m);
+
+        fornax.pin(IMAGE);
+        fornax.unload(TRANSCRIPTION);
+        fake.extra = found -> found.id().equals(TRANSCRIPTION) ? 900 * MB : 300 * MB;
+        lowOnMemory();
         var e = assertThrows(NoRoomException.class, () -> fornax.load(TRANSCRIPTION));
         assertEquals(1L << 30, e.budgetBytes());
         assertEquals(-1, e.maxContextLength(), "a model that takes no context size");
         assertEquals(TRANSCRIPTION, e.model());
-        assertTrue(e.needed() >= 300 * MB, e.needed() + "");
+        assertTrue(e.needed() >= 900 * MB, e.needed() + "");
         assertTrue(e.available() < e.needed());
-        assertEquals(Set.of(CHAT, IMAGE, SPEECH), e.holders().stream().map(NoRoomException.Holder::id).collect(Collectors.toSet()));
-        for (var h : e.holders()) {
-            assertEquals(listed().get(h.id()).residentBytes(), h.bytes(), h.toString());
-            assertFalse(h.pinned());
-            assertTrue(e.getMessage().contains(h.id() + " (loaded, "), e.getMessage());
-        }
+        assertEquals(List.of(IMAGE), e.holders().stream().map(NoRoomException.Holder::id).toList(),
+                "the pinned one: the idle one would be unloaded");
+        var h = e.holders().getFirst();
+        assertEquals(listed().get(IMAGE).residentBytes(), h.bytes(), h.toString());
+        assertTrue(h.pinned());
+        assertTrue(e.getMessage().contains(IMAGE + " (pinned, "), e.getMessage());
         assertTrue(e.getMessage().startsWith(TRANSCRIPTION + " needs "), e.getMessage());
+        assertTrue(e.getMessage().contains("kept for the rest of it"), e.getMessage());
         assertEquals(listed().get(TRANSCRIPTION).sizeBytes(), e.needed(), "what the listing said it would take");
-        assertFalse(e.getMessage().contains("CHAT:"), "named by id, not pool key: " + e.getMessage());
+        assertFalse(e.getMessage().contains("IMAGE:"), "named by id, not pool key: " + e.getMessage());
         assertEquals(ModelInfo.State.NOT_LOADED, listed().get(TRANSCRIPTION).state());
-        for (String m : List.of(CHAT, IMAGE, SPEECH)) assertEquals(ModelInfo.State.LOADED, listed().get(m).state(), "nothing unloaded for it");
+        assertEquals(ModelInfo.State.LOADED, listed().get(SPEECH).state(), "nothing unloaded for it");
+    }
+
+    /** The machine left 4 GiB and 100 MiB free: going over the budget by more than 100 MiB would break its floor. */
+    void lowOnMemory() throws java.io.IOException {
+        Files.writeString(dir.resolve("machine/proc/meminfo"), "MemTotal: " + (16L << 20) + " kB\nMemAvailable: "
+                + ((4L << 20) + 100 * 1024) + " kB\n");
     }
 
     /**
      * A refusal's holders are named as the listing names them, a model served by path too (by its whole path), so
      * that a caller can unload or unpin the models it names.
      */
-    @Test void aRefusalsHoldersAreNamedAsTheListingNamesThem() {
+    @Test void aRefusalsHoldersAreNamedAsTheListingNamesThem() throws Exception {
         String odd = odd().toString();
-        for (String m : List.of(odd, CHAT, IMAGE)) fornax.load(m);
+        fornax.pin(odd);
+        fake.extra = found -> found.id().equals(SPEECH) ? 900 * MB : 300 * MB;
+        lowOnMemory();
         var e = assertThrows(NoRoomException.class, () -> fornax.load(SPEECH));
-        assertEquals(Set.of(odd, CHAT, IMAGE), e.holders().stream().map(NoRoomException.Holder::id).collect(Collectors.toSet()));
+        assertEquals(Set.of(odd), e.holders().stream().map(NoRoomException.Holder::id).collect(Collectors.toSet()));
         assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(odd).state(), "unloaded by the name the refusal gave");
     }
 
@@ -1143,7 +1161,7 @@ abstract class ModelsContract {
     /**
      * An estimate says what each size asked about takes (its files and its KV cache, as the load counts them), the budget
      * free for it, and whether it fits, with why not: past the window, or past the budget, which a load then refuses with
-     * the same figure. A model loaded beside it holds some of the budget; nothing is loaded for an estimate.
+     * the same figure. A model pinned beside it holds some of the budget; nothing is loaded for an estimate.
      */
     @Test void anEstimateSaysWhatEachSizeTakesAndWhetherItFits() {
         fornax.models();
@@ -1158,7 +1176,7 @@ abstract class ModelsContract {
                 1L << 30, ContextEstimate.Reason.CONTEXT_TOO_LARGE, false, ContextEstimate.Reason.CONTEXT_TOO_LARGE,
                 1L << 29, 0), e.get(2));
 
-        long image = fornax.load(IMAGE).residentBytes();
+        long image = fornax.pin(IMAGE).residentBytes();   // pinned: an idle one counts as free, as a load unloads it
         assertEquals((1L << 30) - image, fornax.estimate(CHAT, 4096).getFirst().availableBytes(), "less what the image holds");
         assertEquals(1L << 30, fornax.estimate(CHAT, 4096).getFirst().budgetBytes(), "the whole budget");
 
@@ -1225,18 +1243,29 @@ abstract class ModelsContract {
      * A size that doesn't fit the memory free, though within the pin cap, says so for the pin too, and the pin is
      * refused for the budget, not the cap: its refusal has no pin cap.
      */
-    @Test void aPinShortOfMemoryIsRefusedForTheBudgetNotTheCap() {
+    @Test void aPinShortOfMemoryIsRefusedForTheBudgetNotTheCap() throws Exception {
         fornax.models();
         fake.kv = (f, c) -> c.size() * 10_000L;
-        for (String m : List.of(IMAGE, SPEECH, TRANSCRIPTION)) fornax.load(m);   // 900 MB of the 1 GB budget
-        ContextEstimate e = fornax.estimate(CHAT, 1024).getFirst();
-        assertFalse(e.fits());
-        assertFalse(e.pinFits());
-        assertEquals(ContextEstimate.Reason.INSUFFICIENT_MEMORY, e.pinReason());
-        assertEquals(0, e.pinnedBytes());
-        var refused = assertThrows(NoRoomException.class, () -> fornax.pin(CHAT, 1024));
-        assertEquals(-1, refused.pinCapBytes(), "the budget's refusal");
-        assertEquals(e.memoryBytes(), refused.needed());
+        fake.extra = f -> f.id().equals(TRANSCRIPTION) ? 800 * MB : 300 * MB;
+        // a transcription running holds 800 MB of the 1 GB budget: in use, it isn't unloaded to make room (#733)
+        fake.block = true;
+        var running = java.util.concurrent.CompletableFuture.runAsync(
+                () -> fornax.transcriber(TRANSCRIPTION).transcribe(new float[16000], 16000, "en"));
+        try {
+            assertTrue(fake.started.await(10, TimeUnit.SECONDS), "the transcription is running");
+            lowOnMemory();   // and going over the budget would break the machine's floor
+            ContextEstimate e = fornax.estimate(CHAT, 1024).getFirst();
+            assertFalse(e.fits());
+            assertFalse(e.pinFits());
+            assertEquals(ContextEstimate.Reason.INSUFFICIENT_MEMORY, e.pinReason());
+            assertEquals(0, e.pinnedBytes());
+            var refused = assertThrows(NoRoomException.class, () -> fornax.pin(CHAT, 1024));
+            assertEquals(-1, refused.pinCapBytes(), "the budget's refusal");
+            assertEquals(e.memoryBytes(), refused.needed());
+        } finally {
+            fake.block = false;
+        }
+        running.get(10, TimeUnit.SECONDS);
     }
 
     /** A loaded model's own memory counts as free for its estimate: a client weighing another size unloads it first. */

@@ -303,13 +303,16 @@ public final class Fornax implements AutoCloseable {
 
     /**
      * Loads the model, where the config puts it, unless it is loaded, and gives it as {@link #models} lists it after:
-     * so that the first call doesn't wait for it. Nothing is unloaded to make room, and nothing is downloaded: it must be
+     * so that the first call doesn't wait for it. It makes room as a call's load does: idle models that aren't pinned are
+     * unloaded for it, least recently used first, never one in use. Nothing is downloaded: it must be
      * on disk. A load under way is waited for. In-process and on a Fornax4j Server ({@code POST /v1/models/{id}/load})
      * alike; idempotent.
      *
      * @throws UnknownModelException  for a name that names nothing there, or a model not on disk
      * @throws ModelRefusedException  for a model there that nothing there runs (a reranker where nothing reranks)
-     * @throws NoRoomException        if it doesn't fit as things are: it names the models holding the memory
+     * @throws NoRoomException        if it doesn't fit even with the idle unpinned models unloaded, and going over the
+     *                                memory budget would leave the machine too little free: it names the models in use
+     *                                and pinned that hold the memory
      * @throws ServerRefusedException from a server that refuses the key (a 401 or 403)
      * @throws ServerFailedException  from a server that fails otherwise, in its own words
      * @throws UnexpectedReplyException from a server that answers with something that isn't a model
@@ -330,7 +333,7 @@ public final class Fornax implements AutoCloseable {
      * @throws ContextLengthException   for a size past the context the model was trained for
      *                                  ({@link ModelInfo#maxContextLength}), or a model that takes no context size
      * @throws ContextMismatchException if the model is loaded, or being loaded, with another size: unload it first
-     * @throws NoRoomException          if it doesn't fit with that size as things are
+     * @throws NoRoomException          if it doesn't fit with that size, as {@link #load(String)} throws it
      * @throws UnsupportedByServerException from a server that doesn't say it takes a size
      *                                  ({@link #takesContextSizes}), which would load the model at its own and not
      *                                  say so: nothing is sent

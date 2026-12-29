@@ -12,13 +12,15 @@ package org.fornax4j.api;
  *                      {@link NoRoomException} of a load that doesn't fit names, worked out by the same code; -1 for
  *                      a size past the trained window too large for the engine to size at all
  * @param fits          whether such a load would be let in now: within the size the model was trained for, and
- *                      {@code memoryBytes} within {@code availableBytes}, with the machine's free-memory floor kept. A
- *                      model loaded now counts as unloaded: its own memory is free for the size asked about
+ *                      {@code memoryBytes} within {@code availableBytes}, or over the budget with the machine's
+ *                      free-memory floor kept, as a load is let in. A model loaded now counts as unloaded: its own
+ *                      memory is free for the size asked about
  * @param budgetBytes   the whole memory budget, as an {@code insufficient_memory} refusal's {@code budget_bytes} is; -1
  *                      from a server that didn't say
  * @param availableBytes the budget free for it now, which {@code memoryBytes} is measured against (as a refusal's
- *                      {@code available_bytes} is), a model loaded now counted as unloaded; -1 from a server that
- *                      didn't say
+ *                      {@code available_bytes} is): the idle models that aren't pinned, which a load unloads to make
+ *                      room, counted as free, and a model loaded now counted as unloaded; -1 from a server that didn't
+ *                      say
  * @param reason        why it wouldn't fit; null where it would, or where a server gave a reason this client doesn't know
  * @param pinFits       whether a pin with that size would be let in now, by the pin's own check: as a load that fits,
  *                      and with {@code memoryBytes} beside {@code pinnedBytes} within {@code pinCapBytes}. A model

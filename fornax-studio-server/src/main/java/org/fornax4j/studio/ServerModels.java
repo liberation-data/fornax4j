@@ -41,9 +41,9 @@ import java.util.concurrent.FutureTask;
  *
  * <p>A listed model is loaded, unloaded, pinned and unpinned on the server, through its model routes (fornax-api's
  * {@code Fornax.load}, {@code unload}, {@code pin} and {@code unpin}, through {@link Placement#manage}), by the server's
- * own name for it, as a chat runs it ({@link Placement#serverName}). The server's semantics hold: a load is strict,
- * nothing unloaded to make room for it, and refused when the model doesn't fit; an unload waits for the requests running
- * on the model and unpins it. A load answers when the server does, or after {@link Placement#manageTimeout} with the
+ * own name for it, as a chat runs it ({@link Placement#serverName}). The server's semantics hold, which are Studio's
+ * own: a load makes room as a request's does, unloading idle unpinned models, and is refused when the model doesn't fit
+ * even so; an unload waits for the requests running on the model and unpins it. A load answers when the server does, or after {@link Placement#manageTimeout} with the
  * load still under way there; how it ends, the listing (polled) says. A refusal is the server's, in its words under its
  * name ({@link Placement#refusal}).
  */

@@ -611,8 +611,32 @@ class ModelPoolTest {
     }
 
     /**
+     * {@link ModelPool#room} weighs a load as the load is let in (#733): the idle unpinned models it would unload count
+     * as free, the models in use and the pinned ones don't, and past what that leaves it fits only while going over the
+     * budget keeps the machine's floor.
+     */
+    @Test
+    void roomCountsTheIdleModelsALoadWouldUnloadAsFree() {
+        List<String> log = new ArrayList<>();
+        var machine = new Machine(520L);   // over the budget, the floor of 500 wouldn't hold for 50
+        try (var pool = on(machine, 100, 50, null)) {
+            pool.acquire("idle", 60, () -> new Fake("idle", log)).close();
+            assertEquals(new ModelPool.Room(100, 100, true, 50, 0, true), pool.room("b", 50), "idle's 60 counted free");
+            try (var inUse = pool.acquire("idle", 60, () -> new Fake("idle", log))) {
+                var r = pool.room("b", 50);
+                assertEquals(40, r.freeBytes(), "in use: not free");
+                assertFalse(r.fits(), "and going over the budget would break the floor");
+                assertThrows(NoRoomException.class, () -> pool.acquire("b", 50, () -> new Fake("b", log)));
+            }
+            pool.acquire("b", 50, () -> new Fake("b", log)).close();
+            assertEquals(List.of("load idle", "close idle", "load b"), log, "the load does as room said");
+        }
+    }
+
+    /**
      * {@link ModelPool#room} and {@link ModelPool#pin} agree at the pin cap's edges (#539): a size that fills the cap
-     * exactly is let in; one over both the cap and the budget is refused for the cap first, as an estimate's
+     * exactly is let in; one over both the cap and the budget (a load of which would be let in, the floor kept) is
+     * refused for the cap first, as an estimate's
      * {@code pinReason} says; one so large that it and what is pinned overflow a long is over the cap, not in it; and a
      * pin cap of 0 lets no pin of any size in.
      */
@@ -623,7 +647,8 @@ class ModelPoolTest {
             assertTrue(pool.room("a", 50).pinFits(), "exactly the cap");
             var both = pool.room("a", 120);
             assertFalse(both.inPinCap());
-            assertFalse(both.fits());
+            assertTrue(both.fits(), "over the budget, the floor kept: let in as a load is");
+            assertFalse(both.pinFits());
             assertEquals(50, assertThrows(NoRoomException.class, () -> pool.pin("a", 120, () -> new Fake("a", log)))
                     .pinCapBytes(), "the cap's refusal comes first");
 
@@ -1053,21 +1078,21 @@ class ModelPoolTest {
     }
 
     /**
-     * A strict hold (a host whose requests load nothing) unloads nothing for it: one that would fit only with an idle
-     * model gone is refused, saying nothing is unloaded for it, and the model stays loaded; one within the budget as
-     * things are is let in.
+     * A hold where models load only when told to ({@link ModelPool.Admission#EXISTING}: a host whose requests load
+     * nothing) unloads nothing for it: one that would fit only with an idle model gone is refused, saying nothing is
+     * unloaded for it, and the model stays loaded; one within the budget as things are is let in.
      */
     @Test
-    void aStrictHoldUnloadsNothing() {
+    void aHoldWhereModelsLoadOnlyWhenToldUnloadsNothing() {
         List<String> log = new ArrayList<>();
         try (var pool = on(new Machine(10_000L), 100)) {
             pool.acquire("a", 60, () -> new Fake("a", log)).close();
             NoRoomException e = assertThrows(NoRoomException.class,
-                    () -> pool.hold("STEMS:x separating 9 s of audio", 50, ModelPool.Admission.STRICT));
+                    () -> pool.hold("STEMS:x separating 9 s of audio", 50, ModelPool.Admission.EXISTING));
             assertTrue(e.getMessage().contains("Nothing is unloaded to make room for a request's own memory"), e.getMessage());
             assertEquals(List.of("load a"), log, "a, idle, still loaded");
             assertEquals(0, pool.workingBytes());
-            try (var held = pool.hold("STEMS:x separating 9 s of audio", 40, ModelPool.Admission.STRICT)) {
+            try (var held = pool.hold("STEMS:x separating 9 s of audio", 40, ModelPool.Admission.EXISTING)) {
                 assertEquals(40, pool.workingBytes());
             }
             assertEquals(List.of("load a"), log);
@@ -1082,18 +1107,17 @@ class ModelPoolTest {
     void aRefusalNamesWhatRequestsHold() {
         List<String> log = new ArrayList<>();
         long g = 1L << 30;
-        try (var pool = roomy(10 * g); var held = pool.hold("STEMS:x separating 900 s of audio", 6 * g)) {
+        // free memory unread: nothing goes over the budget
+        try (var pool = on(new Machine(null), 10 * g); var held = pool.hold("STEMS:x separating 900 s of audio", 6 * g)) {
             var a = pool.acquire("a", 2 * g, () -> new Fake("a", log));
-            NoRoomException e = assertThrows(NoRoomException.class,
-                    () -> pool.acquire("b", 4 * g, 1, ModelPool.Admission.STRICT, () -> new Fake("b", log)));
+            NoRoomException e = assertThrows(NoRoomException.class, () -> pool.acquire("b", 4 * g, () -> new Fake("b", log)));
             assertTrue(e.getMessage().startsWith("b needs 4 GB; 2 GB of the 10 GB budget is free: a (in use, 2 GB) holds"
-                    + " it, and requests running hold 6 GB of their own. Nothing is unloaded"), e.getMessage());
+                    + " it, and requests running hold 6 GB of their own. The machine's"), e.getMessage());
             a.close();
             pool.unload("a");
-            e = assertThrows(NoRoomException.class,
-                    () -> pool.acquire("b", 6 * g, 1, ModelPool.Admission.STRICT, () -> new Fake("b", log)));
+            e = assertThrows(NoRoomException.class, () -> pool.acquire("b", 6 * g, () -> new Fake("b", log)));
             assertTrue(e.getMessage().startsWith("b needs 6 GB; 4 GB of the 10 GB budget is free: requests running hold"
-                    + " 6 GB of their own. Nothing"), e.getMessage());
+                    + " 6 GB of their own. The machine's"), e.getMessage());
         }
     }
 

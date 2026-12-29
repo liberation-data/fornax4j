@@ -946,7 +946,7 @@ final class Placement implements AutoCloseable {
 
     /** What is asked of one of the server's models through its model routes ({@link #manage}). */
     enum Manage {
-        /** {@code POST /v1/models/{id}/load}: strict, nothing unloaded for it; done at once when it is loaded. */
+        /** {@code POST /v1/models/{id}/load}: making room as a request's load does; done at once when it is loaded. */
         LOAD,
         /** {@code POST /v1/models/{id}/unload}: once its requests are done; unpins it too. */
         UNLOAD,

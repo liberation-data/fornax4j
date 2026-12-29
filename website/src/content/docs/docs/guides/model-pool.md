@@ -79,15 +79,16 @@ Closing the pool unloads everything.
   | 256 GB | 32 GB |
 
 - **A budget over the machine's memory less the floor gets a warning.** The floor is checked only for loads that go
-  over the budget (and for pins and explicit loads), so with a 120 GB budget on a 121 GB machine whose floor is 16 GB,
+  over the budget, so with a 120 GB budget on a 121 GB machine whose floor is 16 GB,
   loads within the budget can leave less than the floor free. The pool allows it, and logs a warning when it is
   created (`System.Logger` `org.fornax4j.ModelPool`), once per process for a budget and floor, so that
   each `Fornax.open()` doesn't repeat it; where the machine's memory can't be read, it says nothing. The default
   budget (below) is never over it.
-- **A pin, or an explicit load, unloads nothing.** `pin`, and `acquire` with `ModelPool.Admission.STRICT`, must fit in
-  the budget as things are and keep the floor, or throw `NoRoomException`: make room yourself, by unloading or
-  unpinning. Where free memory can't be read, the budget alone decides. `Admission.EXISTING` lends a model only if it
-  is loaded already, and throws `NotLoadedException` otherwise, even for a request that waited behind an `unload`.
+- **A pin, or an explicit load, makes room as a request's load does.** There is one way a model is let in
+  (`Admission.ON_DEMAND`): `pin` unloads idle unpinned models for it, least recently used first, as `acquire` does,
+  and the pinned models with it must stay within the pin cap, in which no unload makes room. `Admission.EXISTING` lends
+  a model only if it is loaded already, and throws `NotLoadedException` otherwise, even for a request that waited
+  behind an `unload`. (`Admission.STRICT`, which unloaded nothing, was removed in #733.)
 - **A model that has failed isn't lent again.** When a computation in it
   [failed part-way](/docs/troubleshooting/#a-computation-in-this-model-failed), the pool closes it, which gives its memory
   back, and the next `acquire` loads it anew. Should the close itself fail part-way (another model lost the device), its
@@ -176,8 +177,9 @@ Any `AutoCloseable` can go in a pool, so the same pool can hold your own resourc
 What a request makes beside its model can be held against the budget as well: `pool.hold(what, bytes)` admits
 `bytes` as a load of that size is admitted (idle models unloaded to make room, past the budget only while the floor
 holds; a `NoRoomException` naming `what` if not), and counts it until the hold is closed. Take it once the model is
-leased, so that the model isn't unloaded for its own request. `pool.hold(what, bytes, Admission.STRICT)` unloads
-nothing, as an explicit load: Fornax4j's calls hold that way where models load only when told to. Fornax4j's stem
+leased, so that the model isn't unloaded for its own request. `pool.hold(what, bytes, Admission.EXISTING)` unloads
+nothing, and must fit in the budget and keep the floor as things are: Fornax4j's calls hold that way where models load
+only when told to, as unloading the models loaded for one request's memory would leave the other requests refused. Fornax4j's stem
 separation and Whisper transcription hold their decoded audio and output this way, Studio's own Whisper transcription
 too: 15 minutes of a song into four stereo stems is about 2.7 GB.
 

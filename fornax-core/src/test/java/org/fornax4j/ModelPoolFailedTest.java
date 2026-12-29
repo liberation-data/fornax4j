@@ -159,7 +159,7 @@ class ModelPoolFailedTest {
         try (var pool = new ModelPool(1000, null, 0, 500, MadeUp.roomy(), stranded)) {
             assertTrue(pool.pin("a", 300, 1, "4096", false, Fake::new));
             fail(pool, "a", 300);
-            assertThrows(IllegalStateException.class, () -> pool.acquire("a", 300, 1, ModelPool.Admission.STRICT, "4096",
+            assertThrows(IllegalStateException.class, () -> pool.acquire("a", 300, 1, ModelPool.Admission.ON_DEMAND, "4096",
                     false, () -> { throw new IllegalStateException("the engine failed to load it"); }));
             assertTrue(pool.entries().stream().anyMatch(e -> e.key().equals("a") && !e.loaded() && e.pinned()
                     && "4096".equals(e.variant())), "still pinned as 4096: " + pool.entries());

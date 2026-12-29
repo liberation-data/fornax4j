@@ -511,9 +511,9 @@ class FornaxServerTest {
         org.fornax4j.NoRoomException refused;
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
             pool.acquire("CHAT:qwen3-4b", 60, () -> () -> {}).close();
-            // strict: nothing unloaded, and the budget decides before the machine's memory is read
-            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire(
-                    "CHAT:/home/someone/models/big.gguf", 50, 1, org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+            // where models load only when told to: nothing unloaded, and the budget decides before the memory is read
+            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold(
+                    "CHAT:/home/someone/models/big.gguf", 50, org.fornax4j.ModelPool.Admission.EXISTING));
         }
         engines.failure = refused;
         var r = post("/v1/chat/completions", "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
@@ -543,8 +543,8 @@ class FornaxServerTest {
         org.fornax4j.NoRoomException refused;
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
             pool.acquire("CHAT:/home/someone/models/held.gguf", 60, () -> () -> {}).close();
-            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire(
-                    "CHAT:qwen3-4b", 50, 1, org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold(
+                    "CHAT:qwen3-4b", 50, org.fornax4j.ModelPool.Admission.EXISTING));
         }
         engines.failure = refused;
         var r = post("/v1/chat/completions", "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
@@ -1608,8 +1608,8 @@ class FornaxServerTest {
         org.fornax4j.NoRoomException refused;
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
             pool.acquire("CHAT:qwen3-4b", 60, () -> () -> {}).close();
-            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire(
-                    "RERANK:/models/scorer.gguf", 50, 1, org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold(
+                    "RERANK:/models/scorer.gguf", 50, org.fornax4j.ModelPool.Admission.EXISTING));
         }
         engines.rerankFailure = refused;
         var r = post("/v1/rerank", "{\"model\": \"/models/scorer.gguf\", \"query\": \"q\", \"documents\": [\"a\"]}");
@@ -2679,8 +2679,8 @@ class FornaxServerTest {
         org.fornax4j.NoRoomException refused;
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
             pool.acquire("CHAT:qwen3-4b", 60, () -> () -> {}).close();
-            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire(
-                    "STEMS:/models/htdemucs.gguf", 50, 1, org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold(
+                    "STEMS:/models/htdemucs.gguf", 50, org.fornax4j.ModelPool.Admission.EXISTING));
         }
         engines.separateFailure = refused;
         var r = stems(Map.of("model", "/models/htdemucs.gguf"), song(44100, 441));
@@ -2804,8 +2804,8 @@ class FornaxServerTest {
         org.fornax4j.NoRoomException refused;
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
             pool.acquire("CHAT:qwen3-4b", 60, () -> () -> {}).close();
-            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire(
-                    "SONG:ace-step", 50, 1, org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold(
+                    "SONG:ace-step", 50, org.fornax4j.ModelPool.Admission.EXISTING));
         }
         engines.songFailure = refused;
         var r = post("/v1/audio/songs", "{\"model\": \"ace-step\", \"prompt\": \"x\"}");

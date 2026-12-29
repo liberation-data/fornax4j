@@ -50,9 +50,9 @@ import java.util.function.Supplier;
  *       budget. The budget alone is an estimate, from file sizes; the floor is what keeps the machine usable. A budget
  *       over the machine's memory less the floor is allowed, with a warning in the log: loads within it aren't held to
  *       the floor, so they can leave less than that free.</li>
- *   <li>An explicit load or a pin ({@link Admission#STRICT}) unloads nothing: it must fit in the budget and keep the
- *       floor as things are, or is refused. {@link Admission#EXISTING} loads nothing: it lends a model only if it is
- *       loaded already.</li>
+ *   <li>An explicit load and a pin make room as a request's load does, a pin within the pin cap besides ({@link #pin}):
+ *       there is one way a model is let in ({@link Admission#ON_DEMAND}). {@link Admission#EXISTING} loads nothing: it
+ *       lends a model only if it is loaded already.</li>
  *   <li>Models idle longer than {@code idleTimeout} are unloaded in the background ({@code null} = never), pinned ones
  *       aside.</li>
  *   <li>Each model's loads are timed and counted, and its unloads counted by why ({@link Churn}, in its
@@ -92,16 +92,11 @@ public final class ModelPool implements AutoCloseable {
      */
     public enum Admission {
         /**
-         * A request's load, as ever: idle unpinned models are unloaded, least recently used first, to make room, and if
-         * it still doesn't fit, it goes over the budget only while the free-memory floor holds; otherwise
-         * {@link NoRoomException}.
+         * A load, whoever asks for it (a request, an explicit load, a pin): idle unpinned models are unloaded, least
+         * recently used first, to make room, and if it still doesn't fit, it goes over the budget only while the
+         * free-memory floor holds; otherwise {@link NoRoomException}.
          */
         ON_DEMAND,
-        /**
-         * An explicit load or a pin: nothing is unloaded for it. It must fit in the budget, and keep the floor, as things
-         * stand, or {@link NoRoomException}. Where free memory can't be read, the budget alone decides.
-         */
-        STRICT,
         /** Only a model already loaded is lent; one that isn't throws {@link NotLoadedException}, and nothing loads. */
         EXISTING
     }
@@ -199,7 +194,7 @@ public final class ModelPool implements AutoCloseable {
     /**
      * A load beginning, as {@link #acquire(String, long, int, Admission, Object, boolean, Runnable, Consumer, Supplier)}
      * tells it, before its loader runs: the models unloaded to make room for it, least recently used first (none where
-     * there was room, or for an explicit load or a pin, which unload nothing), and about how long it will take.
+     * there was room), and about how long it will take: for a request's load, an explicit one and a pin alike.
      *
      * @param key          the pool key of the model loading
      * @param bytes        what it is held to of the budget
@@ -294,7 +289,10 @@ public final class ModelPool implements AutoCloseable {
 
     private final long budget;
     private final Duration idleTimeout;
-    /** The machine's free memory a load over the budget, or a strict load, must leave. */
+    /**
+     * The machine's free memory a load over the budget must leave, and a request's own memory where models load only
+     * when told to ({@link #hold(String, long, Admission)}).
+     */
     private final long floor;
     /** The most bytes pinned models may take. */
     private final long pinCap;
@@ -337,7 +335,7 @@ public final class ModelPool implements AutoCloseable {
 
     /**
      * A pool with this budget and idle timeout, which leaves the machine {@code floorBytes} free when it goes over the
-     * budget or loads strictly, and lets pinned models take at most {@code pinCapBytes}.
+     * budget, and lets pinned models take at most {@code pinCapBytes}.
      * @throws IllegalArgumentException for a negative floor or pin cap
      */
     public ModelPool(long budgetBytes, Duration idleTimeout, long floorBytes, long pinCapBytes) {
@@ -493,11 +491,14 @@ public final class ModelPool implements AutoCloseable {
     }
 
     /**
-     * Loads the model under {@code key} if it isn't loaded, strictly ({@link Admission#STRICT}: nothing is unloaded for
-     * it), and pins it: it stays loaded until {@link #unpin} or {@link #unload}, whatever else needs the room, and
-     * however long it is idle. Pinning a pinned model does nothing. A load under way is waited for.
+     * Loads the model under {@code key} if it isn't loaded, making room as a request's load does
+     * ({@link Admission#ON_DEMAND}: idle unpinned models are unloaded for it, least recently used first), and pins it:
+     * it stays loaded until {@link #unpin} or {@link #unload}, whatever else needs the room, and however long it is
+     * idle. The pinned models with it must be within the pin cap, in which no unload makes room. Pinning a pinned model
+     * does nothing. A load under way is waited for.
      * @return false if it was pinned already
-     * @throws NoRoomException if it doesn't fit as things stand, or the pinned models with it would be over the pin cap
+     * @throws NoRoomException if it doesn't fit even with the idle unpinned models unloaded (as a request's load is
+     *                         refused), or the pinned models with it would be over the pin cap
      */
     public <M extends AutoCloseable> boolean pin(String key, long sizeBytes, Supplier<M> loader) {
         return pin(key, sizeBytes, 1, loader);
@@ -520,7 +521,7 @@ public final class ModelPool implements AutoCloseable {
      * @return false if it was pinned already
      * @throws VariantMismatchException with {@code mustMatch}, for a model loaded as another variant
      * @throws IllegalArgumentException for a concurrency below 1, or other than the key's
-     * @throws NoRoomException if it doesn't fit as things stand, or the pinned models with it would be over the pin cap
+     * @throws NoRoomException as {@link #pin(String, long, Supplier)} throws it
      */
     public <M extends AutoCloseable> boolean pin(String key, long sizeBytes, int concurrency, Object variant,
                                                  boolean mustMatch, Supplier<M> loader) {
@@ -530,7 +531,7 @@ public final class ModelPool implements AutoCloseable {
     /**
      * {@link #pin(String, long, int, Object, boolean, Supplier)}, telling {@code loading} (null for no one) as its load
      * begins, if it loads the model, as {@link #acquire(String, long, int, Admission, Object, boolean, Runnable,
-     * Consumer, Supplier)} tells it: a pin unloads nothing, so with none unloaded.
+     * Consumer, Supplier)} tells it: with the models unloaded to make room for it.
      */
     public <M extends AutoCloseable> boolean pin(String key, long sizeBytes, int concurrency, Object variant,
                                                  boolean mustMatch, Consumer<? super Loading> loading,
@@ -552,7 +553,7 @@ public final class ModelPool implements AutoCloseable {
             }
         } finally { slot.loading.unlock(); }
         boolean[] pinned = new boolean[1];
-        lease(key, sizeBytes, concurrency, Admission.STRICT, true, loader, pinned, variant, mustMatch, null, loading)
+        lease(key, sizeBytes, concurrency, Admission.ON_DEMAND, true, loader, pinned, variant, mustMatch, null, loading)
                 .close();
         return pinned[0];
     }
@@ -682,9 +683,8 @@ public final class ModelPool implements AutoCloseable {
                         refuse(key, sizeBytes, slot);   // before anything is unloaded for a load that won't be
                         // pinned already too: one that failed keeps its pin, and may load again larger than it was
                         if (pin || slot.pinned) checkPinCap(key, sizeBytes, slot);
-                        List<Unloaded> unloaded = List.of();
-                        if (admission == Admission.STRICT) admitStrictly(key, sizeBytes, slot, "an explicit load or a pin");
-                        else unloaded = makeRoomOrRefuse(key, sizeBytes, slot);   // each holds kept memory to the budget
+                        // each holds kept memory to the budget
+                        List<Unloaded> unloaded = makeRoomOrRefuse(key, sizeBytes, slot);
                         slot.reserved = sizeBytes;
                         // what it loads as, from its reservation on: a lease asking for another is refused meanwhile
                         slot.variant = variant;
@@ -842,16 +842,16 @@ public final class ModelPool implements AutoCloseable {
     public Hold hold(String what, long bytes) { return hold(what, bytes, Admission.ON_DEMAND); }
 
     /**
-     * {@link #hold(String, long)}, admitted as {@code admission} says: {@link Admission#ON_DEMAND} as a request's load,
-     * or otherwise as an explicit load ({@link Admission#STRICT}), unloading nothing, for a host whose requests load
-     * nothing ({@link Admission#EXISTING}): unloading the models it loaded for one request's memory would leave its
+     * {@link #hold(String, long)}, admitted as {@code admission} says: {@link Admission#ON_DEMAND} as a load is, or, for
+     * a host whose requests load nothing ({@link Admission#EXISTING}), unloading nothing: it must fit in the budget and
+     * keep the floor as things are. Unloading the models such a host loaded, for one request's memory, would leave its
      * other requests refused, as not loaded.
      */
     public Hold hold(String what, long bytes, Admission admission) {
         if (bytes <= 0) return () -> {};
         synchronized (budgetLock) {
             if (admission == Admission.ON_DEMAND) makeRoomOrRefuse(what, bytes, null);
-            else admitStrictly(what, bytes, null, "a request's own memory where models load only when told to");
+            else admitAsThingsAre(what, bytes, "a request's own memory where models load only when told to");
             working += bytes;
         }
         var given = new java.util.concurrent.atomic.AtomicBoolean();
@@ -878,7 +878,7 @@ public final class ModelPool implements AutoCloseable {
     }
 
     /**
-     * The free memory a pool leaves the machine by default when it goes over its budget, or loads strictly: an eighth
+     * The free memory a pool leaves the machine by default when it goes over its budget: an eighth
      * of the machine's memory and at least 16 GiB, but never more than a quarter of it (4 GiB on a 16 GiB machine,
      * 8 on 32, 16 on 64 and 128, 32 on 256); 16 GiB where the machine's memory can't be read. In a container the
      * machine's memory is its limit ({@link MemoryReader#allowed}), as a 16 GiB floor would fill a 16 GiB one. A big
@@ -900,7 +900,7 @@ public final class ModelPool implements AutoCloseable {
      * Logs a warning when the budget is over the machine's memory (a container's limit, in one:
      * {@link MemoryReader#allowed}, which the default budget is worked out from) less the pool's floor (the scaled
      * default unless the owner chose one, so the default budget on a 32 GiB machine isn't warned of). The floor is checked only for loads
-     * that go over the budget, and for strict ones, so with such a budget a request's load within it can leave less
+     * that go over the budget (and the memory a request holds where models load only when told to), so with such a budget a request's load within it can leave less
      * than the floor free. Not refused: the budget is the owner's choice, sizes are estimates, and a machine that runs
      * nothing else may be given all of it. Where the machine's memory can't be read, nothing is said. Said once per
      * process for a budget and floor ({@link #warned}): {@code Fornax.open()} makes a pool each time, and the same
@@ -1043,8 +1043,7 @@ public final class ModelPool implements AutoCloseable {
     private List<Unloaded> makeRoomOrRefuse(String key, long needed, Slot requester) {
         long held = heldBytes();
         if (held + needed <= budget) return List.of();
-        long idle = 0;
-        for (Slot s : snapshot()) if (evictable(s, requester)) idle += s.size;
+        long idle = idleBytes(requester);
         if (held - idle + needed > budget) {   // over the budget even with every idle model gone
             // kept memory: nothing goes past the budget, as below. refuse() missed it if a failed model's close is
             // under way, which it doesn't count
@@ -1063,70 +1062,80 @@ public final class ModelPool implements AutoCloseable {
     }
 
     /**
-     * What an explicit load or a pin ({@link Admission#STRICT}) of {@code neededBytes} would find now, as the load's own
-     * check finds it, without loading anything: the budget free for it, and whether it would be let in (within that, the
-     * machine's floor kept); and for a pin, the pin cap and whether it would be let in within that too, as
-     * {@link #pin}'s own check finds it. The model under {@code key}, if it is loaded, counts as unloaded, its size free,
-     * and if it is pinned, its pin as unpinned, as a refusal of its pin counts only the other pinned models: what a
-     * client weighing another size for it (an estimate) needs, as it would unload it first.
+     * What a load or a pin of {@code neededBytes} would find now, as the load's own check finds it, without loading or
+     * unloading anything: the budget free for it, counting the idle unpinned models it would unload as free, and whether
+     * it would be let in (within that, or over the budget with the machine's floor kept); and for a pin, the pin cap and
+     * whether it would be let in within that too, as {@link #pin}'s own check finds it. The model under {@code key}, if it
+     * is loaded, counts as unloaded, its size free, and if it is pinned, its pin as unpinned, as a refusal of its pin
+     * counts only the other pinned models: what a client weighing another size for it (an estimate) needs, as it would
+     * unload it first.
      *
      * @param budgetBytes the pool's whole budget
-     * @param freeBytes   the budget free for it, never negative
-     * @param fits        whether it would be let in: within {@code freeBytes}, and leaving the machine its floor
+     * @param freeBytes   the budget free for it, the idle unpinned models counted as unloaded, never negative
+     * @param fits        whether it would be let in: within {@code freeBytes}, or over the budget leaving the machine
+     *                    its floor
      * @param pinCapBytes the most the pinned models may take together
      * @param pinnedBytes what the other pinned models hold of the pin cap
      * @param inPinCap    whether a pin of it would be within the pin cap, beside {@code pinnedBytes}
      */
     public record Room(long budgetBytes, long freeBytes, boolean fits, long pinCapBytes, long pinnedBytes,
                        boolean inPinCap) {
-        /** Whether a pin of it would be let in now: a strict load that fits, and within the pin cap. */
+        /** Whether a pin of it would be let in now: a load that fits, and within the pin cap. */
         public boolean pinFits() { return fits && inPinCap; }
     }
 
-    /** {@link Room}: what a strict load, or a pin, of {@code neededBytes} under {@code key} would find now. */
+    /** {@link Room}: what a load, or a pin, of {@code neededBytes} under {@code key} would find now. */
     public Room room(String key, long neededBytes) {
         Slot own;
         synchronized (slots) { own = slots.get(key); }
         synchronized (budgetLock) {
-            Strictly w = strictly(neededBytes, own != null && own.model != null ? own.size : 0);
+            long freed = own != null && own.model != null ? own.size : 0;
+            long idle = idleBytes(own);
             Pinning p = pinning(neededBytes, own);
-            return new Room(budget, w.free(), w.inBudget() && w.keepsFloor(), pinCap, p.pinned(), p.fits());
+            return new Room(budget, Math.max(0, budget - heldBytes() + freed + idle), admits(neededBytes, own, freed),
+                    pinCap, p.pinned(), p.fits());
         }
     }
 
     /**
-     * How a strict load of {@code needed} bytes weighs now: the budget free for it, and the machine's memory it would
-     * leave free (empty where that can't be read), with {@code freed} bytes counted as unloaded first.
+     * Whether a load of {@code needed} bytes would be let in now, as {@link #makeRoomOrRefuse} decides before it unloads
+     * anything, {@code freed} bytes counted as given back besides (the model's own, as {@link #room} counts it). Holds
+     * budgetLock.
      */
-    private record Strictly(long needed, long free, OptionalLong left, long floor) {
-        boolean inBudget() { return needed <= free; }
-
-        /** Where free memory can't be read, the budget alone decides ({@link #admitStrictly}). */
-        boolean keepsFloor() { return left.isEmpty() || left.getAsLong() >= floor; }
+    private boolean admits(long needed, Slot requester, long freed) {
+        long held = heldBytes() - freed;
+        if (held + needed <= budget) return true;
+        long idle = idleBytes(requester);
+        if (held - idle + needed <= budget) return true;
+        if (stranded.bytes() > 0) return false;   // kept memory: nothing goes past the budget
+        OptionalLong left = leftAfter(needed, idle + freed);
+        return left.isPresent() && left.getAsLong() >= floor;
     }
 
-    /** {@link Strictly}, for {@link #admitStrictly} and {@link #room} alike. Holds budgetLock. */
-    private Strictly strictly(long needed, long freed) {
-        return new Strictly(needed, Math.max(0, budget - heldBytes() + freed), leftAfter(needed, freed), floor);
+    /** What the idle unpinned models besides {@code requester} hold: what making room may unload. Holds budgetLock. */
+    private long idleBytes(Slot requester) {
+        long idle = 0;
+        for (Slot s : snapshot()) if (evictable(s, requester)) idle += s.size;
+        return idle;
     }
 
     /**
-     * An explicit load or a pin ({@link Admission#STRICT}): it fits in the budget as things are, and leaves the floor.
-     * Where free memory can't be read, the budget alone decides: the floor is a check on top of it, not a budget of its
-     * own, and refusing every strict load on a machine whose memory can't be read would leave it unable to load at all.
-     * {@link #room} weighs a load the same way, without one. Holds budgetLock.
+     * A request's own memory where models load only when told to ({@link #hold(String, long, Admission)}): it fits in
+     * the budget as things are, unloading nothing, and leaves the floor. Where free memory can't be read, the budget
+     * alone decides: the floor is a check on top of it, not a budget of its own. Holds budgetLock.
      *
-     * @param forWhat what is refused, for the message: "an explicit load or a pin"
+     * @param forWhat what is refused, for the message
      */
-    private void admitStrictly(String key, long needed, Slot requester, String forWhat) {
-        Strictly w = strictly(needed, 0);
-        if (!w.inBudget())
-            throw noRoomFor(key, needed, w.free(), ". Nothing is unloaded to make room for " + forWhat + ":"
-                    + " unload or unpin a model first, or raise the budget", requester);
-        if (!w.keepsFloor())
-            throw noRoomFor(key, needed, w.free(), ". It fits in the budget, but loading it would leave "
-                    + NoRoomException.gb(Math.max(0, w.left().getAsLong())) + " of the machine's memory free, under the "
-                    + NoRoomException.gb(floor) + " kept for the rest of it", requester);
+    private void admitAsThingsAre(String what, long needed, String forWhat) {
+        long free = Math.max(0, budget - heldBytes());
+        if (needed > free)
+            throw noRoomFor(what, needed, free, ". Nothing is unloaded to make room for " + forWhat + ":"
+                    + " unload or unpin a model first, or raise the budget", null);
+        OptionalLong left = leftAfter(needed, 0);
+        if (left.isPresent() && left.getAsLong() < floor)
+            throw noRoomFor(what, needed, free, ". It fits in the budget, but holding it would leave "
+                    + NoRoomException.gb(Math.max(0, left.getAsLong())) + " of the machine's memory free, under the "
+                    + NoRoomException.gb(floor) + " kept for the rest of it", null);
     }
 
     /**

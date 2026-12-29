@@ -914,8 +914,7 @@ class ProviderEnginesTest {
         String variant = "IMAGE:flux2-klein" + LocalModels.VARIANT + "llm /models/x/enc.gguf)";
         try (var pool = new org.fornax4j.ModelPool(100, null)) {
             pool.acquire(variant, 60, () -> (AutoCloseable) () -> {}).close();
-            var refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire("IMAGE:other", 60, 1,
-                    org.fornax4j.ModelPool.Admission.STRICT, () -> (AutoCloseable) () -> {}));
+            var refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold("IMAGE:other", 60, org.fornax4j.ModelPool.Admission.EXISTING));
             ApiError x = ApiError.insufficientMemory(refused);
             assertEquals(List.of("flux2-klein"), ((List<?>) x.body().get("holders")).stream()
                     .map(h -> ((Map<?, ?>) h).get("id")).toList());
@@ -935,8 +934,7 @@ class ProviderEnginesTest {
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
             pool.pin("CHAT:a", 40, () -> (AutoCloseable) () -> {});
             var budget = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
-                    () -> pool.acquire("CHAT:b", 70, 1, org.fornax4j.ModelPool.Admission.STRICT,
-                            () -> (AutoCloseable) () -> {})));
+                    () -> pool.hold("CHAT:b", 70, org.fornax4j.ModelPool.Admission.EXISTING)));
             assertEquals(List.of("error", "needed_bytes", "available_bytes", "budget_bytes", "holders", "limit"),
                     List.copyOf(budget.body().keySet()), "as before, and limit last");
             assertEquals("budget", budget.body().get("limit"));
@@ -959,8 +957,7 @@ class ProviderEnginesTest {
             pool.pin("CHAT:a", 40, () -> (AutoCloseable) () -> {});
             pool.acquire("CHAT:b", 30, () -> (AutoCloseable) () -> {}).close();
             var budget = ApiError.withoutTotals(ApiError.insufficientMemory(assertThrows(
-                    org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:c", 70, 1,
-                            org.fornax4j.ModelPool.Admission.STRICT, () -> (AutoCloseable) () -> {}))));
+                    org.fornax4j.NoRoomException.class, () -> pool.hold("CHAT:c", 70, org.fornax4j.ModelPool.Admission.EXISTING))));
             assertEquals(409, budget.status);
             assertEquals("insufficient_memory", budget.code);
             Map<String, Object> body = budget.body();
@@ -995,8 +992,7 @@ class ProviderEnginesTest {
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
             pool.pin("CHAT:a", 40, () -> (AutoCloseable) () -> {});
             var budget = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
-                    () -> pool.acquire("CHAT:b", 70, 1, org.fornax4j.ModelPool.Admission.STRICT,
-                            () -> (AutoCloseable) () -> {}))).about("b", false);
+                    () -> pool.hold("CHAT:b", 70, org.fornax4j.ModelPool.Admission.EXISTING))).about("b", false);
             var pinCap = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
                     () -> pool.pin("CHAT:c", 20, () -> (AutoCloseable) () -> {}))).about("c", false);
             assertEquals(List.of("error", "id", "pinned", "needed_bytes", "available_bytes", "budget_bytes", "holders",
@@ -1025,8 +1021,7 @@ class ProviderEnginesTest {
      */
     @Test void aWrappedRefusalIsA409() {
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
-            var refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:a", 170, 1,
-                    org.fornax4j.ModelPool.Admission.STRICT, () -> (AutoCloseable) () -> {}));
+            var refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold("CHAT:a", 170, org.fornax4j.ModelPool.Admission.EXISTING));
             for (Throwable wrapped : List.of(new RuntimeException(refused),
                     new java.util.concurrent.CompletionException(new IllegalStateException("load failed", refused)))) {
                 var e = ApiError.server(wrapped);
@@ -1044,8 +1039,7 @@ class ProviderEnginesTest {
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
             pool.acquire("CHAT:a", 30, () -> (AutoCloseable) () -> {}).close();
             var whole = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
-                    () -> pool.acquire("CHAT:b", 90, 1, org.fornax4j.ModelPool.Admission.STRICT,
-                            () -> (AutoCloseable) () -> {})));
+                    () -> pool.hold("CHAT:b", 90, org.fornax4j.ModelPool.Admission.EXISTING)));
             // as a later change might add them: one to the body, one to a holder
             whole.extra.put("free_on_device_bytes", 12L);
             @SuppressWarnings("unchecked")

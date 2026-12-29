@@ -75,7 +75,9 @@ class LoadAgreementTest {
         for (Object o : Json.list(Json.object(r.body()), "models")) {
             var m = (Map<String, Object>) o;
             String id = (String) m.get("id");
-            for (String n : MODELS) if (id.equals(studioId(n)) && Boolean.TRUE.equals(m.get("loaded"))) loaded.add(n);
+            // listed here by the GGUF found in the cache, and with a server by the catalogue set's id
+            for (String n : MODELS)
+                if ((id.equals(studioId(n)) || id.equals("chat:" + n)) && Boolean.TRUE.equals(m.get("loaded"))) loaded.add(n);
         }
         return loaded.stream().sorted(java.util.Comparator.comparing(MODELS::indexOf)).toList();
     }
