@@ -37,7 +37,7 @@ expect_fail "$d" "no libfornax_yue2 in $d"
 
 d=$tmp/novision; set_of_libs "$d"; lib "$d" fornax_llama fornax_llama_last_error
 expect_fail "$d" "libfornax_llama has no vision (mtmd)"
-# a name that only ends like the function isn't it
+# a longer name that starts like the function isn't it
 d=$tmp/suffix; set_of_libs "$d"; lib "$d" fornax_llama fornax_llama_create_mm_old
 expect_fail "$d" "libfornax_llama has no vision (mtmd)"
 
