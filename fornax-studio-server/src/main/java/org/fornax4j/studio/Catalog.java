@@ -64,7 +64,7 @@ final class Catalog {
                 case chat, vision -> Capability.CHAT;
                 case image -> Capability.IMAGE;
                 case song -> Capability.SONG;
-                case video -> Capability.VIDEO;   // fornax-sd's VideoProvider in-process; no Fornax4j Server route yet
+                case video -> Capability.VIDEO;   // fornax-sd's VideoProvider in-process, or a Fornax4j Server's /v1/videos
                 case transcription -> Capability.TRANSCRIPTION;
                 case embedding -> Capability.EMBEDDING;
                 case speech -> Capability.SPEECH;

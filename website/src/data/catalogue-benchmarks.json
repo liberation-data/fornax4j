@@ -1534,6 +1534,34 @@
         }
       }
     },
+    "gemma4-e4b-q4": {
+      "kind": "CHAT",
+      "results": {
+        "strix-halo-128gb": {
+          "vulkan": {
+            "date": "2026-12-29",
+            "fornaxCommit": "4c79aa7f",
+            "peakRssGiB": 0.34,
+            "peakGpuGiB": 6.18,
+            "loadSeconds": 1.1,
+            "chat": {
+              "shortTokPerSec": 57.9,
+              "shortGenTokens": 256,
+              "longTokPerSec": 51.3,
+              "longGenTokens": 256,
+              "longPromptTokens": 8570,
+              "longFirstTokenSeconds": 3.1,
+              "prefill8kTokPerSec": 2765
+            },
+            "cpuLoad": {
+              "short": 3.47,
+              "long": 4.96
+            },
+            "caveats": []
+          }
+        }
+      }
+    },
     "ace-step-xl": {
       "kind": "SONG",
       "results": {

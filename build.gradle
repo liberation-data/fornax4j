@@ -54,7 +54,9 @@ allprojects {
 
 def osName = System.getProperty('os.name').toLowerCase()
 def os = osName.contains('mac') ? 'macos' : osName.contains('win') ? 'windows' : 'linux'  // as native/build.sh names it
-def arch = System.getProperty('os.arch').replace('amd64', 'x86_64').replace('aarch64', 'arm64')
+// as native/build.sh names it too, by `uname -m`: x86_64, and aarch64 on Linux but arm64 on macOS
+def arch = System.getProperty('os.arch').replace('amd64', 'x86_64')
+if (os == 'macos') arch = arch.replace('aarch64', 'arm64')
 def nativeDir = file("build/native/${os}-${arch}-${findProperty('fornax.backend')}")
 
 // ./gradlew resolveDependencies: downloads every external dependency of every resolvable configuration in every
@@ -499,6 +501,14 @@ configure(subprojects.findAll { it.name.startsWith('fornax-natives-') }) { p ->
         // The name the JDK would derive from the file name has a segment that starts with a digit ("64"), which the
         // module path rejects, so name it: org.fornax4j.natives.linux_x86_64_vulkan.
         manifest { attributes 'Automatic-Module-Name': "org.fornax4j.natives.${platform.replace('-', '_')}" }
+        // Windows' DLLs link winpthread in (native/build.sh), so its licence, which build.sh copied from the toolchain,
+        // goes beside the NOTICE (#896); a Windows jar without it fails, as the ffmpeg jars do.
+        if (ext == 'dll') {
+            from(libs) { include 'WINPTHREADS-COPYING'; into 'META-INF' }
+            doFirst {
+                if (!new File(libs, 'WINPTHREADS-COPYING').isFile()) throw new GradleException("$platform: no WINPTHREADS-COPYING in $libs: winpthread is linked into its DLLs (run native/build.sh again)")
+            }
+        }
         // A release ships every engine; a local build may have only some of them.
         def required = providers.gradleProperty('fornax.natives.require').map { it.toBoolean() }.getOrElse(false)
         if (required) doFirst {
@@ -1185,7 +1195,8 @@ project(':fornax-bench') {
     // CatalogPageTest fails while any of them is stale; ./gradlew syncCatalog writes them, asking the Hugging Face Hub
     // for the sizes and licenses of files it hasn't seen yet.
     def catalogFiles = ['website/src/data/catalog.json', 'README.md', 'website/src/content/docs/docs/guides/models.md',
-                        'website/src/content/docs/docs/reference.md'].collect { rootProject.file(it) }
+                        'website/src/content/docs/docs/reference.md',
+                        'fornax-core/src/main/resources/org/fornax4j/internal/catalogue-figures.tsv'].collect { rootProject.file(it) }
     tasks.withType(Test).configureEach {
         systemProperty 'fornax.repo', rootProject.projectDir.absolutePath
         inputs.files(catalogFiles).withPathSensitivity(PathSensitivity.RELATIVE)

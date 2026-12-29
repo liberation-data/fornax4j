@@ -80,6 +80,7 @@ The catalogue's ids, each with its kind and the other names `ModelCatalog.byName
 | `deepseek-r1-32b` | `CHAT` |  |
 | `granite-4.2-8b` | `CHAT` |  |
 | `gpt-oss-120b` | `CHAT` |  |
+| `gemma4-e4b-q4` | `CHAT` |  |
 | `qwen3-vl-4b` | `VISION` | `vision:qwen3-vl-4b` |
 | `paddleocr-vl` | `VISION` | `vision:paddleocr-vl` |
 | `glm-ocr` | `VISION` | `vision:glm-ocr` |

@@ -110,6 +110,8 @@ jobs:
               echo "::error::$(basename "$dll") exports ggml's symbols, which would clash with another engine's ggml"; exit 1
             fi
           done
+          # winpthread is linked in, so its licence goes beside the DLLs, for the natives jar (#896)
+          [ -s "$dir/WINPTHREADS-COPYING" ] || { echo "::error::no WINPTHREADS-COPYING in $dir"; exit 1; }
           # fornax-sd binds the fornax_sd shim when it loads (patch 0031 builds it into sd.cpp's DLL)
           if ! objdump -p "$dir/stable-diffusion.dll" | sed -n '/\[Ordinal\/Name Pointer\] Table/,/^$/p' | grep -E '\bfornax_sd_generate_image$' > /dev/null; then
             echo "::error::stable-diffusion.dll has no fornax_sd shim"; exit 1
@@ -152,6 +154,22 @@ jobs:
         uses: ./.github/actions/setup-jdk
         with:
           version: 25
+
+      # The natives jar for these DLLs, as Gradle builds it: winpthreads' licence beside the NOTICE (#896), which its jar
+      # task fails without, and the DLLs.
+      - name: Build the natives jar
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $p = 'windows-x86_64-${{ matrix.backend }}'
+          ./gradlew --no-daemon "-Pfornax.natives=$p" ":fornax-natives-${p}:jar"
+          $jar = (Get-ChildItem "build/fornax-natives/$p/build/libs/fornax-natives-$p-*.jar" | Where-Object { $_.Name -notmatch 'sources|javadoc' } | Select-Object -First 1).FullName
+          $names = jar tf $jar
+          foreach ($want in 'META-INF/WINPTHREADS-COPYING', 'META-INF/NOTICE', "org/fornax4j/natives/$p/fornax_llama.dll") {
+            if ($names -notcontains $want) { throw "$jar has no $want" }
+          }
+          "$jar holds META-INF/WINPTHREADS-COPYING"
 
       # Loads every engine's DLL through NativeLibrary, as an app would, and runs the binding tests that need no model,
       # NativeLibraryTunablesTest (Windows sets the engines' variables with ucrtbase's _putenv_s, not setenv), and

@@ -774,6 +774,48 @@ class DetachTest {
         assertEquals(List.of("server", "--host=--detach", "--model=a b"), Detach.serverArgs(odd));
     }
 
+    /**
+     * A server started without a launcher (#1404), as a launcher of a version from before {@link
+     * Detach#LAUNCHER_PROPERTY} starts {@code server --detach}, is given the natives this command runs on as
+     * {@code -Dfornax.library.path} on its command line: a Studio-style install (its jars in
+     * {@code server/fornax-cli/lib}, its natives as the folder {@code server/native}, no natives jar), which names the
+     * folder to that launcher as {@code FORNAX_LIBRARY_PATH}, starts a server that finds them, though the shared
+     * server's environment never takes that variable. One started through a launcher is given none: the launcher picks
+     * its natives again.
+     */
+    @Test
+    void aServerStartedWithoutALauncherIsGivenTheNativesThisCommandRunsOn() {
+        String main = Main.class.getName();
+        Path jre = Path.of("/opt/Fornax Studio/resources/server/jre/bin/java");
+        String lib = "/opt/Fornax Studio/resources/server/fornax-cli/lib";
+        String natives = "/opt/Fornax Studio/resources/server/native";
+        String cp = lib + "/fornax-cli-0.4.9.jar" + java.io.File.pathSeparator + lib + "/fornax-llama-0.4.9.jar";
+        Args a = Args.parse(List.of("--detach"), Server.OPTIONS, Server.FLAGS, Server.SHORT);
+        // the old launcher's line: no -Dfornax.launcher, the natives in FORNAX_LIBRARY_PATH
+        List<String> argv = List.of("--enable-native-access=ALL-UNNAMED", "-cp", lib + "/*", main, "server", "--detach");
+        assertEquals(List.of(jre.toString(), "--enable-native-access=ALL-UNNAMED",
+                "-Dfornax.library.path=" + natives, "-D" + Detach.CHILD_PROPERTY + "=true", "-cp", cp, main, "server"),
+                Detach.serverCommand(a, null, jre, argv, cp, List.of(natives)));
+        // a natives jar on the class path, and no folder: nothing added
+        assertTrue(Detach.serverCommand(a, null, jre, argv, cp, List.of()).stream()
+                .noneMatch(o -> o.startsWith(Detach.LIBRARY_PATH_OPTION)));
+        // the property and the variable both, in this JVM's search order, as one option in place of the property's own
+        List<String> both = Detach.serverCommand(a, null, jre, List.of("-Dfornax.library.path=/a", "-Xmx2g", main,
+                "server"), cp, List.of("/a", "/b"));
+        assertEquals(List.of("-Dfornax.library.path=/a" + java.io.File.pathSeparator + "/b"), both.stream()
+                .filter(o -> o.startsWith(Detach.LIBRARY_PATH_OPTION)).toList());
+        assertTrue(both.contains("-Xmx2g"), both.toString());
+        // through a launcher, the launcher's own
+        assertEquals(List.of("/usr/bin/fornax", "server"),
+                Detach.serverCommand(a, Path.of("/usr/bin/fornax"), jre, argv, cp, List.of(natives)));
+        // and the shared server's environment still drops the variable: the command line alone carries them
+        var shared = new org.fornax4j.api.SharedLocations(Path.of("/home/jb/.local/share/fornax/server"), "the default",
+                Path.of("/home/jb/.cache/huggingface"), "the default", java.util.List.of(), "the default");
+        var env = new java.util.HashMap<>(java.util.Map.of("FORNAX_LIBRARY_PATH", natives, "PATH", "/usr/bin"));
+        Detach.environment(env, null, shared.dataDir(), null, shared);
+        assertFalse(env.containsKey("FORNAX_LIBRARY_PATH"), env.toString());
+    }
+
     @Test
     void theTailIsThisStartsLastLines() throws Exception {
         Path log = tmp.resolve("log");
