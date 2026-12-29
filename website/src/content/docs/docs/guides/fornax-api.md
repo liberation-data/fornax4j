@@ -98,6 +98,13 @@ first call as on the next. `elapsed()` is still the whole call. It is the same i
 which says so in its stream as comments that other OpenAI clients skip. Only the call that loads the model hears of
 it: another call that waits for that load meanwhile gets no `LOADING`, and its `firstToken()` includes the wait.
 
+A `LOADING` delta has the load's report too, `d.loadReport()`: the models unloaded to make room for it
+(`unloaded()`, each with its id, the bytes it held and how long it took to load last), and about how long the load
+will take (`expectedLoad()`: the model's own last loads where it has loaded before, else an estimate from its size, or
+null). A clip's `LOADING` progress has the same report (`VideoProgress.loadReport()`), so an app can say "Making room:
+unloading qwen3-8b; loading takes about 20 s" for any request. It is the same in-process and from a Fornax4j Server,
+which names only the models its caller may know of; it is null from a server from before it.
+
 The pieces arrive in order, one at a time, on a thread of Fornax4j's, so take them quickly. `chatAsync` gives a
 `CompletableFuture` instead. Cancelling it stops the reply: in-process the engine stops after the token under way, and
 on a server the request is hung up, which stops the generation there. No new piece comes after that, though one

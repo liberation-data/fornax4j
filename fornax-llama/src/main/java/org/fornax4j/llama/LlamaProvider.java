@@ -527,7 +527,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
                                                              ChatCall<M> call, ChatRun<M> run) {
         boolean logprobs = request.logprobs() != null;
         var into = new ChatAssembly(onDelta);
-        CompletableFuture<Reply> reply = call.callAsync(LoadListener.of(into::loading, into::loaded), (m, out) -> {
+        CompletableFuture<Reply> reply = call.callAsync(LoadListener.reporting(into::loading, into::loaded), (m, out) -> {
             Stopper stop = new Stopper();
             out.whenComplete((r, e) -> { if (out.isCancelled()) stop.stop(); });
             return streamed(into, logprobs, onContent -> run.run(m, onContent, stop));

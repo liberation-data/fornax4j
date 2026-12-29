@@ -31,8 +31,11 @@ import java.util.Objects;
  *             answer this piece finishes, in order, as {@link Reply#logprobs()} has them: a token goes with the piece
  *             that brings its last byte, so a piece may have none (it ends part way through a token) or several, and
  *             the pieces' tokens, joined, are the reply's. Empty otherwise
+ * @param loadReport for a {@link Kind#LOADING}, what the load unloaded to make room and about how long it will take
+ *             ({@link LoadReport}), where the load says; null otherwise, and from a server from before it
  */
-public record ChatDelta(Kind kind, String text, Duration load, ToolCall call, List<TokenLogprob> logprobs) {
+public record ChatDelta(Kind kind, String text, Duration load, ToolCall call, List<TokenLogprob> logprobs,
+                        LoadReport loadReport) {
 
     /** What a {@link ChatDelta} is. */
     public enum Kind {
@@ -54,7 +57,7 @@ public record ChatDelta(Kind kind, String text, Duration load, ToolCall call, Li
      *                                  {@link Kind#TOOL_CALL} with text, a load time on anything but a
      *                                  {@link Kind#LOADED}, or a negative one, or a call on anything but a
      *                                  {@link Kind#TOOL_CALL}, or none on one, or logprobs on anything but a
-     *                                  {@link Kind#TEXT}
+     *                                  {@link Kind#TEXT}, or a load report on anything but a {@link Kind#LOADING}
      */
     public ChatDelta {
         Objects.requireNonNull(kind, "kind");
@@ -69,6 +72,13 @@ public record ChatDelta(Kind kind, String text, Duration load, ToolCall call, Li
             throw new IllegalArgumentException(call == null ? "TOOL_CALL has a call" : "only TOOL_CALL has a call");
         logprobs = logprobs == null ? List.of() : List.copyOf(logprobs);
         if (kind != Kind.TEXT && !logprobs.isEmpty()) throw new IllegalArgumentException("only TEXT has logprobs");
+        if (kind != Kind.LOADING && loadReport != null)
+            throw new IllegalArgumentException("only LOADING has a load report");
+    }
+
+    /** A delta without a load report, as before it was added. */
+    public ChatDelta(Kind kind, String text, Duration load, ToolCall call, List<TokenLogprob> logprobs) {
+        this(kind, text, load, call, logprobs, null);
     }
 
     /** A delta without logprobs, as before they were added. */
@@ -84,6 +94,11 @@ public record ChatDelta(Kind kind, String text, Duration load, ToolCall call, Li
 
     /** The model is being loaded. */
     public static ChatDelta loading() { return new ChatDelta(Kind.LOADING, "", Duration.ZERO); }
+
+    /** The model is being loaded, as {@code report} says (null for no report). */
+    public static ChatDelta loading(LoadReport report) {
+        return new ChatDelta(Kind.LOADING, "", Duration.ZERO, null, null, report);
+    }
 
     /** The model has loaded, in {@code took}. */
     public static ChatDelta loaded(Duration took) { return new ChatDelta(Kind.LOADED, "", took); }

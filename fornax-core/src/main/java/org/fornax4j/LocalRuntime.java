@@ -1563,6 +1563,48 @@ public final class LocalRuntime implements AutoCloseable {
         return true;
     }
 
+    /**
+     * What tells whether a load's report may name a model it unloaded to the call's caller, by its pool key: by default,
+     * {@link #mayInform}, a gate's refusal or failure to decide a no ({@link #reportsUnloaded}).
+     */
+    private volatile java.util.function.Predicate<String> tellsUnloaded = key -> {
+        try { return mayInform(key); }
+        catch (RuntimeException e) { return false; }   // what can't be decided isn't told
+    };
+
+    /**
+     * Sets what tells whether a load's report ({@link #report}) may name a model the load unloaded to the caller of the
+     * call bound on the thread, by its pool key: a host that keeps its own account of what its callers may know of
+     * (Fornax4j Server, as its errors name holders), so that a report names the models a refusal would. Asked on the
+     * call's thread, only for a load that unloaded something; a model it says no to, or throws for, is left out. By
+     * default {@link #mayInform}: every model without a gate.
+     */
+    public void reportsUnloaded(java.util.function.Predicate<String> byPoolKey) {
+        this.tellsUnloaded = Objects.requireNonNull(byPoolKey, "byPoolKey");
+    }
+
+    /**
+     * The report of a load the pool has begun for the model {@code id} ({@link ModelPool.Loading}), as fornax-api's
+     * callers are told it, in-process and by a server alike: the models it unloaded by id ({@link NoRoomException#told}
+     * names them so), a variant by the model it is a variant of, and two of the same model as one, its bytes summed;
+     * those its caller may not know of left out ({@link #reportsUnloaded}). The one place a pool's load becomes a
+     * {@link org.fornax4j.api.LoadReport}, for every request that loads.
+     */
+    public org.fornax4j.api.LoadReport report(String id, ModelPool.Loading loading) {
+        Map<String, org.fornax4j.api.LoadReport.Unloaded> byId = new LinkedHashMap<>();
+        for (ModelPool.Unloaded u : loading.unloaded()) {
+            boolean told;
+            try { told = tellsUnloaded.test(u.key()); }
+            catch (RuntimeException e) { told = false; }
+            if (!told) continue;
+            String model = NoRoomException.id(LocalModels.variantOf(u.key()));
+            byId.merge(model, new org.fornax4j.api.LoadReport.Unloaded(model, u.bytes(), u.lastLoad()),
+                    (a, b) -> new org.fornax4j.api.LoadReport.Unloaded(model, a.bytes() + b.bytes(),
+                            a.reload() != null ? a.reload() : b.reload()));
+        }
+        return new org.fornax4j.api.LoadReport(id, List.copyOf(byId.values()), loading.expectedLoad());
+    }
+
     /** {@link LocalModels#gguf} with a gate: the GGUF of the files {@link #informed} decided on, or empty. */
     private Optional<Path> readable(String id, Capability use) {
         if (gating.get().gate() == null) return models.onDiskGguf(id, use);   // no gate (yet): no use, as without one

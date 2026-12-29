@@ -1,6 +1,7 @@
 package org.fornax4j.internal;
 
 import org.fornax4j.api.CallTiming;
+import org.fornax4j.api.LoadReport;
 
 import java.time.Duration;
 import java.util.function.Consumer;
@@ -32,6 +33,14 @@ public interface LoadListener {
     /** The model isn't loaded, and loading it begins now. On the thread that loads it, which the call waits on. */
     void loading();
 
+    /**
+     * {@link #loading()}, with what the pool unloaded to make room for the load and about how long it will take
+     * ({@link LoadReport}): what {@code InProcessProvider} tells, once room is made and before its loader runs, on the
+     * thread that loads it. By default, {@link #loading()}: a listener with nothing to say of the report tells the load
+     * as ever. One that says it overrides this, and is then told {@link #loading()} only by a caller with no report.
+     */
+    default void loading(LoadReport report) { loading(); }
+
     /** The model has loaded, in {@code took}, and the call runs on it next. */
     void loaded(Duration took);
 
@@ -60,7 +69,9 @@ public interface LoadListener {
 
     /**
      * Tells {@code loads} everything as it is: a listener that adds to one of its methods overrides that one alone and
-     * calls {@code super}, so that a method added here is forwarded by them all.
+     * calls {@code super}, so that a method added here is forwarded by them all. A load is told as
+     * {@link #loading(LoadReport)} where there is a report, which this forwards as it is: one that adds to the load's
+     * start overrides that one.
      */
     class Forwarding implements LoadListener {
         private final LoadListener loads;
@@ -70,6 +81,8 @@ public interface LoadListener {
         @Override public void waiting() { loads.waiting(); }
 
         @Override public void loading() { loads.loading(); }
+
+        @Override public void loading(LoadReport report) { loads.loading(report); }
 
         @Override public void loaded(Duration took) { loads.loaded(took); }
 
@@ -83,6 +96,21 @@ public interface LoadListener {
                 timed.accept(timing);
                 super.timed(timing);
             }
+        };
+    }
+
+    /**
+     * {@link #of}, the load's report given to {@code loading}: for a caller that says it (a stream's {@code LOADING},
+     * {@link org.fornax4j.api.ChatDelta#loading(LoadReport)}). {@code loading} is given null when told the load without
+     * a report.
+     */
+    static LoadListener reporting(Consumer<LoadReport> loading, Consumer<Duration> loaded) {
+        return new LoadListener() {
+            @Override public void loading() { loading.accept(null); }
+
+            @Override public void loading(LoadReport report) { loading.accept(report); }
+
+            @Override public void loaded(Duration took) { loaded.accept(took); }
         };
     }
 

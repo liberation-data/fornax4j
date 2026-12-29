@@ -1044,7 +1044,7 @@ public abstract class InProcessProvider implements LocalProvider {
                                                  ModelPool.Admission admission, LoadListener loads) {
         long[] took = {-1};
         ModelPool.Lease<AutoCloseable> lease = models.lease(found, extraBytes(found, context), slots(found), admission,
-                context, exact, loads::waiting, timed(loads, took, context));
+                context, exact, loads::waiting, reported(found, loads), timed(took, context));
         if (took[0] >= 0) {
             try { loads.loaded(Duration.ofNanos(took[0])); }
             catch (RuntimeException | Error e) {
@@ -1061,17 +1061,23 @@ public abstract class InProcessProvider implements LocalProvider {
      */
     private void pin(Found found, LocalRuntime.Context context, boolean exact, LoadListener loads) {
         long[] took = {-1};
-        models.pin(found, extraBytes(found, context), slots(found), context, exact, timed(loads, took, context));
+        models.pin(found, extraBytes(found, context), slots(found), context, exact, reported(found, loads),
+                timed(took, context));
         if (took[0] >= 0) loads.loaded(Duration.ofNanos(took[0]));
     }
 
     /**
-     * {@link #load(Found, LocalRuntime.Context)}, telling {@code loads} as it begins, and putting how long it took in
-     * {@code took[0]}.
+     * What tells {@code loads} that the pool has begun to load the model, once it has made room and before its loader
+     * runs: {@link LoadListener#loading(org.fornax4j.api.LoadReport)}, with what was unloaded for it and about how long
+     * it will take ({@link LocalRuntime#report}).
      */
-    private Function<Found, AutoCloseable> timed(LoadListener loads, long[] took, LocalRuntime.Context context) {
+    private java.util.function.Consumer<ModelPool.Loading> reported(Found found, LoadListener loads) {
+        return loading -> loads.loading(runtime.report(found.id(), loading));
+    }
+
+    /** {@link #load(Found, LocalRuntime.Context)}, putting how long it took in {@code took[0]}. */
+    private Function<Found, AutoCloseable> timed(long[] took, LocalRuntime.Context context) {
         return f -> {
-            loads.loading();
             long t0 = System.nanoTime();
             AutoCloseable model = load(f, context);
             took[0] = System.nanoTime() - t0;

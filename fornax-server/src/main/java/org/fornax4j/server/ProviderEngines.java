@@ -1159,6 +1159,12 @@ final class ProviderEngines implements Engines {
     }
 
     /**
+     * Sets what tells whether a load's report may name a model the load unloaded, by its pool key
+     * ({@link LocalRuntime#reportsUnloaded}).
+     */
+    void reportsUnloaded(java.util.function.Predicate<String> byPoolKey) { runtime.reportsUnloaded(byPoolKey); }
+
+    /**
      * Whether the caller of the call bound on this thread may know of the model the pool holds under this pool key
      * ({@link LocalModels#key}: its use, a colon, its id), as {@link #models} decides it to list the model: INFO decided
      * on it through the runtime's gate ({@link LocalRuntime#mayInform}) and recorded as any other decision, on the

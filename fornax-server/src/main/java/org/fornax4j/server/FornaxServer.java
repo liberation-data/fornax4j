@@ -28,6 +28,7 @@ import org.fornax4j.api.SpeedMethod;
 import org.fornax4j.api.VideoRequest;
 import org.fornax4j.api.Voice;
 import org.fornax4j.api.internal.ChatAssembly;
+import org.fornax4j.api.internal.LoadReports;
 import org.fornax4j.api.internal.ContentTokens;
 import org.fornax4j.api.internal.Decisions;
 import org.fornax4j.api.internal.Hosting;
@@ -413,6 +414,11 @@ public final class FornaxServer implements AutoCloseable {
                 // one call to it, not one per model; else each its own call, as ever
                 provided.gate(access::check, access.decidesTogether() ? access::decideAll : null);
                 access.knows(provided::mayKnow);   // a call's errors name only the models its caller may know of
+                // and so does a load's report of what it unloaded, as the 409's holders are weighed (Access#knowing)
+                provided.reportsUnloaded(key -> {
+                    java.util.function.Predicate<String> knowing = Access.knowing();
+                    return knowing == null || knowing.test(key);
+                });
             }
             // the pool's own, which a test's engines set apart from the builder's
             this.idleTimeout = own != null ? own.idleTimeout() : b.idleTimeout;
@@ -1211,7 +1217,8 @@ public final class FornaxServer implements AutoCloseable {
      *
      * <p>A request that loads its model says so first, in comments, which OpenAI's clients skip:
      * {@code : fornax loading} as the load begins and {@code : fornax loaded 3.214} (its seconds) once it is done,
-     * before any data ({@link ChatAssembly#LOADING_COMMENT}). fornax-api's client gives them to its caller as the load's deltas, as
+     * before any data ({@link ChatAssembly#LOADING_COMMENT}); just before the first, {@code : fornax load-report {...}},
+     * what the load unloaded to make room and about how long it will take ({@link LoadReports}). fornax-api's client gives them to its caller as the load's deltas, as
      * in-process, for an application to say why nothing comes yet and to time the generation apart from the load. The
      * status goes out with the first comment, so a load that starts and then fails is an error event, as one after the
      * first keep-alive was already; a model the server won't load is still refused with a status.
@@ -1247,7 +1254,10 @@ public final class FornaxServer implements AutoCloseable {
                 } else if (mark == JsonChat.LOGPROBS_MARK) {
                     if (logprobs != null) logprobs.add(text);
                 } else if (stops.accept(text)) stopper.stop();
-            }, stopper, LoadListener.of(() -> sse.comment(ChatAssembly.LOADING_COMMENT), took -> {
+            }, stopper, LoadListener.reporting(report -> {
+                if (report != null) sse.comment(LoadReports.comment(report));   // read with the load's comment, after
+                sse.comment(ChatAssembly.LOADING_COMMENT);
+            }, took -> {
                 sse.comment(ChatAssembly.loadedComment(took));
                 // gone while it loaded: a serial model's cancel() stops only a generation under way, so don't start one
                 if (stopper.requested()) throw new CancellationException("the client has gone");
