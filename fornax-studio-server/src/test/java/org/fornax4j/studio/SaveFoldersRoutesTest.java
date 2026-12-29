@@ -1,0 +1,156 @@
+package org.fornax4j.studio;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * Settings → Files' routes and saveTo on the generation routes (fornax-studio#321), over HTTP, with stub engines: a
+ * temp home, state and person's folders, never the real ones.
+ */
+class SaveFoldersRoutesTest {
+    @TempDir Path dir;
+    private Studio studio;
+    private StudioServer server;
+    private final HttpClient client = HttpClient.newHttpClient();
+
+    private static final String IMAGE = "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1, \"width\": 256, \"height\": 256";
+
+    @BeforeEach void start() throws Exception {
+        Path cache = dir.resolve("hub");
+        put(cache, "black-forest-labs/FLUX.2-klein-base-4b-fp8", "flux-2-klein-base-4b-fp8.safetensors");
+        put(cache, "Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors");
+        put(cache, "Comfy-Org/z_image_turbo", "split_files/text_encoders/qwen_3_4b.safetensors");
+        for (String f : List.of("Qwen3-Embedding-0.6B-Q8_0.gguf", "acestep-v15-turbo-Q8_0.gguf", "vae-BF16.gguf"))
+            put(cache, "Serveurperso/ACE-Step-1.5-GGUF", f);
+        studio = new Studio(new Catalog(cache), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("home/outputs"));
+        server = new StudioServer(studio, 0);
+        server.folders = new SaveFolders(dir.resolve("state").resolve(MemorySetting.FILE), studio.outputs(), false,
+                UserFolders.of(UserFolders.Os.XDG, k -> null, dir.resolve("person")));
+        server.start();
+    }
+
+    @AfterEach void stop() {
+        server.stop();
+        studio.close();
+    }
+
+    private static void put(Path cache, String repo, String file) throws Exception { ModelFiles.put(cache, repo, file, new byte[100]); }
+
+    private HttpResponse<String> call(String method, String path, String body) throws Exception {
+        var b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path)).timeout(Duration.ofSeconds(20));
+        b = body == null ? b.method(method, HttpRequest.BodyPublishers.noBody()) : b.method(method, HttpRequest.BodyPublishers.ofString(body));
+        return client.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static Map<String, Object> event(String stream, String name) {
+        Map<String, Object> found = null;
+        for (String block : stream.split("\n\n"))
+            if (block.startsWith("event: " + name + "\n")) found = Json.object(block.substring(block.indexOf("data: ") + 6));
+        assertNotNull(found, "no " + name + " event in:\n" + stream);
+        return found;
+    }
+
+    private String addPlace(Path folder) throws Exception {
+        var r = call("POST", "/api/settings/files", Json.write(Json.obj("add", folder.toString())));
+        assertEquals(200, r.statusCode(), r.body());
+        return (String) Json.object(r.body()).get("added");
+    }
+
+    private static long count(Path folder) throws Exception {
+        try (Stream<Path> s = Files.list(folder)) { return s.count(); }
+    }
+
+    @Test void anImageGoesToThePlaceSaveToNamesAndIsServed() throws Exception {
+        Path chosen = Files.createDirectories(dir.resolve("chosen"));
+        String place = addPlace(chosen);
+        var done = event(call("POST", "/api/image", IMAGE + ", \"saveTo\": \"" + place + "\"}").body(), "done");
+        Path file = Path.of((String) done.get("file"));
+        assertEquals(chosen.toRealPath(), file.getParent());
+        assertTrue(Files.size(file) > 0);
+        assertEquals(0, count(studio.outputs()), "nothing in the outputs");
+        var png = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + done.get("url"))).build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, png.statusCode());
+        assertEquals((byte) 0x89, png.body()[0]);
+
+        Files.writeString(chosen.resolve("image-not-studios.png"), "x");
+        assertEquals(404, call("GET", "/api/outputs/image-not-studios.png", null).statusCode(),
+                "only what this backend wrote is served from a place");
+    }
+
+    @Test void settingsChooseTheKindsFolderAndNoSaveToKeepsTheOutputs() throws Exception {
+        var none = event(call("POST", "/api/image", IMAGE + "}").body(), "done");
+        assertEquals(studio.outputs(), Path.of((String) none.get("file")).getParent(), "the default, as before the migration");
+
+        Path music = Files.createDirectories(dir.resolve("music"));
+        String place = addPlace(music);
+        var set = call("POST", "/api/settings/files", Json.write(Json.obj("kind", "song", "place", place)));
+        assertEquals(place, Json.get(Json.object(set.body()), "kinds", "song", "place"));
+        var song = event(call("POST", "/api/song", "{\"model\": \"song:acestep-turbo\", \"caption\": \"country\", \"duration\": 1}").body(), "done");
+        assertEquals(music.toRealPath(), Path.of((String) song.get("file")).getParent());
+        try (Stream<Path> s = Files.list(music)) {
+            assertTrue(s.allMatch(p -> p.getFileName().toString().startsWith("song-")), "the song and its companions");
+        }
+
+        var status = Json.object(call("GET", "/api/settings/files", null).body());
+        assertEquals(false, status.get("homeSet"));
+        assertEquals(music.toRealPath().toString(), Json.get(status, "kinds", "song", "folder"));
+        assertEquals(dir.resolve("person/Music/Fornax4j").toString(), Json.get(status, "kinds", "song", "osDefault"));
+    }
+
+    @Test void aGoneFolderIsRefusedBeforeAnyWork() throws Exception {
+        Path chosen = Files.createDirectories(dir.resolve("chosen"));
+        String place = addPlace(chosen);
+        Files.delete(chosen);
+        for (String[] r : List.of(new String[] {"/api/image", IMAGE + ", \"saveTo\": \"" + place + "\"}"},
+                new String[] {"/api/song", "{\"model\": \"song:acestep-turbo\", \"caption\": \"c\", \"saveTo\": \"" + place + "\"}"},
+                new String[] {"/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"p\", \"saveTo\": \"" + place + "\"}"})) {
+            var refused = call("POST", r[0], r[1]);
+            assertEquals(409, refused.statusCode(), r[0] + ": " + refused.body());
+            var body = Json.object(refused.body());
+            assertEquals(SaveFolders.Refused.UNUSABLE, body.get("code"));
+            assertEquals(place, body.get("place"));
+            assertTrue(((String) body.get("error")).contains("Put it back, or choose another folder in Save to"), body.toString());
+        }
+        assertFalse(Files.exists(chosen), "not made again");
+        assertEquals(0, count(studio.outputs()), "nothing written elsewhere instead");
+        for (Object m : Json.list(Json.object(call("GET", "/api/models", null).body()), "models"))
+            assertEquals(false, ((Map<?, ?>) m).get("loaded"), "no model loaded for it: " + m);
+        assertEquals(400, call("POST", "/api/image", IMAGE + ", \"saveTo\": 3}").statusCode());
+    }
+
+    @Test void placesAreCheckedWhenAdded() throws Exception {
+        var relative = call("POST", "/api/settings/files", "{\"add\": \"Pictures\"}");
+        assertEquals(400, relative.statusCode());
+        assertEquals("a folder is given by its full path, not Pictures", Json.object(relative.body()).get("error"));
+        Path file = Files.writeString(dir.resolve("file.txt"), "x");
+        assertEquals(400, call("POST", "/api/settings/files", Json.write(Json.obj("add", file.toString()))).statusCode());
+    }
+
+    @Test void aHomeSetRefusesChoosingAFolder() throws Exception {
+        server.folders = new SaveFolders(dir.resolve("state").resolve(MemorySetting.FILE), studio.outputs(), true, Map.of());
+        var r = call("POST", "/api/settings/files", Json.write(Json.obj("add", dir.toString())));
+        assertEquals(409, r.statusCode());
+        assertEquals(SaveFolders.Refused.HOME_SET, Json.object(r.body()).get("code"));
+        var done = event(call("POST", "/api/image", IMAGE + ", \"saveTo\": \"anything\"}").body(), "done");
+        assertEquals(studio.outputs(), Path.of((String) done.get("file")).getParent(), "everything in <home>/outputs, as before");
+    }
+}

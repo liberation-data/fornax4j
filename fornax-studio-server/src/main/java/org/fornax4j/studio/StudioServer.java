@@ -138,7 +138,9 @@ import java.util.regex.Pattern;
  * POST /api/inspect                asks a vision model about an image, free text or to a JSON schema (status, token, done | error)
  * POST /api/transcribe             speech to text from a WAV, with Whisper or Qwen3-ASR (status, progress, done | error); with a server, there (status, done | error)
  * POST /api/stems                  splits a WAV into its stems on the server (status, done | error); with no server, refused (needs a server)
- * GET  /api/outputs/{file}         an image, song, video or stem made, from the studio's home
+ *                                  Image, song, video and stems take saveTo, a place's id (GET /api/settings/files): what they make is written to that folder, else to the kind's in Settings → Files,
+ *                                  else to the outputs ({@link SaveFolders}); a place unknown, gone or not writable is a 409 (code save_folder_unusable, place) saying how to fix it, before any work starts
+ * GET  /api/outputs/{file}         an image, song, video or stem made, from the studio's home, or one this backend wrote to a place since it started
  * GET  /api/catalogue              Fornax's model sets: what of each is on disk (with a server, on its disk), capabilities (as the catalogue declares them), licence, gated, downloading; and following, the references being downloaded
  * POST /api/models/plan  {id, with?, token?}   what getting one would download (with a set's optional groups, as a pull takes with), and the free disk ({@link Pulls#plan}; with a server, -1: the server checks its own); 403 (reason, termsUrl) for a gated repo, or (reason TOKEN_REFUSED) a token the Hub refused for a repo that isn't gated, 503 (reason OFFLINE) under HF_HUB_OFFLINE for one not on disk, 502 for another answer from the Hub
  * POST /api/models/lookup  {name, token?}   a Hugging Face reference's (or, for an embedding model a server knows by a short name, bge-m3, its pinned reference's: the id the answer gives) files, size, licence (as its card states it, or null), gated, architecture, kind and poolingType (from the start of its GGUF: what the listing will say it is, and its pooling type; null when not read) and cardUnreadable (why the card couldn't be read, too large included, or null) ({@link Lookups#lookup}); 403 gated (or TOKEN_REFUSED, as for a plan), 404 no such repo or revision, 503 (reason OFFLINE) under HF_HUB_OFFLINE, the Hub not asked, 422 (reason NOT_GGUF, ARCHITECTURE or ENCODER) one Studio wouldn't run, 400 not a reference or a tag that matches several models
@@ -173,6 +175,8 @@ import java.util.regex.Pattern;
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
  * POST /api/hub/token   {token}    the token for gated repos, from the app's keychain (null or "" clears it); 400 for one that isn't a token
  * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "inProcess" (true for a server in this backend, FORNAX_STUDIO_ENGINE=server; else absent), "portTaken" (the port that server wanted, in use by another program, so it listens on the one in "server" instead; else absent), "shared" (true for the server this user's apps share, FORNAX_STUDIO_ENGINE=shared; else absent), with it "notJoined" (why it couldn't be joined, until it is), "stopped" (true while Studio stopped it, POST /api/server/stop, until POST /api/server/start; else absent) and "olderInstall" ({launcher, version, reason}: the installed launcher passed over for Studio's own, once one was), "valid", "problem", "local": "on" | "off", "features", "devices" (what models run on there, as the server's health says: empty with no server, or one that doesn't say), and "idleMinutes" where the server's health says it (minutes, or null for never)} ({@link Placement#status}, {@link Features})
+ * GET  /api/settings/files        where each kind of output is saved: {homeSet, outputs, places [{id, folder, usable}], kinds {image|video|song|music|stem|speech|transcript: {place, folder, osDefault}}} ({@link SaveFolders#status})
+ * POST /api/settings/files        {add: a folder's full path} | {kind, place: an id or null to reset} | {remove: an id}: the status, with "added" (the place's id) for add; 400 for a folder that is relative, a file or can't be written; 409 home_set with FORNAX_STUDIO_HOME set
  * GET  /api/settings/memory       the model budget: {budgetBytes (in force), source (property, environment, settings, machine or default), savedGb, automatic (the machine's budget: bytes, source, reason)} ({@link MemorySetting})
  * POST /api/settings/memory/budget {budgetGb}  saves the budget Settings chose for the next start (null clears it): the status as GET has it; 400 for one that isn't a number of GB above 0; 500, saving nothing, where settings.json is there but can't be read
  * GET  /api/models/about?id=   a model's description, notes and usage, Studio's own with a server too: {key (what follows the kind in the id, lower-cased: chat: and vision: of one model share it), description ({text, repo, url}: its Hugging Face card's summary, read from the Hub at the first ask or when its download completes, never under HF_HUB_OFFLINE, and kept in the home; null for a card with no prose, or none read), descriptionProblem (why none was read, or null), notes ("" for none), usage ({uses, lastUsed, tokensPerSecond, firstTokenSeconds}, the speeds null for a model never timed; null when unused)} ({@link ModelAbout}); 400 with no id
@@ -231,7 +235,10 @@ import java.util.regex.Pattern;
  * of chat, image, song, video, vision and transcription),
  * {@code fornax.studio.ffmpeg} / {@code FORNAX_STUDIO_FFMPEG} (the ffmpeg that makes a video's .mp4; else the PATH's; a
  * Fornax4j Server running the models, the one in this backend too, finds its own on its PATH and never reads this),
- * {@code fornax.studio.home} / {@code FORNAX_STUDIO_HOME} (the folder where outputs are kept; ~/.fornax-studio),
+ * {@code fornax.studio.home} / {@code FORNAX_STUDIO_HOME} (the folder where outputs are kept; ~/.fornax-studio; set,
+ * every output goes to its {@code outputs}, and no other folder can be chosen: {@link SaveFolders}),
+ * {@code fornax.studio.state} / {@code FORNAX_STUDIO_STATE} (a full path: where settings, notes and the in-backend
+ * server's state are kept, apart from the outputs; the home: {@link Locations}),
  * {@code fornax.studio.idle} / {@code FORNAX_STUDIO_IDLE_MINUTES} (whole minutes, 0 to {@link #MAX_IDLE_MINUTES}; 15),
  * {@code fornax.studio.shutdown} / {@code FORNAX_STUDIO_SHUTDOWN_SECONDS} (how long its shutdown waits for a model's load
  * or request under way before it exits anyway, naming the model: whole seconds, 0 or more; 10),
@@ -291,6 +298,16 @@ public final class StudioServer {
      * as listing them starts the engine's GPU runtime; empty until then, and where they can't be listed.
      */
     private final CompletableFuture<List<Map<String, Object>>> devices = new CompletableFuture<>();
+    /**
+     * Where each kind of output is saved ({@link SaveFolders}); {@link #main} sets the one in Studio's state, before the
+     * server starts. Until then, every output in the outputs folder, with nowhere to save a place.
+     */
+    SaveFolders folders;
+    /**
+     * Outputs written this run outside the outputs folder (to a place), by name, so that {@code /api/outputs/{name}}
+     * serves them: only what this backend wrote, never another file in the person's folder.
+     */
+    private final Map<String, Path> madeElsewhere = new java.util.concurrent.ConcurrentHashMap<>();
     /** The secret every request but health must carry, or null for none ({@code FORNAX_STUDIO_SECRET}). */
     private final byte[] secret;
     static final String SECRET_HEADER = "X-Fornax-Studio-Secret";
@@ -343,6 +360,7 @@ public final class StudioServer {
         this.pulls = pulls;
         this.placement = placement;
         this.memory = new MemorySetting(null, studio.budget(), MemorySetting.Source.of(studio.budget()), studio.budget());
+        this.folders = new SaveFolders(null, studio.outputs(), false, Map.of());
         this.serverDownloads = new ServerDownloads(placement, pulls.sets());
         this.serverModels = new ServerModels(placement, studio, serverDownloads);
         this.lookups = new Lookups(pulls.endpoint());
@@ -439,6 +457,7 @@ public final class StudioServer {
         // not Feature.PULL: that is the server's downloading, and these are this computer's files (400 with a server)
         route("/api/models/files/delete", "POST", this::deleteFile);
         route("/api/placement", "GET", ex -> json(ex, 200, placement.status()));
+        route("/api/settings/files", ex -> json(ex, 200, folders.status()), ex -> json(ex, 200, folders.change(body(ex))));
         route("/api/settings/memory", "GET", ex -> json(ex, 200, memory.status(System.err)));
         route("/api/settings/memory/budget", "POST", ex -> {
             var b = body(ex);
@@ -543,7 +562,7 @@ public final class StudioServer {
         Budget budget;
         MemorySetting memory;
         Set<Catalog.Kind> stubs;
-        Path home;
+        Locations where;
         Duration idle, shutdown;
         Engine engine;
         Path serverCommand;
@@ -557,11 +576,10 @@ public final class StudioServer {
             port = setting("fornax.studio.port", "FORNAX_STUDIO_PORT", "5191", "a port, from 0 to 65535",
                     v -> (int) within(v, 0, 65535));
             stubs = stubKinds(setting("fornax.studio.stub", "FORNAX_STUDIO_STUB", ""));
-            // The default only when no home is set: it may move the one from before the rename.
-            String chosen = setting("fornax.studio.home", "FORNAX_STUDIO_HOME", "");
-            home = chosen.isEmpty() ? defaultHome(Path.of(System.getProperty("user.home")), System.err)
-                    : setting("fornax.studio.home", "FORNAX_STUDIO_HOME", chosen, "a folder", Path::of);
-            memory = memory(home.resolve(MemorySetting.FILE), System.err);
+            // The default home only when none is set: it may move the one from before the rename.
+            where = locations(setting("fornax.studio.home", "FORNAX_STUDIO_HOME", ""), setting("fornax.studio.state", STATE, ""),
+                    Path.of(System.getProperty("user.home")), System.err);
+            memory = memory(where.settings(), System.err);
             budget = memory.budget();
             idle = setting("fornax.studio.idle", "FORNAX_STUDIO_IDLE_MINUTES", "15", "a whole number of minutes, 0 or more",
                     v -> Duration.ofMinutes(within(v, 0, MAX_IDLE_MINUTES)));
@@ -573,7 +591,7 @@ public final class StudioServer {
             return;
         }
 
-        var studio = new Studio(new Catalog(), budget, idle, stubs, home.resolve("outputs"));
+        var studio = new Studio(new Catalog(), budget, idle, stubs, where.outputs());
         Pulls pulls = Pulls.standard(studio.catalog());
         String secret = System.getenv("FORNAX_STUDIO_SECRET");
         FornaxServer embedded = null;
@@ -581,7 +599,7 @@ public final class StudioServer {
         if (engine == Engine.SERVER) {
             String key = serverKey(secret);
             try {
-                embedded = embeddedServer(home, budget, idle, key, pulls, studio.catalog().root(), FornaxServer.DEFAULT_PORT,
+                embedded = embeddedServer(where.state(), budget, idle, key, pulls, studio.catalog().root(), FornaxServer.DEFAULT_PORT,
                         m -> System.err.println("[fornax-studio] server: " + m), embedding);
             } catch (IOException | RuntimeException e) {   // a keys file refused, or a saved pin that fails
                 System.err.println("[fornax-studio] the Fornax4j Server in this backend didn't start: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
@@ -601,7 +619,9 @@ public final class StudioServer {
                 pulls, secret, placement, embedded, shutdown);
         FornaxServer inside = embedded;
         server.memory = memory;
-        server.about = new ModelAbout(home, server.pulls.endpoint(), server::hubToken, Clock.systemUTC(), System.err);
+        server.about = new ModelAbout(where.state(), server.pulls.endpoint(), server::hubToken, Clock.systemUTC(), System.err);
+        server.folders = new SaveFolders(where.settings(), studio.outputs(), where.homeSet(),
+                UserFolders.of(UserFolders.Os.of(System.getProperty("os.name")), System::getenv, Path.of(System.getProperty("user.home"))));
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             shutdown(server, studio, shutdown, System.err);
             if (inside != null) inside.close(shutdown);   // after Studio's routes, which call its models, have stopped
@@ -944,6 +964,39 @@ public final class StudioServer {
             err.println("[fornax-studio] WARN: keeping " + old + " (from before the rename): it can't be moved to " + home + ": " + e);
             return old;
         }
+    }
+
+    /**
+     * Where the backend keeps things (fornax-studio#321): {@code home}, whose {@code outputs} is the default folder for
+     * what Studio makes; {@code state}, where its settings, notes, model summaries and usage, and its own server's
+     * pins and keys are kept ({@code home} unless {@code FORNAX_STUDIO_STATE} names another, so a host can pass its
+     * data folder for those while outputs go to the person's folders); and whether the person set
+     * {@code FORNAX_STUDIO_HOME}, which keeps every output in {@code <home>/outputs} ({@link SaveFolders}).
+     */
+    record Locations(Path home, Path state, boolean homeSet) {
+        Path outputs() { return home.resolve("outputs"); }
+
+        Path settings() { return state.resolve(MemorySetting.FILE); }
+    }
+
+    /** {@link Locations}' state setting, as the property or environment names it. */
+    static final String STATE = "FORNAX_STUDIO_STATE";
+
+    /**
+     * The locations from the start settings: {@code home} ({@code FORNAX_STUDIO_HOME}, "" for unset: then
+     * {@link #defaultHome}) and {@code state} ({@code FORNAX_STUDIO_STATE}, "" for unset: then the home), each as given
+     * (a folder's name may start or end with a space).
+     *
+     * @throws IllegalArgumentException for a state that isn't a full path, naming it as it was given
+     */
+    static Locations locations(String home, String state, Path userHome, PrintStream err) {
+        Path h = home.isEmpty() ? defaultHome(userHome, err) : checked("FORNAX_STUDIO_HOME", home, "a folder", Path::of);
+        Path s = state.isEmpty() ? h : checked(STATE, state, "a folder's full path", v -> {
+            Path p = Path.of(v);
+            if (!p.isAbsolute()) throw new IllegalArgumentException("not a full path");
+            return p;
+        });
+        return new Locations(h, s, !home.isEmpty());
     }
 
     /** The longest idle time taken: what the pool's reaper can still take from the clock's {@link Instant} (it fails past it). */
@@ -1307,6 +1360,7 @@ public final class StudioServer {
      */
     private void image(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
+        SaveFolders.Folder out = saveTo(req, SaveFolders.Kind.IMAGE);   // before any work: a folder that can't be used refuses it
         boolean remote = placement.onServer();
         String id = Json.str(req, "model", "");
         var m = remote ? serverModels.known(id, Catalog.Kind.image) : studio.model(id, Catalog.Kind.image);
@@ -1336,7 +1390,7 @@ public final class StudioServer {
             // checked as the server checks it (steps, guidance), a 400 here rather than an error once the stream has begun
             var request = Requests.image(new ImageRequest(prompt, width, height, 1, steps, cfg, seed).withTextEncoder(textEncoder)
                     .withUpsample(upsample));
-            imageOnServer(ex, m, place(m, served, refs.isEmpty() ? Capability.IMAGE : Capability.IMAGE_EDIT), request, refs);
+            imageOnServer(ex, m, place(m, served, refs.isEmpty() ? Capability.IMAGE : Capability.IMAGE_EDIT), request, refs, out);
             return;
         }
         int steps = (int) Json.num(req, "steps", Json.num(d, "steps", 20));
@@ -1372,8 +1426,8 @@ public final class StudioServer {
                 var img = lease.model().paint(request, (s, n, secs) -> sse.stream("progress", Json.obj("step", s, "steps", n, "secondsPerStep", secs)));
                 double seconds = (System.nanoTime() - t0) / 1e9;
                 String name = "image-" + stamp() + ".png";
-                ImageIO.write(img, "png", studio.outputs().resolve(name).toFile());
-                sse.send("done", Json.obj("url", "/api/outputs/" + name, "file", studio.outputs().resolve(name).toString(),
+                Path file = saved(out, name, f -> ImageIO.write(img, "png", f.toFile()));
+                sse.send("done", Json.obj("url", "/api/outputs/" + name, "file", file.toString(),
                         "width", width, "height", height, "steps", steps, "cfg", cfg, "seed", seed, "seconds", seconds,
                         "secondsPerStep", seconds / Math.max(1, steps), "refImages", refs.size(), "stub", studio.stubbed(Catalog.Kind.image),
                         "ranOn", Placement.THIS_COMPUTER, "textEncoder", textEncoder, "revisedPrompt", caption));
@@ -1393,8 +1447,8 @@ public final class StudioServer {
      * leaves hangs up, which stops a server that streams images at its next step (an older one draws on to the end, as
      * fornax-api says).
      */
-    private void imageOnServer(HttpExchange ex, Catalog.Model m, Placement.Where where, ImageRequest request, List<BufferedImage> refs)
-            throws IOException {
+    private void imageOnServer(HttpExchange ex, Catalog.Model m, Placement.Where where, ImageRequest request, List<BufferedImage> refs,
+                               SaveFolders.Folder out) throws IOException {
         List<Image> pngs = new ArrayList<>();
         for (BufferedImage r : refs) pngs.add(RemoteChat.png(r));
         try (var sse = new Sse(ex)) {
@@ -1409,9 +1463,9 @@ public final class StudioServer {
                         .getFirst();
                 double seconds = (System.nanoTime() - t0) / 1e9;
                 String name = "image-" + stamp() + ".png";
-                Files.write(studio.outputs().resolve(name), img.png());
+                Path file = saved(out, name, f -> Files.write(f, img.png()));
                 Integer steps = request.steps();
-                sse.send("done", Json.obj("url", "/api/outputs/" + name, "file", studio.outputs().resolve(name).toString(),
+                sse.send("done", Json.obj("url", "/api/outputs/" + name, "file", file.toString(),
                         "width", img.width(), "height", img.height(), "steps", steps, "cfg", request.cfgScale(),
                         "seed", request.seed(), "seconds", seconds,
                         "secondsPerStep", steps == null ? null : seconds / Math.max(1, steps),
@@ -1616,8 +1670,9 @@ public final class StudioServer {
     @SuppressWarnings("unchecked")   // see ACE_FIELDS
     private void song(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
+        SaveFolders.Folder out = saveTo(req, SaveFolders.Kind.SONG);   // before any work: a folder that can't be used refuses it
         if (placement.onServer()) {
-            songOnServer(ex, req);
+            songOnServer(ex, req, out);
             return;
         }
         var m = studio.model(Json.str(req, "model", ""), Catalog.Kind.song);
@@ -1667,10 +1722,10 @@ public final class StudioServer {
                 var r = lease.model().sing(requestJson);
                 double seconds = (System.nanoTime() - t0) / 1e9;
                 String name = "song-" + stamp();
-                r.audio().writeWav(studio.outputs().resolve(name + ".wav").toFile());
-                if (r.resolvedRequestJson() != null) Files.writeString(studio.outputs().resolve(name + ".json"), r.resolvedRequestJson());
-                if (r.score() != null) Files.writeString(studio.outputs().resolve(name + ".abc"), r.score());
-                sse.send("done", Json.obj("url", "/api/outputs/" + name + ".wav", "file", studio.outputs().resolve(name + ".wav").toString(),
+                Path file = saved(out, name + ".wav", f -> r.audio().writeWav(f.toFile()));
+                if (r.resolvedRequestJson() != null) saved(out, name + ".json", f -> Files.writeString(f, r.resolvedRequestJson()));
+                if (r.score() != null) saved(out, name + ".abc", f -> Files.writeString(f, r.score()));
+                sse.send("done", Json.obj("url", "/api/outputs/" + name + ".wav", "file", file.toString(),
                         "seconds", seconds, "audioSeconds", r.audio().seconds(), "realtime", r.audio().seconds() / Math.max(1e-9, seconds),
                         "request", Json.raw(r.resolvedRequestJson() != null ? r.resolvedRequestJson() : requestJson),
                         "score", r.score(), "license", m.license(), "stub", studio.stubbed(Catalog.Kind.song),
@@ -1694,7 +1749,7 @@ public final class StudioServer {
      * score); {@code seed} is the one the server made it with; {@code stub} is false. A page that leaves hangs up, but
      * the server goes on with the song, as fornax-api says.
      */
-    private void songOnServer(HttpExchange ex, Map<String, Object> req) throws IOException {
+    private void songOnServer(HttpExchange ex, Map<String, Object> req, SaveFolders.Folder out) throws IOException {
         var m = serverModels.known(Json.str(req, "model", ""), Catalog.Kind.song);
         var d = m.defaults();
         if (req.get("request") != null)
@@ -1718,9 +1773,9 @@ public final class StudioServer {
                 Song made = onServer(sse, () -> placement.remote(where, SongMaker.class).songAsync(request));
                 double seconds = (System.nanoTime() - t0) / 1e9;
                 String name = "song-" + stamp() + ".wav";
-                Files.write(studio.outputs().resolve(name), made.track().wav());
+                Path file = saved(out, name, f -> Files.write(f, made.track().wav()));
                 double audioSeconds = made.track().seconds();
-                sse.send("done", Json.obj("url", "/api/outputs/" + name, "file", studio.outputs().resolve(name).toString(),
+                sse.send("done", Json.obj("url", "/api/outputs/" + name, "file", file.toString(),
                         "seconds", seconds, "audioSeconds", audioSeconds, "realtime", audioSeconds / Math.max(1e-9, seconds),
                         "request", null, "score", null, "license", m.license(), "stub", false, "seed", made.seed(),
                         "ranOn", where.ranOn()));
@@ -1745,8 +1800,9 @@ public final class StudioServer {
      */
     private void video(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
+        SaveFolders.Folder out = saveTo(req, SaveFolders.Kind.VIDEO);   // before any work: a folder that can't be used refuses it
         if (placement.onServer()) {
-            videoOnServer(ex, req);
+            videoOnServer(ex, req, out);
             return;
         }
         var m = studio.model(Json.str(req, "model", ""), Catalog.Kind.video);
@@ -1791,13 +1847,14 @@ public final class StudioServer {
                 if (video.frames().isEmpty()) throw new IllegalStateException("the model made no frames");
                 sse.send("status", Json.obj("state", "encoding"));
                 String name = "video-" + stamp() + ".mp4";
+                Path file;
                 try {
-                    Mp4.write(video, studio.outputs().resolve(name), ffmpeg);
+                    file = saved(out, name, f -> Mp4.write(video, f, ffmpeg));
                 } catch (IOException e) {
                     throw new java.io.UncheckedIOException(e);
                 }
                 var f0 = video.frames().get(0);
-                sse.send("done", Json.obj("url", "/api/outputs/" + name, "file", studio.outputs().resolve(name).toString(),
+                sse.send("done", Json.obj("url", "/api/outputs/" + name, "file", file.toString(),
                         "width", f0.getWidth(), "height", f0.getHeight(), "frames", video.frames().size(), "fps", video.fps(),
                         "videoSeconds", video.seconds(), "audio", video.audio() != null, "steps", steps, "cfg", cfg, "seed", seed,
                         "twoStage", twoStage, "seconds", seconds, "stub", studio.stubbed(Catalog.Kind.video)));
@@ -1828,7 +1885,7 @@ public final class StudioServer {
      * a full line, ffmpeg missing there) or a server lost mid-job is the stream's error, naming the server, as an
      * image's is; nothing runs here instead.
      */
-    private void videoOnServer(HttpExchange ex, Map<String, Object> req) throws IOException {
+    private void videoOnServer(HttpExchange ex, Map<String, Object> req, SaveFolders.Folder out) throws IOException {
         var m = serverModels.known(Json.str(req, "model", ""), Catalog.Kind.video);
         var d = m.defaults();
         String prompt = Json.str(req, "prompt", "").trim();
@@ -1868,8 +1925,8 @@ public final class StudioServer {
                 Video clip = onServer(sse, () -> placement.remote(where, VideoMaker.class).videoAsync(request, told));
                 double seconds = (System.nanoTime() - t0) / 1e9;
                 String name = "video-" + stamp() + ".mp4";
-                Files.write(studio.outputs().resolve(name), clip.mp4());
-                sse.send("done", Json.obj("url", "/api/outputs/" + name, "file", studio.outputs().resolve(name).toString(),
+                Path file = saved(out, name, f -> Files.write(f, clip.mp4()));
+                sse.send("done", Json.obj("url", "/api/outputs/" + name, "file", file.toString(),
                         "width", clip.width(), "height", clip.height(), "frames", clip.frames(), "fps", clip.fps(),
                         "videoSeconds", clip.seconds(), "audio", clip.audio(), "steps", steps, "cfg", cfg, "seed", clip.seed(),
                         "twoStage", twoStage, "seconds", seconds, "stub", false, "ranOn", where.ranOn()));
@@ -2184,6 +2241,7 @@ public final class StudioServer {
      */
     private void stems(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex, maxTranscribeBytes);
+        SaveFolders.Folder out = saveTo(req, SaveFolders.Kind.STEM);   // before any work: a folder that can't be used refuses it
         var m = serverModels.known(Json.str(req, "model", ""), Catalog.Kind.stems);
         Track track = track(Json.str(req, "audio", ""));   // its WAV's bytes not held while it is split
         req.remove("audio");   // nor its base64
@@ -2203,9 +2261,9 @@ public final class StudioServer {
                     String file = name + "-" + safeName(stem) + ".wav";
                     // two names made one by safeName: the second numbered, not written over the first
                     for (int n = 2; !files.add(file); n++) file = name + "-" + safeName(stem) + "-" + n + ".wav";
-                    Files.write(studio.outputs().resolve(file), split.get(stem).wav());
-                    stems.add(Json.obj("name", stem, "url", "/api/outputs/" + file,
-                            "file", studio.outputs().resolve(file).toString()));
+                    var wav = split.get(stem).wav();
+                    Path written = saved(out, file, f -> Files.write(f, wav));
+                    stems.add(Json.obj("name", stem, "url", "/api/outputs/" + file, "file", written.toString()));
                 }
                 sse.send("done", Json.obj("stems", stems, "seconds", seconds, "audioSeconds", track.seconds(),
                         "realtime", track.seconds() / Math.max(1e-9, seconds), "license", m.license(), "stub", false,
@@ -2400,7 +2458,8 @@ public final class StudioServer {
         String name = ex.getRequestURI().getPath().substring("/api/outputs/".length());
         if (!OUTPUT_NAME.matcher(name).matches()) { error(ex, 404, Json.obj("error", "not found")); return; }
         Path file = studio.outputs().resolve(name);
-        if (!Files.isRegularFile(file)) { error(ex, 404, Json.obj("error", "not found")); return; }
+        if (!Files.isRegularFile(file)) file = madeElsewhere.get(name);   // written to a place this run (saved)
+        if (file == null || !Files.isRegularFile(file)) { error(ex, 404, Json.obj("error", "not found")); return; }
         String type = name.endsWith(".png") ? "image/png" : name.endsWith(".wav") ? "audio/wav"
                 : name.endsWith(".mp4") ? "video/mp4" : "application/json";
         long size = Files.size(file);
@@ -2765,6 +2824,26 @@ public final class StudioServer {
         return out;
     }
 
+    /**
+     * Where a request's output of {@code kind} goes ({@link SaveFolders#resolve}): its {@code saveTo}, a place's id ("" or
+     * none for no choice), checked before any work starts, so a folder that is gone or can't be written refuses it.
+     */
+    private SaveFolders.Folder saveTo(Map<String, Object> req, SaveFolders.Kind kind) throws IOException {
+        Object to = req.get("saveTo");
+        if (to != null && !(to instanceof String)) throw new IllegalArgumentException("saveTo is a place's id");
+        return folders.resolve(kind, to == null || ((String) to).isBlank() ? null : (String) to);
+    }
+
+    /**
+     * Writes the output {@code name} into {@code out} ({@link SaveFolders.Folder#write}: 0600 in a folder Studio made),
+     * served by {@code /api/outputs/{name}} from there for as long as this backend runs.
+     */
+    private Path saved(SaveFolders.Folder out, String name, SaveFolders.Writer writer) throws IOException {
+        Path file = out.write(name, writer);
+        if (!out.path().equals(studio.outputs())) madeElsewhere.put(name, file);
+        return file;
+    }
+
     private static String stamp() {
         return java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
                 + "-" + UUID.randomUUID().toString().substring(0, 6);
@@ -2816,6 +2895,15 @@ public final class StudioServer {
         http.createContext(path, ex -> {
             if (!ex.getRequestURI().getPath().equals(path)) { error(ex, 404, Json.obj("error", "not found")); return; }
             handle(ex, method, h);
+        });
+    }
+
+    /** A route that answers GET (and HEAD) with {@code get} and POST with {@code post}. */
+    private void route(String path, Handler get, Handler post) {
+        http.createContext(path, ex -> {
+            if (!ex.getRequestURI().getPath().equals(path)) { error(ex, 404, Json.obj("error", "not found")); return; }
+            boolean posted = ex.getRequestMethod().equals("POST");
+            handle(ex, posted ? "POST" : "GET", posted ? post : get);
         });
     }
 
@@ -2886,6 +2974,8 @@ public final class StudioServer {
             if (ex.getResponseCode() == -1) error(ex, 409, Json.obj("error", message(e), "code", e.code));
         } catch (NoRoomException e) {   // the pool's memory is held: its message says by what
             if (ex.getResponseCode() == -1) error(ex, 409, Json.obj("error", message(e), "code", INSUFFICIENT_MEMORY));
+        } catch (SaveFolders.Refused e) {   // where it would save can't be used: nothing has started
+            if (ex.getResponseCode() == -1) error(ex, 409, Json.obj("error", e.getMessage(), "code", e.code, "place", e.place));
         } catch (Features.NotSupported e) {   // no remote path yet: the page shows the same words
             error(ex, 409, Json.obj("error", e.getMessage(), "code", e.code, "feature", e.feature.key));
         } catch (RuntimeException | IOException | Error e) {

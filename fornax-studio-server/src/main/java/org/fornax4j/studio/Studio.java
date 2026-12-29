@@ -134,7 +134,7 @@ final class Studio implements AutoCloseable, ModelListing {
         this.budget = Budget.set(budgetBytes);
         this.pool = new ModelPool(budgetBytes, idleTimeout);
         this.stubs = Set.copyOf(stubs);
-        this.outputs = Files.createDirectories(outputs);
+        this.outputs = SaveFolders.privateFolder(outputs);   // a folder Studio makes: 0700 (fornax-studio#321)
     }
 
     Catalog catalog() { return catalog; }
