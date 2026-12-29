@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -73,5 +74,53 @@ class EventDeliveryTest {
         d.close();
         d.then(() -> ranOn.add("after close"));
         assertFalse(ranOn.contains("after close"), "closed: dropped");
+    }
+
+    /**
+     * A progress report has a slot of its own, apart from the events: a callback that falls behind still has its waiting
+     * Partial replaced by the next, however many reports come between them, and is given the latest report once.
+     */
+    @Test
+    void progressWaitsInASlotOfItsOwnSoPartialsStillGiveWay() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        List<ListenEvent> given = new CopyOnWriteArrayList<>();
+        List<String> told = new CopyOnWriteArrayList<>();
+        var d = new EventDelivery("fornax-events-test-progress", e -> {
+            given.add(e);
+            entered.countDown();
+            ListeningTest.awaitIn(release, 20);
+        }, t -> {});
+        d.start();
+        d.event(new ListenEvent.SpeechStarted(0));
+        assertTrue(entered.await(20, TimeUnit.SECONDS));
+        d.event(new ListenEvent.Partial("a", 0, 1));
+        d.progress(() -> told.add("first"));
+        d.event(new ListenEvent.Partial("b", 0, 1));
+        d.progress(() -> told.add("second"));
+        d.event(new ListenEvent.Partial("c", 0, 1));
+        release.countDown();
+        ListeningTest.await(() -> given.size() >= 2 && !told.isEmpty(), "the latest Partial and report given");
+        Thread.sleep(100);   // anything more would come by now
+        assertEquals(List.of(new ListenEvent.SpeechStarted(0), new ListenEvent.Partial("c", 0, 1)), given,
+                "the waiting Partials replaced by the latest");
+        assertEquals(List.of("second"), told, "the latest report, once");
+        d.close();
+    }
+
+    /** Once the last event is queued, or once closed, a report is dropped: nothing is told after a stream's end. */
+    @Test
+    void progressAfterTheEndOrCloseIsDropped() throws Exception {
+        var told = new AtomicInteger();
+        var ended = new EventDelivery("fornax-events-test-progress-end", e -> {}, t -> {});
+        ended.start();
+        ended.event(new ListenEvent.Failed(new IllegalStateException("the end")));
+        ended.progress(told::incrementAndGet);
+        var closed = new EventDelivery("fornax-events-test-progress-closed", e -> {}, t -> {});
+        closed.start();
+        closed.close();
+        closed.progress(told::incrementAndGet);
+        Thread.sleep(200);
+        assertEquals(0, told.get());
     }
 }

@@ -105,6 +105,9 @@ final class EventDelivery {
         step.run();
     }
 
+    /** A progress report to run on this thread. (Red stub: queued as a step, as before.) */
+    void progress(Runnable report) { then(report); }
+
     /**
      * Gives nothing more: drops what is waiting, after a callback under way returns, unless called from the callback.
      * Steps dropped are not run. Idempotent.
