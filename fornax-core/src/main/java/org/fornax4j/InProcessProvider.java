@@ -1068,14 +1068,13 @@ public abstract class InProcessProvider implements LocalProvider {
 
     /**
      * What tells {@code loads} that the pool has begun to load the model, once it has made room and before its loader
-     * runs: {@link LoadListener#loading(org.fornax4j.api.LoadReport)}, with what was unloaded for it and about how long
-     * it will take ({@link LocalRuntime#report}); {@link LoadListener#loading()}, with no report made, for a listener
-     * that doesn't say one ({@link LoadListener#reports}).
+     * runs: {@link LoadListener#loading(java.util.function.Supplier)}, the report of what was unloaded for it and about
+     * how long it will take ({@link LocalRuntime#report}) made only if the listener asks it, and once.
      */
     private java.util.function.Consumer<ModelPool.Loading> reported(Found found, LoadListener loads) {
         return loading -> {
-            if (loads.reports()) loads.loading(runtime.report(found.id(), loading));
-            else loads.loading();
+            org.fornax4j.api.LoadReport[] made = {null};   // asked on the loading thread, as the listener is told
+            loads.loading(() -> made[0] != null ? made[0] : (made[0] = runtime.report(found.id(), loading)));
         };
     }
 

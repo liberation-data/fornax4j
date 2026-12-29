@@ -1001,6 +1001,46 @@ class InProcessProviderTest {
         }
     }
 
+    /**
+     * A load's report is made only as a listener takes it (#733): one told the load that doesn't take the report asks
+     * nothing of what decides what its caller may know of, so no report is made, and no one is asked, for no one.
+     */
+    @Test
+    void aReportNoListenerTakesIsNeverMade() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            String a = chatGguf("a.gguf").toString(), b = chatGguf("b.gguf").toString();
+            var asked = new java.util.concurrent.atomic.AtomicInteger();
+            p.runtime().reportsUnloaded(() -> { asked.incrementAndGet(); return key -> true; });
+            p.call(a, Capability.CHAT, LoadListener.NONE, (Engine e) -> null);
+            p.extraBytes = p.pool().room("b", 0).budgetBytes() - p.pool().entries().getFirst().sizeBytes();
+            List<Boolean> told = new CopyOnWriteArrayList<>();
+            LoadListener hearsTheLoadOnly = new LoadListener() {
+                @Override public void loading() { told.add(true); }
+
+                @Override public void loading(java.util.function.Supplier<org.fornax4j.api.LoadReport> report) {
+                    told.add(false);   // given the report, and doesn't take it
+                }
+
+                @Override public void loaded(Duration took) {}
+            };
+            p.call(b, Capability.CHAT, hearsTheLoadOnly, (Engine e) -> null);
+            assertEquals(List.of(false), told, "told the load");
+            assertEquals(0, asked.get(), "asked for a report no one takes");
+
+            // one that takes it twice is given the one report, asked for once
+            p.call(a, Capability.CHAT, new LoadListener() {
+                @Override public void loading() {}
+
+                @Override public void loading(java.util.function.Supplier<org.fornax4j.api.LoadReport> report) {
+                    assertSame(report.get(), report.get());
+                }
+
+                @Override public void loaded(Duration took) {}
+            }, (Engine e) -> null);
+            assertEquals(1, asked.get(), "asked once a report");
+        }
+    }
+
     /** An async call's answer can carry its timing (a chat's Reply::withTiming), its listener still told the load. */
     @Test
     void anAsyncCallsAnswerIsStampedWithItsTiming() throws Exception {

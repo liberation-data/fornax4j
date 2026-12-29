@@ -253,13 +253,15 @@ public final class VideoProvider extends InProcessProvider {
             LoadListener loads = new LoadListener() {
                 @Override public void waiting() { progress.accept(new VideoProgress(Phase.QUEUED, -1, 0, 0, 1, stages, 0)); }
 
-                @Override public void loading() { loading(null); }
+                @Override public void loading() { told(null); }
 
-                @Override public void loading(org.fornax4j.api.LoadReport report) {
-                    progress.accept(new VideoProgress(Phase.LOADING, 0, 0, 0, 1, stages, 0, null, report));
+                @Override public void loading(java.util.function.Supplier<org.fornax4j.api.LoadReport> report) {
+                    told(report.get());
                 }
 
-                @Override public boolean reports() { return true; }
+                private void told(org.fornax4j.api.LoadReport report) {
+                    progress.accept(new VideoProgress(Phase.LOADING, 0, 0, 0, 1, stages, 0, null, report));
+                }
 
                 @Override public void loaded(java.time.Duration took) {}
             };
