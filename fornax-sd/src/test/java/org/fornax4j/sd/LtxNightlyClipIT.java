@@ -56,8 +56,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * broken run, the distilled sigmas from 0.5 down ({0.5, 0.25, 0}), hazes over with a weave and its sound is noise: it
  * fails every measure but the level, except that seed 21's clip, hazy from its first frames on, keeps its end against
  * its start; the measure against frame 0 catches it. One step ({1, 0}) smears the ball alone and passes: the still
- * room keeps the frame's sharpness. HIP hasn't been measured (it runs by night only), nor Metal: toptop has 32 GB and
- * no LTX-2.5, so it skips there.
+ * room keeps the frame's sharpness. HIP and Metal haven't been measured yet; where LTX-2.5 isn't downloaded the test
+ * skips.
  *
  * <p>The clip, its measures and settings are written to {@code build/ltx-nightly-clip/<natives>/} (an .mp4 with an ffmpeg, its
  * frames without), so a failure can be looked at. About 75 s on Vulkan, loading included (the clip alone
