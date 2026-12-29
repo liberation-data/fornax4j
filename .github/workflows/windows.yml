@@ -182,7 +182,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $p = 'windows-x86_64-${{ matrix.backend }}'
-          ./gradlew --no-daemon "-Pfornax.natives=$p" -Pfornax.natives.pack=true ":fornax-natives-${p}:jar"
+          ./gradlew --no-daemon "-Pfornax.natives=$p" "-Pfornax.natives.pack=true" ":fornax-natives-${p}:jar"
           $jar = (Get-ChildItem "build/fornax-natives/$p/build/libs/fornax-natives-$p-*.jar" | Where-Object { $_.Name -notmatch 'sources|javadoc' } | Select-Object -First 1).FullName
           $names = jar tf $jar
           foreach ($want in 'META-INF/WINPTHREADS-COPYING', 'META-INF/NOTICE', "org/fornax4j/natives/$p/natives.tar.xz", "org/fornax4j/natives/$p/natives.sha256", "org/fornax4j/natives/$p/SOURCE.txt") {
