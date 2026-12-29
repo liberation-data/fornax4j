@@ -1,0 +1,206 @@
+# Linux natives on ARM64 (#1411), step 1: builds every engine with native/build.sh on GitHub's Arm runner, for the CPU
+# and for Vulkan, checks each library (.github/scripts/natives-check.sh, as the release checks its own), and tests it
+# from Java. The runner has no GPU, so, as windows.yml does on Windows, Java loads every engine, then runs a small model
+# in process and in a worker JVM (.github/scripts/natives-smoke.sh) on the CPU build, and on the Vulkan build through
+# Mesa's software Vulkan driver, lavapipe; then the engine modules' tests run against the build. Not part of a release
+# yet: publishing fornax-natives-linux-aarch64-{vulkan,cpu} is #1411's step 2. Linux x86_64's natives are built and
+# checked by release.yml. Uses no secrets.
+name: Linux natives
+
+on:
+  pull_request:
+    paths:
+      - 'native/**'
+      - '*/native/**'
+      - 'build.gradle'
+      - 'settings.gradle'
+      # The Java that loads the natives and runs the model (worker JVMs included), and the engine modules tested below
+      - 'fornax-api/src/main/**'
+      - 'fornax-gpu-arbiter/src/main/**'
+      - 'fornax-core/src/main/**'
+      - 'fornax-llama/src/main/**'
+      - 'fornax-tts/src/main/**'
+      - 'fornax-sd/src/main/**'
+      - 'fornax-acestep/src/main/**'
+      - 'fornax-yue2/src/main/**'
+      - 'fornax-whisper/src/main/**'
+      - 'fornax-demucs/src/main/**'
+      - '.github/scripts/**'
+      - '.github/workflows/linux-natives.yml'
+      - '.github/jdk-pins.txt'
+      - '.github/actions/setup-jdk/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-natives-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  natives:
+    name: Natives (${{ matrix.platform }}-${{ matrix.backend }})
+    runs-on: ${{ matrix.runner }}
+    # From cold, six copies of ggml (and on Vulkan its shaders six times over), as release.yml's natives job
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux-aarch64]
+        backend: [cpu, vulkan]
+        include:
+          # Ubuntu 24.04 rather than newer keeps the glibc the libraries need at 2.39, as for linux-x86_64's
+          - { platform: linux-aarch64, runner: ubuntu-24.04-arm }
+    env:
+      BACKEND: ${{ matrix.backend }}
+      # where native/build.sh leaves them: build/native/<os>-<`uname -m`>-<backend>
+      DIR: build/native/${{ matrix.platform }}-${{ matrix.backend }}
+      # Libraries for anyone's machine, not the runner's, as the release builds Linux's: no -mcpu=native (on ARM64,
+      # ggml's plain armv8-a baseline instead)
+      CMAKE_EXTRA: -DGGML_NATIVE=OFF
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The Vulkan build's headers, loader and glslc are Ubuntu's, as llama.cpp's own release builds its
+      # ubuntu-24.04-arm Vulkan binaries (release.yml's x86_64 build takes LunarG's Linux SDK, an x86_64 download).
+      - name: Install build tools
+        # The runner's own Microsoft apt source answers 403 at times, and apt-get update then fails the job; nothing
+        # here comes from it, so it goes first (#910).
+        run: |
+          set -euo pipefail
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          pkgs=ninja-build
+          [ "$BACKEND" != vulkan ] || pkgs="$pkgs glslc libvulkan-dev spirv-headers"
+          # shellcheck disable=SC2086 # one word per package
+          sudo apt-get update -qq && sudo apt-get install -y -qq $pkgs > /dev/null
+
+      # The cache below holds a build made by this toolchain, and by no other: the compiler's, CMake's and (for Vulkan)
+      # Ubuntu's Vulkan packages' versions, as release.yml's key holds the Vulkan SDK's.
+      - name: The toolchain's versions
+        id: tools
+        run: |
+          set -euo pipefail
+          { c++ --version | head -1; cmake --version | head -1; ninja --version
+            [ "$BACKEND" != vulkan ] || dpkg-query -W glslc libvulkan-dev spirv-headers; } | tee "$RUNNER_TEMP/tools.txt"
+          echo "hash=$(sha256sum "$RUNNER_TEMP/tools.txt" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      # As release.yml's natives job: kept while native/, the engines' sources and the toolchain stay the same, so a
+      # pull request's later runs that change only Java skip the build. Saved on a pull request's ref, seen only by its runs.
+      - name: Cache the native libraries
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.DIR }}
+          key: natives-${{ matrix.platform }}-${{ matrix.backend }}-${{ steps.tools.outputs.hash }}-${{ hashFiles('native/**', 'fornax-llama/native/**', 'fornax-tts/native/**', 'fornax-sd/native/**', 'fornax-acestep/native/**', 'fornax-yue2/native/**', 'fornax-whisper/native/**', 'fornax-demucs/native/**') }}
+
+      - name: Build the engines
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: native/build.sh "$BACKEND"
+
+      # When a build fails: the static libraries each engine's CMake build made, and its logs, to see what the link lacked.
+      - name: What the engines built
+        if: failure()
+        run: |
+          find engines-src -path "*/build-$BACKEND/*" -name '*.a' | sort | head -80
+          for l in engines-src/*/build-"$BACKEND".build.log; do echo "== $l"; tail -15 "$l"; done
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: build-logs-${{ matrix.platform }}-${{ matrix.backend }}
+          path: engines-src/*/build-${{ matrix.backend }}.*.log
+          retention-days: 7
+
+      # Every engine's library, with what its Java side binds, needing nothing but the Vulkan loader, OpenMP and the C++
+      # runtime, and the newest glibc it needs: the release's own check. ldd needs the Vulkan loader there.
+      - name: Check the native libraries
+        run: |
+          set -euo pipefail
+          [ "$BACKEND" != vulkan ] || sudo apt-get install -y -qq libvulkan1 > /dev/null
+          .github/scripts/natives-check.sh "$DIR"
+
+      # The Vulkan build needs a Vulkan device: Ubuntu's Mesa has lavapipe, which runs Vulkan on the CPU. The loader is
+      # pointed at it alone (VK_DRIVER_FILES), so no other driver the package installs is tried.
+      - name: Mesa's software Vulkan driver (lavapipe)
+        if: matrix.backend == 'vulkan'
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq mesa-vulkan-drivers > /dev/null
+          icd=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2> /dev/null | head -1 || true)
+          [ -f "$icd" ] || { echo "::error::mesa-vulkan-drivers installed no lavapipe manifest"; exit 1; }
+          echo "lavapipe: $icd ($(dpkg-query -W -f '${Version}' mesa-vulkan-drivers))"
+          cat "$icd"
+          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
+
+      - name: Set up Java
+        uses: ./.github/actions/setup-jdk
+        with:
+          version: 25
+
+      # ggml-org's tinyllamas stories15M (19 MB), as windows.yml: cached under the same key (a cache is the OS's own).
+      # A pull request's runs share the copy its first run saved (caches saved on one pull request's ref aren't visible
+      # to another's; one saved by a run on main would be visible to all).
+      - name: Cache the test model
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/models
+          key: tinyllamas-stories15M-q4_0
+
+      # Every engine's library loaded from Java (the Vulkan build refused first, with no GPU named), and a real model
+      # run on it, in process and in an isolated worker JVM (#122): on the CPU or, for the Vulkan build, every layer on
+      # lavapipe. The same checks as windows.yml's "Load the DLLs from Java" and "Generate text with a model".
+      - name: Load the libraries and generate text with a model
+        run: |
+          set -euo pipefail
+          gguf=$RUNNER_TEMP/models/stories15M-q4_0.gguf
+          if [ ! -f "$gguf" ]; then
+            mkdir -p "$RUNNER_TEMP/models"
+            curl -fsSL --retry 3 -o "$gguf" https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories15M-q4_0.gguf
+          fi
+          ./gradlew --no-daemon :fornax-core:jar :fornax-api:jar :fornax-gpu-arbiter:jar :fornax-llama:jar
+          .github/scripts/natives-smoke.sh "$BACKEND" "$PWD/$DIR" "$gguf"
+
+      # The engine modules' tests, with this build on fornax.library.path: those that need an engine library and no
+      # model (each binding's, the libraries' own checks, the listing that loads no backend) run, and those that need a
+      # model skip, as everywhere without one. For Vulkan, lavapipe is named, as above. Those that need the library skip
+      # when they don't find it, so each must have run, not skipped: a build/native the tests don't look in fails here.
+      - name: Test the engine modules against the build
+        run: |
+          set -euo pipefail
+          [ "$BACKEND" != vulkan ] || export GGML_VK_VISIBLE_DEVICES=0
+          ./gradlew --no-daemon :fornax-core:test :fornax-llama:test :fornax-tts:test :fornax-sd:test :fornax-acestep:test \
+            :fornax-yue2:test :fornax-whisper:test :fornax-demucs:test "-Pfornax.backend=$BACKEND"
+          python3 -I - <<'PY'
+          import xml.etree.ElementTree as ET
+          ran = {  # module: test class, method
+              "fornax-llama": [("llama.LlamaLibraryTest", "itHasNoProgramsToRunOnAMediaFile()"),
+                               ("llama.ListingStartsNoBackendTest", "listingTheCataloguesLoadsNoLibraryAndOpeningOneStartsNoBackend()")],
+              "fornax-tts": [("tts.TtsLibraryTest", "itHasNoProgramsToRunOnAMediaFile()")],
+              "fornax-acestep": [("acestep.AceStepBindingsTest", "bindsEveryFunction()")],
+              "fornax-yue2": [("yue2.Yue2BindingsTest", "bindsEveryFunction()")],
+              "fornax-demucs": [("demucs.DemucsBindingsTest", "bindsEveryFunction()")],
+          }
+          bad = []
+          for module, tests in ran.items():
+              for cls, method in tests:
+                  f = f"{module}/build/test-results/test/TEST-org.fornax4j.{cls}.xml"
+                  try:
+                      case = ET.parse(f).getroot().find(f"testcase[@name='{method}']")
+                  except (OSError, ET.ParseError):
+                      case = None
+                  if case is None or case.find("skipped") is not None:
+                      bad.append(f"{cls}.{method} " + ("skipped" if case is not None else "has no result"))
+          for b in bad:
+              print(f"::error::{b}: it needs the built library, which the tests should have found")
+          raise SystemExit(1 if bad else 0)
+          PY
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: natives-${{ matrix.platform }}-${{ matrix.backend }}
+          path: ${{ env.DIR }}
+          if-no-files-found: error
+          retention-days: 7

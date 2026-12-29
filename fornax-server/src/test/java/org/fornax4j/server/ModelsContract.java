@@ -38,6 +38,7 @@ import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelFolders;
 import org.fornax4j.hub.PullListener;
+import org.fornax4j.internal.CatalogueFigures;
 import org.fornax4j.internal.Songs;
 
 import java.nio.file.Files;
@@ -88,6 +89,8 @@ abstract class ModelsContract {
     static final int WINDOW = 32768;
 
     @TempDir Path dir;
+    /** The bytes free on the made-up disk the model cache is on, as the side's hub reads them. */
+    long diskFree = 100L << 30;
     Fornax fornax;
     /** The side's provider, made when the side opens: what it loaded. */
     Fake fake;
@@ -139,8 +142,8 @@ abstract class ModelsContract {
 
     /** The side's settings, its models loading as {@code loading} says, with this idle timeout (null: never). */
     LocalRuntime.Settings settings(LocalRuntime.Loading loading, java.time.Duration idleTimeout) {
-        FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf"))
-                .modelFolders(new ModelFolders(List.of(dir.resolve("models")))).offline(true).build();
+        FornaxHub hub = org.fornax4j.hub.FreeSpace.of(FornaxHub.builder().cacheRoot(dir.resolve("hf"))
+                .modelFolders(new ModelFolders(List.of(dir.resolve("models")))).offline(true), diskFree).build();
         return new LocalRuntime.Settings(hub, 1L << 30, 1L << 29, idleTimeout, 0, 1,
                 List.of(odd().toString(), reranker().toString(), separator().toString(), embedder().toString()), false, loading, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256, wording(),
                 PullListener.NONE, s -> logging.accept(s));
@@ -1150,13 +1153,13 @@ abstract class ModelsContract {
         fake.kv = (f, c) -> c.size() * 10_000L;   // 10 kB a token
         var e = fornax.estimate(CHAT, 4096, WINDOW, WINDOW * 2);
         assertEquals(List.of(4096, WINDOW, WINDOW * 2), e.stream().map(ContextEstimate::contextLength).toList(), "in order");
-        assertEquals(new ContextEstimate(4096, size(CHAT) + 4096 * 10_000L, true, 1L << 30, 1L << 30, null,
-                true, null, 1L << 29, 0), e.get(0), "nothing loaded: the whole budget free");
-        assertEquals(new ContextEstimate(WINDOW, size(CHAT) + WINDOW * 10_000L, true, 1L << 30, 1L << 30, null,
-                false, ContextEstimate.Reason.PIN_CAP_EXCEEDED, 1L << 29, 0), e.get(1));
-        assertEquals(new ContextEstimate(WINDOW * 2, size(CHAT) + WINDOW * 2 * 10_000L, false, 1L << 30,
+        assertEquals(onDisk(new ContextEstimate(4096, size(CHAT) + 4096 * 10_000L, true, 1L << 30, 1L << 30, null,
+                true, null, 1L << 29, 0)), e.get(0), "nothing loaded: the whole budget free");
+        assertEquals(onDisk(new ContextEstimate(WINDOW, size(CHAT) + WINDOW * 10_000L, true, 1L << 30, 1L << 30, null,
+                false, ContextEstimate.Reason.PIN_CAP_EXCEEDED, 1L << 29, 0)), e.get(1));
+        assertEquals(onDisk(new ContextEstimate(WINDOW * 2, size(CHAT) + WINDOW * 2 * 10_000L, false, 1L << 30,
                 1L << 30, ContextEstimate.Reason.CONTEXT_TOO_LARGE, false, ContextEstimate.Reason.CONTEXT_TOO_LARGE,
-                1L << 29, 0), e.get(2));
+                1L << 29, 0)), e.get(2));
 
         long image = fornax.load(IMAGE).residentBytes();
         assertEquals((1L << 30) - image, fornax.estimate(CHAT, 4096).getFirst().availableBytes(), "less what the image holds");
@@ -1207,8 +1210,8 @@ abstract class ModelsContract {
         fornax.models();
         fake.kv = (f, c) -> c.size() * 10_000L;
         fornax.pin(CHAT, 4096);
-        assertEquals(new ContextEstimate(4096, size(CHAT) + 4096 * 10_000L, true, 1L << 30, 1L << 30, null, true, null,
-                1L << 29, 0), fornax.estimate(CHAT, 4096).getFirst());
+        assertEquals(onDisk(new ContextEstimate(4096, size(CHAT) + 4096 * 10_000L, true, 1L << 30, 1L << 30, null, true,
+                null, 1L << 29, 0)), fornax.estimate(CHAT, 4096).getFirst());
         assertTrue(fornax.pin(CHAT, 4096).pinned(), "pinned already: let in");
 
         fornax.unload(CHAT);
@@ -1246,8 +1249,8 @@ abstract class ModelsContract {
     }
 
     /**
-     * Sizes below 1, no sizes or too many are refused before anything is asked; a model not on disk is unknown, as for
-     * a load.
+     * Sizes below 1, no sizes or too many are refused before anything is asked; a load of a model not on disk is
+     * unknown (its estimate is the catalogue's: {@link #aCatalogueModelNotDownloadedIsSizedFromTheCatalogue}).
      */
     @Test void badSizesAreRefusedAndAModelNotOnDiskIsUnknown() {
         assertThrows(IllegalArgumentException.class, () -> fornax.load(CHAT, 0));
@@ -1257,9 +1260,81 @@ abstract class ModelsContract {
         int[] many = new int[org.fornax4j.api.internal.Requests.MAX_CONTEXT_ESTIMATES + 1];
         java.util.Arrays.fill(many, 4096);
         assertThrows(IllegalArgumentException.class, () -> fornax.estimate(CHAT, many));
-        assertThrows(UnknownModelException.class, () -> fornax.estimate("qwen3-4b", 4096));
         assertThrows(UnknownModelException.class, () -> fornax.load("qwen3-4b", 4096));
         assertEquals(List.of(), fake == null ? List.of() : fake.loaded);
+    }
+
+    /** An estimate of a model on disk ({@code e}, as a model on disk's reads): sized from its files, the disk's free bytes. */
+    ContextEstimate onDisk(ContextEstimate e) {
+        return new ContextEstimate(e.contextLength(), e.memoryBytes(), e.fits(), e.budgetBytes(), e.availableBytes(),
+                e.reason(), e.pinFits(), e.pinReason(), e.pinCapBytes(), e.pinnedBytes(), ContextEstimate.Sizing.FILES, 0,
+                diskFree, true);
+    }
+
+    /** What the catalogue says downloading the set takes: each of its files' sizes. */
+    static long download(String id) {
+        long n = 0;
+        for (var p : ModelCatalog.require(id).parts())
+            n += CatalogueFigures.bytes(p.primary().repo(), p.primary().revision(), p.primary().file()).orElseThrow();
+        return n;
+    }
+
+    /**
+     * A catalogue model not downloaded is sized from the catalogue (#1408): its measured peak, for each size up to what
+     * the catalogue measured at, weighed against the pool as one on disk is (here, past the 1 GB budget and the pin
+     * cap); a size past that can't be sized before the download, and says so as one past a window does. It says how it
+     * was sized, what its download takes, the disk's free bytes and that they hold it. Nothing is loaded or downloaded,
+     * and a load of it is refused as before.
+     */
+    @Test void aCatalogueModelNotDownloadedIsSizedFromTheCatalogue() {
+        String id = "qwen3-4b";
+        long peak = CatalogueFigures.memory(id).orElseThrow().bytes();
+        assertTrue(CatalogueFigures.memory(id).orElseThrow().measured(), "measured in the catalogue");
+        var e = fornax.estimate(id, 4096, CatalogueFigures.CONTEXT, CatalogueFigures.CONTEXT + 1);
+        var memory = ContextEstimate.Reason.INSUFFICIENT_MEMORY;
+        var tooLarge = ContextEstimate.Reason.CONTEXT_TOO_LARGE;
+        for (int i = 0; i < 2; i++)
+            assertEquals(new ContextEstimate(e.get(i).contextLength(), peak, false, 1L << 30, 1L << 30, memory, false,
+                    ContextEstimate.Reason.PIN_CAP_EXCEEDED, 1L << 29, 0, ContextEstimate.Sizing.MEASURED, download(id),
+                    diskFree, true), e.get(i));
+        assertEquals(new ContextEstimate(CatalogueFigures.CONTEXT + 1, -1, false, 1L << 30, 1L << 30, tooLarge, false,
+                tooLarge, 1L << 29, 0, ContextEstimate.Sizing.MEASURED, download(id), diskFree, true), e.get(2),
+                "past what the catalogue measured");
+        assertEquals(ContextEstimate.Sizing.ESTIMATED, fornax.estimate("gpt-oss-120b", 4096).getFirst().sized(),
+                "a model the catalogue hasn't measured: its estimate");
+        assertThrows(UnknownModelException.class, () -> fornax.load(id, 4096), "still not on disk");
+        assertEquals(List.of(), fake == null ? List.of() : fake.loaded, "nothing loaded");
+    }
+
+    /**
+     * What a download still takes counts only the files not on disk, and a disk without room for it, its reserve kept,
+     * says so; a model on disk needs nothing, and fits whatever the disk has.
+     */
+    @Test void theDiskSaysWhatADownloadStillTakesAndWhetherItFits() throws Exception {
+        String vision = "qwen3-vl-4b";
+        var parts = ModelCatalog.require(vision).parts();
+        Path model = dir.resolve("models").resolve(parts.get(0).primary().file());
+        Files.createDirectories(model.getParent());
+        Files.write(model, ProviderEnginesTest.header(1024));   // its model on disk, not its mmproj
+        long mmproj = CatalogueFigures.bytes(parts.get(1).primary().repo(), parts.get(1).primary().revision(),
+                parts.get(1).primary().file()).orElseThrow();
+        ContextEstimate e = fornax.estimate(vision, 4096).getFirst();
+        assertEquals(mmproj, e.downloadBytes(), "only the mmproj");
+        assertTrue(e.diskFits());
+
+        diskFree = mmproj;   // the hub keeps 1 GB free: no room
+        reopen(LocalRuntime.Loading.ON_REQUEST);
+        e = fornax.estimate(vision, 4096).getFirst();
+        assertEquals(mmproj, e.diskFreeBytes());
+        assertFalse(e.diskFits(), "the reserve kept");
+        ContextEstimate here = fornax.estimate(CHAT, 4096).getFirst();
+        assertEquals(List.of(ContextEstimate.Sizing.FILES, 0L, true), List.of(here.sized(), here.downloadBytes(),
+                here.diskFits()), "on disk: nothing to download");
+    }
+
+    /** A name that is neither on disk nor in the catalogue (a reference not downloaded) is still unknown. */
+    @Test void aReferenceNotDownloadedIsStillUnknown() {
+        assertThrows(UnknownModelException.class, () -> fornax.estimate("someone/not-here-GGUF:Q8_0", 4096));
     }
 
     /** The contexts the fake engines loaded {@code id} with: a remote server loads its own models at start too. */

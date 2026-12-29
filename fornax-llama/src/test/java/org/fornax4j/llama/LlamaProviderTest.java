@@ -804,7 +804,8 @@ class LlamaProviderTest {
                     e.get(1).budgetBytes(), e.get(1).availableBytes(),
                     org.fornax4j.api.ContextEstimate.Reason.CONTEXT_TOO_LARGE, false,
                     org.fornax4j.api.ContextEstimate.Reason.CONTEXT_TOO_LARGE, e.get(1).pinCapBytes(),
-                    e.get(1).pinnedBytes()), e.get(1));
+                    e.get(1).pinnedBytes(), org.fornax4j.api.ContextEstimate.Sizing.FILES, 0,
+                    e.get(1).diskFreeBytes(), true), e.get(1));
             assertTrue(e.get(0).fits(), e.toString());
             assertEquals(32768, assertThrows(org.fornax4j.api.ContextLengthException.class,
                     () -> p.manage(chat, org.fornax4j.api.spi.LocalProvider.Action.LOAD, Integer.MAX_VALUE))

@@ -300,7 +300,8 @@ class CatalogPageTest {
     @Test
     void aStaleListIsCaught() throws Exception {
         Path root = repo();
-        for (Path p : List.of(CatalogPage.CATALOG, CatalogPage.MEASURED, AliasLists.README, AliasLists.MODELS_GUIDE, AliasLists.REFERENCE)) {
+        for (Path p : List.of(CatalogPage.CATALOG, CatalogPage.MEASURED, CatalogPage.FIGURES, AliasLists.README,
+                AliasLists.MODELS_GUIDE, AliasLists.REFERENCE)) {
             if (!Files.exists(root.resolve(p))) continue;   // measured memory, once there is some
             Files.createDirectories(dir.resolve(p).toAbsolutePath().getParent());
             Files.copy(root.resolve(p), dir.resolve(p));
@@ -313,6 +314,10 @@ class CatalogPageTest {
         Files.copy(root.resolve(AliasLists.README), readme, StandardCopyOption.REPLACE_EXISTING);
         Files.writeString(readme, Files.readString(readme).replace("\n", "\r\n"));
         assertEquals(List.of(), CatalogPage.stale(dir));
+        // fornax-core's figures, as catalog.json says them (#1408)
+        Path figures = dir.resolve(CatalogPage.FIGURES);
+        Files.writeString(figures, Files.readString(figures).replace("memory\tqwen3-4b\t", "memory\tqwen3-4b\t1"));
+        assertEquals(List.of(CatalogPage.FIGURES), CatalogPage.stale(dir));
     }
 
     private static Path repo() { return Path.of(System.getProperty("fornax.repo", "..")); }

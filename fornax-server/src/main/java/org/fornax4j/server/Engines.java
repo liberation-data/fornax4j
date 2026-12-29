@@ -352,7 +352,8 @@ interface Engines extends AutoCloseable {
      * What loading the model with each context size would take, and whether each would fit now
      * ({@code LocalRuntime.estimate}), in the order asked. Nothing is loaded or downloaded.
      *
-     * @throws ApiError a 404 for a name that names nothing here or a model not on disk; a 400 on {@code model} for one
+     * @throws ApiError a 404 for a name that names nothing here or a model not on disk (but a catalogue language model,
+     *                  sized from the catalogue); a 400 on {@code model} for one
      *                  the server can't run or size, and on {@code context_length} for one that takes no size
      */
     List<org.fornax4j.api.ContextEstimate> estimate(String model, List<Integer> contextLengths);

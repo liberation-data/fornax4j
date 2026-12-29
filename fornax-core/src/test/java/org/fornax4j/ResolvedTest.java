@@ -660,6 +660,34 @@ class ResolvedTest {
     }
 
     /**
+     * What an estimate of a catalogue set not downloaded is decided on, from the disk and the catalogue alone
+     * ({@link LocalModels#resolvePinned}), is what its download is decided on, asking the Hub ({@link
+     * LocalModels#resolveDownload}), with nothing of it on disk, a part on disk, and a part's blob in the cache unlinked:
+     * a gate can't let one through and refuse the other (#1408).
+     */
+    @Test void anEstimateIsDecidedOnWhatItsDownloadIs() throws Exception {
+        String repo = "Some-Org/Pinned-GGUF";
+        String commit = FakeHub.commit(repo);
+        byte[] model = "the model".getBytes(), mmproj = "the projector".getBytes();
+        fake.add(repo, "m.gguf", model, true);
+        fake.add(repo, "mmproj.gguf", mmproj, true);
+        ModelSet set = ModelSet.of("pinned-vision", ModelSet.Kind.VISION, "pinned", "llama.cpp",
+                new ModelSet.Part("gguf", List.of(new ModelSet.Source(repo, "m.gguf", commit, sha256(model)))),
+                new ModelSet.Part("mmproj", List.of(new ModelSet.Source(repo, "mmproj.gguf", commit, sha256(mmproj)))));
+        Path root = dir.resolve("hf");
+        var m = models(hub(root), false);
+        assertEquals(m.resolveDownload(set, Capability.VISION), m.resolvePinned(set, Capability.VISION).orElseThrow(),
+                "nothing on disk");
+        cached(root, repo, commit, "m.gguf", model, sha256(model));
+        assertEquals(m.resolveDownload(set, Capability.VISION), m.resolvePinned(set, Capability.VISION).orElseThrow(),
+                "a part on disk");
+        Path blobs = root.resolve("models--" + repo.replace("/", "--")).resolve("blobs");
+        Files.write(blobs.resolve(sha256(mmproj)), mmproj);
+        assertEquals(m.resolveDownload(set, Capability.VISION), m.resolvePinned(set, Capability.VISION).orElseThrow(),
+                "a part's blob unlinked");
+    }
+
+    /**
      * Where nothing is downloaded, a model found once whose file is gone since is refused, never resolved to a download:
      * finding it would download it.
      */

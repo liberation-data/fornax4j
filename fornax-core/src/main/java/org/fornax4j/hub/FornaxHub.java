@@ -2,6 +2,7 @@ package org.fornax4j.hub;
 
 import org.fornax4j.HfCache;
 import org.fornax4j.MemoryCheck;
+import org.fornax4j.internal.CatalogueFigures;
 import org.fornax4j.internal.Sizes;
 import org.fornax4j.hub.HubException.Reason;
 import org.fornax4j.hub.HubHttp.Cancel;
@@ -39,6 +40,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -87,6 +89,8 @@ public final class FornaxHub {
     private final ModelFolders folders;
     private final HubHttp http;
     private final long reserveBytes;
+    /** The usable bytes on the filesystem of a folder that exists: the disk's, or a test's own figure. */
+    private final java.util.function.ToLongFunction<Path> freeSpace;
     private final boolean offline;
     /** What makes this hub offline, as a refusal says it; null for online. */
     private final String offlineWhy;
@@ -114,6 +118,7 @@ public final class FornaxHub {
         HttpClient client = b.httpClient != null ? b.httpClient : HubHttp.defaultClient();
         this.http = new HubHttp(endpoint, token, client, b.retryDelay);
         this.reserveBytes = b.reserveBytes;
+        this.freeSpace = b.freeSpace;
         this.offline = b.offline != null ? b.offline : envFlag("HF_HUB_OFFLINE");
         this.offlineWhy = !offline ? null : b.offline == null ? RepoIndex.OFFLINE_ENV
                 : b.offlineWhy != null ? b.offlineWhy : RepoIndex.OFFLINE_GIVEN;
@@ -767,31 +772,47 @@ public final class FornaxHub {
         List<Part> parts = set.parts();
         for (int i = 0; i < parts.size(); i++) {
             Part p = parts.get(i);
+            int index = i;
             cancel.check();
-            Optional<Path> present = find(p);
-            if (present.isPresent()) {
-                items.add(new PullPlan.Item(p, present.get(), null, null, null, sizeOf(present.get()), sizeOf(present.get())));
-                continue;
-            }
-            Source s = p.primary();
-            if (s.pinned() && Files.isRegularFile(cache.blob(s.repo(), s.sha256()))) {   // no snapshot links it (or one has a copy)
-                long size = sizeOf(cache.blob(s.repo(), s.sha256()));
-                items.add(new PullPlan.Item(p, null, s, s.revision(), s.sha256(), size, size));
-                continue;
-            }
-            if (offline) throw new HubException(Reason.OFFLINE, s.repo(), set.id() + ": " + s.repo() + " " + s.file()
-                    + " is not on disk, and " + offlineWhy + "." + folders.whereToPut(s));
-            listener.progress(new PullProgress(set, p, i, parts.size(), Phase.CHECKING, 0, -1, 0, -1, 0));
-            RemoteFile rf = http.head(s, cancel);
-            if (s.sha256() != null && !s.sha256().equals(rf.etag()))   // the download is checked against rf's etag: so, this
-                throw new HubException(Reason.CHECKSUM_MISMATCH, s.repo(), s.repo() + " " + s.file() + " at " + s.revision()
-                        + ": the Hub gives its hash as " + rf.etag() + ", but " + set.id() + " names it with " + s.sha256()
-                        + ". Nothing was downloaded.");
-            Path blob = cache.blob(s.repo(), rf.etag());
-            long onDisk = isComplete(blob, rf.size()) ? sizeOf(blob) : sizeOrZero(cache.incomplete(s.repo(), rf.etag()));
-            items.add(new PullPlan.Item(p, null, s, rf.commit(), rf.etag(), rf.size(), onDisk));
+            items.add(planPart(p, s -> {
+                if (offline) throw new HubException(Reason.OFFLINE, s.repo(), set.id() + ": " + s.repo() + " " + s.file()
+                        + " is not on disk, and " + offlineWhy + "." + folders.whereToPut(s));
+                listener.progress(new PullProgress(set, p, index, parts.size(), Phase.CHECKING, 0, -1, 0, -1, 0));
+                RemoteFile rf = http.head(s, cancel);
+                if (s.sha256() != null && !s.sha256().equals(rf.etag()))   // the download is checked against rf's etag: so, this
+                    throw new HubException(Reason.CHECKSUM_MISMATCH, s.repo(), s.repo() + " " + s.file() + " at " + s.revision()
+                            + ": the Hub gives its hash as " + rf.etag() + ", but " + set.id() + " names it with " + s.sha256()
+                            + ". Nothing was downloaded.");
+                return rf;
+            }));
         }
         return new PullPlan(set, items);
+    }
+
+    /** Where a part's primary source's file is to be had: its commit, etag and size; null where that isn't known. */
+    @FunctionalInterface
+    private interface Remote { RemoteFile of(Source s) throws IOException; }
+
+    /**
+     * One part of a plan, the one rule a pull ({@link #plan}, with the Hub's answers) and an estimate
+     * ({@link #toDownload}, with the catalogue's pins) both decide by, so they can't drift: on disk as it is; a pinned
+     * source whose blob is in the cache (no snapshot links it, or one has a copy) as on disk, for the pull to link;
+     * else its primary source's file as {@code remote} gives it, less what an interrupted download of that file left.
+     * {@code remote} is asked only for a part in neither place; null where it returns null.
+     */
+    private PullPlan.Item planPart(Part p, Remote remote) throws IOException {
+        Optional<Path> present = find(p);
+        if (present.isPresent()) return new PullPlan.Item(p, present.get(), null, null, null, sizeOf(present.get()), sizeOf(present.get()));
+        Source s = p.primary();
+        if (s.pinned() && Files.isRegularFile(cache.blob(s.repo(), s.sha256()))) {
+            long size = sizeOf(cache.blob(s.repo(), s.sha256()));
+            return new PullPlan.Item(p, null, s, s.revision(), s.sha256(), size, size);
+        }
+        RemoteFile rf = remote.of(s);
+        if (rf == null) return null;
+        Path blob = cache.blob(s.repo(), rf.etag());
+        long onDisk = isComplete(blob, rf.size()) ? sizeOf(blob) : sizeOrZero(cache.incomplete(s.repo(), rf.etag()));
+        return new PullPlan.Item(p, null, s, rf.commit(), rf.etag(), rf.size(), onDisk);
     }
 
     /**
@@ -959,12 +980,70 @@ public final class FornaxHub {
             need += plan.items().stream().filter(PullPlan.Item::needed).mapToLong(i -> Math.max(0, i.size())).sum();
         if (need == 0) return;
         Files.createDirectories(cache.root());
-        var store = Files.getFileStore(cache.root());
-        long free = store.getUsableSpace();
+        long free;
+        try { free = freeSpace.applyAsLong(cache.root()); }
+        catch (UncheckedIOException e) { throw e.getCause(); }
         if (free - need < reserveBytes)
             throw new HubException(Reason.DISK_SPACE, null, plan.set().id() + " needs " + bytes(need) + " more in "
                     + cache.root() + ", which has " + bytes(free) + " free" + (reserveBytes > 0 ? " (and Fornax keeps " + bytes(reserveBytes) + " free)" : "")
                     + ". Free some space, evict a model, or point HF_HUB_CACHE at a bigger disk.");
+    }
+
+    /**
+     * What a pull of the set would still download, from the disk alone and the catalogue's pins, asking the Hub
+     * nothing: {@link #plan}'s own rule ({@link #planPart}), with each file not on disk taken as its source pins it (its
+     * commit and SHA-256, which a download is checked against) at the size the catalogue gives it
+     * ({@link CatalogueFigures}). So a pinned file whose blob is in the cache counts none (a pull only links it), and one
+     * an interrupted download left part of counts what is missing (a pull resumes it). 0 for a set wholly on disk.
+     * Empty where a part not on disk isn't pinned, or the catalogue has no size for it: a set the catalogue doesn't have.
+     */
+    public OptionalLong toDownload(ModelSet set) {
+        long need = 0;
+        for (Part p : set.parts()) {
+            PullPlan.Item item;
+            try { item = planPart(p, FornaxHub::pinnedFile); }
+            catch (IOException e) { throw new UncheckedIOException(e); }   // the pins' Remote throws none
+            if (item == null) return OptionalLong.empty();
+            need += item.bytesToDownload();
+        }
+        return OptionalLong.of(need);
+    }
+
+    /** A source's file as its pins say it, at the catalogue's size; null for one not pinned, or of no known size. */
+    private static RemoteFile pinnedFile(Source s) {
+        if (!s.pinned()) return null;
+        OptionalLong size = CatalogueFigures.bytes(s.repo(), s.revision(), s.file());
+        return size.isEmpty() ? null : new RemoteFile(s, s.revision(), s.sha256(), size.getAsLong());
+    }
+
+    /**
+     * The bytes free on the disk the cache is on ({@link #cacheRoot}, or the nearest folder above it that exists, where
+     * it doesn't yet), as a pull's {@link #checkDisk} reads them; -1 where they can't be read.
+     */
+    public long freeBytes() {
+        Path at = cache.root().toAbsolutePath();
+        while (at != null && !Files.isDirectory(at)) at = at.getParent();
+        if (at == null) return -1;
+        try { return freeSpace.applyAsLong(at); }
+        catch (UncheckedIOException e) { return -1; }
+    }
+
+    /** The usable bytes on the disk of {@code folder}, which exists. */
+    private static long usableSpace(Path folder) {
+        try { return Files.getFileStore(folder).getUsableSpace(); }
+        catch (IOException e) { throw new UncheckedIOException(folder + ": " + e.getMessage(), e); }
+    }
+
+    /**
+     * Whether a pull that downloads this many bytes would find room, by {@link #checkDisk}'s rule: none to download
+     * always does; else the free bytes ({@link #freeBytes}) less them must leave the hub's reserve
+     * ({@link Builder#reserveBytes}). A cache whose disk can't link a blob into its snapshot copies it there as well,
+     * which this doesn't count (telling would write a probe into the cache); {@link #checkDisk} does.
+     */
+    public boolean hasRoom(long downloadBytes) {
+        if (downloadBytes <= 0) return true;
+        long free = freeBytes();
+        return free >= 0 && free - downloadBytes >= reserveBytes;
     }
 
     /**
@@ -1607,6 +1686,7 @@ public final class FornaxHub {
         private java.util.function.Supplier<HubToken.Found> token;
         private HttpClient httpClient;
         private long reserveBytes = 1_000_000_000L;
+        private java.util.function.ToLongFunction<Path> freeSpace = FornaxHub::usableSpace;
         private Boolean offline;
         private String offlineWhy;
         /** How the hub is made offline, as a Hub it can't reach says it, where {@link #offline} was given with it; null for the app's. */
@@ -1627,6 +1707,7 @@ public final class FornaxHub {
             c.token = token;
             c.httpClient = httpClient;
             c.reserveBytes = reserveBytes;
+            c.freeSpace = freeSpace;
             c.offline = offline;
             c.offlineWhy = offlineWhy;
             c.goOffline = goOffline;
@@ -1706,6 +1787,15 @@ public final class FornaxHub {
 
         /** Free space a pull leaves on the cache's disk; a pull that would leave less fails before it starts (default 1 GB). */
         public Builder reserveBytes(long bytes) { this.reserveBytes = bytes; return this; }
+
+        /**
+         * How the bytes free on a folder's disk are read, in place of the disk's own figure: for tests, which mustn't
+         * hang on the disk they run on.
+         */
+        Builder freeSpace(java.util.function.ToLongFunction<Path> freeSpace) {
+            this.freeSpace = Objects.requireNonNull(freeSpace, "freeSpace");
+            return this;
+        }
 
         /** No network: a pull of a missing part fails at once (default: whether {@code HF_HUB_OFFLINE} is set). */
         public Builder offline(boolean offline) { return offline(offline, null); }

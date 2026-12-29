@@ -258,39 +258,16 @@ jobs:
           fi
           native/build.sh ${{ matrix.backend }} llama tts sd acestep yue2 whisper demucs
 
-      # What the libraries need of the system: on Linux the Vulkan loader, OpenMP and the C++ runtime; on macOS only
-      # system frameworks. A library that needs anything else fails here.
+      # Every engine's library, with what its Java side binds, needing nothing of the system but the Vulkan loader,
+      # OpenMP and the C++ runtime on Linux, system frameworks on macOS (.github/scripts/natives-check.sh, which
+      # linux-natives.yml runs too). A library that needs anything else fails here.
       - name: Check the native libraries
         env:
           DIR: build/native/${{ matrix.dir }}
         run: |
           set -euo pipefail
-          ls -l "$DIR"
-          for lib in libfornax_llama libfornax_tts libstable-diffusion libfornax_acestep libfornax_yue2 libfornax_whisper libfornax_demucs; do
-            [ -f "$DIR/$lib.so" ] || [ -f "$DIR/$lib.dylib" ] || { echo "::error::no $lib in $DIR"; exit 1; }
-          done
-          # fornax-llama binds its vision functions when it loads, so a libfornax_llama built without mtmd fails every model.
-          if [ "$RUNNER_OS" = Linux ]; then syms="nm -D --defined-only"; else syms="nm -gU"; fi
-          $syms "$DIR"/libfornax_llama.* | grep 'fornax_llama_create_mm$' > /dev/null || { echo "::error::libfornax_llama has no vision (mtmd)"; exit 1; }
-          # fornax-sd binds the fornax_sd shim when it loads, so a libstable-diffusion built without it (patch 0031) fails every model.
-          $syms "$DIR"/libstable-diffusion.* | grep 'fornax_sd_generate_image$' > /dev/null || { echo "::error::libstable-diffusion has no fornax_sd shim"; exit 1; }
-          if [ "$RUNNER_OS" = Linux ]; then
-            sudo apt-get install -y -qq libvulkan1 > /dev/null
-            for lib in "$DIR"/*.so; do
-              echo "== $lib"; ldd "$lib"
-              if ldd "$lib" | grep -q 'not found'; then echo "::error::$lib needs a library that isn't there"; exit 1; fi
-            done
-            echo "Newest glibc needed: $(objdump -T "$DIR"/*.so | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
-          else
-            for lib in "$DIR"/*.dylib; do
-              echo "== $lib"; otool -L "$lib"
-              # Line 1 is the file, line 2 the library's own name; then what it links.
-              if otool -L "$lib" | tail -n +3 | grep -v -e '/usr/lib/' -e '/System/Library/'; then
-                echo "::error::$lib links a library outside the system"; exit 1
-              fi
-            done
-            otool -l "$DIR"/*.dylib | grep -A3 LC_BUILD_VERSION | grep minos | sort -u
-          fi
+          [ "$RUNNER_OS" != Linux ] || sudo apt-get install -y -qq libvulkan1 > /dev/null
+          .github/scripts/natives-check.sh "$DIR"
 
       - uses: actions/upload-artifact@v7
         with:
