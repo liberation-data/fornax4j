@@ -28,8 +28,8 @@ import java.util.function.Consumer;
  *                      with {@code onProgress}, for never
  * @param onProgress    told, every {@code progressEvery} while the stream is open, how far behind the audio it is
  *                      ({@link ListenProgress}): on the thread that gives the stream's events, between them, ahead
- *                      of any still waiting, so it must return quickly as their callback must, and what it throws fails the stream as the
- *                      callback's would. It is told even while the model is stuck in a long read, when no event comes.
+ *                      of any still waiting, so it must return quickly as their callback must, and what it throws
+ *                      fails the stream as the callback's would. It is told even while the model is stuck in a long read, when no event comes.
  *                      One waiting for the thread is not repeated: a slow listener is told the latest, once. Null for
  *                      none, and then the stream keeps no timer at all
  */
