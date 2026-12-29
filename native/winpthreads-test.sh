@@ -31,6 +31,9 @@ PATH="$d/ucrt64/bin:$PATH" winpthreads_copying c++ "$d/out" || fail "a toolchain
 cmp -s "$d/out" "$d/ucrt64/share/licenses/mingw-w64-ucrt-x86_64-winpthreads/COPYING" || fail "the copy isn't the toolchain's COPYING"
 # the compiler named by its path, as CXX may be
 rm -f "$d/out"; winpthreads_copying "$d/ucrt64/bin/c++" "$d/out" && [ -s "$d/out" ] || fail "a compiler named by its path failed"
+# a launcher before it, from another prefix, and a flag after it, as CXX may be: the compiler's prefix, not the launcher's
+toolchain "$d/launcher"; mv "$d/launcher/bin/c++" "$d/launcher/bin/ccache"
+rm -f "$d/out"; winpthreads_copying "$d/launcher/bin/ccache $d/ucrt64/bin/c++ -m64" "$d/out" && [ -s "$d/out" ] || fail "a compiler after a launcher failed"
 
 # no licence: a prefix with no share/licenses, one with other packages' licences only, and no such compiler
 toolchain "$d/bare"

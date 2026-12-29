@@ -56,8 +56,8 @@ def inputsHash = { Properties props, List<String> keys, List<File> files, boolea
 // Central hasn't got it. Their inputs are what native/build.sh builds the libraries from: build.sh itself and the
 // winpthreads.sh it sources, the engines' pins (engines.properties), the patches to them (native/patches/**), the
 // headers beside build.sh (native/*.h), the symbols each library exports (exports.map), and each engine module's shim
-// (<module>/native/**). Not native/ffmpeg/ or
-// native/onnxruntime/, whose jars are versioned apart (below), nor native/test/, which no library holds.
+// (<module>/native/**). Not native/ffmpeg/ or native/onnxruntime/, whose jars are versioned apart (below), nor
+// native/test/, which no library holds.
 def natives = new Properties()
 file('native/natives.properties').withInputStream { natives.load(it) }
 gradle.ext.natives = natives

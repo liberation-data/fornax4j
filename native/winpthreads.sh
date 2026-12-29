@@ -9,8 +9,12 @@
 # compiler's prefix (share/licenses/<package>/, the same file in each) to <destination>; fails, saying so, when the
 # toolchain has none.
 winpthreads_copying() {
-    local compiler licenses copying
-    compiler=$(command -v "$1" 2> /dev/null) || { echo "no compiler '$1': its toolchain's winpthreads licence goes with the DLLs" >&2; return 1; }
+    local word compiler="" licenses copying
+    # CXX may name a launcher before the compiler ("ccache c++"), and flags after it: the compiler is its last command
+    for word in $1; do
+        [[ $word == -* ]] || ! command -v "$word" > /dev/null 2>&1 || compiler=$(command -v "$word")
+    done
+    [ -n "$compiler" ] || { echo "no compiler '$1': its toolchain's winpthreads licence goes with the DLLs" >&2; return 1; }
     licenses=$(dirname "$compiler")/../share/licenses
     # || true: a find that fails (no such folder) gets the message below, not a silent exit through set -e
     copying=$(find "$licenses" -ipath '*winpthread*' -iname 'COPYING*' -type f 2> /dev/null | LC_ALL=C sort | head -1 || true)
