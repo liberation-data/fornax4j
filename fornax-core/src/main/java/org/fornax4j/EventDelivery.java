@@ -110,7 +110,9 @@ final class EventDelivery {
     /**
      * Runs {@code report} on this thread before the next thing queued, in place of one still waiting: a slot of its own,
      * apart from the events, so a report never stands between two Partials and stops the later replacing the earlier,
-     * and a callback that falls behind is given the latest report once. Dropped once closed or after the last event.
+     * and a callback that falls behind is given the latest report once. Never two in a row while something is queued,
+     * so a report slower than the ticks asking for it doesn't keep the events waiting. Dropped once closed or after
+     * the last event.
      */
     void progress(Runnable report) {
         Objects.requireNonNull(report, "report");
@@ -140,6 +142,7 @@ final class EventDelivery {
     }
 
     private void run() {
+        boolean reported = false;   // the last thing run was a report: the queue goes next
         while (true) {
             Object next;
             synchronized (state) {
@@ -151,10 +154,12 @@ final class EventDelivery {
                     ended = true;
                     return;
                 }
-                if (progress != null) {
+                if (progress != null && !(reported && !queue.isEmpty())) {
                     next = progress;
                     progress = null;
+                    reported = true;
                 } else {
+                    reported = false;
                     next = queue.pollFirst();
                     if (next instanceof ListenEvent) waiting--;
                 }
