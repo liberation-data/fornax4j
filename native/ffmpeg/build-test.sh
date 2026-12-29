@@ -152,17 +152,15 @@ others=$(grep -- '^--enable-' <<< "$flags" | grep -v -e '^--enable-demuxer=' -e 
 # each key build.sh reads is on one line of its own, as key=value: Gradle reads the files as Java properties (the last
 # of a key's lines; a line ending in \ joined to the next; "key = value"), so anything else would build what
 # artifact.inputs doesn't pin, or other formats than formats.properties lists
-# (a copy laid out as the repository is: build.sh takes winpthreads.sh from the native/ above it)
-mkdir -p "$d/native/ffmpeg"
-cp "$here/../winpthreads.sh" "$d/native/"
-cp "$here/build.sh" "$here/allowlist.properties" "$d/native/ffmpeg/"
+mkdir -p "$d/props"
+cp "$here/build.sh" "$here/allowlist.properties" "$d/props/"
 odd() {   # odd <file> <text in the output> <sed script for the file>
-  cp "$here/ffmpeg.properties" "$here/allowlist.properties" "$d/native/ffmpeg/"
-  sed -i.bak "$3" "$d/native/ffmpeg/$1"
-  local got=0 out; out=$("$d/native/ffmpeg/build.sh" flags 2>&1) || got=$?
+  cp "$here/ffmpeg.properties" "$here/allowlist.properties" "$d/props/"
+  sed -i.bak "$3" "$d/props/$1"
+  local got=0 out; out=$("$d/props/build.sh" flags 2>&1) || got=$?
   [ "$got" = 1 ] && [[ $out == *"$2"* ]] || { echo "FAILED: flags with $1 edited by '$3': expected 1 and '$2', got $got: $out"; exit 1; }
 }
-cp "$here/ffmpeg.properties" "$d/native/ffmpeg/"; "$d/native/ffmpeg/build.sh" flags > /dev/null || { echo "FAILED: flags from a copy of native/ffmpeg"; exit 1; }
+cp "$here/ffmpeg.properties" "$d/props/"; "$d/props/build.sh" flags > /dev/null || { echo "FAILED: flags from a copy of native/ffmpeg"; exit 1; }
 odd ffmpeg.properties "configure should be on one line of its own" '/^configure=/{p;s/=.*/=--enable-gpl/;}'
 odd ffmpeg.properties "configure should be on one line of its own" 's/^configure=.*/& \\/'
 odd ffmpeg.properties "version should be on one line of its own" 's/^version=/version = /'
@@ -182,7 +180,7 @@ os=$(uname -s | tr '[:upper:]' '[:lower:]'); arch=$(uname -m)
 case $os in mingw*|msys*|cygwin*) ;; *)
   repo=$d/repo; out=$repo/build/ffmpeg/$os-$arch
   mkdir -p "$repo/native/ffmpeg" "$out" "$repo/build/ffmpeg/work/$os-$arch/install/include"
-  cp "$here"/* "$repo/native/ffmpeg/"; cp "$here/../winpthreads.sh" "$repo/native/"
+  cp "$here"/* "$repo/native/ffmpeg/"
   awk '{ print } /^shim\(\) \{/ { print "    if [ -n \"${FAIL_UNBOUND:-}\" ]; then : \"$no_such_variable\"; fi" }' "$here/build.sh" > "$repo/native/ffmpeg/build.sh"
   grep -q no_such_variable "$repo/native/ffmpeg/build.sh" || { echo "FAILED: no shim() in build.sh to put the failure in"; exit 1; }
   fails() {   # fails <text in the output> [env...]

@@ -93,7 +93,7 @@ jobs:
       # reports, and the configure flags the allowlist makes. Needs no ffmpeg build; the ffmpeg workflow runs the real one.
       - name: Test the ffmpeg build's check
         run: |
-          shellcheck -S warning -x native/ffmpeg/build.sh native/ffmpeg/build-test.sh fornax-av/src/test/resources/org/fornax4j/av/make-fixtures.sh
+          shellcheck -S warning native/ffmpeg/build.sh native/ffmpeg/build-test.sh fornax-av/src/test/resources/org/fornax4j/av/make-fixtures.sh
           native/ffmpeg/build-test.sh
 
       # The lookup of winpthreads' licence, which the Windows DLLs of native/build.sh and native/ffmpeg/build.sh link in

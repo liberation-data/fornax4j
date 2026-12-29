@@ -178,8 +178,7 @@ if (!(ffmpegArtifactVersion ==~ /${java.util.regex.Pattern.quote(ffmpegVersion)}
     throw new GradleException("ffmpeg.properties: artifact.version is ffmpeg's version and a build number, such as $ffmpegVersion-1, not '$ffmpegArtifactVersion'")
 }
 def ffmpegInputs = inputsHash(ffmpeg, ['version', 'source.repository', 'source.tag', 'source.commit', 'source.url', 'source.sha256', 'platforms', 'configure'],
-        ['allowlist.properties', 'build.sh', 'probe.c', 'COPYING.LGPLv2.1', 'NOTICE', 'fornax_av.c', 'fornax_av.h', 'shim_test.c', 'fornax_av_sandbox.c'].collect { file("native/ffmpeg/$it") }
-                + [file('native/winpthreads.sh')], false)   // build.sh sources it
+        ['allowlist.properties', 'build.sh', 'probe.c', 'COPYING.LGPLv2.1', 'NOTICE', 'fornax_av.c', 'fornax_av.h', 'shim_test.c', 'fornax_av_sandbox.c'].collect { file("native/ffmpeg/$it") }, false)
 if (ffmpegInputs != ffmpeg.getProperty('artifact.inputs')) {
     throw new GradleException("ffmpeg's inputs in native/ffmpeg/ changed: their hash is $ffmpegInputs, not the pinned " +
             "${ffmpeg.getProperty('artifact.inputs')}. Raise artifact.version's build number (from $ffmpegArtifactVersion) and set " +

@@ -439,7 +439,6 @@ configure(subprojects.findAll { it.name.startsWith('fornax-ffmpeg-') }) { p ->
                     'fornax_av.c', 'fornax_av.h', 'shim_test.c', 'fornax_av_sandbox.c'
             into 'native/ffmpeg'
         }
-        from(rootProject.file('native/winpthreads.sh')) { into 'native' }   // build.sh sources it
         doFirst {
             def file = new File(dir, tarball)
             if (!file.isFile()) throw new GradleException("$platform: no $tarball in $dir, the source its libraries were built from")
