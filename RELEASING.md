@@ -377,11 +377,12 @@ fornax-core is built knowing the hash its engines bind to. Loading from a native
 none (0.4.3's and earlier), fails with a message naming both versions: one built from other sources may not export the
 functions this fornax-core calls. Libraries from a folder (`fornax.library.path`, `FORNAX_LIBRARY_PATH`) aren't checked.
 
-**Changing the native sources** (`native/build.sh`, `engines.properties`, `exports.map`, the headers in `native/`, the
-patches in `native/patches/`, or a module's shim in `fornax-*/native/`): every build fails until `artifact.inputs` in
-`natives.properties` is the hash of the new inputs, and its message gives the hash. The first such change in a
-release's cycle also sets `artifact.version` to that release (the message says so) and deletes the `artifact.sha256`
-lines; later ones in the same cycle change only `artifact.inputs`, since nothing on Central is built from them yet.
+**Changing the native sources** (`native/build.sh`, `native/winpthreads.sh`, `engines.properties`, `exports.map`, the
+headers in `native/`, the patches in `native/patches/`, or a module's shim in `fornax-*/native/`): every build fails
+until `artifact.inputs` in `natives.properties` is the hash of the new inputs, and its message gives the hash. The
+first such change in a release's cycle also sets `artifact.version` to that release (the message says so) and deletes
+the `artifact.sha256` lines; later ones in the same cycle change only `artifact.inputs`, since nothing on Central is
+built from them yet.
 `native/ffmpeg/` and `native/onnxruntime/` are their own jars' inputs, and `native/test/` is in no library.
 
 ## The docs zip

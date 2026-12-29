@@ -3545,8 +3545,11 @@ class AccessTest {
         assertEquals(200, r.statusCode(), r.body());
         List<Object> sizes = org.fornax4j.api.internal.Json.list(org.fornax4j.api.internal.Json.parse(r.body()));
         assertEquals(2, sizes.size(), r.body());
-        for (Object o : sizes)
+        for (Object o : sizes) {
             assertEquals(ESTIMATE, List.copyOf(((Map<?, ?>) o).keySet()).subList(0, ESTIMATE.size()), r.body());
+            for (String disk : List.of("sized", "download_bytes", "disk_free_bytes", "disk_fits"))
+                assertTrue(((Map<?, ?>) o).containsKey(disk), disk + ": " + r.body());
+        }
     }
 
     /**
@@ -3566,8 +3569,10 @@ class AccessTest {
             assertEquals(List.of("context_length", "memory_bytes", "fits", "pin_fits"),
                     List.copyOf(m.keySet()).subList(0, 4), r.body());
             assertInstanceOf(Boolean.class, m.get("fits"), "it still says whether it fits");
-            for (String total : List.of("budget_bytes", "available_bytes", "pin_cap_bytes", "pinned_bytes"))
+            for (String total : List.of("budget_bytes", "available_bytes", "pin_cap_bytes", "pinned_bytes",
+                    "disk_free_bytes"))
                 assertFalse(m.containsKey(total), total + ": " + r.body());
+            assertEquals(true, m.get("disk_fits"), "it still says whether a download would fit: " + r.body());
         }
         Event e = recordOf("observe");
         assertNotNull(e, "recorded");
@@ -3670,6 +3675,9 @@ class AccessTest {
                         : List.of("context_length", "memory_bytes", "fits", "pin_fits"));
                 if (!Boolean.TRUE.equals(m.get("fits"))) expected.add("reason");
                 if (!Boolean.TRUE.equals(m.get("pin_fits"))) expected.add("pin_reason");
+                // how it was sized, and the disk: the free bytes a server-wide total, as the memory's are
+                expected.addAll(observes ? List.of("sized", "download_bytes", "disk_free_bytes", "disk_fits")
+                        : List.of("sized", "download_bytes", "disk_fits"));
                 assertEquals(expected, List.copyOf(m.keySet()), (observes ? "whole: " : "reduced: ") + r.body());
             }
         }

@@ -373,6 +373,41 @@ class ManageModelsTest {
     }
 
     /**
+     * An estimate says how it was sized and what the model's download takes of the disk (#1408): a catalogue model not
+     * downloaded is sized from the catalogue, with what its download needs, the bytes free and whether they hold it. A
+     * way of sizing this client doesn't know is null; the free bytes a server left out (a caller its policy doesn't let
+     * observe it) are -1; a server from before the fields says none, for a model on disk, sized from its files.
+     */
+    @Test
+    void anEstimateSaysHowItWasSizedAndWhatTheDiskHas() {
+        String base = "{\"context_length\":4096,\"memory_bytes\":5000,\"fits\":false,\"budget_bytes\":100,"
+                + "\"available_bytes\":50,\"reason\":\"insufficient_memory\",\"pin_fits\":false,"
+                + "\"pin_reason\":\"pin_cap_exceeded\",\"pin_cap_bytes\":50,\"pinned_bytes\":20";
+        reply("GET /v1/models/measured/estimate", 200, "[" + base + ",\"sized\":\"measured\",\"download_bytes\":3000,"
+                + "\"disk_free_bytes\":2000,\"disk_fits\":false}]");
+        reply("GET /v1/models/estimated/estimate", 200, "[" + base + ",\"sized\":\"estimated\",\"download_bytes\":3000,"
+                + "\"disk_fits\":true}]");
+        reply("GET /v1/models/novel/estimate", 200, "[" + base + ",\"sized\":\"guessed\",\"download_bytes\":0,"
+                + "\"disk_free_bytes\":9000,\"disk_fits\":true}]");
+        try (Fornax fornax = remote()) {
+            var notFits = ContextEstimate.Reason.INSUFFICIENT_MEMORY;
+            var pinCap = ContextEstimate.Reason.PIN_CAP_EXCEEDED;
+            assertEquals(List.of(new ContextEstimate(4096, 5000, false, 100, 50, notFits, false, pinCap, 50, 20,
+                    ContextEstimate.Sizing.MEASURED, 3000, 2000, false)), fornax.estimate("measured", 4096));
+            assertEquals(List.of(new ContextEstimate(4096, 5000, false, 100, 50, notFits, false, pinCap, 50, 20,
+                    ContextEstimate.Sizing.ESTIMATED, 3000, -1, true)), fornax.estimate("estimated", 4096),
+                    "the free bytes left out: not known");
+            assertNull(fornax.estimate("novel", 4096).getFirst().sized(), "a way this client doesn't know");
+        }
+        assertEquals("measured", ContextEstimate.Sizing.MEASURED.code());
+        assertEquals(ContextEstimate.Sizing.FILES, ContextEstimate.Sizing.of("files"));
+        assertNull(ContextEstimate.Sizing.of("guessed"));
+        var old = new ContextEstimate(4096, 10, true, 100, 50, null, true, null, 50, 20);
+        assertEquals(List.of(ContextEstimate.Sizing.FILES, 0L, -1L, true),
+                List.of(old.sized(), old.downloadBytes(), old.diskFreeBytes(), old.diskFits()), "as a model on disk");
+    }
+
+    /**
      * A refused size is typed by the server's code, whatever comes beside it (#532): a {@code context_too_large}
      * without its {@code max_context_length} (a model whose header gives no window, or a proxy that drops fields) is
      * still too large, its window -1, not a model that takes no size; a {@code context_length_unsupported} is that,

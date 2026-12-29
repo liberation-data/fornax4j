@@ -775,6 +775,19 @@ public final class LocalModels {
     }
 
     /**
+     * The catalogue set a name names for use while it isn't wholly on disk, found without files (nothing is fetched),
+     * whether or not it would be downloaded here: what the catalogue says of a model before its download is weighed by
+     * ({@link LocalRuntime#estimate}). Empty for a name that names no catalogue set, one of a kind the use doesn't
+     * take (as {@link #find} refuses it), a use whose models are named by file, or a set wholly on disk.
+     */
+    public Optional<Found> notDownloaded(String model, Capability use) {
+        if (!USES.contains(use)) return Optional.empty();
+        return ModelCatalog.byName(canonical(model, use)).filter(m -> fits(m.kind(), use))
+                .filter(m -> !hub.status(m).available())
+                .map(m -> new Found(key(use, m.id()), m.id(), use, Map.of(), m));
+    }
+
+    /**
      * The file of a model known by name (an embedding model, a reranker), if it is downloaded: at the commit its
      * reference pins, where it pins one ({@code bge-m3}), as another commit's file isn't the one a load would fetch, or
      * under another commit as the blob of the sha256 it was given for that reference; else in any snapshot;
@@ -1004,6 +1017,27 @@ public final class LocalModels {
      */
     Resolved resolveDownload(ModelSet set, Capability use, boolean fromPins) {
         return new Resolved(set.id(), use, resolveFiles(set, set.id(), fromPins), null, set, false);
+    }
+
+    /**
+     * The files a download of {@code set} would fetch, resolved from the disk and the catalogue alone, asking the Hub
+     * nothing: each part on disk as it is there, each other part as its source pins it (its commit and SHA-256, which a
+     * download is checked against, so it is the file a download would fetch). What a {@link Gate} decides an estimate
+     * of a catalogue model not downloaded on ({@link LocalRuntime#estimate}), which mustn't touch the network. Empty
+     * for a set with a part not on disk that its source doesn't pin.
+     *
+     * @throws UncheckedIOException when the disk fails
+     */
+    Optional<Resolved> resolvePinned(ModelSet set, Capability use) {
+        List<Resolved.File> out = new java.util.ArrayList<>();
+        for (var p : hub.status(set).parts()) {
+            String role = p.part().role();
+            if (p.state() == org.fornax4j.hub.ModelStatus.State.PRESENT) { out.add(onDisk(role, p.path(), p.part())); continue; }
+            ModelSet.Source s = p.part().primary();
+            if (!s.pinned()) return Optional.empty();
+            out.add(Resolved.File.hub(role, s.repo(), s.revision(), s.file(), Resolved.By.SHA256, s.sha256(), null, hashes));
+        }
+        return Optional.of(new Resolved(set.id(), use, out, null, set, false));
     }
 
     /**

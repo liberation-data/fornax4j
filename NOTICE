@@ -15,6 +15,32 @@ at build time and not stored in this repository:
   (https://github.com/betweentwomidnights/stems.cpp), with its fork of ggml, Copyright (c) 2023-2026 The ggml authors
   (https://github.com/betweentwomidnights/ggml)
 
+With them, those libraries statically include the following software that the engines bundle, under the licences
+named:
+
+- in ggml: portions of llamafile, Copyright 2024 Mozilla Foundation (MIT), and of YaRN, Copyright (c) 2023 Jeffrey
+  Quesnelle and Bowen Peng (MIT)
+- in fornax_llama and fornax_tts, from llama.cpp: JSON for Modern C++, Copyright (c) 2013-2025 Niels Lohmann (MIT)
+  (https://github.com/nlohmann/json); Wuffs, Copyright 2023 The Wuffs Authors (MIT or Apache 2.0)
+  (https://github.com/google/wuffs); rotate-bits, Copyright (c) 2021 William Casarin (MIT)
+- in stable-diffusion, from stable-diffusion.cpp: JSON for Modern C++, Copyright (c) 2013-2022 Niels Lohmann (MIT);
+  libwebp, Copyright (c) 2010, Google Inc. (BSD-3-Clause) (https://chromium.googlesource.com/webm/libwebp); libwebm,
+  Copyright (c) 2010, Google Inc. (BSD-3-Clause) (https://chromium.googlesource.com/webm/libwebm); Oniguruma,
+  Copyright (c) 2002-2021 K.Kosako (BSD-2-Clause) (https://github.com/kkos/oniguruma); utf8proc, Copyright (c)
+  2014-2021 Steven G. Johnson, Jiahao Chen, Tony Kelman, Jonas Fonseca, and other contributors, Copyright (c) 2009,
+  2013 Public Software Group e. V., Berlin, Germany (MIT), with Unicode data, Copyright (c) 1991-2007 Unicode, Inc.
+  (Unicode License) (https://github.com/JuliaStrings/utf8proc); darts-clone, Copyright (c) 2008-2011, Susumu Yata
+  (BSD-2-Clause) (https://github.com/s-yata/darts-clone); miniz, Copyright 2013-2014 RAD Game Tools and Valve
+  Software, Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC (MIT) (https://github.com/richgel999/miniz)
+- in fornax_acestep, fornax_yue2 and fornax_demucs, from acestep.cpp, yue2.cpp and stems.cpp: yyjson, Copyright (c)
+  2020 YaoYuan (MIT) (https://github.com/ibireme/yyjson)
+- in the Vulkan builds: Vulkan-Hpp and the Vulkan headers, Copyright 2015-2026 The Khronos Group Inc. (MIT or Apache
+  2.0) (https://github.com/KhronosGroup/Vulkan-Hpp)
+- in the Windows builds: MinGW-w64's winpthreads (MIT, and BSD-3-Clause for the parts derived from Lockless Inc.'s)
+  (https://www.mingw-w64.org), whose licence text, with the copyright notices it requires be reproduced, ships in each
+  Windows natives jar as META-INF/WINPTHREADS-COPYING; and GCC's runtime libraries, libgcc and libstdc++, under the
+  GCC Runtime Library Exception
+
 The ffmpeg natives jars (org.fornax4j:fornax-ffmpeg-<os>-<arch>, built by native/ffmpeg/build.sh) hold shared
 libraries built from FFmpeg (https://ffmpeg.org), Copyright (c) the FFmpeg developers, licensed under the GNU Lesser
 General Public License 2.1 or later, not Apache 2.0: libavutil, libavcodec, libavformat and libswresample, built

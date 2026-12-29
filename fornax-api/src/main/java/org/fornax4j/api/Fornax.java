@@ -392,12 +392,15 @@ public final class Fornax implements AutoCloseable {
      * fit now, in the order asked, as a load and as a pin ({@link ContextEstimate#pinFits}, within the pin cap too): so
      * that a client can offer sizes with their cost before {@link #load(String, int)} or {@link #pin(String, int)}.
      * Each figure is the one that load or pin would be held to, worked out by the same code. Nothing is loaded or
-     * downloaded.
+     * downloaded. A catalogue model not downloaded yet is sized from the catalogue instead, and each estimate says what
+     * its download would take of the disk and whether it would fit there, so that an app can tell, before offering a
+     * model, whether this computer can run it ({@link ContextEstimate#sized}, {@link ContextEstimate#diskFits}).
      * In-process and on a Fornax4j Server ({@code GET /v1/models/{id}/estimate?context_length=N&context_length=M})
      * alike.
      *
      * @param contextLengths at least one size, at most {@value Requests#MAX_CONTEXT_ESTIMATES}, each 1 or more
-     * @throws UnknownModelException    for a name that names nothing there, or a model not on disk
+     * @throws UnknownModelException    for a name that names nothing there, or a model not on disk that isn't a
+     *                                  catalogue model (one from a server before 0.4.11, whatever it is)
      * @throws ContextLengthException   for a model that takes no context size
      * @throws UnsupportedByServerException as {@link #load(String, int)} throws it
      * @throws IllegalArgumentException for no sizes, too many, or one below 1

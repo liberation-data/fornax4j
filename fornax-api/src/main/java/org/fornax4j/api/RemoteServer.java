@@ -493,13 +493,25 @@ final class RemoteServer {
             if (e == null || !(e.get("context_length") instanceof Number n) || n.intValue() != contextLengths.get(i)
                     || !(e.get("fits") instanceof Boolean fits) || !(e.get("pin_fits") instanceof Boolean pinFits))
                 throw notA(r.at(), "an estimate for each size");
-            // the totals a server may leave out (a caller its policy doesn't let observe it): -1, never 0
+            // the totals a server may leave out (a caller its policy doesn't let observe it): -1, never 0. A server
+            // from before the disk fields answers only for a model on disk: sized from its files, nothing to download
             out.add(new ContextEstimate(n.intValue(), size(e.get("memory_bytes")), fits, total(e.get("budget_bytes")),
                     total(e.get("available_bytes")), fits ? null : reason(e.get("reason")), pinFits,
                     pinFits ? null : reason(e.get("pin_reason")), total(e.get("pin_cap_bytes")),
-                    total(e.get("pinned_bytes"))));
+                    total(e.get("pinned_bytes")), sized(e.get("sized")),
+                    e.get("download_bytes") == null ? 0 : size(e.get("download_bytes")), total(e.get("disk_free_bytes")),
+                    !(e.get("disk_fits") instanceof Boolean diskFits) || diskFits));
         }
         return List.copyOf(out);
+    }
+
+    /**
+     * How a server says it sized an estimate, or null for a way this client doesn't know; {@code files} where it says
+     * none, as a server from before it answered only for a model on disk.
+     */
+    private static ContextEstimate.Sizing sized(Object code) {
+        if (code == null) return ContextEstimate.Sizing.FILES;
+        return code instanceof String c ? ContextEstimate.Sizing.of(c) : null;
     }
 
     /** An estimate's reason by the code a server gave, or null for one this client doesn't know (or none). */

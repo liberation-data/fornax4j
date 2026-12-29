@@ -402,6 +402,39 @@ class GateCoverageTest {
         if (fetches > 0 && fetchDecisions != 1) failures.add(name + ": " + fetches + " fetches, " + fetchDecisions + " decisions on what wasn't on disk");
     }
 
+    /**
+     * A catalogue model not downloaded is estimated from the catalogue, and with a gate decided on as the files its
+     * download would fetch: those the catalogue pins, by commit and SHA-256, without asking the Hub anything (#1408). An
+     * estimate is cheap and has no side effects; a refusal is what the caller gets, and nothing is fetched either way.
+     */
+    @Test void aCatalogueEstimateIsDecidedOnThePinnedFilesWithoutTheHub() throws Exception {
+        ModelSet set = ModelCatalog.require("qwen3-4b");
+        for (boolean refusing : List.of(false, true)) {
+            try (Env e = new Env("catalogue estimate " + refusing)) {
+                int asked = fake.requests();
+                e.recording = true;
+                e.refusing = refusing;
+                if (refusing)
+                    assertTrue(refusal(assertThrows(RuntimeException.class,
+                            () -> e.runtime.estimate(set.id(), List.of(4096)))), "the refusal");
+                else assertEquals(1, e.runtime.estimate(set.id(), List.of(4096)).size());
+                assertEquals(asked, fake.requests(), "the Hub asked nothing");
+                assertEquals(List.of(Gate.Kind.ESTIMATE), e.decisions.stream().map(Decision::kind).toList());
+                Resolved decided = e.decisions.getFirst().model();
+                assertEquals(set.parts().size(), decided.files().size());
+                for (int i = 0; i < set.parts().size(); i++) {
+                    ModelSet.Source s = set.parts().get(i).primary();
+                    Resolved.File f = decided.files().get(i);
+                    assertEquals(List.of(s.repo().toLowerCase(java.util.Locale.ROOT), s.revision(), s.file(), s.sha256()),
+                            List.of(f.repo().orElseThrow(), f.commit().orElseThrow(), f.path().orElseThrow(),
+                                    f.sha256().orElseThrow()), "as the catalogue pins it");
+                }
+                assertTrue(e.leases.isEmpty(), "nothing leased");
+                assertTrue(Files.notExists(e.cache) || !Files.list(e.cache).findAny().isPresent(), "nothing written");
+            }
+        }
+    }
+
     /** Whether the files leased are those decided on: each by its SHA-256, or by its real path for a file known by it. */
     static boolean sameFiles(Resolved decided, Found leased) throws Exception {
         for (Resolved.File f : decided.files()) {

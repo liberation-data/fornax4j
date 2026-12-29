@@ -105,7 +105,8 @@ public interface LocalProvider extends AutoCloseable {
      * in the order asked, if it is one this provider runs; null if it isn't (for {@code Fornax} to ask the next
      * provider), which is all a provider that keeps no models loaded need say. Nothing is loaded or downloaded.
      *
-     * @throws org.fornax4j.api.UnknownModelException   for a model not on disk
+     * @throws org.fornax4j.api.UnknownModelException   for a model not on disk, but a catalogue model the provider sizes
+     *                                                  from the catalogue ({@link org.fornax4j.api.ContextEstimate#sized})
      * @throws org.fornax4j.api.ContextLengthException  for a model that takes no context size
      */
     default List<org.fornax4j.api.ContextEstimate> estimate(String id, List<Integer> contextLengths) {

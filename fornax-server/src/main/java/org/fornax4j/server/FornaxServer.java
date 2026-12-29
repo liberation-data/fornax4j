@@ -1523,16 +1523,22 @@ public final class FornaxServer implements AutoCloseable {
     /**
      * What loading a language model with each size asked about would take ({@link Engines#estimate}): an array, in the
      * order asked, of {@code {"context_length", "memory_bytes", "fits", "budget_bytes", "available_bytes", "pin_fits",
-     * "pin_cap_bytes", "pinned_bytes"}}, with {@code "reason"} ({@code context_too_large}, {@code insufficient_memory})
-     * where a load doesn't fit, and {@code "pin_reason"} (those, or {@code pin_cap_exceeded}) where a pin wouldn't.
+     * "pin_cap_bytes", "pinned_bytes", "sized", "download_bytes", "disk_free_bytes", "disk_fits"}}, with
+     * {@code "reason"} ({@code context_too_large}, {@code insufficient_memory}) where a load doesn't fit, and
+     * {@code "pin_reason"} (those, or {@code pin_cap_exceeded}) where a pin wouldn't. {@code "sized"} says how
+     * {@code memory_bytes} was worked out: {@code files} for a model on disk, {@code measured} or {@code estimated}
+     * for a catalogue model not downloaded, by the catalogue's figure ({@link org.fornax4j.api.ContextEstimate#sized});
+     * the disk fields say what its download still takes, the bytes free where the model cache is, and whether it would
+     * fit there.
      * Each size is a {@code context_length} parameter, given at least once and at most
      * {@link Requests#MAX_CONTEXT_ESTIMATES} times, each a whole number of 1 or more; other parameters are left alone. A
-     * model not on disk is a 404; one that takes no context size a 400 on {@code context_length}, as a load with a size
-     * is.
+     * model not on disk that the catalogue has no figures for is a 404; one that takes no context size a 400 on
+     * {@code context_length}, as a load with a size is.
      *
      * <p>The model's own estimate is decided on first, as the runtime's gate decides it. Then, for a caller the policy
      * doesn't let {@code observe} the server ({@link Access#observes}), each size is said without the server-wide totals
-     * ({@code budget_bytes}, {@code available_bytes}, {@code pin_cap_bytes}, {@code pinned_bytes}): beside
+     * ({@code budget_bytes}, {@code available_bytes}, {@code pin_cap_bytes}, {@code pinned_bytes},
+     * {@code disk_free_bytes}): beside
      * {@code /health}'s budget, they would tell how much other callers' models hold. What the size takes and whether it
      * fits, as a load and as a pin, with why not, stay: they are the caller's answer.
      */
@@ -1551,6 +1557,10 @@ public final class FornaxServer implements AutoCloseable {
                             "fits", e.fits(), "pin_fits", e.pinFits());
             if (e.reason() != null) o.put("reason", e.reason().code());
             if (e.pinReason() != null) o.put("pin_reason", e.pinReason().code());
+            if (e.sized() != null) o.put("sized", e.sized().code());
+            o.put("download_bytes", e.downloadBytes());
+            if (observes && e.diskFreeBytes() >= 0) o.put("disk_free_bytes", e.diskFreeBytes());
+            o.put("disk_fits", e.diskFits());
             out.add(o);
         }
         json(ex, 200, out);
