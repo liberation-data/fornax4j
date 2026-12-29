@@ -7,7 +7,7 @@ downloaded, and what its download would take of the disk ([#1408](https://github
 Gemma 4 E4B comes as a smaller text-only Q4_0 too, `gemma4-e4b-q4`
 ([#1403](https://github.com/liberation-data/fornax4j/issues/1403)). The shared server can be stopped from any app,
 the same way on every platform (`fornax server stop`, `SharedServer.stop()`), and Fornax4j Studio makes videos on the
-shared server. A server plugin's decisions name the call each is for. The Windows natives jars carry winpthreads'
+shared server. A server plugin's decisions name the call each is for. Windows natives jars you build carry winpthreads'
 licence, and `NOTICE` names the code the engines compile in.
 
 ### Behaviour changes
@@ -19,13 +19,15 @@ licence, and `NOTICE` names the code the engines compile in.
 - `GET /v1/models/{id}/estimate` answers for a catalogue language model that isn't downloaded yet, where it was a 404,
   and every estimate carries the new `sized`, `download_bytes`, `disk_free_bytes` and `disk_fits`
   ([#1408](https://github.com/liberation-data/fornax4j/issues/1408)).
+- The natives jars are published again, at 0.4.11, as the engines' inputs changed for the licence files below;
+  `native/natives.properties` names `artifact.version=0.4.11`. A build that imports the BOM needs no change.
 - `fornax-jitllm` runs on jitllm 3.3.0, which needs a TornadoVM 8.3.1 (or newer) SDK
   ([#1388](https://github.com/liberation-data/fornax4j/issues/1388)).
 
 ### Known issues
 
-- Gemma 4 sometimes still thinks when a request sends `enable_thinking: false` with a `json_schema` response format,
-  about one call in five, which makes those calls several times longer
+- Gemma 4 E4B sometimes still thinks when a request sends `enable_thinking: false` with a `json_schema` response
+  format, in some setups one call in three or more, which makes those calls several times longer
   ([#1392](https://github.com/liberation-data/fornax4j/issues/1392)).
 
 ### Models
@@ -97,7 +99,7 @@ licence, and `NOTICE` names the code the engines compile in.
 
 ### Natives
 
-- The Windows natives jars carry winpthreads' licence, as `META-INF/WINPTHREADS-COPYING`: its DLLs link MinGW-w64's
+- Windows natives jars you build carry winpthreads' licence, as `META-INF/WINPTHREADS-COPYING`: its DLLs link MinGW-w64's
   winpthreads in, as the ffmpeg jars' do. `native/build.sh` takes it from the toolchain, the same way
   `native/ffmpeg/build.sh` does, and fails without it, and so does the jar. The `NOTICE` now also names the third-party
   code the engines' libraries compile in beside the engines themselves: JSON for Modern C++, Wuffs, libwebp, libwebm,
