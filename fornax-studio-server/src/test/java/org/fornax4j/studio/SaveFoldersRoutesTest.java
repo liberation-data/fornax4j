@@ -151,6 +151,35 @@ class SaveFoldersRoutesTest {
         }
     }
 
+    /**
+     * With no ffmpeg, a video for a place is refused before any work: its frames can't be kept in the person's folder,
+     * as they are in the outputs, so a clip made would be lost when its mp4 can't be.
+     */
+    @Test void aVideoForAPlaceWithNoFfmpegIsRefusedBeforeAnyWork() throws Exception {
+        Path chosen = Files.createDirectories(dir.resolve("chosen"));
+        String place = addPlace(chosen);
+        var none = new StudioServer(studio, 0, null);
+        none.folders = server.folders;
+        none.start();
+        try {
+            var r = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + none.port() + "/api/video"))
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\","
+                            + "\"width\": 160, \"height\": 128, \"frames\": 9, \"fps\": 8, \"steps\": 1, \"twoStage\": false,"
+                            + "\"saveTo\": \"" + place + "\"}")).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(409, r.statusCode(), r.body());
+            var body = Json.object(r.body());
+            assertEquals(SaveFolders.Refused.NEEDS_FFMPEG, body.get("code"));
+            assertEquals(place, body.get("place"));
+            assertTrue(((String) body.get("error")).contains("FORNAX_STUDIO_FFMPEG"), body.toString());
+            assertEquals(0, count(chosen), "nothing in the place");
+            assertEquals(0, count(studio.outputs()), "nothing written elsewhere instead");
+            for (Object m : Json.list(Json.object(call("GET", "/api/models", null).body()), "models"))
+                assertEquals(false, ((Map<?, ?>) m).get("loaded"), "no model loaded for it: " + m);
+        } finally {
+            none.stop();
+        }
+    }
+
     @Test void settingsChooseTheKindsFolderAndNoSaveToKeepsTheOutputs() throws Exception {
         var none = event(call("POST", "/api/image", IMAGE + "}").body(), "done");
         assertEquals(studio.outputs(), Path.of((String) none.get("file")).getParent(), "the default, as before the migration");
