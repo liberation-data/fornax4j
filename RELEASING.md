@@ -386,8 +386,8 @@ release builds no Windows natives. Listing them is the switch: the inputs hash c
 asks for the new `artifact.inputs`, and `artifact.version` moves to the release in progress if Central has the current
 one already (Central has no Windows jar at it, so `natives-central.sh` would stop the release otherwise). Before that
 pull request merges, a dry run on its branch (step 3) must pass with the `natives-windows` jobs in it. The two jars
-add about 45 MB to a release that publishes the natives (about 35 MB Vulkan, 10 MB CPU, estimated from the DLLs'
-size and the Linux jar's packing; `windows.yml` prints each jar's size), and nothing to one that reuses them.
+add about 53 MB to a release that publishes the natives (33.1 MB Vulkan and 19.9 MB CPU, packed on `windows-latest`;
+`windows.yml` prints each jar's size), and nothing to one that reuses them.
 
 **Each jar is stamped** with its version and the inputs hash, in `org/fornax4j/natives/<platform>/SOURCE.txt`, and
 fornax-core is built knowing the hash its engines bind to. Loading from a natives jar whose stamp has another hash, or
