@@ -138,7 +138,10 @@ match() {
 }
 
 fetch() {
-  if [ "$NAT" = -Pfornax.natives.central=false ]; then mkdir -p build/native/linux-x86_64-vulkan build/native/macos-arm64-metal; fi
+  # a directory for each platform the release builds (build.sh's arm64 on macOS), Windows' included when listed
+  if [ "$NAT" = -Pfornax.natives.central=false ]; then
+    for p in $(sed -n 's/^platforms=//p' native/natives.properties | tr ',' ' '); do mkdir -p "build/native/${p/#macos-aarch64-/macos-arm64-}"; done
+  fi
   if [ "$ORT" = -Pfornax.onnxruntime.central=false ]; then
     for p in $(sed -n 's/^platforms=//p' native/onnxruntime/onnxruntime.properties | tr ',' ' '); do mkdir -p "build/onnxruntime/$p"; done
   fi

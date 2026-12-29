@@ -132,9 +132,8 @@ The natives jars:
 |---|---|---|
 | `fornax-natives-linux-x86_64-vulkan` | Linux x86-64 (glibc 2.39+: Ubuntu 24.04, Fedora 40 or newer) | Vulkan (AMD, Intel, NVIDIA) |
 | `fornax-natives-macos-aarch64-metal` | macOS 13.3+ on Apple silicon | Metal |
-
-No Windows natives jar yet: `native/build.sh` builds the engines in MSYS2's UCRT64 shell, experimentally
-([#121](https://github.com/liberation-data/fornax4j/issues/121)).
+| `fornax-natives-windows-x86_64-vulkan` | Windows 10 or 11 on x86-64 | Vulkan (AMD, Intel, NVIDIA) |
+| `fornax-natives-windows-x86_64-cpu` | Windows 10 or 11 on x86-64 | none: the CPU, for a machine with no GPU |
 
 On Linux, the GPU's Vulkan driver must be installed (it usually is; if not, see
 [Installing GPU drivers](https://fornax4j.org/docs/gpu-drivers/)). With no GPU, Fornax stops rather than run on the CPU
@@ -173,8 +172,12 @@ that builds (Maven activates its profiles by OS and arch):
 Gradle (`build.gradle.kts`), which doesn't run Maven's profiles, so it names the natives jar for the machine that builds:
 
 ```kotlin
-val fornaxNatives =
-    if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64-metal" else "linux-x86_64-vulkan"
+val os = System.getProperty("os.name")
+val fornaxNatives = when {
+    os.startsWith("Mac") -> "macos-aarch64-metal"
+    os.startsWith("Windows") -> "windows-x86_64-vulkan"
+    else -> "linux-x86_64-vulkan"
+}
 
 dependencies {
     implementation(platform("org.fornax4j:fornax-bom:0.4.10"))

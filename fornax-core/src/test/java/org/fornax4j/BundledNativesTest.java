@@ -82,6 +82,26 @@ class BundledNativesTest {
         }
     }
 
+    /**
+     * Windows' two natives jars (#121), packed as a release packs them: Vulkan is taken unless the CPU build is asked
+     * for, and a DLL is found by the name {@link System#mapLibraryName} gives it there, with no {@code lib} prefix.
+     */
+    @Test
+    void windowsTakesItsVulkanJarUnlessTheCpuOneIsAskedFor() throws IOException {
+        String list = "0".repeat(64) + " 1 fornax_llama.dll\n";
+        try (var loader = loader(
+                jar("cpu.jar", Map.of("org/fornax4j/natives/windows-x86_64-cpu/natives.sha256", list,
+                        "org/fornax4j/natives/windows-x86_64-cpu/natives.tar.xz", "xz")),
+                jar("vulkan.jar", Map.of("org/fornax4j/natives/windows-x86_64-vulkan/natives.sha256", list,
+                        "org/fornax4j/natives/windows-x86_64-vulkan/natives.tar.xz", "xz")))) {
+            String platform = BundledNatives.platform("Windows 11", "amd64");
+            assertEquals(List.of("vulkan", "cpu"), BundledNatives.available(loader, platform, "fornax_llama.dll"));
+            assertEquals("windows-x86_64-vulkan", BundledNatives.directory(loader, platform, "fornax_llama.dll", null));
+            assertEquals("windows-x86_64-cpu", BundledNatives.directory(loader, platform, "fornax_llama.dll", "cpu"));
+            assertEquals(List.of(), BundledNatives.available(loader, platform, "libfornax_llama.so"));
+        }
+    }
+
     @Test
     void findsBackendsAcrossSeveralJars() throws IOException {
         try (var loader = loader(

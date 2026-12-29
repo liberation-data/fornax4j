@@ -1,9 +1,13 @@
-# Windows natives (#83), phase 1: builds every engine with native/build.sh in MSYS2's MinGW-w64 (UCRT64) shell, checks
-# each DLL needs nothing from MinGW beside it and exports only Fornax's own functions, and loads each one from Java.
+# Windows natives (#83): builds every engine with native/build.sh in MSYS2's MinGW-w64 (UCRT64) shell, checks each DLL
+# needs nothing from MinGW beside it and exports only Fornax's own functions, and loads each one from Java: from
+# build/native, and from the natives jar as an app takes it.
 # GitHub's Windows runners have no GPU, so Java loads, binds and runs a small model (in process and in a worker JVM) on
 # the CPU build, and on the Vulkan build through Mesa's software Vulkan driver, lavapipe, as llama.cpp's own CI tests
-# Vulkan without a GPU (#122). Not part of a release yet: the
-# natives jar for Windows comes once this is green.
+# Vulkan without a GPU (#122).
+#
+# The release calls it (workflow_call) for each windows-x86_64-<backend> that native/natives.properties' platforms
+# lists, and publishes the libraries it uploads (natives-windows-x86_64-<backend>) only when every step here passed
+# (#121). It builds third-party code, so it gets no secrets.
 name: Windows natives
 
 on:
@@ -24,12 +28,21 @@ on:
       - '.github/jdk-pins.txt'
       - '.github/actions/setup-jdk/**'
   workflow_dispatch:
+  # From release.yml, with the backends its platforms list
+  workflow_call:
+    inputs:
+      backends:
+        description: 'The backends to build, as JSON (["cpu","vulkan"])'
+        type: string
+        default: '["cpu","vulkan"]'
 
 permissions:
   contents: read
 
+# A release's call is in a group of its own (github.workflow is the caller's there), so a run of this one on the same
+# ref never cancels it.
 concurrency:
-  group: windows-natives-${{ github.ref }}
+  group: windows-natives-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -40,7 +53,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        backend: [cpu, vulkan]
+        # a pull request's or a run by hand's: both
+        backend: ${{ fromJSON(inputs.backends || '["cpu","vulkan"]') }}
+    env:
+      # Libraries for anyone's machine, not the runner's, as the release builds Linux's: no -march=native (ggml's
+      # AVX2/FMA baseline instead). The release publishes what this builds.
+      CMAKE_EXTRA: -DGGML_NATIVE=OFF
     defaults:
       run:
         shell: msys2 {0}
@@ -155,21 +173,24 @@ jobs:
         with:
           version: 25
 
-      # The natives jar for these DLLs, as Gradle builds it: winpthreads' licence beside the NOTICE (#896), which its jar
-      # task fails without, and the DLLs.
+      # The natives jar for these DLLs, as the release builds it: packed (natives.tar.xz and natives.sha256), with the
+      # stamp, and winpthreads' licence beside the NOTICE (#896), which its jar task fails without. The step after the
+      # next loads every engine's DLL from it.
       - name: Build the natives jar
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $p = 'windows-x86_64-${{ matrix.backend }}'
-          ./gradlew --no-daemon "-Pfornax.natives=$p" ":fornax-natives-${p}:jar"
+          ./gradlew --no-daemon "-Pfornax.natives=$p" -Pfornax.natives.pack=true ":fornax-natives-${p}:jar"
           $jar = (Get-ChildItem "build/fornax-natives/$p/build/libs/fornax-natives-$p-*.jar" | Where-Object { $_.Name -notmatch 'sources|javadoc' } | Select-Object -First 1).FullName
           $names = jar tf $jar
-          foreach ($want in 'META-INF/WINPTHREADS-COPYING', 'META-INF/NOTICE', "org/fornax4j/natives/$p/fornax_llama.dll") {
+          foreach ($want in 'META-INF/WINPTHREADS-COPYING', 'META-INF/NOTICE', "org/fornax4j/natives/$p/natives.tar.xz", "org/fornax4j/natives/$p/natives.sha256", "org/fornax4j/natives/$p/SOURCE.txt") {
             if ($names -notcontains $want) { throw "$jar has no $want" }
           }
-          "$jar holds META-INF/WINPTHREADS-COPYING"
+          # what the release would upload for it, against Maven Central's quota (RELEASING.md)
+          "$jar is $([math]::Round((Get-Item $jar).Length / 1MB, 1)) MB"
+          "NATIVES_JAR=$jar" >> $env:GITHUB_ENV
 
       # Loads every engine's DLL through NativeLibrary, as an app would, and runs the binding tests that need no model,
       # NativeLibraryTunablesTest (Windows sets the engines' variables with ucrtbase's _putenv_s, not setenv), and
@@ -199,6 +220,28 @@ jobs:
           }
           ./gradlew --no-daemon :fornax-core:jar :fornax-core:test --tests '*NativeLibraryTunablesTest' :fornax-api:test --tests '*WindowsOwnershipTest' :fornax-acestep:test :fornax-yue2:test --tests '*BindingsTest' "-Pfornax.backend=${{ matrix.backend }}"
           java --enable-native-access=ALL-UNNAMED $natives -cp (& $core) .github/scripts/LoadEveryEngine.java
+
+      # The natives jar as an app takes it: on the classpath, with no fornax.library.path, so BundledNatives names the
+      # platform (windows-x86_64), unpacks natives.tar.xz into the cache, checks each DLL against natives.sha256 and the
+      # stamp against fornax-core's, and NativeLibrary loads the DLLs from there. xz is fornax-core's one dependency
+      # outside the JDK; packing the jar put it in Gradle's cache.
+      - name: Load the DLLs from the natives jar
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $p = 'windows-x86_64-${{ matrix.backend }}'
+          $core = (Get-ChildItem fornax-core/build/libs/fornax-core-*.jar | Where-Object { $_.Name -notmatch 'sources|javadoc' } | Select-Object -First 1).FullName
+          $xz = @(Get-ChildItem "$env:USERPROFILE/.gradle/caches/modules-2/files-2.1/org.tukaani/xz" -Recurse -Filter 'xz-*.jar' | Where-Object { $_.Name -notmatch 'sources|javadoc' })
+          if ($xz.Count -ne 1) { throw "expected one org.tukaani:xz jar in Gradle's cache, found $($xz.Count)" }
+          $cache = "$env:RUNNER_TEMP/fornax-cache"
+          Remove-Item Env:FORNAX_LIBRARY_PATH -ErrorAction SilentlyContinue
+          $env:FORNAX_VERBOSE = '1'
+          if ('${{ matrix.backend }}' -eq 'vulkan') { $env:GGML_VK_VISIBLE_DEVICES = '0' }   # lavapipe, as above
+          java --enable-native-access=ALL-UNNAMED "-Dfornax.cache.dir=$cache" -cp "$core;$($xz[0].FullName);$env:NATIVES_JAR" .github/scripts/LoadEveryEngine.java 2>&1 | Tee-Object -FilePath load-jar.log
+          if (-not (Select-String -Path load-jar.log -Pattern "unpacked $p natives" -Quiet)) { throw "the natives jar wasn't unpacked" }
+          if (-not (Select-String -Path load-jar.log -Pattern "fornax_llama from $p natives" -Quiet)) { throw "fornax_llama wasn't taken from the $p natives jar" }
+          if (@(Get-ChildItem $cache -Recurse -Filter 'fornax_llama.dll').Count -ne 1) { throw "no fornax_llama.dll unpacked under $cache" }
 
       # A real model, not just a load: ggml-org's tinyllamas stories15M (19 MB), in process and in an isolated worker JVM
       # (#122), on the CPU or, for the Vulkan build, every layer on lavapipe. Cached: a pull request's runs share the copy its first run saved (caches saved on

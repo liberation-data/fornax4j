@@ -18,7 +18,9 @@
 # its docs files: so the site's docs are always a release Maven Central has (#857).
 # The natives jars have versions of their own and are published only when Maven Central hasn't got them: the engines'
 # (fornax-natives-<platform>, #795), ONNX Runtime's (fornax-onnxruntime-<os>-<arch>) and ffmpeg's (fornax-ffmpeg-<os>-<arch>,
-# for fornax-av). See the natives-central, onnxruntime-central and ffmpeg-central jobs.
+# for fornax-av). See the natives-central, onnxruntime-central and ffmpeg-central jobs. The engines' Windows natives
+# (windows-x86_64-<backend>) are built by windows.yml, called by natives-windows, for each one natives.properties'
+# platforms lists (#121).
 #
 # NO SECRETS WHERE THIRD-PARTY CODE BUILDS. The natives job builds llama.cpp, stable-diffusion.cpp, acestep.cpp,
 # yue2.cpp, whisper.cpp and stems.cpp (fetched by native/build.sh at the commits native/engines.properties pins), so it gets no
@@ -150,10 +152,23 @@ jobs:
       actions: read
     outputs:
       on_central: ${{ steps.check.outputs.on_central }}
+      # the Windows backends platforms lists, as JSON, for natives-windows: [] for none
+      windows: ${{ steps.windows.outputs.backends }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # The windows-x86_64-<backend> platforms that natives.properties' platforms lists: the release builds and
+      # publishes those (natives-windows), and none until it lists them.
+      - name: The Windows backends it publishes
+        id: windows
+        run: |
+          set -euo pipefail
+          backends=$(sed -n 's/^platforms=//p' native/natives.properties | tr ',' '\n' | sed -n 's/^windows-x86_64-//p')
+          for b in $backends; do [[ $b =~ ^[a-z0-9]+$ ]] || { echo "::error::natives.properties: windows-x86_64-$b isn't a platform"; exit 1; }; done
+          json=$(printf '%s\n' $backends | jq -Rnc '[inputs | select(length > 0)]')
+          echo "Windows natives: $json"
+          echo "backends=$json" >> "$GITHUB_OUTPUT"
       # Whether any run kept an upload that may carry these jars (central.sh state-fetch, #1126): "none there" needs
       # kept=none as well, since repo1's 404 can't see a deployment still on its way.
       - name: What any run kept of an upload that may carry them
@@ -283,6 +298,19 @@ jobs:
           path: build/native/${{ matrix.dir }}
           if-no-files-found: error
           retention-days: 7
+
+  # The Windows natives (#121): windows.yml, the workflow that tests them on every pull request that touches them, called
+  # for the windows-x86_64-<backend> platforms natives.properties lists. It builds them in MSYS2's UCRT64 shell from
+  # this checkout, checks each DLL's imports and exports, packs the natives jar and loads every DLL from it, and runs a
+  # model on each backend (Vulkan on lavapipe); only then does it upload natives-windows-x86_64-<backend>. It builds
+  # third-party code, so it gets no secrets: none are passed.
+  natives-windows:
+    name: Natives (windows-x86_64)
+    needs: [version, natives-central]
+    if: needs.natives-central.outputs.on_central == 'false' && startsWith(needs.natives-central.outputs.windows, '["')
+    uses: ./.github/workflows/windows.yml
+    with:
+      backends: ${{ needs.natives-central.outputs.windows }}
 
   # The Apple-silicon natives this release is about to upload, loaded on GitHub's macOS runner (whose paravirtual GPU
   # runs Metal, #26): Qwen3 0.6B must land on a Metal device with every layer offloaded, or nothing is published. It
@@ -596,13 +624,17 @@ jobs:
   # are publish's own, as publish runs them.
   java22:
     name: Test on Java 22
-    needs: [version, natives-central, natives, onnxruntime-central, onnxruntime, ffmpeg-central, ffmpeg, gradle-deps]
-    # As publish's: natives, onnxruntime and ffmpeg may be skipped, when Maven Central has their jars (and only then).
+    needs: [version, natives-central, natives, natives-windows, onnxruntime-central, onnxruntime, ffmpeg-central, ffmpeg, gradle-deps]
+    # As publish's: natives, onnxruntime and ffmpeg may be skipped, when Maven Central has their jars (and only then);
+    # natives-windows too, and when platforms lists no Windows natives.
     if: >-
       ${{ !cancelled()
       && needs.version.result == 'success' && needs.natives-central.result == 'success'
       && (needs.natives.result == 'success'
       || (needs.natives.result == 'skipped' && needs.natives-central.outputs.on_central == 'true'))
+      && (needs.natives-windows.result == 'success'
+      || (needs.natives-windows.result == 'skipped'
+      && (needs.natives-central.outputs.on_central == 'true' || needs.natives-central.outputs.windows == '[]')))
       && needs.gradle-deps.result == 'success' && needs.onnxruntime-central.result == 'success'
       && (needs.onnxruntime.result == 'success'
       || (needs.onnxruntime.result == 'skipped' && needs.onnxruntime-central.outputs.on_central == 'true'))
@@ -647,17 +679,20 @@ jobs:
           key: gradle-release-${{ github.run_id }}
           fail-on-cache-miss: true
 
-      # Back into build/native/<dir>, where native/build.sh left them, when this release publishes them.
+      # Back into build/native/<dir>, where native/build.sh left them, when this release publishes them: every
+      # natives-<platform> the natives and natives-windows jobs uploaded. native/build.sh names a directory by
+      # `uname -m`, which is arm64 on macOS. Gradle (-Pfornax.natives.require=true) fails on a platform without one.
       - uses: actions/download-artifact@v8
         if: env.NATIVES_ON_CENTRAL == 'false'
         with:
-          name: natives-linux-x86_64-vulkan
-          path: build/native/linux-x86_64-vulkan
-      - uses: actions/download-artifact@v8
+          pattern: natives-*
+          path: build/natives-artifacts
+      - name: The natives into place
         if: env.NATIVES_ON_CENTRAL == 'false'
-        with:
-          name: natives-macos-aarch64-metal
-          path: build/native/macos-arm64-metal
+        run: |
+          for d in build/natives-artifacts/natives-*; do
+            p=${d##*/natives-}; dir=build/native/${p/#macos-aarch64-/macos-arm64-}; mkdir -p "$dir"; cp -R "$d"/. "$dir/"
+          done
 
       # ONNX Runtime's libraries, built from source without telemetry, into build/onnxruntime/<os>-<arch>, when this
       # release publishes them
@@ -695,15 +730,19 @@ jobs:
 
   publish:
     name: Publish ${{ needs.version.outputs.version }}${{ needs.version.outputs.dry_run == 'true' && ' (dry run)' || '' }}
-    needs: [version, natives-central, natives, metal-smoke, onnxruntime-central, onnxruntime, ffmpeg-central, ffmpeg, docs, gradle-deps, java22]
+    needs: [version, natives-central, natives, metal-smoke, natives-windows, onnxruntime-central, onnxruntime, ffmpeg-central, ffmpeg, docs, gradle-deps, java22]
     # Every job before it passed (java22 too: a failed or skipped Java 22 test means nothing is signed or published),
-    # but natives (with metal-smoke), onnxruntime and ffmpeg may be skipped, when Maven Central has their jars (and only
-    # then): a skipped job would skip this one too without the condition.
+    # but natives (with metal-smoke), natives-windows, onnxruntime and ffmpeg may be skipped, when Maven Central has
+    # their jars (and only then; natives-windows also when platforms lists no Windows natives): a skipped job would skip
+    # this one too without the condition.
     if: >-
       ${{ !cancelled()
       && needs.version.result == 'success' && needs.natives-central.result == 'success'
       && ((needs.natives.result == 'success' && needs.metal-smoke.result == 'success')
       || (needs.natives.result == 'skipped' && needs.metal-smoke.result == 'skipped' && needs.natives-central.outputs.on_central == 'true'))
+      && (needs.natives-windows.result == 'success'
+      || (needs.natives-windows.result == 'skipped'
+      && (needs.natives-central.outputs.on_central == 'true' || needs.natives-central.outputs.windows == '[]')))
       && needs.docs.result == 'success' && needs.gradle-deps.result == 'success' && needs.java22.result == 'success'
       && needs.onnxruntime-central.result == 'success'
       && (needs.onnxruntime.result == 'success'
@@ -758,17 +797,20 @@ jobs:
           key: gradle-release-${{ github.run_id }}
           fail-on-cache-miss: true
 
-      # Back into build/native/<dir>, where native/build.sh left them, when this release publishes them.
+      # Back into build/native/<dir>, where native/build.sh left them, when this release publishes them: every
+      # natives-<platform> the natives and natives-windows jobs uploaded. native/build.sh names a directory by
+      # `uname -m`, which is arm64 on macOS. Gradle (-Pfornax.natives.require=true) fails on a platform without one.
       - uses: actions/download-artifact@v8
         if: env.NATIVES_ON_CENTRAL == 'false'
         with:
-          name: natives-linux-x86_64-vulkan
-          path: build/native/linux-x86_64-vulkan
-      - uses: actions/download-artifact@v8
+          pattern: natives-*
+          path: build/natives-artifacts
+      - name: The natives into place
         if: env.NATIVES_ON_CENTRAL == 'false'
-        with:
-          name: natives-macos-aarch64-metal
-          path: build/native/macos-arm64-metal
+        run: |
+          for d in build/natives-artifacts/natives-*; do
+            p=${d##*/natives-}; dir=build/native/${p/#macos-aarch64-/macos-arm64-}; mkdir -p "$dir"; cp -R "$d"/. "$dir/"
+          done
 
       # ONNX Runtime's libraries, built from source without telemetry, into build/onnxruntime/<os>-<arch>, when this
       # release publishes them
@@ -851,10 +893,16 @@ jobs:
             elif [ -e "$repo/$a" ]; then
               echo "::error::$a was built, though Maven Central has it at $nat"; exit 1
             fi
-            for pom in "fornax-natives/$VERSION/fornax-natives-$VERSION.pom" "fornax-bom/$VERSION/fornax-bom-$VERSION.pom"; do
-              grep -A1 "<artifactId>$a</artifactId>" "$repo/$pom" | grep -q "<version>$nat</version>" \
-                || { echo "::error::$pom doesn't name $a at $nat"; exit 1; }
-            done
+            pom="fornax-bom/$VERSION/fornax-bom-$VERSION.pom"
+            grep -A1 "<artifactId>$a</artifactId>" "$repo/$pom" | grep -q "<version>$nat</version>" \
+              || { echo "::error::$pom doesn't name $a at $nat"; exit 1; }
+          done
+          # The selector POM names one of them for each OS and arch, at that version: the backend BundledNatives prefers
+          # (Windows' Vulkan, not its CPU build, which an app names itself).
+          pom="fornax-natives/$VERSION/fornax-natives-$VERSION.pom"
+          for host in $(sed -n 's/^platforms=//p' native/natives.properties | tr ',' '\n' | sed 's/-[^-]*$//' | sort -u); do
+            [ "$(grep -A1 "<artifactId>fornax-natives-$host-" "$repo/$pom" | grep -c "<version>$nat</version>")" = 1 ] \
+              || { echo "::error::$pom doesn't name one fornax-natives-$host-* jar at $nat"; exit 1; }
           done
           # ONNX Runtime's jars, at their own version: built and signed when this release publishes them, and absent when
           # Central has them, so they are never uploaded again. The selector POM and the BOM name them at that version.
