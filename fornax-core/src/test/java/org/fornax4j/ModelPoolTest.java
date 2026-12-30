@@ -410,6 +410,7 @@ class ModelPoolTest {
     /** A machine whose free memory a test sets as it goes; null when it can't be read. */
     static final class Machine implements SystemReader {
         volatile Long free;
+        volatile Memory.Trust trust = Memory.Trust.FIRM;
 
         Machine(Long free) { this.free = free; }
 
@@ -420,7 +421,7 @@ class ModelPoolTest {
 
         @Override public java.util.OptionalLong installed() { return java.util.OptionalLong.of(1L << 40); }
 
-        @Override public Memory.Trust trust() { return Memory.Trust.FIRM; }
+        @Override public Memory.Trust trust() { return trust; }
     }
 
     /** A pool on that machine, whose floor is 500 bytes, and whose pinned models may take {@code pinCap}. */
@@ -615,6 +616,109 @@ class ModelPoolTest {
             assertTrue(pool.room("a", 40).fits());
             pool.acquire("a", 40, () -> new Fake("a", log)).close();
             assertEquals(List.of("load a"), log);
+        }
+    }
+
+    /**
+     * One memory state for {@link #oneRuleAdmitsEveryLoad}, on a pool whose floor is 500 and whose pin cap is its
+     * budget: what the machine has free with its models loaded ({@code free}, null where it can't be read), an idle
+     * model and one in use (0 for none), failed models' kept memory, and what is asked for. {@code admitted} is the
+     * rule's answer for every path that may unload idle models; {@code existing} a hold where models load only when told
+     * to, which unloads nothing and stays within the budget.
+     */
+    record State(String name, Long free, long budget, long idle, long inUse, long kept, long need, boolean admitted,
+                 boolean existing) {}
+
+    static final List<State> STATES = List.of(
+            new State("fits", 10_000L, 100, 0, 0, 0, 50, true, true),
+            new State("within the budget, under the floor", 520L, 100, 0, 0, 0, 40, false, false),
+            new State("within the budget, the floor kept once idle goes", 480L, 100, 60, 0, 0, 30, true, false),
+            new State("over the budget beside one in use, the floor holds", 10_000L, 100, 0, 70, 0, 50, true, false),
+            new State("over the budget beside one in use, the floor breaks", 520L, 100, 0, 70, 0, 50, false, false),
+            new State("over the budget until idle goes, the floor holds", 10_000L, 100, 70, 0, 0, 50, true, false),
+            new State("over the budget even with idle gone, the floor holds", 10_000L, 100, 30, 50, 0, 60, true, false),
+            new State("unreadable, within the budget", null, 100, 0, 30, 0, 50, true, true),
+            new State("unreadable, within the budget once idle goes", null, 100, 70, 0, 0, 50, true, false),
+            new State("unreadable, over the budget beside one in use", null, 100, 0, 70, 0, 50, false, false),
+            new State("kept memory, within the budget", 10_000L, 100, 0, 30, 20, 40, true, true),
+            new State("kept memory, over the budget", 10_000L, 100, 0, 50, 20, 40, false, false));
+
+    static final List<String> PATHS = List.of("room", "room pin", "acquire", "pin", "hold", "hold existing");
+
+    /**
+     * One rule admits every load (#733): a load is let in when, with the idle unpinned models it may unload counted as
+     * gone, the machine keeps its floor, and it goes over the budget only where free memory can be read and no failed
+     * model keeps memory. The same state is let in or refused alike by a request's load, a pin, a request's own memory
+     * and {@link ModelPool#room}; a hold that unloads nothing ({@link ModelPool.Admission#EXISTING}) answers as the
+     * table says.
+     */
+    @Test
+    void oneRuleAdmitsEveryLoad() {
+        List<String> wrong = new ArrayList<>();
+        for (State s : STATES)
+            for (String path : PATHS) {
+                boolean want = path.equals("hold existing") ? s.existing() : s.admitted();
+                boolean got = admitted(s, path);
+                if (got != want) wrong.add(s.name() + " / " + path + ": " + (got ? "let in" : "refused"));
+            }
+        assertEquals(List.of(), wrong);
+    }
+
+    private static boolean admitted(State s, String path) {
+        var machine = new Machine(s.free() == null ? null : 1_000_000L);   // the state's free once its models are in
+        var stranded = new Stranded();
+        if (s.kept() > 0) stranded.add("dead", () -> {}, s.kept());
+        List<String> log = new ArrayList<>();
+        java.util.function.BiFunction<String, Long, AutoCloseable> model = (name, size) ->
+                s.free() == null ? new Fake(name, log) : new Resident(machine, name, size, log);
+        try (var pool = new ModelPool(s.budget(), null, 500, s.budget(), new MemoryReader(machine, GpuReader.UNKNOWN),
+                stranded)) {
+            if (s.idle() > 0) pool.acquire("idle", s.idle(), () -> model.apply("idle", s.idle())).close();
+            var busy = s.inUse() > 0 ? pool.acquire("busy", s.inUse(), () -> model.apply("busy", s.inUse())) : null;
+            if (s.free() != null) machine.free = s.free();
+            try {
+                switch (path) {
+                    case "room" -> { return pool.room("x", s.need()).fits(); }
+                    case "room pin" -> { return pool.room("x", s.need()).pinFits(); }
+                    case "acquire" -> pool.acquire("x", s.need(), () -> model.apply("x", s.need())).close();
+                    case "pin" -> pool.pin("x", s.need(), () -> model.apply("x", s.need()));
+                    case "hold" -> pool.hold("x working", s.need()).close();
+                    case "hold existing" -> pool.hold("x working", s.need(), ModelPool.Admission.EXISTING).close();
+                    default -> throw new IllegalArgumentException(path);
+                }
+                return true;
+            } catch (NoRoomException | ModelFailedException e) {
+                return false;
+            } finally {
+                if (busy != null) busy.close();
+            }
+        }
+    }
+
+    /**
+     * A refusal for the floor on a reading that may be low ({@link Memory.Trust#MAY_READ_LOW}, a Mac's) says so: the
+     * load is refused all the same (#733), but its reader learns that more may be free than it read. A firm reading's
+     * says nothing of it. A load, a pin, a request's own memory and one where models load only when told to alike.
+     */
+    @Test
+    void aFloorRefusalOnAReadingThatMayReadLowSaysSo() {
+        var machine = new Machine(520L);
+        machine.trust = Memory.Trust.MAY_READ_LOW;
+        List<String> log = new ArrayList<>();
+        try (var pool = on(machine, 100)) {
+            List<NoRoomException> refused = List.of(
+                    assertThrows(NoRoomException.class, () -> pool.acquire("a", 40, () -> new Fake("a", log)).close()),
+                    assertThrows(NoRoomException.class, () -> pool.pin("a", 40, () -> new Fake("a", log))),
+                    assertThrows(NoRoomException.class, () -> pool.hold("a working", 40)),
+                    assertThrows(NoRoomException.class, () -> pool.hold("a working", 40, ModelPool.Admission.EXISTING)));
+            for (var e : refused) {
+                assertTrue(e.getMessage().contains("kept for the rest of it"), e.getMessage());
+                assertTrue(e.getMessage().contains("may read low on macOS"), e.getMessage());
+            }
+            machine.trust = Memory.Trust.FIRM;
+            var firm = assertThrows(NoRoomException.class, () -> pool.acquire("a", 40, () -> new Fake("a", log)).close());
+            assertFalse(firm.getMessage().contains("macOS"), firm.getMessage());
+            assertEquals(List.of(), log);
         }
     }
 
