@@ -197,8 +197,13 @@ final class GpuCheck {
      */
     static boolean place(Gpu gpu, String lib, String model, boolean cpuLight, OptionalInt gpus, BooleanSupplier runOnCpu,
             Consumer<String> say, Consumer<String> warn, String shared) {
+        if (gpus.isEmpty() || gpus.getAsInt() > 0) return false;
+        if (cpuLight) {
+            say.accept(model + ": " + CpuPlacement.NO_GPU);
+            return true;
+        }
         decide(gpu, lib, gpus, runOnCpu, warn, shared);
-        return gpus.isPresent() && gpus.getAsInt() == 0;
+        return true;
     }
 
     /** How many GPUs each runtime has, counted once a JVM ({@link #counter}): the answer doesn't change while it runs. */

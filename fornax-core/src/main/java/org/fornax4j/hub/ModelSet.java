@@ -122,7 +122,8 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
          * models and rerankers, of at most {@link #CPU_LIGHT_MAX_BYTES}; false for a size not known (negative).
          */
         public boolean cpuLight(long bytes) {
-            return false;
+            // tiny speech models may join them (#1435), each kind with its own cap if it needs one
+            return (this == EMBEDDING || this == RERANK) && bytes >= 0 && bytes <= CPU_LIGHT_MAX_BYTES;
         }
 
         /** {@link #noun()} with its article: "a chat model", "an image model", "an object detector". */

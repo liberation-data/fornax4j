@@ -23,11 +23,11 @@ public final class CpuPlacement {
      * let in rather than refused, for the load to say where it runs ({@code NativeLibrary.requireGpuFor}).
      */
     public static <T> T light(Supplier<T> bind) {
-        return bind.get();
+        Boolean before = LIGHT.get();
+        LIGHT.set(true);
+        try { return bind.get(); } finally { if (before == null) LIGHT.remove(); else LIGHT.set(before); }
     }
 
     /** Whether this thread is binding for a CPU-light model's load ({@link #light}). */
-    public static boolean light() {
-        return false;
-    }
+    public static boolean light() { return LIGHT.get() != null; }
 }
