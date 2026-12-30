@@ -411,11 +411,14 @@ class ModelPoolTest {
     static final class Machine implements SystemReader {
         volatile Long free;
         volatile Memory.Trust trust = Memory.Trust.FIRM;
+        /** Readings to give, one per read, before {@link #free} is read again. */
+        final java.util.Queue<Long> next = new java.util.concurrent.ConcurrentLinkedQueue<>();
 
         Machine(Long free) { this.free = free; }
 
         @Override public java.util.Optional<Reading> read() {
-            Long f = free;
+            Long n = next.poll();
+            Long f = n != null ? n : free;
             return f == null ? java.util.Optional.empty() : java.util.Optional.of(new Reading(new Memory.Room(f, 1L << 40)));
         }
 
@@ -627,7 +630,12 @@ class ModelPoolTest {
      * to, which unloads nothing and stays within the budget.
      */
     record State(String name, Long free, long budget, long idle, long inUse, long kept, long need, boolean admitted,
-                 boolean existing) {}
+                 boolean existing, Memory.Trust trust) {
+        State(String name, Long free, long budget, long idle, long inUse, long kept, long need, boolean admitted,
+              boolean existing) {
+            this(name, free, budget, idle, inUse, kept, need, admitted, existing, Memory.Trust.FIRM);
+        }
+    }
 
     static final List<State> STATES = List.of(
             new State("fits", 10_000L, 100, 0, 0, 0, 50, true, true),
@@ -643,14 +651,25 @@ class ModelPoolTest {
             new State("unreadable, over the budget beside one in use", null, 100, 0, 70, 0, 50, false, false),
             new State("kept memory, within the budget", 10_000L, 100, 0, 30, 20, 40, true, true),
             new State("kept memory, over the budget", 10_000L, 100, 0, 50, 20, 40, false, false),
-            new State("kept memory, within the budget once idle goes", 10_000L, 100, 50, 0, 20, 40, true, false));
+            new State("kept memory, within the budget once idle goes", 10_000L, 100, 50, 0, 20, 40, true, false),
+            // a reading that may be low (a Mac's) holds only a load over the budget to the floor (#1440)
+            new State("may read low, within the budget, under the floor", 520L, 100, 0, 0, 0, 40, true, true,
+                    Memory.Trust.MAY_READ_LOW),
+            new State("may read low, within the budget beside one in use, under the floor", 520L, 100, 0, 30, 0, 40,
+                    true, true, Memory.Trust.MAY_READ_LOW),
+            new State("may read low, within the budget once idle goes, under the floor", 400L, 100, 60, 0, 0, 50, true,
+                    false, Memory.Trust.MAY_READ_LOW),
+            new State("may read low, over the budget beside one in use, the floor breaks", 520L, 100, 0, 70, 0, 50,
+                    false, false, Memory.Trust.MAY_READ_LOW),
+            new State("may read low, over the budget beside one in use, the floor holds", 10_000L, 100, 0, 70, 0, 50,
+                    true, false, Memory.Trust.MAY_READ_LOW));
 
     static final List<String> PATHS = List.of("room", "room pin", "acquire", "pin", "hold", "hold existing");
 
     /**
      * One rule admits every load (#733): a load is let in when, with the idle unpinned models it may unload counted as
-     * gone, the machine keeps its floor, and it goes over the budget only where free memory can be read and no failed
-     * model keeps memory. The same state is let in or refused alike by a request's load, a pin, a request's own memory
+     * gone, the machine keeps its floor (on a reading that may be low, only over the budget), and it goes over the
+     * budget only where free memory can be read and no failed model keeps memory. The same state is let in or refused alike by a request's load, a pin, a request's own memory
      * and {@link ModelPool#room}; a hold that unloads nothing ({@link ModelPool.Admission#EXISTING}) answers as the
      * table says.
      */
@@ -678,6 +697,7 @@ class ModelPoolTest {
             if (s.idle() > 0) pool.acquire("idle", s.idle(), () -> model.apply("idle", s.idle())).close();
             var busy = s.inUse() > 0 ? pool.acquire("busy", s.inUse(), () -> model.apply("busy", s.inUse())) : null;
             if (s.free() != null) machine.free = s.free();
+            machine.trust = s.trust();
             try {
                 switch (path) {
                     case "room" -> { return pool.room("x", s.need()).fits(); }
@@ -698,29 +718,146 @@ class ModelPoolTest {
     }
 
     /**
-     * A refusal for the floor on a reading that may be low ({@link Memory.Trust#MAY_READ_LOW}, a Mac's) says so: the
-     * load is refused all the same (#733), but its reader learns that more may be free than it read. A firm reading's
-     * says nothing of it. A load, a pin, a request's own memory and one where models load only when told to alike.
+     * A refusal for the floor on a reading that may be low ({@link Memory.Trust#MAY_READ_LOW}, a Mac's) says so: such a
+     * reading holds only a load over the budget to the floor (#1440), and there the load is refused all the same (#733),
+     * but its reader learns that more may be free than it read. A firm reading's says nothing of it. A load, a pin and a
+     * request's own memory alike; one where models load only when told to never goes over the budget, so the floor
+     * doesn't refuse it on such a reading.
      */
     @Test
     void aFloorRefusalOnAReadingThatMayReadLowSaysSo() {
         var machine = new Machine(520L);
         machine.trust = Memory.Trust.MAY_READ_LOW;
         List<String> log = new ArrayList<>();
-        try (var pool = on(machine, 100)) {
+        try (var pool = on(machine, 100, 1000, null)) {   // 140 is over the budget, and 520 - 140 under the floor
             List<NoRoomException> refused = List.of(
-                    assertThrows(NoRoomException.class, () -> pool.acquire("a", 40, () -> new Fake("a", log)).close()),
-                    assertThrows(NoRoomException.class, () -> pool.pin("a", 40, () -> new Fake("a", log))),
-                    assertThrows(NoRoomException.class, () -> pool.hold("a working", 40)),
-                    assertThrows(NoRoomException.class, () -> pool.hold("a working", 40, ModelPool.Admission.EXISTING)));
+                    assertThrows(NoRoomException.class, () -> pool.acquire("a", 140, () -> new Fake("a", log)).close()),
+                    assertThrows(NoRoomException.class, () -> pool.pin("a", 140, () -> new Fake("a", log))),
+                    assertThrows(NoRoomException.class, () -> pool.hold("a working", 140)));
             for (var e : refused) {
+                assertTrue(e.getMessage().contains("Going over the budget would leave"), e.getMessage());
                 assertTrue(e.getMessage().contains("kept for the rest of it"), e.getMessage());
                 assertTrue(e.getMessage().contains("may read low on macOS"), e.getMessage());
             }
+            pool.hold("a working", 40, ModelPool.Admission.EXISTING).close();   // within the budget: let in
             machine.trust = Memory.Trust.FIRM;
-            var firm = assertThrows(NoRoomException.class, () -> pool.acquire("a", 40, () -> new Fake("a", log)).close());
+            var firm = assertThrows(NoRoomException.class, () -> pool.acquire("a", 140, () -> new Fake("a", log)).close());
             assertFalse(firm.getMessage().contains("macOS"), firm.getMessage());
+            var within = assertThrows(NoRoomException.class, () -> pool.acquire("a", 40, () -> new Fake("a", log)).close());
+            assertTrue(within.getMessage().contains("It fits in the budget, but would leave"), within.getMessage());
+            assertFalse(within.getMessage().contains("macOS"), within.getMessage());
             assertEquals(List.of(), log);
+        }
+    }
+
+    /**
+     * The warning of a load let in under the floor within the budget is said once per load, and only for such a load
+     * (#1440): not on a firm reading, which refuses it, nor for a load that keeps the floor. A load that unloads an idle
+     * model to fit the budget is warned of once, after the unload, and so is a hold that unloads nothing
+     * ({@link ModelPool.Admission#EXISTING}).
+     */
+    @Test
+    void theWarningOfALoadUnderTheFloorIsSaidOncePerLoadAndOnlyForOne() {
+        var machine = new Machine(520L);
+        List<String> log = new ArrayList<>();
+        var said = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var logger = java.util.logging.Logger.getLogger(ModelPool.class.getName());
+        var h = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) {
+                if (r.getMessage().contains(" is let in: ")) said.add(r.getMessage().split(" ")[0]);
+            }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        logger.addHandler(h);
+        try (var pool = on(machine, 100)) {   // floor 500
+            assertThrows(NoRoomException.class, () -> pool.acquire("firm", 40, () -> new Fake("firm", log)).close());
+            machine.trust = Memory.Trust.MAY_READ_LOW;
+            machine.free = 10_000L;
+            pool.acquire("a", 40, () -> new Fake("a", log)).close();   // 10 000 - 40 keeps the floor
+            machine.free = 520L;
+            pool.acquire("b", 50, () -> new Fake("b", log)).close();   // 40 + 50 within the budget, 520 - 50 under the floor
+            pool.acquire("c", 30, () -> new Fake("c", log)).close();   // 90 + 30 over it: a goes, then under the floor
+            machine.free = 510L;
+            pool.hold("w", 20, ModelPool.Admission.EXISTING).close();   // 80 + 20 within it, 510 - 20 under the floor
+            assertEquals(List.of("load a", "load b", "close a", "load c"), log);
+            assertEquals(List.of("b", "c", "w"), said);
+        } finally {
+            logger.removeHandler(h);
+        }
+    }
+
+    /**
+     * The warning of a load let in under the floor within the budget goes by the reading the load was let in on, not
+     * one taken after it (#1440): a load whose reading kept the floor isn't warned of because the next reading wouldn't.
+     * A request's load and a hold that unloads nothing ({@link ModelPool.Admission#EXISTING}) alike.
+     */
+    @Test
+    void theWarningOfALoadUnderTheFloorGoesByTheReadingItWasLetInOn() {
+        var machine = new Machine(520L);
+        machine.trust = Memory.Trust.MAY_READ_LOW;
+        List<String> log = new ArrayList<>();
+        var said = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var logger = java.util.logging.Logger.getLogger(ModelPool.class.getName());
+        var h = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) {
+                if (r.getMessage().contains(" is let in: ")) said.add(r.getMessage().split(" ")[0]);
+            }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        logger.addHandler(h);
+        try (var pool = on(machine, 100)) {   // floor 500
+            machine.next.add(10_000L);   // the load's own reading keeps the floor; any after it, 520, wouldn't
+            pool.acquire("a", 40, () -> new Fake("a", log)).close();
+            machine.next.add(10_000L);
+            pool.hold("w", 30, ModelPool.Admission.EXISTING).close();   // 40 + 30 within the budget, 520 - 30 under the floor
+            assertEquals(List.of("load a"), log);
+            assertEquals(List.of(), said);
+        } finally {
+            logger.removeHandler(h);
+        }
+    }
+
+    /**
+     * Within the budget, a reading that may be low ({@link Memory.Trust#MAY_READ_LOW}, a Mac's) doesn't hold a load to
+     * the floor (#1440): on a 32 GB Mac, with 11.2 GB read free, a 3.5 GB model that fits in the 21.3 GB budget would
+     * leave 7.7 GB, under the 8 GB floor, and is let in, with one warning that names it, the free memory read and the
+     * floor. No idle model is unloaded for the floor, and {@link ModelPool#room} agrees.
+     */
+    @Test
+    void withinTheBudgetAReadingThatMayReadLowWarnsAndLetsTheLoadIn() {
+        long g = 1L << 30;
+        var machine = new Machine(20 * g);
+        machine.trust = Memory.Trust.MAY_READ_LOW;
+        List<String> log = new ArrayList<>();
+        var said = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var logger = java.util.logging.Logger.getLogger(ModelPool.class.getName());
+        var h = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) {
+                if (r.getMessage().contains("qwen3-4b")) said.add(r.getLevel() + " " + r.getMessage());
+            }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        logger.addHandler(h);
+        try (var pool = new ModelPool(213 * g / 10, null, 8 * g, 213 * g / 10, new MemoryReader(machine, GpuReader.UNKNOWN),
+                new Stranded())) {
+            pool.acquire("embed", 6 * g / 10, () -> new Fake("embed", log)).close();   // idle
+            machine.free = 112 * g / 10;
+            assertTrue(pool.room("qwen3-4b", 35 * g / 10).fits(), "within the budget, on a reading that may be low");
+
+            List<ModelPool.Loading> told = new ArrayList<>();
+            pool.acquire("qwen3-4b", 35 * g / 10, 1, ModelPool.Admission.ON_DEMAND, null, false, null, told::add,
+                    () -> new Fake("qwen3-4b", log)).close();
+            assertEquals(List.of("load embed", "load qwen3-4b"), log, "embed isn't unloaded for the floor");
+            assertEquals(List.of(), told.getFirst().unloaded());
+            assertEquals(1, said.size(), said.toString());
+            String w = said.getFirst();
+            assertTrue(w.startsWith("WARNING "), w);
+            assertTrue(w.contains("11.2 GB") && w.contains("8 GB floor") && w.contains("may read low on macOS"), w);
+        } finally {
+            logger.removeHandler(h);
         }
     }
 
@@ -1035,6 +1172,15 @@ class ModelPoolTest {
             new ModelPool(20 * g, null, ModelPool.defaultFloorBytes(container), 0, container, new Stranded()).close();
             assertEquals(List.of("WARNING the 20 GB budget is over this process's 16 GB memory limit (of the machine's 64 GB) less"
                     + " the 4 GB floor: the floor refuses loads before the budget is full"), said);
+            said.clear();
+            // on a reading that may be low (a Mac's), the floor refuses only a load over the budget (#1440): within such
+            // a budget, nothing keeps the floor, and the warning says so rather than that the floor refuses loads
+            var mac = new MemoryReader(new MadeUp.Ram(new Memory.Room(20 * g, 32 * g), Memory.Trust.MAY_READ_LOW),
+                    GpuReader.UNIFIED);
+            new ModelPool(30 * g, null, 8 * g, 0, mac, new Stranded()).close();   // 30 > 32 - 8
+            assertEquals(List.of("WARNING the 30 GB budget is over this machine's 32 GB less the 8 GB floor: on macOS the"
+                    + " floor refuses only a load over the budget, so a load within it may leave the machine less than"
+                    + " the floor free"), said);
         } finally {
             log.removeHandler(h);
         }

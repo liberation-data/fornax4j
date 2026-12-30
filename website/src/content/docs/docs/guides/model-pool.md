@@ -62,9 +62,11 @@ Closing the pool unloads everything.
   of the budget, the load may still go over it while the floor holds. The floor is an eighth of the machine's memory
   (a container's limit, in one) and at least 16 GiB, but at most a quarter of it (`ModelPool.defaultFloorBytes()`;
   16 GiB where the machine's memory can't be read). On a Mac, free memory is macOS's own memory-pressure level, the
-  figure it goes by when it kills a process. It may read low while a model's file is mapped: a load that would break
-  the floor is refused all the same, and the refusal says the reading may be low on macOS. Where free memory can't be read, the budget alone decides: a load within
-  it is let in, one past it refused. Otherwise `acquire` throws a `NoRoomException` that says what the model needs,
+  figure it goes by when it kills a process. It may read low while a model's file is mapped, so on a Mac the floor
+  holds only a load over the budget: one within the budget that the reading says would break the floor is let in, with
+  a warning in the log naming the model, the free memory read and the floor, while one over the budget is refused, and
+  the refusal says the reading may be low on macOS. Where free memory can't be read, the budget alone decides: a load
+  within it is let in, one past it refused. Otherwise `acquire` throws a `NoRoomException` that says what the model needs,
   what is free and which models hold the rest, pinned ones included (`needed()`, `available()`, `budget()`,
   `floor()`, `holders()`). Nothing is unloaded for a load that is then refused, unless unloading idle models gives the
   machine back less memory than the pool counted on: it reads free memory again after each unload, and unloads the
@@ -84,8 +86,9 @@ Closing the pool unloads everything.
   | 256 GB | 32 GB |
 
 - **A budget over the machine's memory less the floor gets a warning.** Every load keeps the floor, so with a 120 GB
-  budget on a 121 GB machine whose floor is 16 GB, the floor refuses loads before the budget is full. The pool allows
-  it, and logs a warning when it is created (`System.Logger` `org.fornax4j.ModelPool`), once per process for a budget and floor, so that
+  budget on a 121 GB machine whose floor is 16 GB, the floor refuses loads before the budget is full; on a Mac, where
+  the floor refuses only a load over the budget, the warning says instead that a load within it may leave the machine
+  less than the floor free. The pool allows it, and logs a warning when it is created (`System.Logger` `org.fornax4j.ModelPool`), once per process for a budget and floor, so that
   each `Fornax.open()` doesn't repeat it; where the machine's memory can't be read, it says nothing. The default
   budget (below) is never over it.
 - **A pin, or an explicit load, makes room as a request's load does.** There is one way a model is let in
@@ -182,7 +185,8 @@ What a request makes beside its model can be held against the budget as well: `p
 `bytes` as a load of that size is admitted (idle models unloaded to make room and keep the floor, past the budget only
 while the floor holds; a `NoRoomException` naming `what` if not), and counts it until the hold is closed. Take it once the model is
 leased, so that the model isn't unloaded for its own request. `pool.hold(what, bytes, Admission.EXISTING)` unloads
-nothing, and must fit in the budget and keep the floor as things are: Fornax4j's calls hold that way where models load
+nothing, and must fit in the budget and keep the floor as things are (on a Mac, fitting in the budget is enough, as
+above): Fornax4j's calls hold that way where models load
 only when told to, as unloading the models loaded for one request's memory would leave the other requests refused. Fornax4j's stem
 separation and Whisper transcription hold their decoded audio and output this way, Studio's own Whisper transcription
 too: 15 minutes of a song into four stereo stems is about 2.7 GB.
