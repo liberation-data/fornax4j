@@ -725,6 +725,48 @@ class ModelPoolTest {
     }
 
     /**
+     * Within the budget, a reading that may be low ({@link Memory.Trust#MAY_READ_LOW}, a Mac's) doesn't hold a load to
+     * the floor (#1440): on a 32 GB Mac, with 11.2 GB read free, a 3.5 GB model that fits in the 21.3 GB budget would
+     * leave 7.7 GB, under the 8 GB floor, and is let in, with one warning that names it, the free memory read and the
+     * floor. No idle model is unloaded for the floor, and {@link ModelPool#room} agrees.
+     */
+    @Test
+    void withinTheBudgetAReadingThatMayReadLowWarnsAndLetsTheLoadIn() {
+        long g = 1L << 30;
+        var machine = new Machine(20 * g);
+        machine.trust = Memory.Trust.MAY_READ_LOW;
+        List<String> log = new ArrayList<>();
+        var said = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var logger = java.util.logging.Logger.getLogger(ModelPool.class.getName());
+        var h = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) {
+                if (r.getMessage().contains("qwen3-4b")) said.add(r.getLevel() + " " + r.getMessage());
+            }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        logger.addHandler(h);
+        try (var pool = new ModelPool(213 * g / 10, null, 8 * g, 213 * g / 10, new MemoryReader(machine, GpuReader.UNKNOWN),
+                new Stranded())) {
+            pool.acquire("embed", 6 * g / 10, () -> new Fake("embed", log)).close();   // idle
+            machine.free = 112 * g / 10;
+            assertTrue(pool.room("qwen3-4b", 35 * g / 10).fits(), "within the budget, on a reading that may be low");
+
+            List<ModelPool.Loading> told = new ArrayList<>();
+            pool.acquire("qwen3-4b", 35 * g / 10, 1, ModelPool.Admission.ON_DEMAND, null, false, null, told::add,
+                    () -> new Fake("qwen3-4b", log)).close();
+            assertEquals(List.of("load embed", "load qwen3-4b"), log, "embed isn't unloaded for the floor");
+            assertEquals(List.of(), told.getFirst().unloaded());
+            assertEquals(1, said.size(), said.toString());
+            String w = said.getFirst();
+            assertTrue(w.startsWith("WARNING "), w);
+            assertTrue(w.contains("11.2 GB") && w.contains("8 GB floor") && w.contains("may read low on macOS"), w);
+        } finally {
+            logger.removeHandler(h);
+        }
+    }
+
+    /**
      * To keep the floor, a load unloads idle unpinned models, least recently used first, as few as keep it, within the
      * budget too, and is told which; one in use never goes: with nothing idle, it is refused, nothing unloaded. A pin
      * makes room so too. {@link ModelPool#room} agrees with each: it fits where the load is let in, and not where it is
