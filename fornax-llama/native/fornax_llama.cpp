@@ -695,9 +695,6 @@ int eval_chunks(fornax_llama * h, const mtmd_input_chunks * chunks, int * out_po
     return 0;
 }
 
-// The template inputs of an OpenAI-style chat request: messages, tools, tool choice, thinking, a JSON schema, and
-// variables for the template: chat_template_kwargs as llama-server takes them, and reasoning_effort (gpt-oss's
-// low, medium or high), which is one of them.
 // Whether an OpenAI-style chat request asks for thinking: its own boolean enable_thinking, then chat_template_kwargs' one,
 // else on. The one reading for the prompt (chat_inputs) and the sampler (chat_sampling), so the two never disagree.
 bool chat_thinking(const common_json & req) {
@@ -709,6 +706,9 @@ bool chat_thinking(const common_json & req) {
     return true;
 }
 
+// The template inputs of an OpenAI-style chat request: messages, tools, tool choice, thinking, a JSON schema, and
+// variables for the template: chat_template_kwargs as llama-server takes them, and reasoning_effort (gpt-oss's
+// low, medium or high), which is one of them.
 common_chat_templates_inputs chat_inputs(const common_json & req) {
     common_chat_templates_inputs in;
     in.messages = common_chat_msgs_parse_oaicompat(req.at("messages"));
