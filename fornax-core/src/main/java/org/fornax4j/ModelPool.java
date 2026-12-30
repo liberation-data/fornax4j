@@ -1057,7 +1057,7 @@ public final class ModelPool implements AutoCloseable {
         OptionalLong withIdle = left.isEmpty() ? left : OptionalLong.of(left.getAsLong() + idle);
         if ((over && left.isEmpty()) || !keepsFloor(withIdle))
             throw floorRefusal(key, needed, withIdle, idle, requester, over);
-        List<Unloaded> unloaded = makeRoom(needed, requester, left);
+        List<Unloaded> unloaded = makeRoom(needed, requester);
         boolean overNow = heldBytes() + needed > budget;
         // an unload kept its memory: nothing goes past the budget then, whatever is free, and that is the reason
         if (overNow && stranded.bytes() > 0) throw noRoom(key);
@@ -1258,28 +1258,25 @@ public final class ModelPool implements AutoCloseable {
 
     /**
      * Unloads idle unpinned models, least recently used first, until {@code needed} fits in the budget and the machine
-     * would keep its floor: {@code left} (empty where free memory can't be read), the memory it would leave free before
-     * any is unloaded, and what each unload gives back besides. Returns those it unloaded.
+     * keeps its floor, by the free memory read again after each unload (where it can be read): a model's size is an
+     * estimate, and its unload may give back less, so the next one goes too rather than the load be refused while one
+     * is left. Returns those it unloaded.
      */
-    private List<Unloaded> makeRoom(long needed, Slot requester, OptionalLong left) {
+    private List<Unloaded> makeRoom(long needed, Slot requester) {
         List<Slot> idle = new ArrayList<>();
         for (Slot s : snapshot()) if (s != requester && s.model != null && !s.pinned) idle.add(s);
         idle.sort(Comparator.comparing(s -> s.lastUsed));
         long loaded = heldBytes();
-        long freed = 0;
         List<Unloaded> unloaded = new ArrayList<>();
         for (Slot s : idle) {
-            if (loaded + needed <= budget && (left.isEmpty() || left.getAsLong() + freed >= floor)) break;
+            if (loaded + needed <= budget && keepsFloor(leftAfter(needed, 0))) break;
             if (!s.tryAcquireAll()) continue;  // in use: never evicted
             try {
                 long size = s.size;
                 Duration last = s.churn().lastLoad();
                 boolean held = s.model != null;
                 try {
-                    if (closeModel(s, false, Why.ROOM)) {
-                        loaded -= size;
-                        freed += size;
-                    }
+                    if (closeModel(s, false, Why.ROOM)) loaded -= size;
                 } finally {
                     // dropped, whether or not its close gave its memory back: it is no longer loaded
                     if (held && s.model == null) unloaded.add(new Unloaded(s.key, size, last));

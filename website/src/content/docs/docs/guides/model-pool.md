@@ -66,7 +66,8 @@ Closing the pool unloads everything.
   it is let in, one past it refused. Otherwise `acquire` throws a `NoRoomException` that says what the model needs,
   what is free and which models hold the rest, pinned ones included (`needed()`, `available()`, `budget()`,
   `floor()`, `holders()`). Nothing is unloaded for a load that is then refused, unless unloading idle models gives the
-  machine back less memory than the pool counted on, which it checks once they are gone.
+  machine back less memory than the pool counted on: it reads free memory again after each unload, and unloads the
+  next idle model while the floor still doesn't hold, so it refuses only once none is left.
   `new ModelPool(budget, idleTimeout, floorBytes, pinCapBytes)` chooses the
   floor and the pin cap.
 
