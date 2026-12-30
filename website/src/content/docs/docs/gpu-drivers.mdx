@@ -183,6 +183,21 @@ java -Dfornax.allowCpu=true ...      # or: export FORNAX_ALLOW_CPU=true
 
 Fornax4j then runs, and logs a large warning that it is running on the CPU.
 
+### Embedding models and rerankers run on the CPU
+
+Small embedding models and rerankers are fast enough on a CPU, so these CPU-light models are not refused. An embedding
+model or reranker of at most 1 GB loads on the CPU when there is no GPU, without `allowCpu`. Every embedding model and
+reranker in the catalogue is that small: all-MiniLM-L6-v2 (25 MB) up to Qwen3 Reranker 0.6B (639 MB). Its load logs
+where it runs:
+
+```
+bge-m3-q8_0.gguf: running on the CPU: no GPU found
+```
+
+Any other model is refused with the error above: chat, vision, image, speech and the rest, and an embedding model over
+1 GB. A server lists where each loaded model runs as `runs_on` (`cpu` or `gpu`), and Fornax4j Studio shows a CPU badge
+on a model that runs on the CPU. `allowCpu` works as before, and runs every model on the CPU.
+
 If the error says Fornax **has no Vulkan loader** (`libvulkan.so.1`), install the loader package from
 [step 2](#2-amd-or-intel-install-mesas-vulkan-driver) (`vulkan-loader`, `libvulkan1` or `vulkan-icd-loader`).
 

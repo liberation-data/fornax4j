@@ -30,6 +30,13 @@ Fornax4j stops rather than run a GPU build on the CPU. Install your GPU's driver
 has the steps for each distribution and for Windows, and how to check with `vulkaninfo --summary`. To run on the CPU
 anyway, set `-Dfornax.allowCpu=true` (or `FORNAX_ALLOW_CPU=true`).
 
+### CPU-light models
+
+An embedding model or reranker of at most 1 GB is not refused: with no GPU, it loads on the CPU, and its load logs
+"`<model>`: running on the CPU: no GPU found". Only those load. Any other model still gets the error above, unless
+`allowCpu` is set. [Installing GPU drivers](/docs/gpu-drivers/#embedding-models-and-rerankers-run-on-the-cpu) has the
+details.
+
 ## When a model's output looks wrong
 
 1. **Compare against the engine's own tool first.** Before guessing at causes, run the same settings through the
