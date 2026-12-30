@@ -660,6 +660,25 @@ class ModelPoolTest {
         }
     }
 
+    /**
+     * A model's size is an estimate, and unloading one may give the machine back less than it: the load then unloads the
+     * next idle model too, least recently used first, rather than be refused while one is left that would keep the
+     * floor. Here old, counted at 30, holds only 10 of the machine's memory: with it gone, c's 80 would still leave 490,
+     * under the floor of 500; with new gone too, 520.
+     */
+    @Test
+    void anUnloadThatGivesBackLessThanItsSizeUnloadsTheNext() {
+        List<String> log = new ArrayList<>();
+        var machine = new Machine(600L);
+        try (var pool = on(machine, 1000)) {
+            pool.acquire("old", 30, () -> new Resident(machine, "old", 10, log)).close();
+            pool.acquire("new", 30, () -> new Resident(machine, "new", 30, log)).close();   // 560 free
+            pool.acquire("c", 80, () -> new Resident(machine, "c", 80, log)).close();
+            assertEquals(List.of("load old", "load new", "close old", "close new", "load c"), log);
+            assertEquals(520L, machine.free);
+        }
+    }
+
     @Test
     void pinnedModelsStayUnderThePinCap() {
         List<String> log = new ArrayList<>();
