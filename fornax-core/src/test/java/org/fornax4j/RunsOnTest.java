@@ -37,6 +37,20 @@ class RunsOnTest {
         assertEquals(ModelInfo.GPU, LocalRuntime.runsOn(entry(plain)), "a model that isn't a GpuWork is taken to be on it");
     }
 
+    /**
+     * A GPU build's model let run on the CPU for want of a GPU ({@code fornax.allowCpu}) runs there, though its library
+     * is a GPU build: a model of any engine, not only llama.cpp's, which says so itself. Before any did, on the GPU.
+     */
+    @Test void aGpuBuildsModelLetRunOnTheCpuIsListedSo() {
+        var latch = new NativesLatch(() -> null, () -> true, (k, v) -> {});
+        GpuWork gpuBuild = new Placed(false);
+        assertFalse(latch.onCpu(gpuBuild), "no GPU build let run on the CPU yet");
+        assertTrue(latch.runOnCpu());
+        assertTrue(latch.onCpu(gpuBuild), "allowCpu let it run on the CPU");
+        assertTrue(new NativesLatch(() -> null, () -> false, (k, v) -> {}).onCpu(new Placed(true)),
+                "a CPU build's");
+    }
+
     @Test void aModelNotLoadedRunsNowhere() {
         assertNull(LocalRuntime.runsOn(null));
         var pool = new ModelPool(1L << 30, null);
