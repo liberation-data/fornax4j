@@ -903,7 +903,9 @@ public final class ModelPool implements AutoCloseable {
      * Logs a warning when the budget is over the machine's memory (a container's limit, in one:
      * {@link MemoryReader#allowed}, which the default budget is worked out from) less the pool's floor (the scaled
      * default unless the owner chose one, so the default budget on a 32 GiB machine isn't warned of). Every load keeps
-     * the floor, so with such a budget the floor refuses loads before the budget is full. Not refused: the budget is
+     * the floor, so with such a budget the floor refuses loads before the budget is full; on a reading that may be low
+     * (a Mac's), where the floor refuses only a load over the budget (#1440), the warning says that a load within it may
+     * leave the machine less than the floor free instead. Not refused: the budget is
      * the owner's choice, sizes are estimates, and a machine that runs nothing else may be given all of it. Where the machine's memory can't be read, nothing is said. Said once per
      * process for a budget and floor ({@link #warned}): {@code Fornax.open()} makes a pool each time, and the same
      * settings would otherwise warn on every open.
@@ -912,9 +914,12 @@ public final class ModelPool implements AutoCloseable {
         OptionalLong allowed = memory.allowed();
         if (allowed.isEmpty() || budget <= allowed.getAsLong() - floor) return;
         if (!warned.add(List.of(budget, floor))) return;
+        boolean mayReadLow = memory.room(false).map(Memory.Room::trust).orElse(Memory.Trust.FIRM)
+                == Memory.Trust.MAY_READ_LOW;
         System.getLogger(ModelPool.class.getName()).log(System.Logger.Level.WARNING, "the " + NoRoomException.gb(budget)
-                + " budget is over " + Budget.memory(memory) + " less the "
-                + NoRoomException.gb(floor) + " floor: the floor refuses loads before the budget is full");
+                + " budget is over " + Budget.memory(memory) + " less the " + NoRoomException.gb(floor) + " floor: "
+                + (mayReadLow ? "on macOS the floor refuses only a load over the budget, so a load within it may leave"
+                        + " the machine less than the floor free" : "the floor refuses loads before the budget is full"));
     }
 
     /** Bytes of failed models whose close hasn't returned yet. For tests. */

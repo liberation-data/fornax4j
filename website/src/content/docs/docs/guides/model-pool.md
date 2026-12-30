@@ -86,8 +86,9 @@ Closing the pool unloads everything.
   | 256 GB | 32 GB |
 
 - **A budget over the machine's memory less the floor gets a warning.** Every load keeps the floor, so with a 120 GB
-  budget on a 121 GB machine whose floor is 16 GB, the floor refuses loads before the budget is full. The pool allows
-  it, and logs a warning when it is created (`System.Logger` `org.fornax4j.ModelPool`), once per process for a budget and floor, so that
+  budget on a 121 GB machine whose floor is 16 GB, the floor refuses loads before the budget is full; on a Mac, where
+  the floor refuses only a load over the budget, the warning says instead that a load within it may leave the machine
+  less than the floor free. The pool allows it, and logs a warning when it is created (`System.Logger` `org.fornax4j.ModelPool`), once per process for a budget and floor, so that
   each `Fornax.open()` doesn't repeat it; where the machine's memory can't be read, it says nothing. The default
   budget (below) is never over it.
 - **A pin, or an explicit load, makes room as a request's load does.** There is one way a model is let in
