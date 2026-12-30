@@ -423,7 +423,8 @@ public final class ModelPool implements AutoCloseable {
      * Borrows the model under {@code key}, loading it with {@code loader} if it isn't loaded
      * ({@link Admission#ON_DEMAND}).
      * @throws NoRoomException if, even once idle unpinned models are unloaded, it would break the free-memory floor
-     *                         (within the budget or over it), or go over the budget where free memory can't be read
+     *                         (within the budget or over it; on a Mac, only over it), or go over the budget where
+     *                         free memory can't be read
      */
     public <M extends AutoCloseable> Lease<M> acquire(String key, long sizeBytes, Supplier<M> loader) {
         return acquire(key, sizeBytes, 1, loader);
