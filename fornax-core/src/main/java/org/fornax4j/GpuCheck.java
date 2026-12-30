@@ -14,13 +14,16 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
@@ -207,10 +210,10 @@ final class GpuCheck {
     }
 
     /** How many GPUs each runtime has, counted once a JVM ({@link #counter}): the answer doesn't change while it runs. */
-    private static final java.util.Map<Gpu, OptionalInt> counts = new java.util.EnumMap<>(Gpu.class);
+    private static final Map<Gpu, OptionalInt> counts = new EnumMap<>(Gpu.class);
 
     /** What counts a runtime's GPUs: {@link #gpus}, or a test's. */
-    static java.util.function.Function<Gpu, OptionalInt> counter = GpuCheck::gpus;
+    static Function<Gpu, OptionalInt> counter = GpuCheck::gpus;
 
     private static OptionalInt counted(Gpu gpu) { return counts.computeIfAbsent(gpu, counter); }
 

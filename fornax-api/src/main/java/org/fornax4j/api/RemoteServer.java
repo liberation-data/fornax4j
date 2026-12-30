@@ -863,9 +863,10 @@ final class RemoteServer {
      * {@code disk_bytes}, whether it is {@code pinned}, why its last download failed ({@code state.error}), and its
      * {@code context_length} and {@code max_context_length}, its {@code kind}, its {@code title} (its id, from a
      * server from before titles were listed), a speech model's {@code voices} (none, not known, from a server from
-     * before voices were listed) and where a loaded model runs, {@code runs_on} (null, not known, where left out). What a server doesn't say is the not-loaded model's: an older
-     * server, without the model routes, holds nothing it can say; a size it leaves out (a model not wholly on disk, or a
-     * server from before sizes were listed) is -1, not known.
+     * before voices were listed) and where a loaded model runs, {@code runs_on} (null, not known, where left out).
+     * What a server doesn't say is the not-loaded model's: an older server, without the model routes, holds nothing it
+     * can say; a size it leaves out (a model not wholly on disk, or a server from before sizes were listed) is -1, not
+     * known.
      */
     private static ModelInfo info(Map<String, Object> m) {
         if (m == null || !(m.get("id") instanceof String id)) return null;
