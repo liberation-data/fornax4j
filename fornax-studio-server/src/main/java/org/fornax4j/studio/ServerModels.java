@@ -176,6 +176,8 @@ final class ServerModels implements ModelListing {
                 "defaults", model.defaults(), "loaded", m.state() == ModelInfo.State.LOADED, "inUse", false,
                 "loading", m.state() == ModelInfo.State.LOADING, "lastUsed", null, "loadSeconds", null, "stub", false,
                 "license", model.license(), "pinned", m.pinned(), "residentBytes", m.residentBytes(), "download", download,
+                // where it runs while loaded, cpu or gpu, as the server lists it (#1436): for the page's CPU badge
+                "runsOn", m.runsOn(),
                 // the server's own traits for it, as its /v1/models lists them: tools for a chat model that calls them,
                 // image and image_edit for an image model that draws and edits
                 "capabilities", Catalog.wire(m.capabilities()),

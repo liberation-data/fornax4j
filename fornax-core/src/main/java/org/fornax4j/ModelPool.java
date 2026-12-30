@@ -826,7 +826,7 @@ public final class ModelPool implements AutoCloseable {
         boolean loading = p != null || m == null && s.reserved > 0;
         return new Entry(s.key, s.size, m != null, s.use.availablePermits() < s.concurrency, s.lastUsed,
                 p != null, p == null ? Double.NaN : p.value(), s.pinned, m != null || loading || s.pinned ? variant : null,
-                s.churn(), false);
+                s.churn(), m instanceof GpuWork w && w.onCpu());
     }
 
     /** Estimated bytes held by loaded models. */

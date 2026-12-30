@@ -25,7 +25,9 @@ interface ModelListing {
      * {@code maxContextLength} (the window it was trained for; null where unknown), {@code residentBytes}, what it
      * holds of memory while loading or loaded (on this computer's side the pool's estimate of it, its variants with
      * another text encoder included; on a server's what the server says, KV cache included; 0 when it holds nothing,
-     * and from a server that doesn't say); on a server's side also {@code download}: null,
+     * and from a server that doesn't say), {@code runsOn}, where it runs while loaded ({@code cpu} or {@code gpu},
+     * #1436: the CPU badge's; null while not loaded, and from a server that doesn't say); on a server's side also
+     * {@code download}: null,
      * {@code {state: downloading, progress}} or {@code {state: failed, code,
      * message, failure}}, failure in a download's error event's shape), with this computer's {@code budgetBytes},
      * {@code loadedBytes}, {@code gpu} and {@code stubs};

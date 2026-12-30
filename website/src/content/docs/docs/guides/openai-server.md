@@ -102,6 +102,11 @@ each left out where it doesn't. A model whose voices aren't known without loadin
  "capabilities": ["speech"]}
 ```
 
+A loaded model has `runs_on`, where it runs: `gpu`, or `cpu` for a model on a CPU build, an embedding model or
+reranker loaded on the CPU because the machine has no GPU ([CPU-light models](/docs/troubleshooting/#cpu-light-models)),
+or one loaded with `allowCpu`. It is left out for a model not loaded or still loading. Fornax4j Studio shows a CPU badge
+by it.
+
 `resident_bytes` is what a model loading or loaded holds of `--budget-gb`, as the pool counts it (its files' size,
 plus a llama.cpp chat model's KV cache, or a song model's working memory), and 0 otherwise, so a host can show what is
 using the memory. `size_bytes` is what loading the model takes of `--budget-gb`, loaded or not, and `disk_bytes` its

@@ -1080,7 +1080,8 @@ public final class LocalRuntime implements AutoCloseable {
 
     /** Where a loaded model runs ({@link ModelInfo#runsOn}): null for one not loaded, or still loading. */
     static String runsOn(ModelPool.Entry e) {
-        return null;
+        if (e == null || !e.loaded()) return null;
+        return e.onCpu() ? ModelInfo.CPU : ModelInfo.GPU;
     }
 
     /**

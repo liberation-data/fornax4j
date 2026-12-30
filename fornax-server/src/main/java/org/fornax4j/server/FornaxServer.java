@@ -1737,6 +1737,8 @@ public final class FornaxServer implements AutoCloseable {
         if (m.sizeBytes() >= 0) out.put("size_bytes", m.sizeBytes());
         if (m.diskBytes() >= 0) out.put("disk_bytes", m.diskBytes());
         out.put("pinned", m.pinned());
+        // where a loaded model runs, cpu or gpu (#1436): left out, not null, for one not loaded
+        if (m.runsOn() != null) out.put("runs_on", m.runsOn());
         // Left out, not null, where the model's file doesn't say
         if (m.facts().dimensions() != null) out.put("dimensions", m.facts().dimensions());
         // the context it has (loaded with, or a load without a size would give it), and the longest it was trained for
