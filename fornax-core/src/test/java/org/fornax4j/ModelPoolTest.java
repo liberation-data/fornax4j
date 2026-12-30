@@ -1359,6 +1359,23 @@ class ModelPoolTest {
     }
 
     /**
+     * A hold refused, as a request's load would hold it or where models load only when told to, counts nothing against
+     * the floor after (#1428): with 600 free and a floor of 500, a hold of 150 is refused, and a load of 100 that leaves
+     * exactly 500 is still let in.
+     */
+    @Test
+    void aHoldRefusedCountsNothingAgainstTheFloor() {
+        try (var pool = on(new Machine(600L), 1000)) {
+            assertThrows(NoRoomException.class, () -> pool.hold("STEMS:x separating 9 s of audio", 150));
+            assertThrows(NoRoomException.class,
+                    () -> pool.hold("STEMS:x separating 9 s of audio", 150, ModelPool.Admission.EXISTING));
+            assertEquals(0, pool.workingBytes());
+            assertTrue(pool.room("a", 100).fits());
+            assertFalse(pool.room("a", 101).fits());
+        }
+    }
+
+    /**
      * A hold that doesn't fit, with the models in use and going over the budget breaking the floor, is refused as a
      * load would be, naming what it is for; models in use aren't unloaded for it, and nothing is held.
      */
