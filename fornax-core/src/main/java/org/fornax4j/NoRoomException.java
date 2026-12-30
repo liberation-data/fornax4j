@@ -6,10 +6,11 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * {@link ModelPool} won't load a model: it doesn't fit, and making room would mean unloading a model it may not unload
- * (one in use, or pinned), or going over the budget would leave the machine less free memory than the pool's floor. Or,
- * for a pin, the pinned models would be over the pool's pin cap. Nothing was unloaded for it, unless unloading idle
- * models gave the machine back less memory than the pool counted on, which it checks once they are gone.
+ * {@link ModelPool} won't load a model: making room would mean unloading a model it may not unload (one in use, or
+ * pinned), as loading it would leave the machine less free memory than the pool's floor, within the budget or over it,
+ * or go over the budget where it may not. Or, for a pin, the pinned models would be over the pool's pin cap. Nothing
+ * was unloaded for it, unless unloading idle models gave the machine back less memory than the pool counted on, which
+ * it checks once they are gone.
  * <p>
  * It isn't a failure of the model or the request: the same request goes through once memory is freed, by unloading or
  * unpinning a model, or by raising the budget. So its message says how much is needed, how much is free and which models

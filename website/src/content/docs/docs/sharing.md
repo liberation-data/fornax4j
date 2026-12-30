@@ -62,7 +62,7 @@ An example (every value in it is made up):
   "url": "http://127.0.0.1:54154",
   "port": 54154,
   "pid": 41237,
-  "version": "0.4.10",
+  "version": "0.4.11",
   "token": "kM3v...43 characters, base64url, no padding",
   "started": "2026-12-18T05:12:09Z",
   "pidStarted": "2026-12-18T05:12:07.412Z"
@@ -215,7 +215,7 @@ The install record is `~/.local/share/fornax/install.json` under the account's h
 example (the path, version and time are made up):
 
 ```json
-{"format": 1, "launcher": "/home/jo/.local/share/fornax/fornax-cli-0.4.10/bin/fornax", "version": "0.4.10",
+{"format": 1, "launcher": "/home/jo/.local/share/fornax/fornax-cli-0.4.11/bin/fornax", "version": "0.4.11",
  "installedBy": "install.sh", "installedAt": "2026-12-25T01:02:03Z"}
 ```
 
@@ -292,7 +292,7 @@ RWQqPxF2OV9ctlwlyfWy16Pjj6AVjtQtmNb9ywEJl9t8q0cN8GE4h1ZU
 Releases sign in minisign's legacy mode (`minisign -S -l`): each signature is Ed25519 over the file itself, algorithm
 `Ed`, so any Ed25519 library checks it, with no BLAKE2b (Java's own `Signature.getInstance("Ed25519")` does;
 fornax-api's checker is `org.fornax4j.api.internal.Minisign`). The manifest, `SHA256SUMS` and each archive are signed,
-and each trusted comment names the file and the version: `file:manifest.json version:0.4.10`.
+and each trusted comment names the file and the version: `file:manifest.json version:0.4.11`.
 
 Today's archives are the `fornax-cli` zips that install.sh installs, keyed by the platform their names end in
 (`linux-x86_64-vulkan`, `macos-aarch64-metal`); `installedSize` is the zip's unzipped total. Until an older fornax-api
@@ -302,24 +302,24 @@ digests are made up):
 ```json
 {
   "format": 1,
-  "version": "0.4.10",
+  "version": "0.4.11",
   "line": "0.4",
   "released": "2027-01-08T10:00:00Z",
-  "minimumClient": "0.4.10",
+  "minimumClient": "0.4.11",
   "platforms": {
     "linux-x86_64-vulkan": {
-      "url": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-cli-0.4.10-linux-x86_64-vulkan.zip",
+      "url": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.11/fornax-cli-0.4.11-linux-x86_64-vulkan.zip",
       "size": 98500000,
       "installedSize": 214000000,
       "sha256": "9f2c...64 hex digits",
-      "signature": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-cli-0.4.10-linux-x86_64-vulkan.zip.minisig"
+      "signature": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.11/fornax-cli-0.4.11-linux-x86_64-vulkan.zip.minisig"
     },
     "macos-aarch64-metal": {
-      "url": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-cli-0.4.10-macos-aarch64-metal.zip",
+      "url": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.11/fornax-cli-0.4.11-macos-aarch64-metal.zip",
       "size": 83000000,
       "installedSize": 181000000,
       "sha256": "0b7e...64 hex digits",
-      "signature": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-cli-0.4.10-macos-aarch64-metal.zip.minisig"
+      "signature": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.11/fornax-cli-0.4.11-macos-aarch64-metal.zip.minisig"
     }
   }
 }
@@ -366,7 +366,7 @@ Per user, in Fornax4j's own place, never inside an app's folder: `~/.local/share
 Linux and macOS alike. It is a fixed place, so every app finds it without anyone's environment: `HOME` and
 `XDG_DATA_HOME` don't move it.
 
-Each version goes in its own folder there (`fornax-cli-0.4.10/`), a `current` link points at the one in use, and the
+Each version goes in its own folder there (`fornax-cli-0.4.11/`), a `current` link points at the one in use, and the
 install record (`install.json`, above) sits beside them, where `SharedServer` reads it. Earlier versions stay beside
 the new one, and `current` switches by an atomic rename, so an update or a rollback is a switch, not an overwrite. A
 person who installs with install.sh may set `FORNAX_HOME` to put the versions elsewhere, but the record always stays in
@@ -415,12 +415,12 @@ updates, so that a launcher it wrote before isn't left behind with an older one'
 
 ### Compatibility lines
 
-- A server's line is `0.y` before 1.0 (`0.4.10` is on `0.4`) and the major version from 1.0 (`1.2.3` is on `1`).
+- A server's line is `0.y` before 1.0 (`0.4.11` is on `0.4`) and the major version from 1.0 (`1.2.3` is on `1`).
   `GET /v1/info` says it as `line`, and fornax-api's `CompatibilityLine.of(version)` computes it.
 - Within a line, a release never breaks an app that works with an earlier release of that line. A breaking change
   starts a new line.
 - <a id="rule-4-1" href="#rule-4-1">**Rule 4.1**</a> An app MUST declare the range it works with, not only a minimum.
-  fornax-api's default is the app's own line at its version or later (`[0.4.10,0.5)` for an app on 0.4.10);
+  fornax-api's default is the app's own line at its version or later (`[0.4.11,0.5)` for an app on 0.4.11);
   `versions("0.4")` or an interval says another. A bare version is refused, as it could mean "exactly" or "or later".
 - A server outside the range is `IncompatibleServer`, and is left running.
 - There are two checks, one each way. The app's own range, through `SharedServer.Options`' `versions(...)`, says the
@@ -475,7 +475,7 @@ The file, in Fornax4j's install folder:
     {
       "id": "org.example.app",
       "name": "Example App",
-      "versions": "[0.4.10,0.5)",
+      "versions": "[0.4.11,0.5)",
       "appVersion": "2.3.0",
       "registered": "2026-12-27T09:00:00Z",
       "lastSeen": "2026-12-27T09:00:00Z"
@@ -529,6 +529,30 @@ The file, in Fornax4j's install folder:
 - <a id="rule-6-3" href="#rule-6-3">**Rule 6.3**</a> **Load, unload and pin through the server**
   ([Load, unload and pin](/docs/guides/openai-server/#load-unload-and-pin)). An app SHOULD pin only what the person
   asked to keep loaded.
+- <a id="rule-6-4" href="#rule-6-4">**Rule 6.4**</a> **Import a model file an app ships through the server**
+  ([Importing a model file](/docs/guides/openai-server/#importing-a-model-file)). An app that carries a model file
+  of the catalogue SHOULD put it into the one cache with `POST /v1/models/{id}/import`, never by writing the cache's
+  layout itself, so that its file is placed under the same locks as a download. The route makes the server read a
+  file at a path the caller names on the server's machine. That is sound only because of what the server does with
+  it, which this rule fixes:
+  - The path MUST be absolute and name a regular file (a link to one is followed); a relative path, a folder or
+    nothing there is refused, and nothing is read.
+  - The server MUST place the file only when its bytes have the sha256 Fornax4j's own catalogue pins for the model's
+    file, at the repo and commit the catalogue pins. The caller names the model, never the repo, commit, path or
+    sha256: a name the catalogue doesn't pin is refused. The server MUST NOT treat the file as anything but those
+    bytes.
+  - Bytes with another sha256 MUST leave nothing behind in the cache, and the caller is told so
+    (`checksum_mismatch`), without the sha256 the file has.
+  - The server MUST read no more of the file than the size it had when checked, plus one byte: a file swapped since
+    for one that never ends (`/dev/zero`) or a bigger one is refused the same way.
+  - The route MUST be behind the same API key as `/download`, and MUST be off wherever `/download` is off.
+  - Where an access policy decides, it MUST decide the import as a download of the model before the path is looked
+    at: a caller it refuses is refused alike whether or not anything is at the path.
+  - An entry already in the file's place that isn't the catalogue's bytes, or isn't a file of the cache's layout, MUST
+    be left as it is, and said (`wrong`, `other`).
+
+  An app MAY import its file at every start: a file already in place (`present`) costs the server a few stats and no
+  read.
 - **Asking by role and size.** An app can ask for "a chat model for summaries, the largest that fits this machine"
   rather than a model's name, and Fornax4j picks from a role catalogue by the GPU memory free. Or it names a model from
   the [catalogue](/docs/models/).
@@ -699,6 +723,7 @@ here, its MUSTs always and its SHOULDs as RFC 2119 says.
 - [Rule 6.1](#rule-6-1): one model cache
 - [Rule 6.2](#rule-6-2): asking before a model download
 - [Rule 6.3](#rule-6-3): pinning
+- [Rule 6.4](#rule-6-4): importing a model file an app ships
 - [Rule 7.1](#rule-7-1): `X-Fornax-Priority: background`
 - [Rule 7.2](#rule-7-2): work waiting for the GPU
 - [Rule 8.1](#rule-8-1): a server of its own

@@ -4,8 +4,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.api.ListenEvent;
 import org.fornax4j.api.ListenOptions;
+import org.fornax4j.api.ListenProgress;
 import org.fornax4j.api.Transcription;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -736,6 +738,191 @@ class ListeningTest {
         var s = open(ListenOptions.of(RATE));
         assertThrows(IllegalArgumentException.class, () -> s.feed(new float[0]));
         assertThrows(IllegalArgumentException.class, () -> s.feed(new float[] {0, Float.NaN}));
+    }
+
+    // ---- keeping up ----
+
+    /** The progress told, and the threads it was told on. */
+    static final class Progress implements Consumer<ListenProgress> {
+        final List<ListenProgress> all = new CopyOnWriteArrayList<>();
+        final List<String> threads = new CopyOnWriteArrayList<>();
+
+        @Override public void accept(ListenProgress p) {
+            threads.add(Thread.currentThread().getName());
+            all.add(p);
+        }
+    }
+
+    static final Duration FRAME = Duration.ofNanos(512 * 62_500L);
+
+    /** Behind by no more than the detector's part-frame, as a stream that keeps up is. */
+    static void nearZero(Listening s) {
+        Duration b = s.backlog().orElseThrow();
+        assertTrue(b.compareTo(FRAME) < 0, "behind by " + b);
+    }
+
+    /**
+     * A model held in a read: the audio fed meanwhile is all owed, in the audio's time, and once it lets go the stream
+     * catches up to near zero.
+     */
+    @Test
+    void theBacklogGrowsWhileTheModelIsHeldAndFallsOnceItCatchesUp() throws Exception {
+        decoder.block();
+        var s = open(ListenOptions.of(RATE));
+        feed(s, new Script().words(0, 3).samples, CHUNK);
+        assertTrue(decoder.entered.tryAcquire(20, TimeUnit.SECONDS), "a read under way");
+        feed(s, new Script().words(3, 13).samples, CHUNK);   // 4 s more while it reads
+        Duration held = s.backlog().orElseThrow();
+        assertTrue(held.compareTo(Duration.ofSeconds(4)) >= 0 && held.compareTo(Duration.ofSeconds(5)) <= 0,
+                "the 4 s fed since, and the little of the first part not heard yet: " + held);
+        decoder.unblock();
+        s.finish().get(20, TimeUnit.SECONDS);
+        nearZero(s);
+    }
+
+    /**
+     * Through speech, silence a detector hears and drops, and an endpoint's wait, a stream that keeps up owes nothing; at
+     * 48 kHz, too, counted in the audio's time rather than its frames.
+     */
+    @Test
+    void aStreamThatKeepsUpOwesNothingThroughSpeechSilenceAndEndpointsAtAnyRate() throws Exception {
+        float[] at16 = new Script().silence(10).words(0, 5).silence(2).samples;
+        var s = open(ListenOptions.of(RATE));
+        feed(s, at16, CHUNK);
+        s.finish().get(20, TimeUnit.SECONDS);
+        nearZero(s);
+        assertEquals(List.of("SpeechStarted", "SpeechEnded", "Final"), events.kinds(), "the silence and the endpoint heard");
+
+        float[] at48 = new float[at16.length * 3];
+        for (int i = 0; i < at48.length; i++) at48[i] = at16[i / 3];
+        var t = open(ListenOptions.of(48_000));
+        feed(t, at48, CHUNK * 3);
+        t.finish().get(20, TimeUnit.SECONDS);
+        nearZero(t);
+
+        for (int rate : new int[] {8_000, 44_100}) {   // rates 16 kHz doesn't divide: down and up
+            float[] at = new float[(int) ((long) at16.length * rate / RATE)];
+            for (int i = 0; i < at.length; i++) at[i] = at16[(int) ((long) i * RATE / rate)];
+            var u = open(ListenOptions.of(rate));
+            feed(u, at, rate / 50);
+            u.finish().get(20, TimeUnit.SECONDS);
+            nearZero(u);
+        }
+    }
+
+    /** Closed or failed, it owes nothing. */
+    @Test
+    void aStreamClosedOrFailedOwesNothing() throws Exception {
+        decoder.block();
+        var s = open(ListenOptions.of(RATE));
+        feed(s, new Script().words(0, 3).samples, CHUNK);
+        assertTrue(decoder.entered.tryAcquire(20, TimeUnit.SECONDS));
+        feed(s, new Script().words(3, 8).samples, CHUNK);
+        assertTrue(s.backlog().orElseThrow().compareTo(Duration.ofSeconds(1)) > 0);
+        s.close();
+        assertEquals(Duration.ZERO, s.backlog().orElseThrow());
+
+        var failed = open(ListenOptions.of(RATE));
+        failed.feed(new float[61 * RATE]);   // past what it holds: it fails at once, none of this heard
+        assertEquals(Duration.ZERO, failed.backlog().orElseThrow());
+    }
+
+    /**
+     * The audio fed less that heard, at 16 kHz whatever the caller's rate; read on two threads a feed apart, heard may
+     * be ahead of fed for a moment, which is none behind, never a negative backlog.
+     */
+    @Test
+    void behindIsCountedAtSixteenKilohertzAndNeverBelowZero() {
+        assertEquals(16_000, Listening.behind(48_000, 48_000, 0));
+        assertEquals(8_000, Listening.behind(44_100, 44_100, 8_000));
+        assertEquals(0, Listening.behind(8_000, 8_000, 16_000));
+        assertEquals(0, Listening.behind(320, 16_000, 512), "heard read after a feed it hasn't seen counted");
+    }
+
+    /** With no listener, no timer: nothing is told, and nothing is scheduled to. */
+    @Test
+    void noListenerKeepsNoTimer() {
+        assertFalse(open(ListenOptions.of(RATE)).tellingProgress());
+    }
+
+    /**
+     * A model stuck in a read gives no events, but progress is still told, on the events' thread, the backlog growing
+     * as the audio comes and what was heard standing still.
+     */
+    @Test
+    void progressIsToldWhileTheModelIsStuck() throws Exception {
+        decoder.block();
+        var progress = new Progress();
+        var s = open(ListenOptions.of(RATE).withProgress(Duration.ofMillis(100), progress));
+        assertTrue(s.tellingProgress());
+        feed(s, new Script().words(0, 3).samples, CHUNK);
+        assertTrue(decoder.entered.tryAcquire(20, TimeUnit.SECONDS), "a read under way");
+        await(() -> events.all.size() == 1, "its speech's start, given before the read");
+        int before = events.all.size();
+        feed(s, new Script().words(3, 8).samples, CHUNK);   // 2 s more
+        await(() -> !progress.all.isEmpty()
+                && progress.all.getLast().backlog().compareTo(Duration.ofSeconds(2)) >= 0, "the backlog told");
+        int told = progress.all.size();
+        await(() -> progress.all.size() >= told + 2, "told again, the read still stuck");
+        assertEquals(before, events.all.size(), "no event meanwhile");
+        var last = progress.all.getLast();
+        assertTrue(last.backlog().compareTo(Duration.ofSeconds(2)) >= 0, "still behind: " + last);
+        assertEquals(progress.all.get(told - 1).processed(), last.processed(), "nothing heard meanwhile");
+        assertTrue(progress.threads.stream().allMatch(n -> n.endsWith("-events")), progress.threads.toString());
+        decoder.unblock();
+        s.finish().get(20, TimeUnit.SECONDS);
+        int caught = progress.all.size();
+        await(() -> progress.all.size() > caught + 1, "told once caught up");
+        assertTrue(progress.all.getLast().backlog().compareTo(FRAME) < 0, "caught up: " + progress.all.getLast());
+    }
+
+    /** Once closed, nothing more is told, and the timer is gone. */
+    @Test
+    void nothingIsToldOnceClosed() throws Exception {
+        var progress = new Progress();
+        var s = open(ListenOptions.of(RATE).withProgress(Duration.ofMillis(100), progress));
+        await(() -> progress.all.size() >= 2, "told while open");
+        s.close();
+        assertFalse(s.tellingProgress(), "cancelled");
+        int told = progress.all.size();
+        Thread.sleep(400);
+        assertEquals(told, progress.all.size());
+    }
+
+    /** A progress listener that throws fails the stream with what it threw, as the event callback's would. */
+    @Test
+    void aProgressListenerThatThrowsEndsTheStream() throws Exception {
+        var thrown = new IllegalStateException("the meter's bug");
+        var told = new AtomicInteger();
+        var s = open(ListenOptions.of(RATE).withProgress(Duration.ofMillis(100), p -> {
+            told.incrementAndGet();
+            throw thrown;
+        }));
+        await(() -> !events.all.isEmpty() && events.all.getLast() instanceof ListenEvent.Failed, "the Failed");
+        assertSame(thrown, ((ListenEvent.Failed) events.all.getLast()).error());
+        assertTrue(done.await(20, TimeUnit.SECONDS));
+        assertFalse(s.tellingProgress(), "cancelled with the failure");
+        assertEquals(Duration.ZERO, s.backlog().orElseThrow());
+        Thread.sleep(400);
+        assertEquals(1, told.get(), "nothing told after the Failed");
+    }
+
+    /** A listener slower than its interval isn't flooded: the tellings due meanwhile are one, given once it returns. */
+    @Test
+    void aSlowListenerIsToldOnceForTheTellingsItMissed() throws Exception {
+        var release = new CountDownLatch(1);
+        var told = new AtomicInteger();
+        open(ListenOptions.of(RATE).withProgress(Duration.ofMillis(100), p -> {
+            if (told.incrementAndGet() == 1) {
+                try { release.await(); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+            }
+        }));
+        await(() -> told.get() == 1, "the first telling");
+        Thread.sleep(800);   // some eight tellings due meanwhile
+        release.countDown();
+        await(() -> told.get() >= 2, "the one waiting");
+        Thread.sleep(50);
+        assertTrue(told.get() <= 5, "one waited, not each missed: " + told.get());   // room for a tick or two on a slow machine
     }
 
     /** The stream holds its window and its backlog, at the audio's rate. */

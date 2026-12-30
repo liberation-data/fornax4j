@@ -202,7 +202,8 @@ class AccessTest {
     /** {@link #start(List, UnaryOperator)} over {@code hub}, downloading from it if {@code downloads}. */
     private FornaxServer start(FornaxHub hub, boolean downloads, List<String> models, UnaryOperator<FornaxServer.Builder> b)
             throws Exception {
-        var settings = ProviderEnginesTest.settings(hub, models, 0, 1, PullListener.NONE, s -> {}, downloads);
+        // the runtime's log too: what an explicit load logs of what it unloaded (#733)
+        var settings = ProviderEnginesTest.settings(hub, models, 0, 1, PullListener.NONE, logged::add, downloads);
         if (pinCap >= 0) settings = new org.fornax4j.LocalRuntime.Settings(settings.hub(), settings.budgetBytes(), pinCap,
                 settings.idleTimeout(), settings.contextSize(), settings.parallel(), settings.fullWindowCache(),
                 settings.models(), settings.allowDownloads(), settings.loading(), settings.embeddings(),
@@ -1032,6 +1033,38 @@ class AccessTest {
         var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
         assertEquals(403, r.statusCode(), r.body());
         assertEquals(List.of(), fake.loaded);
+    }
+
+    /**
+     * An import is decided on as a download before its path is looked at (#1415): a caller the policy refuses downloads
+     * gets the refusal whether or not a file is there, so it can't learn which paths exist on the server's machine; one
+     * allowed is told what is wrong with the path. Decided on the catalogue's pins, so the offline hub isn't asked.
+     */
+    @Test void anImportIsDecidedOnBeforeItsPathIsLookedAt() throws Exception {
+        withRules();
+        decide = (c, a) -> a.kind().equals("download") ? Decision.refuse("no downloads") : Decision.allow();
+        Path there = Files.write(dir.resolve("all-MiniLM-L6-v2.Q8_0.gguf"), new byte[] {1, 2, 3});
+        for (Path p : List.of(dir.resolve("missing.gguf"), dir, there)) {
+            var r = sendAs("POST", "/v1/models/all-minilm-l6-v2/import",
+                    "{\"path\": " + org.fornax4j.api.internal.Json.write(p.toString()) + "}", "alice");
+            assertEquals(403, r.statusCode(), p + ": " + r.body());
+            assertNotEquals(FornaxServer.INVALID_PATH, get(org.fornax4j.Json.parse(r.body()), "error", "code"), p + ": " + r.body());
+        }
+        assertTrue(askedOn("download", "all-minilm-l6-v2"), "asked: " + asked);
+
+        decide = (c, a) -> Decision.allow();   // a caller allowed is told what is wrong with the path
+        for (Path p : List.of(dir.resolve("missing.gguf"), dir)) {
+            var r = sendAs("POST", "/v1/models/all-minilm-l6-v2/import",
+                    "{\"path\": " + org.fornax4j.api.internal.Json.write(p.toString()) + "}", "alice");
+            assertEquals(400, r.statusCode(), p + ": " + r.body());
+            assertEquals(FornaxServer.INVALID_PATH, get(org.fornax4j.Json.parse(r.body()), "error", "code"), p + ": " + r.body());
+            assertEquals("path", get(org.fornax4j.Json.parse(r.body()), "error", "param"), p + ": " + r.body());
+        }
+        // decided on the catalogue's pins alone: the offline hub isn't asked about a file not in the cache
+        var wrong = sendAs("POST", "/v1/models/all-minilm-l6-v2/import",
+                "{\"path\": " + org.fornax4j.api.internal.Json.write(there.toString()) + "}", "alice");
+        assertEquals(400, wrong.statusCode(), wrong.body());
+        assertEquals("checksum_mismatch", get(org.fornax4j.Json.parse(wrong.body()), "error", "code"), wrong.body());
     }
 
     /** The path of {@code id}'s main file in the model folder, as {@code -m} names it. */
@@ -3655,8 +3688,7 @@ class AccessTest {
     private static org.fornax4j.NoRoomException noRoom() {
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
             pool.acquire("CHAT:a", 30, () -> (AutoCloseable) () -> {}).close();
-            return assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:b", 90, 1,
-                    org.fornax4j.ModelPool.Admission.STRICT, () -> (AutoCloseable) () -> {}));
+            return assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold("CHAT:b", 90, org.fornax4j.ModelPool.Admission.EXISTING));
         }
     }
 
@@ -3671,8 +3703,7 @@ class AccessTest {
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {   // CHAT, decided on in the call; a, no model kept
             pool.acquire("CHAT:" + CHAT, 30, () -> (AutoCloseable) () -> {}).close();
             pool.acquire("CHAT:a", 20, () -> (AutoCloseable) () -> {}).close();
-            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:b", 90, 1,
-                    org.fornax4j.ModelPool.Admission.STRICT, () -> (AutoCloseable) () -> {}));
+            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold("CHAT:b", 90, org.fornax4j.ModelPool.Admission.EXISTING));
         }
         assertEquals(2, refused.holders().size(), refused.getMessage());
         withRules();
@@ -3755,17 +3786,22 @@ class AccessTest {
     private static final long MB = 1L << 20;
 
     /**
-     * The 409 that {@code main} builds when {@link #OTHER} (loaded, 600 MB) holds the budget and a load of {@link #CHAT}
-     * (600 MB) doesn't fit, with the {@code limit} every such 409 now ends with: what a server with no rules, or rules
-     * that hide nothing, still sends byte for byte.
+     * The 409 that {@code main} builds when {@link #OTHER} (pinned, 400 MB) holds the budget and a load of {@link #CHAT}
+     * (700 MB) doesn't fit, going over the budget breaking the machine's floor ({@link #otherPinned}), with the
+     * {@code limit} every such 409 now ends with: what a server with no rules, or rules that hide nothing, still sends
+     * byte for byte.
      */
     static final String MAIN_409 =
-            "{\"error\":{\"message\":\"qwen3-0.6b needs 0.6 GB; 0.4 GB of the 1 GB budget is free: qwen3-4b (load"
-            + "ed, 0.6 GB) holds it. Nothing is unloaded to make room for an explicit load or a pin: unload or unpi"
-            + "n a model first, or raise the budget\",\"type\":\"invalid_request_error\",\"param\":\"model\",\"code"
-            + "\":\"insufficient_memory\"},\"id\":\"qwen3-0.6b\",\"pinned\":false,\"needed_bytes\":629145850,\"avai"
-            + "lable_bytes\":444595974,\"budget_bytes\":1073741824,\"holders\":[{\"id\":\"qwen3-4b\",\"resident_byt"
-            + "es\":629145850,\"pinned\":false,\"in_use\":false}],\"max_context_length\":32768,\"limit\":\"budget\"}";
+            "{\"error\":{\"message\":\"qwen3-0.6b needs 0.7 GB; 0.6 GB of the 1 GB budget is free: qwen3-4b (pinn"
+            + "ed, 0.4 GB) holds it. Going over the budget would leave 3.4 GB of the machine's memory free, under the 4"
+            + " GB kept for the rest of it\",\"type\":\"invalid_request_error\",\"param\":\"model\",\"code\":\"insuf"
+            + "ficient_memory\"},\"id\":\"qwen3-0.6b\",\"pinned\":false,\"needed_bytes\":734003450,\"available_b"
+            + "ytes\":654311174,\"budget_bytes\":1073741824,\"holders\":[{\"id\":\"qwen3-4b\",\"resident_bytes\":4"
+            + "19430650,\"pinned\":true,\"in_use\":false}],\"max_context_length\":32768,\"limit\":\"budget\"}";
+
+    /** What {@link #MAIN_409} names its one holder by, and says of it, in its message and its body. */
+    static final String MAIN_HELD = ": qwen3-4b (pinned, 0.4 GB) holds it", MAIN_HOLDERS = ",\"holders\":[{\"id\":"
+            + "\"qwen3-4b\",\"resident_bytes\":419430650,\"pinned\":true,\"in_use\":false}]";
 
     /**
      * The models' files, each its own bytes: with the gate, names whose files are the same share one loaded model, so
@@ -3788,6 +3824,28 @@ class AccessTest {
         fake.extra = bytes;
         var r = sendAs("POST", "/v1/models/" + OTHER + "/load", null, "admin");
         assertEquals(200, r.statusCode(), r.body());
+    }
+
+    /**
+     * {@link #OTHER} pinned by a caller who may know of it, and {@code alsoPinned} after it, each model taking
+     * {@code bytes} of the budget (within the 512 MB pin cap together); then the machine left so little free that a load
+     * going over the budget would break its 4 GiB floor. So a load that doesn't fit beside them is refused, naming them:
+     * a load unloads idle models to make room (#733), and a pinned one is never unloaded.
+     */
+    private void otherPinned(java.util.function.ToLongFunction<org.fornax4j.LocalModels.Found> bytes, String... alsoPinned)
+            throws Exception {
+        fake.extra = bytes;
+        for (String id : java.util.stream.Stream.concat(java.util.stream.Stream.of(OTHER), java.util.Arrays.stream(alsoPinned)).toList()) {
+            var r = sendAs("POST", "/v1/models/" + id + "/pin", null, "admin");
+            assertEquals(200, r.statusCode(), r.body());
+        }
+        lowOnMemory();
+    }
+
+    /** The machine left 4 GiB and 100 MiB free: going over the budget by more than 100 MiB would break its floor. */
+    private void lowOnMemory() throws Exception {
+        Files.writeString(dir.resolve("machine/proc/meminfo"), "MemTotal: " + (16L << 20) + " kB\nMemAvailable: "
+                + ((4L << 20) + 100 * 1024) + " kB\n");
     }
 
     private static Object json(HttpResponse<String> r) { return org.fornax4j.Json.parse(r.body()); }
@@ -3844,15 +3902,14 @@ class AccessTest {
         filesOfTheirOwn();
         withRules();
         otherHiddenFromAlice();
-        otherLoaded(f -> 600 * MB);
+        otherPinned(f -> f.id().equals(CHAT) ? 700 * MB : 400 * MB);
         assertEquals(404, sendAs("GET", "/v1/models/" + OTHER, null, "alice").statusCode(), "hidden from her listing");
 
         var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
         assertEquals(409, r.statusCode(), r.body());
         assertEquals("insufficient_memory", get(json(r), "error", "code"));
         assertEquals(List.of(), get(json(r), "holders"), r.body());
-        assertEquals(MAIN_409.replace(": qwen3-4b (loaded, 0.6 GB) holds it", "").replace(",\"holders\":[{\"id\":\"qwen3-4b"
-                + "\",\"resident_bytes\":629145850,\"pinned\":false,\"in_use\":false}]", ",\"holders\":[]"), r.body(),
+        assertEquals(MAIN_409.replace(MAIN_HELD, "").replace(MAIN_HOLDERS, ",\"holders\":[]"), r.body(),
                 "main's 409 with the hidden holder left out, every figure and the budget's reason as they are");
         Event e = recordOf("alice", 409, CHAT);
         assertEquals(Event.Outcome.FAILED, e.outcome(), "a 409, not a refusal by the rules");
@@ -3865,6 +3922,104 @@ class AccessTest {
     }
 
     /**
+     * A load's report names no model it unloaded that its caller may not know of (#733), as a 409's holders don't: a
+     * streamed chat that unloads the hidden model to make room reports nothing unloaded to her, and the model to a
+     * caller who may know of it. Hidden by the decision a listing makes, which is no refusal of her request.
+     */
+    @Test void aLoadsReportNamesNoModelItsCallerMayNotKnowOf() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherHiddenFromAlice();
+        otherLoaded(f -> 600 * MB);   // with the chat's 600 MB, over the 1 GB budget: the idle one goes
+        String ask = "{\"model\": \"" + CHAT + "\", \"stream\": true, \"messages\": [{\"role\": \"user\", "
+                + "\"content\": \"Hi\"}]}";
+
+        var r = sendAs("POST", "/v1/chat/completions", ask, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.body().startsWith(": fornax load-report {\"model\":\"" + CHAT + "\",\"expected_seconds\":"), r.body());
+        assertTrue(r.body().contains("\"unloaded\":[]}"), "the hidden model left out: " + r.body());
+        assertFalse(r.body().contains(OTHER), "names the hidden model: " + r.body());
+        assertEquals(Event.Outcome.COMPLETED, recordOf("alice", 200, CHAT).outcome(), "no refusal of her request");
+
+        assertEquals(200, sendAs("POST", "/v1/models/" + CHAT + "/unload", null, "admin").statusCode());
+        otherLoaded(f -> 600 * MB);
+        var told = sendAs("POST", "/v1/chat/completions", ask, "admin");
+        assertEquals(200, told.statusCode(), told.body());
+        assertTrue(told.body().contains("\"unloaded\":[{\"id\":\"" + OTHER + "\""), "named to her: " + told.body());
+    }
+
+    /**
+     * Once the policy fails on one model a load unloaded, its report decides on no more, as a 409's holders don't
+     * (#733): each would wait for the policy as long, so every model after it is left out unasked.
+     */
+    @Test void aLoadsReportDecidesOnNoMoreModelsOnceThePolicyFails() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherLoaded(f -> f.id().equals(CHAT) ? 600 * MB : 450 * MB);   // both idle ones go to make room for the chat
+        assertEquals(200, sendAs("POST", "/v1/models/" + THIRD + "/load", null, "admin").statusCode());
+        var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        decide = (c, a) -> {
+            if (!c.name().equals("alice") || !a.kind().equals("info") || a.model().equals(CHAT)) return Decision.allow();
+            asked.add(a.model());
+            if (a.model().equals(OTHER)) throw new IllegalStateException("down");
+            return Decision.allow();
+        };
+        String ask = "{\"model\": \"" + CHAT + "\", \"stream\": true, \"messages\": [{\"role\": \"user\", "
+                + "\"content\": \"Hi\"}]}";
+
+        var r = sendAs("POST", "/v1/chat/completions", ask, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.body().contains("\"unloaded\":[]}"), "the one it failed on, and the one after: " + r.body());
+        assertEquals(List.of(OTHER), asked, "the first unloaded, then no more");
+    }
+
+    /**
+     * With rules, a load's report made with no call bound names no model it unloaded (#733): whoever hears it isn't
+     * known, so nothing is told rather than everything, and the policy isn't asked on no one's behalf.
+     */
+    @Test void aLoadsReportWithNoCallBoundNamesNothing() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherLoaded(f -> 600 * MB);
+        var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        decide = (c, a) -> {
+            if (a.kind().equals("info") && a.model().equals(OTHER)) asked.add(c.name());
+            return Decision.allow();
+        };
+        var runtime = engines.runtime();
+        String other = runtime.poolKey(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, OTHER));
+        var loading = new org.fornax4j.ModelPool.Loading("CHAT:" + CHAT, 600 * MB,
+                List.of(new org.fornax4j.ModelPool.Unloaded(other, 600 * MB, null)), Duration.ofSeconds(1), false);
+
+        assertNull(Access.current(), "no call bound on the test's thread");
+        assertEquals(List.of(), runtime.report(CHAT, loading).unloaded(), "named with no one to tell it to");
+        assertEquals(List.of(), asked, "the policy asked on no one's behalf");
+    }
+
+    /**
+     * A load whose report no one is told (a chat that isn't streamed) asks the policy nothing about the models it
+     * unloaded (#733): no wait on the policy for a report that goes nowhere, and no decision recorded for the call about
+     * a model it was never told of.
+     */
+    @Test void aLoadsReportNoOneHearsAsksThePolicyNothing() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherLoaded(f -> 600 * MB);   // with the chat's 600 MB, over the 1 GB budget: the idle one goes
+        var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        decide = (c, a) -> {
+            if (c.name().equals("alice") && a.kind().equals("info") && a.model().equals(OTHER)) asked.add(a.model());
+            return Decision.allow();
+        };
+        String ask = "{\"model\": \"" + CHAT + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}";
+
+        var r = sendAs("POST", "/v1/chat/completions", ask, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        var other = sendAs("GET", "/v1/models/" + OTHER, null, "admin");
+        assertTrue(other.body().contains("\"not_loaded\""), "the idle one went to make room: " + other.body());
+        assertEquals(List.of(), asked, "asked about a model for a report no one hears");
+    }
+
+    /**
      * A model loaded whose files are gone from disk since is still decided on, as what it was decided on when loaded:
      * it is hidden from a caller the rules refuse, not named because its files can no longer be read.
      */
@@ -3872,7 +4027,7 @@ class AccessTest {
         filesOfTheirOwn();
         withRules();
         otherHiddenFromAlice();
-        otherLoaded(f -> 600 * MB);
+        otherPinned(f -> f.id().equals(CHAT) ? 700 * MB : 400 * MB);
         for (var p : ModelCatalog.require(OTHER).parts())
             Files.delete(dir.resolve("models").resolve(p.primary().file()));
 
@@ -3893,7 +4048,7 @@ class AccessTest {
     @Test void aMemoryErrorNamesALoadedModelWhoseFilesAreGoneToACallerWhoMayKnowOfIt() throws Exception {
         filesOfTheirOwn();
         withRules();
-        otherLoaded(f -> 600 * MB);
+        otherPinned(f -> f.id().equals(CHAT) ? 700 * MB : 400 * MB);
         for (var p : ModelCatalog.require(OTHER).parts())
             Files.delete(dir.resolve("models").resolve(p.primary().file()));
 
@@ -3990,11 +4145,34 @@ class AccessTest {
         assertFalse(job.body().contains(OTHER), "names the hidden model: " + job.body());
     }
 
+    /**
+     * An explicit load that unloads a model to make room (#733) logs which, naming only what its caller may know of, as
+     * its report and a 409's holders do: alice's load unloads {@link #OTHER}, hidden from her, and the log doesn't name
+     * it; the admin's, the same unload, does.
+     */
+    @Test void anExplicitLoadsUnloadsAreLoggedOnlyAsItsCallerMayKnowOfThem() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherHiddenFromAlice();
+        for (String caller : List.of("alice", "admin")) {
+            otherLoaded(f -> 600 * MB);   // 600 MB each: the two don't fit the 1 GB budget together
+            logged.clear();
+            var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, caller);
+            assertEquals(200, r.statusCode(), r.body());
+            assertFalse(engines.runtime().pool().entries().stream().anyMatch(e -> e.loaded()
+                    && e.key().equals(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, OTHER))),
+                    caller + ": the idle one was unloaded for it");
+            boolean named = logged.stream().anyMatch(l -> l.contains("unloaded " + OTHER));
+            assertEquals(caller.equals("admin"), named, caller + ": " + logged);
+            assertEquals(200, sendAs("POST", "/v1/models/" + CHAT + "/unload", null, "admin").statusCode());
+        }
+    }
+
     /** With rules that hide nothing from the caller, the 409 is what it was, byte for byte. */
     @Test void aMemoryErrorHidingNothingIsAsItWas() throws Exception {
         filesOfTheirOwn();
         withRules();
-        otherLoaded(f -> 600 * MB);
+        otherPinned(f -> f.id().equals(CHAT) ? 700 * MB : 400 * MB);
         var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
         assertEquals(409, r.statusCode(), r.body());
         assertEquals(MAIN_409, r.body());
@@ -4004,8 +4182,9 @@ class AccessTest {
     @Test void aMemoryErrorWithNoRulesIsAsItWas() throws Exception {
         filesOfTheirOwn();
         start(b -> b);
-        fake.extra = f -> 600 * MB;
-        assertEquals(200, send("POST", "/v1/models/" + OTHER + "/load", null, null).statusCode());
+        fake.extra = f -> f.id().equals(CHAT) ? 700 * MB : 400 * MB;
+        assertEquals(200, send("POST", "/v1/models/" + OTHER + "/pin", null, null).statusCode());
+        lowOnMemory();
         var r = send("POST", "/v1/models/" + CHAT + "/load", null, null);
         assertEquals(409, r.statusCode(), r.body());
         assertEquals(MAIN_409, r.body());
@@ -4019,8 +4198,7 @@ class AccessTest {
         filesOfTheirOwn();
         withRules();
         otherHiddenFromAlice();
-        otherLoaded(f -> f.id().equals(CHAT) ? 600 * MB : 300 * MB);
-        assertEquals(200, sendAs("POST", "/v1/models/" + THIRD + "/load", null, "admin").statusCode());
+        otherPinned(f -> f.id().equals(CHAT) ? 600 * MB : f.id().equals(OTHER) ? 300 * MB : 200 * MB, THIRD);
 
         var all = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "admin");
         assertEquals(409, all.statusCode(), all.body());
@@ -4031,9 +4209,8 @@ class AccessTest {
         var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
         assertEquals(409, r.statusCode(), r.body());
         assertEquals(List.of(third), get(json(r), "holders"), "the one she may know of, whole");
-        String heldAll = ": " + String.join(", ", ((List<?>) get(json(all), "holders")).stream()
-                .map(h -> get(h, "id") + " (loaded, 0.3 GB)").toList()) + " hold it";
-        assertToldWithout(all, r, OTHER, heldAll, ": " + THIRD + " (loaded, 0.3 GB) holds it");
+        String heldAll = ": " + OTHER + " (pinned, 0.3 GB), " + THIRD + " (pinned, 0.2 GB) hold it";
+        assertToldWithout(all, r, OTHER, heldAll, ": " + THIRD + " (pinned, 0.2 GB) holds it");
     }
 
     /**
@@ -4046,8 +4223,7 @@ class AccessTest {
         withRules();
         decide = (c, a) -> c.name().equals("alice") && (a.kind().equals("observe")
                 || a.kind().equals("info") && a.model().equals(OTHER)) ? Decision.refuse("not yours") : Decision.allow();
-        otherLoaded(f -> f.id().equals(CHAT) ? 600 * MB : f.id().equals(OTHER) ? 400 * MB : 300 * MB);
-        assertEquals(200, sendAs("POST", "/v1/models/" + THIRD + "/load", null, "admin").statusCode());
+        otherPinned(f -> f.id().equals(CHAT) ? 600 * MB : f.id().equals(OTHER) ? 300 * MB : 200 * MB, THIRD);
         var all = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "admin");
         assertEquals(409, all.statusCode(), all.body());
         assertEquals(2, ((List<?>) get(json(all), "holders")).size(), all.body());
@@ -4063,7 +4239,7 @@ class AccessTest {
         assertEquals(((Number) get(third, "resident_bytes")).longValue(),
                 ((Number) body.get("visible_holders_bytes")).longValue(), "the hidden holder's size left out");
         assertEquals("budget", body.get("limit"));
-        assertEquals("the model needs 0.6 GB, more than is free for it now; the models listed hold 0.3 GB. Unload or "
+        assertEquals("the model needs 0.6 GB, more than is free for it now; the models listed hold 0.2 GB. Unload or "
                 + "unpin one first", ((Map<?, ?>) body.get("error")).get("message"));
         Event e = recordOf("alice", 409, CHAT);
         assertEquals(Event.Outcome.FAILED, e.outcome(), "a 409, not a refusal by the rules");
@@ -4098,7 +4274,7 @@ class AccessTest {
                 throw new IllegalStateException("down");
             return Decision.allow();
         };
-        otherLoaded(f -> 600 * MB);
+        otherPinned(f -> f.id().equals(CHAT) ? 700 * MB : 400 * MB);
 
         var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
         assertEquals(409, r.statusCode(), r.body());
@@ -4116,8 +4292,7 @@ class AccessTest {
     @Test void aMemoryErrorDecidesOnNoMoreHoldersOnceThePolicyFails() throws Exception {
         filesOfTheirOwn();
         withRules();
-        otherLoaded(f -> f.id().equals(CHAT) ? 600 * MB : f.id().equals(OTHER) ? 300 * MB : 200 * MB);
-        assertEquals(200, sendAs("POST", "/v1/models/" + THIRD + "/load", null, "admin").statusCode());
+        otherPinned(f -> f.id().equals(CHAT) ? 600 * MB : f.id().equals(OTHER) ? 300 * MB : 200 * MB, THIRD);
         var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
         boolean[] fails = {true};
         decide = (c, a) -> {
@@ -4152,9 +4327,11 @@ class AccessTest {
         start(b -> b.allowedModels(allowed(CHAT + "\n"))
                 .plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
                 .callerFrom("rules").recordFrom("rules"));
-        fake.extra = f -> 600 * MB;
-        engines.runtime().pool().acquire(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, OTHER),
-                600 * MB, () -> () -> {}).close();
+        fake.extra = f -> 700 * MB;
+        // pinned: an idle one would be unloaded for the load (#733)
+        engines.runtime().pool().pin(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, OTHER),
+                400 * MB, () -> () -> {});
+        lowOnMemory();
 
         var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
         assertEquals(409, r.statusCode(), r.body());
@@ -4211,8 +4388,7 @@ class AccessTest {
     private static org.fornax4j.NoRoomException poolsRefusal() throws Exception {
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
             pool.acquire("CHAT:" + OTHER, 60, () -> () -> {}).close();
-            return assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:" + CHAT, 50, 1,
-                    org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+            return assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold("CHAT:" + CHAT, 50, org.fornax4j.ModelPool.Admission.EXISTING));
         }
     }
 
@@ -4271,8 +4447,7 @@ class AccessTest {
         long g = 1L << 30;
         try (var pool = new org.fornax4j.ModelPool(10 * g, null); var held = pool.hold("work", 2 * g)) {
             pool.acquire("CHAT:" + OTHER, 4 * g, () -> () -> {}).close();
-            var refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:" + CHAT, 5 * g, 1,
-                    org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+            var refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold("CHAT:" + CHAT, 5 * g, org.fornax4j.ModelPool.Admission.EXISTING));
             String all = (String) get(ApiError.insufficientMemory(refused, k -> true).body(), "error", "message");
             String part = ": " + OTHER + " (loaded, 4 GB) holds it, and requests running hold 2 GB";
             assertTrue(all.contains(part), all);
@@ -4291,11 +4466,10 @@ class AccessTest {
         try (var pool = new org.fornax4j.ModelPool(10 * g, null, 0, 10 * g); var held = pool.hold("work", g)) {
             pool.acquire("CHAT:" + OTHER, 4 * g, () -> () -> {}).close();
             pool.acquire("CHAT:" + THIRD, 3 * g, () -> () -> {}).close();
-            var refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire("CHAT:" + CHAT, 5 * g, 1,
-                    org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+            var refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold("CHAT:" + CHAT, 5 * g, org.fornax4j.ModelPool.Admission.EXISTING));
             String start = CHAT + " needs 5 GB; 2 GB of the 10 GB budget is free", end = " of their own. Nothing is"
-                    + " unloaded to make room for an explicit load or a pin: unload or unpin a model first, or raise"
-                    + " the budget";
+                    + " unloaded to make room for a request's own memory where models load only when told to: unload"
+                    + " or unpin a model first, or raise the budget";
             Map<Predicate<String>, List<Object>> said = new java.util.LinkedHashMap<>();
             said.put(k -> true, List.of(": " + OTHER + " (loaded, 4 GB), " + THIRD + " (loaded, 3 GB) hold it, and "
                     + "requests running hold 1 GB", List.of(OTHER, THIRD)));

@@ -206,6 +206,8 @@ final class VideoJobs implements AutoCloseable {
         double fraction;
         /** About how long the clip will take from here, as the provider last said; null with nothing to go by. */
         java.time.Duration remaining;
+        /** While loading, what the load unloaded and about how long it takes, as the provider last said; else null. */
+        org.fornax4j.api.LoadReport loading;
         Instant completed, expires;
         /** The clip's, once made: as planned until then. */
         int width, height, frames, fps;
@@ -242,7 +244,9 @@ final class VideoJobs implements AutoCloseable {
          * {@code frames}, {@code fps}, {@code seconds}, {@code seed}, {@code audio}, and {@code error} ({@code code} and
          * {@code message} once failed, else null), and Fornax4j's {@code remaining_seconds}: about how long the clip will
          * take from here, while in progress and where there is something to go by ({@link VideoProgress#remaining}),
-         * else null.
+         * else null; and its {@code loading}, while its phase is {@code loading} and the load has begun: what the load
+         * unloaded to make room and about how long it will take ({@link org.fornax4j.api.internal.LoadReports}), else
+         * null.
          */
         Map<String, Object> json() {
             synchronized (VideoJobs.this) {
@@ -257,6 +261,8 @@ final class VideoJobs implements AutoCloseable {
                         "seed", seed, "audio", audio,
                         "remaining_seconds", status == Status.IN_PROGRESS
                                 ? org.fornax4j.api.internal.ProgressComments.seconds(remaining) : null,
+                        "loading", status == Status.IN_PROGRESS && "loading".equals(phase) && loading != null
+                                ? org.fornax4j.api.internal.LoadReports.json(loading) : null,
                         "error", errorCode == null ? null : Json.obj("code", errorCode, "message", errorMessage));
             }
         }
@@ -505,6 +511,9 @@ final class VideoJobs implements AutoCloseable {
         if (p.stages() > 0) job.stages = p.stages();
         job.fraction = p.fraction();
         job.remaining = p.remaining();
+        // kept from the load's report until the clip moves on: a QUEUED told after it is the same wait
+        if (p.loadReport() != null) job.loading = p.loadReport();
+        else if (p.phase() != VideoProgress.Phase.QUEUED && p.phase() != VideoProgress.Phase.LOADING) job.loading = null;
     }
 
     /**

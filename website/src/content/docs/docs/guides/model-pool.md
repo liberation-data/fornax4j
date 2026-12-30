@@ -56,15 +56,20 @@ Closing the pool unloads everything.
   and is unloaded like any other from then on) or `unload(key)` (which unpins it too). `unloadAll()` leaves pinned
   models loaded and pinned; `unloadAll(true)` unloads and unpins them too. Pinning a pinned model does nothing. Pinned
   models may take at most the pin cap, half the budget unless you choose.
-- **Over the budget only while the machine keeps its floor.** If the models in use and the pinned ones leave too little
-  of the budget, the load may still go over it, but only if the machine's free memory, less the model, stays at or
-  above the free-memory floor: an eighth of its memory (a container's limit, in one) and at least 16 GiB, but at most a
-  quarter of it (`ModelPool.defaultFloorBytes()`; 16 GiB where the machine's memory can't be read). On a Mac, free memory is macOS's
-  own memory-pressure level, the figure it goes by when it kills a process. Otherwise, or where free memory can't be
-  read, `acquire` throws a `NoRoomException` that says what the model needs, what is free and which models hold the
-  rest, pinned ones included (`needed()`, `available()`, `budget()`, `floor()`, `holders()`). Nothing is unloaded for a
-  load that is then refused, unless unloading idle models gives the machine back less memory than the pool counted
-  on, which it checks once they are gone. `new ModelPool(budget, idleTimeout, floorBytes, pinCapBytes)` chooses the
+- **Every load keeps the machine's floor.** A load, within the budget or over it, is let in only if the machine's
+  free memory, less the model, stays at or above the free-memory floor; idle unpinned models are unloaded to keep it,
+  least recently used first, as they are to fit the budget. If the models in use and the pinned ones leave too little
+  of the budget, the load may still go over it while the floor holds. The floor is an eighth of the machine's memory
+  (a container's limit, in one) and at least 16 GiB, but at most a quarter of it (`ModelPool.defaultFloorBytes()`;
+  16 GiB where the machine's memory can't be read). On a Mac, free memory is macOS's own memory-pressure level, the
+  figure it goes by when it kills a process. It may read low while a model's file is mapped: a load that would break
+  the floor is refused all the same, and the refusal says the reading may be low on macOS. Where free memory can't be read, the budget alone decides: a load within
+  it is let in, one past it refused. Otherwise `acquire` throws a `NoRoomException` that says what the model needs,
+  what is free and which models hold the rest, pinned ones included (`needed()`, `available()`, `budget()`,
+  `floor()`, `holders()`). Nothing is unloaded for a load that is then refused, unless unloading idle models gives the
+  machine back less memory than the pool counted on: it reads free memory again after each unload, and unloads the
+  next idle model while the floor still doesn't hold, so it refuses only once none is left.
+  `new ModelPool(budget, idleTimeout, floorBytes, pinCapBytes)` chooses the
   floor and the pin cap.
 
   A big shared machine keeps the headroom its other heavy jobs need, while a laptop, for which 16 GiB would be all or
@@ -78,16 +83,16 @@ Closing the pool unloads everything.
   | 128 GB | 16 GB |
   | 256 GB | 32 GB |
 
-- **A budget over the machine's memory less the floor gets a warning.** The floor is checked only for loads that go
-  over the budget (and for pins and explicit loads), so with a 120 GB budget on a 121 GB machine whose floor is 16 GB,
-  loads within the budget can leave less than the floor free. The pool allows it, and logs a warning when it is
-  created (`System.Logger` `org.fornax4j.ModelPool`), once per process for a budget and floor, so that
+- **A budget over the machine's memory less the floor gets a warning.** Every load keeps the floor, so with a 120 GB
+  budget on a 121 GB machine whose floor is 16 GB, the floor refuses loads before the budget is full. The pool allows
+  it, and logs a warning when it is created (`System.Logger` `org.fornax4j.ModelPool`), once per process for a budget and floor, so that
   each `Fornax.open()` doesn't repeat it; where the machine's memory can't be read, it says nothing. The default
   budget (below) is never over it.
-- **A pin, or an explicit load, unloads nothing.** `pin`, and `acquire` with `ModelPool.Admission.STRICT`, must fit in
-  the budget as things are and keep the floor, or throw `NoRoomException`: make room yourself, by unloading or
-  unpinning. Where free memory can't be read, the budget alone decides. `Admission.EXISTING` lends a model only if it
-  is loaded already, and throws `NotLoadedException` otherwise, even for a request that waited behind an `unload`.
+- **A pin, or an explicit load, makes room as a request's load does.** There is one way a model is let in
+  (`Admission.ON_DEMAND`): `pin` unloads idle unpinned models for it, least recently used first, as `acquire` does,
+  and the pinned models with it must stay within the pin cap, in which no unload makes room. `Admission.EXISTING` lends
+  a model only if it is loaded already, and throws `NotLoadedException` otherwise, even for a request that waited
+  behind an `unload`. (`Admission.STRICT`, which unloaded nothing, was removed in #733.)
 - **A model that has failed isn't lent again.** When a computation in it
   [failed part-way](/docs/troubleshooting/#a-computation-in-this-model-failed), the pool closes it, which gives its memory
   back, and the next `acquire` loads it anew. Should the close itself fail part-way (another model lost the device), its
@@ -174,10 +179,11 @@ try (var lease = pool.acquire("flux2-klein", ModelPool.sizeOf(flux, vae, qwen3),
 Any `AutoCloseable` can go in a pool, so the same pool can hold your own resources too.
 
 What a request makes beside its model can be held against the budget as well: `pool.hold(what, bytes)` admits
-`bytes` as a load of that size is admitted (idle models unloaded to make room, past the budget only while the floor
-holds; a `NoRoomException` naming `what` if not), and counts it until the hold is closed. Take it once the model is
-leased, so that the model isn't unloaded for its own request. `pool.hold(what, bytes, Admission.STRICT)` unloads
-nothing, as an explicit load: Fornax4j's calls hold that way where models load only when told to. Fornax4j's stem
+`bytes` as a load of that size is admitted (idle models unloaded to make room and keep the floor, past the budget only
+while the floor holds; a `NoRoomException` naming `what` if not), and counts it until the hold is closed. Take it once the model is
+leased, so that the model isn't unloaded for its own request. `pool.hold(what, bytes, Admission.EXISTING)` unloads
+nothing, and must fit in the budget and keep the floor as things are: Fornax4j's calls hold that way where models load
+only when told to, as unloading the models loaded for one request's memory would leave the other requests refused. Fornax4j's stem
 separation and Whisper transcription hold their decoded audio and output this way, Studio's own Whisper transcription
 too: 15 minutes of a song into four stereo stems is about 2.7 GB.
 

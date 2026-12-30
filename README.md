@@ -149,7 +149,7 @@ that builds (Maven activates its profiles by OS and arch):
         <dependency>
             <groupId>org.fornax4j</groupId>
             <artifactId>fornax-bom</artifactId>
-            <version>0.4.10</version>
+            <version>0.4.11</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -177,7 +177,7 @@ val fornaxNatives =
     if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64-metal" else "linux-x86_64-vulkan"
 
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.4.10"))
+    implementation(platform("org.fornax4j:fornax-bom:0.4.11"))
     implementation("org.fornax4j:fornax-llama")
     runtimeOnly("org.fornax4j:fornax-natives-$fornaxNatives")
 }
@@ -291,8 +291,9 @@ costs about 15 µs a call and a microsecond a streamed token. See [Isolation](ht
 
 `ModelPool` keeps models resident between uses, the way ComfyUI does: it unloads idle models least recently used
 first to stay within a memory budget, optionally unloads after an idle timeout, and gives each model one user at a
-time (or as many as its slots). Pinned models stay loaded, and a load that doesn't fit goes over the budget only while
-the machine keeps a free-memory floor; otherwise it is refused, saying which models hold the memory.
+time (or as many as its slots). Pinned models stay loaded, every load keeps a free-memory floor, idle models unloaded
+for it too, and a load that doesn't fit goes over the budget only while the floor holds; otherwise it is refused,
+saying which models hold the memory.
 
 For servers, `Dispatch` serves many models from a few worker processes: it routes each request to the worker that
 already has its model loaded, loads models on demand within one memory budget (least recently used out first), queues
@@ -381,9 +382,9 @@ fornax list                 # every alias, what is downloaded, and other GGUF mo
 
 The aliases are Fornax's model catalogue (`ModelCatalog`), with their sizes and licenses on the [Models
 page](https://fornax4j.org/docs/models/): `qwen3-0.6b`, `qwen3-4b`, `gpt-oss-20b`, `qwen3-coder-30b`, `hy-mt3-1.8b`,
-`hy-mt3-7b`, `deepseek-r1-8b`, `deepseek-r1-14b`, `deepseek-r1-32b`, `gpt-oss-120b`, `gemma4-e4b-q4`, `qwen3-vl-4b`,
-`paddleocr-vl`, `glm-ocr`, `lightonocr-2-1b`, `medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-e4b`,
-`gemma4-26b`, `qwen3.8-27b`, `inkling-2-mini`, `qwen4-35b`, `all-minilm-l6-v2`, `bge-small-en-v1.5`,
+`hy-mt3-7b`, `deepseek-r1-8b`, `deepseek-r1-14b`, `deepseek-r1-32b`, `granite-4.2-8b`, `gpt-oss-120b`, `gemma4-e4b-q4`,
+`qwen3-vl-4b`, `paddleocr-vl`, `glm-ocr`, `lightonocr-2-1b`, `medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`,
+`gemma4-e4b`, `gemma4-26b`, `qwen3.8-27b`, `inkling-2-mini`, `qwen4-35b`, `all-minilm-l6-v2`, `bge-small-en-v1.5`,
 `nomic-embed-text-v1.5`, `qwen3-embedding-0.6b`, `bge-m3`, `qwen3-reranker-0.6b`, `kokoro`, `zonos3-mini`, `voxcpm2`,
 `lfm3-audio`, `whisper-large-v3-turbo`, `whisper-base.en`, `qwen3-asr-0.6b`, `qwen3-asr-1.7b`, `lfm3-audio-asr`,
 `flux2-klein`, `flux3-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`, `ace-step-turbo`,
@@ -459,13 +460,13 @@ Or build it from source: it needs JDK 25 to build and Java 22 or newer to run (`
 `PATH`).
 
 ```sh
-native/build.sh vulkan                          # the engines (or -Pfornax.cli.nativesVersion=0.4.10, below)
+native/build.sh vulkan                          # the engines (or -Pfornax.cli.nativesVersion=0.4.11, below)
 ./gradlew :fornax-cli:installDist                 # -> fornax-cli/build/install/fornax-cli/{bin,lib}
 export PATH="$PWD/fornax-cli/build/install/fornax-cli/bin:$PATH"
 ```
 
 The distribution's `lib/` holds the natives jar of each platform built in `build/native/`; with
-`-Pfornax.cli.nativesVersion=0.4.10` it takes this platform's from Maven Central instead. `FORNAX_LIBRARY_PATH` points
+`-Pfornax.cli.nativesVersion=0.4.11` it takes this platform's from Maven Central instead. `FORNAX_LIBRARY_PATH` points
 it at other native libraries. The launcher, `bin/fornax`, takes its Java, its jars and its natives from `FORNAX_JAVA`,
 `FORNAX_CLI_LIB` and `FORNAX_LIBRARY_PATH`, or from placeholders an installer fills in; see
 [The fornax command](https://fornax4j.org/docs/guides/cli/).

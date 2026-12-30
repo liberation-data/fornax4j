@@ -213,6 +213,9 @@ final class RemoteServer {
     /** The error code of a video job deleted, or expired, on the server: its {@code GET} a 404. */
     private static final String VIDEO_NOT_FOUND = "video_not_found";
 
+    /** The error code of an import stopped by a cancel of the model's download: a 409, thrown as in-process. */
+    private static final String IMPORT_CANCELLED = "import_cancelled";
+
     /**
      * Where requests go now: read once by each request, which then uses it throughout, its messages included, so that
      * each names the server it asked. Replaced only by {@link #refresh}, once a shared server is joined again.
@@ -652,6 +655,25 @@ final class RemoteServer {
             try { json(on(held.get(), call(modelPath(m.id()) + "/download", HttpRequest.Builder::DELETE))); }
             catch (Lost gone) { /* gone with its server: nothing there to stop */ }
         });
+    }
+
+    /**
+     * Imports a file on the server's machine into the server's cache ({@code POST /v1/models/{id}/import}, its body
+     * {@code {"path": "<absolute path>", "pin": <pin>}}), with this server's key: the reply once the file is in place (or
+     * found, or refused), the model as {@code GET /v1/models} lists it with the import's {@code outcome} and
+     * {@code message} in its {@code import} field. A reply without them, or with an outcome this client doesn't know, is
+     * the server's fault.
+     */
+    ModelImport importModel(String id, java.nio.file.Path file, boolean pin) {
+        Replied r = json(post(modelPath(id) + "/import", Json.obj("path", file.toString(), "pin", pin)));
+        Map<String, Object> listed = Json.map(r.json());
+        ModelInfo m = info(listed);
+        Map<String, Object> told = listed == null ? null : Json.map(listed.get("import"));
+        if (m == null || told == null || !(told.get("outcome") instanceof String o)) throw notA(r.at(), "an import");
+        ModelImport.Outcome outcome;
+        try { outcome = ModelImport.Outcome.valueOf(o.toUpperCase(java.util.Locale.ROOT)); }
+        catch (IllegalArgumentException e) { throw notA(r.at(), "an import (its outcome is " + o + ")"); }
+        return new ModelImport(m.id(), outcome, m, told.get("message") instanceof String msg ? msg : "");
     }
 
     /** What a model's listing says its last download failed with ({@code state.error}), else null. */
@@ -1764,6 +1786,7 @@ final class RemoteServer {
         if (status == ServerBusyException.STATUS)
             throw new ServerBusyException(shown, code instanceof String c ? c : null, said, seconds(retryAfter));
         if (status == 404 && VIDEO_NOT_FOUND.equals(code)) throw new CancellationException(message);
+        if (status == 409 && IMPORT_CANCELLED.equals(code)) throw new CancellationException(message);
         if (status == 400 || status == 404) throw new ServerInvalidRequestException(shown, status, code instanceof String c ? c : null, said);
         // the status alone: the server's words for a refusal are its own, and a proxy's page may be anything
         if (status == 401 || status == 403) throw new ServerRefusedException(shown, status);
@@ -2488,8 +2511,9 @@ final class RemoteServer {
      * What a job queued or in progress says, as {@link VideoProgress}: queued, its {@code queue_position}; in progress,
      * its {@code phase} ({@code loading}, {@code generating} or {@code encoding}), its {@code step} and {@code steps},
      * {@code stage} and {@code stages}, its {@code progress} as the fraction done, and its {@code remaining_seconds} as
-     * the time left (none where it is missing or isn't from 0 to a year). A number missing or out of range is 0 (and a
-     * stage 1).
+     * the time left (none where it is missing or isn't from 0 to a year), and while loading its {@code loading}, what the
+     * load unloaded and about how long it takes ({@link LoadReport}; none where it is missing or doesn't read). A number
+     * missing or out of range is 0 (and a stage 1).
      */
     private static VideoProgress videoProgress(Map<String, Object> job) {
         int stages = Math.max(1, count(job.get("stages"))), stage = Math.clamp(count(job.get("stage")), 1, stages);
@@ -2500,7 +2524,8 @@ final class RemoteServer {
         double done = job.get("progress") instanceof Number n ? Math.clamp(n.doubleValue() / 100, 0, 1) : 0;
         java.time.Duration left = ProgressComments.remaining(job.get("remaining_seconds"));
         return switch (String.valueOf(job.get("phase"))) {
-            case "loading" -> new VideoProgress(VideoProgress.Phase.LOADING, 0, 0, 0, 1, stages, 0, left);
+            case "loading" -> new VideoProgress(VideoProgress.Phase.LOADING, 0, 0, 0, 1, stages, 0, left,
+                    org.fornax4j.api.internal.LoadReports.parse(job.get("loading")));
             case "encoding" -> new VideoProgress(VideoProgress.Phase.ENCODING, 0, count(job.get("steps")),
                     count(job.get("steps")), stage, stages, 1, left);
             default -> new VideoProgress(VideoProgress.Phase.GENERATING, 0, count(job.get("step")),

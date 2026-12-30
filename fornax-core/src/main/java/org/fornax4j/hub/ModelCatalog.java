@@ -93,6 +93,7 @@ public final class ModelCatalog {
     private static final At HY_MT3_1_8B = new At("tencent/Hy-MT3-1.8B-GGUF", "02969629feae5b30a9c084179517a5de188f8862");
     private static final At HY_MT3_7B = new At("tencent/Hy-MT3-7B-GGUF", "4447cb3fa166b0a9b7219fe942a7fa979ac46423");
     private static final At DEEPSEEK_R1_8B = new At("unsloth/DeepSeek-R1-0528-Qwen3-8B-GGUF", "eb48357c179d34dbf515983f798dfb8752a0f261");
+    private static final At GRANITE_4_2_8B = new At("ibm-granite/granite-4.2-8b-GGUF", "40810e10af3567962da08f06a982d795f4238bd5");
     private static final At DEEPSEEK_R1_14B = new At("unsloth/DeepSeek-R1-Distill-Qwen-14B-GGUF", "7b05b58b41f623e66fc74cd27b35475267b2f3e3");
     private static final At DEEPSEEK_R1_32B = new At("unsloth/DeepSeek-R1-Distill-Qwen-32B-GGUF", "1938d05cc893a60f37be1dc16e7465038f4fca63");
     private static final At GPT_OSS_120B = new At("ggml-org/gpt-oss-120b-GGUF", "f59990363fbbb67f01bce03e5e7bf0929e3e320b");
@@ -206,6 +207,8 @@ public final class ModelCatalog {
             Map.entry("deepseek-r1-8b", EnumSet.of(CHAT, TOOLS, THINKING)),
             Map.entry("deepseek-r1-14b", EnumSet.of(CHAT, TOOLS, GENERIC_TOOLS, THINKING)),
             Map.entry("deepseek-r1-32b", EnumSet.of(CHAT, TOOLS, GENERIC_TOOLS, THINKING)),
+            // its template switches reasoning off (enable_thinking) and shortens it (reasoning_effort "low")
+            Map.entry("granite-4.2-8b", EnumSet.of(CHAT, TOOLS, THINKING)),
             Map.entry("hy-mt3-1.8b", EnumSet.of(CHAT, TOOLS, GENERIC_TOOLS, TRANSLATION)),
             Map.entry("hy-mt3-7b", EnumSet.of(CHAT, TOOLS, GENERIC_TOOLS, TRANSLATION)),
             Map.entry("gpt-oss-120b", EnumSet.of(CHAT, TOOLS, THINKING)),
@@ -512,6 +515,10 @@ public final class ModelCatalog {
                 DEEPSEEK_R1_14B.part("gguf", "DeepSeek-R1-Distill-Qwen-14B-Q4_K_M.gguf", "67a7933cf2ad596a393c8e13b30bc4da2d50b283e250b78554aed18817eca31c")));
         l.add(ModelSet.of("deepseek-r1-32b", Kind.CHAT, "DeepSeek-R1-Distill-Qwen-32B", "llama.cpp",
                 DEEPSEEK_R1_32B.part("gguf", "DeepSeek-R1-Distill-Qwen-32B-Q4_K_M.gguf", "ca171ca03554ee20cf67ad6b540610ae7eabb95af00c0abd36bb73542e140fb5")));
+        // IBM's Granite 4.2 8B (Apache-2.0): dense, text only, a 128K-token context, for 16 GB machines; reasons first by
+        // default, which thinking off skips, and calls tools in Qwen3-Coder's XML format
+        l.add(ModelSet.of("granite-4.2-8b", Kind.CHAT, "Granite 4.2 8B", "llama.cpp",
+                GRANITE_4_2_8B.part("gguf", "granite-4.2-8b-Q4_K_M.gguf", "16a9369d0805f80b7377d25d87f937a90c05dc04ad79173a52001e42c9aab311")));
         // gpt-oss-120b: 63 GB, for 128 GB machines; it reasons first, as long as its reasoning effort says
         l.add(ModelSet.of("gpt-oss-120b", Kind.CHAT, "gpt-oss-120b", "llama.cpp",
                 GPT_OSS_120B.part("gguf", "gpt-oss-120b-MXFP4.gguf", "582bd40f6886200101f4c4ed9f25f3fe80cc14c86e9e2b37746cd8904a0c622d")));

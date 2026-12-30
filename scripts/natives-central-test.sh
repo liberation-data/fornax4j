@@ -291,7 +291,7 @@ if grep -q '^artifact\.sha256\.' "$real"; then want=1 text="delete those lines";
 # beside them naming artifact.version and the inputs hash
 nv=0.4.4
 nprops() {
-  printf 'platforms=linux-x86_64-vulkan,macos-aarch64-metal\nartifact.version=%s\nartifact.inputs=nInputs\n' "$nv" > "$d/natives.properties"
+  printf 'platforms=%s\nartifact.version=%s\nartifact.inputs=nInputs\n' "${NPLATFORMS:-linux-x86_64-vulkan,macos-aarch64-metal}" "$nv" > "$d/natives.properties"
   for pin in "$@"; do echo "$pin" >> "$d/natives.properties"; done
 }
 njar() {   # <repository> <platform> <list bytes, or - for none> [inputs in the stamp] [version in the stamp]
@@ -321,6 +321,15 @@ njar "$d/central" linux-x86_64-vulkan -; nexpect 1 "has no org/fornax4j/natives/
 njar "$d/central" linux-x86_64-vulkan 'list linux'; nexpect 0 "each is the jar pinned here" inputs
 rm -rf "$d/m2"; njar "$d/m2" linux-x86_64-vulkan 'list linux'; njar "$d/m2" macos-aarch64-metal 'list mac'; nprops
 nexpect 0 "${npins[0]}"$'\n'"${npins[1]}" pins "$d/m2"
+# Windows' jars (#121), once platforms lists them: Central has the others at artifact.version but not these, a platform
+# added without a new version, which stops the release; built at a new one, they are pinned as the others are
+wplatforms=linux-x86_64-vulkan,macos-aarch64-metal,windows-x86_64-vulkan,windows-x86_64-cpu
+rm -rf "$d/central"; njar "$d/central" linux-x86_64-vulkan 'list linux'; njar "$d/central" macos-aarch64-metal 'list mac'
+NPLATFORMS=$wplatforms nprops "${npins[@]}"
+nexpect 1 "but not for windows-x86_64-vulkan windows-x86_64-cpu: raise artifact.version" check
+njar "$d/m2" windows-x86_64-vulkan 'list vulkan'; njar "$d/m2" windows-x86_64-cpu 'list cpu'; NPLATFORMS=$wplatforms nprops
+nexpect 0 "artifact.sha256.windows-x86_64-vulkan=$(sha 'list vulkan')"$'\n'"artifact.sha256.windows-x86_64-cpu=$(sha 'list cpu')" pins "$d/m2"
+rm -rf "$d/central"
 # kept, for the engines': artifact.version is the release that first published them, so its upload is asked about too
 rm -rf "$d/artifacts"; mkdir "$d/artifacts"; nprops; : > "$d/log"
 GH_TOKEN=ghs_x RELEASE_VERSION=0.4.8 nexpect 0 "kept=none" kept

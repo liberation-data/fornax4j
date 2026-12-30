@@ -511,9 +511,9 @@ class FornaxServerTest {
         org.fornax4j.NoRoomException refused;
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
             pool.acquire("CHAT:qwen3-4b", 60, () -> () -> {}).close();
-            // strict: nothing unloaded, and the budget decides before the machine's memory is read
-            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire(
-                    "CHAT:/home/someone/models/big.gguf", 50, 1, org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+            // where models load only when told to: nothing unloaded, and the budget decides before the memory is read
+            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold(
+                    "CHAT:/home/someone/models/big.gguf", 50, org.fornax4j.ModelPool.Admission.EXISTING));
         }
         engines.failure = refused;
         var r = post("/v1/chat/completions", "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
@@ -543,8 +543,8 @@ class FornaxServerTest {
         org.fornax4j.NoRoomException refused;
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
             pool.acquire("CHAT:/home/someone/models/held.gguf", 60, () -> () -> {}).close();
-            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire(
-                    "CHAT:qwen3-4b", 50, 1, org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold(
+                    "CHAT:qwen3-4b", 50, org.fornax4j.ModelPool.Admission.EXISTING));
         }
         engines.failure = refused;
         var r = post("/v1/chat/completions", "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
@@ -817,6 +817,26 @@ class FornaxServerTest {
         var plain = post("/v1/chat/completions", "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
         assertEquals("Hello!", get(json(plain), "choices", 0, "message", "content"));
         assertFalse(plain.body().contains("loading"), plain.body());
+    }
+
+    /**
+     * A streamed chat whose load reports what it unloaded says so in a comment just before the load's own (#733), which
+     * other clients skip as they skip the rest, and fornax-api's client gives with its LOADING delta.
+     */
+    @Test void aStreamedChatsLoadReportIsACommentBeforeTheLoads() throws Exception {
+        String ask = "{\"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}";
+        engines.coldLoad = java.time.Duration.ofMillis(5);
+        engines.coldReport = new org.fornax4j.api.LoadReport("qwen3-4b", List.of(
+                new org.fornax4j.api.LoadReport.Unloaded("bge-m3", 2_000_000L, java.time.Duration.ofMillis(500))),
+                java.time.Duration.ofSeconds(2));
+        var cold = post("/v1/chat/completions", ask);
+        assertEquals(200, cold.statusCode());
+        assertTrue(cold.body().startsWith(": fornax load-report {\"model\":\"qwen3-4b\",\"expected_seconds\":2.0,"
+                + "\"unloaded\":[{\"id\":\"bge-m3\",\"bytes\":2000000,\"reload_seconds\":0.5,\"expected\":null}]}\n\n"
+                + ": fornax loading\n\n: fornax loaded 0.005\n\ndata: "), cold.body());
+        StringBuilder text = new StringBuilder();
+        for (Object e : events(cold.body())) if (get(e, "choices", 0, "delta", "content") instanceof String c) text.append(c);
+        assertEquals("Hello!", text.toString(), "the data as ever, after the comments");
     }
 
     /**
@@ -1588,8 +1608,8 @@ class FornaxServerTest {
         org.fornax4j.NoRoomException refused;
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
             pool.acquire("CHAT:qwen3-4b", 60, () -> () -> {}).close();
-            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire(
-                    "RERANK:/models/scorer.gguf", 50, 1, org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold(
+                    "RERANK:/models/scorer.gguf", 50, org.fornax4j.ModelPool.Admission.EXISTING));
         }
         engines.rerankFailure = refused;
         var r = post("/v1/rerank", "{\"model\": \"/models/scorer.gguf\", \"query\": \"q\", \"documents\": [\"a\"]}");
@@ -2659,8 +2679,8 @@ class FornaxServerTest {
         org.fornax4j.NoRoomException refused;
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
             pool.acquire("CHAT:qwen3-4b", 60, () -> () -> {}).close();
-            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire(
-                    "STEMS:/models/htdemucs.gguf", 50, 1, org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold(
+                    "STEMS:/models/htdemucs.gguf", 50, org.fornax4j.ModelPool.Admission.EXISTING));
         }
         engines.separateFailure = refused;
         var r = stems(Map.of("model", "/models/htdemucs.gguf"), song(44100, 441));
@@ -2784,8 +2804,8 @@ class FornaxServerTest {
         org.fornax4j.NoRoomException refused;
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
             pool.acquire("CHAT:qwen3-4b", 60, () -> () -> {}).close();
-            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire(
-                    "SONG:ace-step", 50, 1, org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold(
+                    "SONG:ace-step", 50, org.fornax4j.ModelPool.Admission.EXISTING));
         }
         engines.songFailure = refused;
         var r = post("/v1/audio/songs", "{\"model\": \"ace-step\", \"prompt\": \"x\"}");

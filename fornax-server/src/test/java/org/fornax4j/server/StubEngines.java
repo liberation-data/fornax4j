@@ -85,6 +85,8 @@ class StubEngines implements Engines {
      * then the model is loaded.
      */
     volatile java.time.Duration coldLoad;
+    /** What a {@link #coldLoad} reports as it begins ({@link LoadListener#loading(java.util.function.Supplier)}), or null for none. */
+    volatile org.fornax4j.api.LoadReport coldReport;
     /** Thrown by a {@link #coldLoad} once it has begun (a model that fails as it loads), or null for none. */
     volatile RuntimeException loadFailure;
     /** Counted down when a {@link #coldLoad} ends, loaded or not; {@link #generated} counts the chats that went on. */
@@ -169,7 +171,8 @@ class StubEngines implements Engines {
         coldLoad = null;
         if (load != null) {
             try {
-                loads.loading();
+                if (coldReport != null) loads.loading(() -> coldReport);
+                else loads.loading();
                 try { Thread.sleep(load); }
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); }
                 if (loadFailure != null) throw loadFailure;
@@ -642,6 +645,29 @@ class StubEngines implements Engines {
     @Override public Listed cancelDownload(String model) {
         downloads.add("CANCEL " + model);
         return new Listed(model, "chat", State.NOT_LOADED, ModelFacts.NONE, List.of("chat"), 0, -1, -1, false);
+    }
+
+    /** What the import route asked: "IMPORT x /the/path". */
+    final List<String> imports = new CopyOnWriteArrayList<>();
+    /** What the next import finds, and what it throws, if anything. */
+    volatile org.fornax4j.api.ModelImport.Outcome importFinds = org.fornax4j.api.ModelImport.Outcome.WRITTEN;
+    volatile RuntimeException importFails;
+
+    /**
+     * Records it; the model is listed not loaded, with what {@link #importFinds} says. "missing" names nothing; a file
+     * that isn't one is a 400 {@code invalid_path}, as the runtime's import refuses it once its gate has decided.
+     */
+    @Override public Imported importModel(String model, java.nio.file.Path file) {
+        if (model.equals("missing")) throw new ApiError(400, "invalid_request_error", "missing isn't pinned", null, NOT_IMPORTABLE);
+        try { org.fornax4j.hub.FornaxHub.requireImportable(file); }
+        catch (org.fornax4j.hub.FornaxHub.ImportPathException e) {
+            throw new ApiError(400, "invalid_request_error", e.getMessage(), "path", FornaxServer.INVALID_PATH);
+        }
+        RuntimeException fails = importFails;
+        if (fails != null) throw fails;
+        imports.add("IMPORT " + model + " " + file);
+        return new Imported(new Listed(model, "embedding", State.NOT_LOADED, ModelFacts.NONE, List.of("embedding"), 0, 25_000_000,
+                25_000_000, false), importFinds, model + ": " + importFinds.name().toLowerCase(java.util.Locale.ROOT));
     }
 
     @Override public boolean pinned(String model) { return false; }

@@ -2,19 +2,25 @@ package org.fornax4j;
 
 import org.fornax4j.api.ListenEvent;
 import org.fornax4j.api.ListenOptions;
+import org.fornax4j.api.ListenProgress;
 import org.fornax4j.api.Transcription;
 import org.fornax4j.api.TranscriptionStream;
+import org.fornax4j.api.internal.Clock;
 import org.fornax4j.api.internal.Requests;
 import org.fornax4j.api.internal.StreamingResampler;
 
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
@@ -50,6 +56,14 @@ import java.util.function.Consumer;
  * thread has, since engines recurse deeply in native code) resamples, detects and decodes; {@link EventDelivery}'s
  * thread runs the callback. The audio queued and the window together are held to the memory the stream holds ({@link
  * #heldFrames}): past it the stream fails, rather than grow without bound behind a model too slow for it.
+ *
+ * <p><b>Keeping up.</b> {@link #backlog()} is the audio fed less the audio the detector has heard ({@link #now}): what
+ * is queued, plus a read the worker is stuck in, as the audio piles up behind it. The window kept for reading isn't
+ * owed, and silence is heard as it comes, so a stream that keeps up stays near zero. With {@link
+ * ListenOptions#onProgress} the shared {@link Clock} asks for it every {@link ListenOptions#progressEvery}, and the
+ * event thread tells it, in a slot of its own ({@link EventDelivery#progress}): so a worker stuck in a read is still
+ * reported, the callback sees one thread, and a slow callback is given the latest report once, its Partials still
+ * replaced by the next.
  */
 final class Listening implements TranscriptionStream {
     /** The rate the detector and the decoder take. */
@@ -100,6 +114,10 @@ final class Listening implements TranscriptionStream {
     /** Audio ({@code float[]}) and flushes ({@link Flush}), in the order the caller gave them: guarded by lock. */
     private final ArrayDeque<Object> inbound = new ArrayDeque<>();
     private long inboundFrames;                                       // guarded by lock: the audio's
+    /** All the audio fed, in frames at the caller's rate: written under lock, read by {@link #backlog} without it. */
+    private volatile long fedFrames;
+    /** The progress telling scheduled on the {@link Clock}, cancelled once the stream stops; null for none. */
+    private volatile ScheduledFuture<?> progress;
     /** The flushes asked for whose futures haven't completed: guarded by lock. */
     private final List<CompletableFuture<Void>> flushes = new ArrayList<>();
     private boolean closed;                                           // guarded by lock
@@ -120,8 +138,8 @@ final class Listening implements TranscriptionStream {
     private float[] buffer = new float[RATE];
     private int bufferLength;
     private long bufferStart;
-    /** The audio the detector has heard: everything up to here. */
-    private long now;
+    /** The audio the detector has heard: everything up to here. Written by the worker only; read by {@link #backlog}. */
+    private volatile long now;
     /** Whether an utterance is open, and where its window starts. */
     private boolean open;
     private long windowStart;
@@ -173,6 +191,11 @@ final class Listening implements TranscriptionStream {
         try {
             delivery.start();
             worker.start();
+            if (options.onProgress() != null) {
+                long every = options.progressEvery().toNanos();
+                progress = Clock.shared().scheduleWithFixedDelay(this::tellProgress, every, every, TimeUnit.NANOSECONDS);
+                synchronized (lock) { if (!going()) stopProgress(); }   // stopped before it was scheduled
+            }
         } catch (RuntimeException | Error e) {   // the worker never ran: its finally is done here
             try { close(); }
             finally {
@@ -195,6 +218,7 @@ final class Listening implements TranscriptionStream {
             if (failure != null) return;   // its Failed says why already
             inbound.addLast(copy);
             inboundFrames += copy.length;
+            fedFrames += copy.length;
             if (inboundFrames + buffered * options.sampleRate() / RATE > capacity)
                 overflow = new StreamOverflowException(String.format(Locale.ROOT, "the transcription fell behind the "
                         + "audio by %.1f s, more than this stream's memory allows", inboundFrames / (double) options.sampleRate()));
@@ -227,6 +251,7 @@ final class Listening implements TranscriptionStream {
             flushes.clear();
             lock.notifyAll();
         }
+        stopProgress();
         decoder.stop();
         delivery.close();
         for (var f : waiting)
@@ -247,6 +272,7 @@ final class Listening implements TranscriptionStream {
             inboundFrames = 0;
             lock.notifyAll();
         }
+        stopProgress();
         decoder.stop();
         delivery.event(new ListenEvent.Failed(error));
         delivery.then(() -> {   // kept in flushes until now, for a close() that drops this step
@@ -260,6 +286,50 @@ final class Listening implements TranscriptionStream {
         });
         delivery.end();
     }
+
+    /**
+     * The audio fed that the detector hasn't heard yet: zero once closed or failed. Converted to 16 kHz as it is read,
+     * so a caller's rate doesn't scale it; and the two counts, written on different threads, can be read a feed or a
+     * frame apart, so it never goes below zero. The resampler's few milliseconds of lag count in it.
+     */
+    @Override public Optional<Duration> backlog() {
+        return Optional.of(duration(owed(now)));
+    }
+
+    /** {@link #backlog()} in samples at 16 kHz, against {@code heard}: zero once stopped. */
+    private long owed(long heard) {
+        synchronized (lock) { if (!going()) return 0; }
+        return behind(fedFrames, options.sampleRate(), heard);
+    }
+
+    /** The audio fed, at {@code rate}, less that heard, at 16 kHz: never below zero, as the two may be read apart. */
+    static long behind(long fedFrames, int rate, long heard) { return Math.max(0, fedFrames * RATE / rate - heard); }
+
+    /** The progress telling: from the {@link Clock}, handed to the event thread, which reads and tells it there. */
+    private void tellProgress() {
+        synchronized (lock) { if (!going()) return; }
+        delivery.progress(() -> {   // in place of one still waiting
+            synchronized (lock) { if (!going()) return; }   // stopped meanwhile
+            try {
+                long heard = now;   // read once, so the report agrees with itself
+                options.onProgress().accept(new ListenProgress(duration(owed(heard)), duration(heard)));
+            } catch (RuntimeException | Error t) { fail(t); }   // as the event callback's own throw fails the stream
+        });
+    }
+
+    /** Whether a progress telling is scheduled and not cancelled, for tests. */
+    boolean tellingProgress() {
+        ScheduledFuture<?> p = progress;
+        return p != null && !p.isDone();
+    }
+
+    private void stopProgress() {
+        ScheduledFuture<?> p = progress;
+        if (p != null) p.cancel(false);
+    }
+
+    /** Samples at 16 kHz as a duration: 62.5 µs each. */
+    private static Duration duration(long samples) { return Duration.ofNanos(samples * (1_000_000_000L / RATE)); }
 
     // ---- the worker ----
 

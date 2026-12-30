@@ -25,9 +25,12 @@ import java.util.Objects;
  *                      encoding at the pace they kept in the model's earlier clips, once it has made one. The time to
  *                      wait for the model or load it isn't counted. An estimate, not a promise: it can go up as well as
  *                      down
+ * @param loadReport    while {@link Phase#LOADING}, what the clip's load unloaded to make room and about how long it
+ *                      will take ({@link LoadReport}), where the load has begun and says; null otherwise, and from a
+ *                      server from before it
  */
 public record VideoProgress(Phase phase, int queuePosition, int step, int steps, int stage, int stages, double fraction,
-                            Duration remaining) {
+                            Duration remaining, LoadReport loadReport) {
     /** What a clip is doing. */
     public enum Phase {
         /** Waiting its turn: the model is making another clip, one at a time. */
@@ -40,10 +43,19 @@ public record VideoProgress(Phase phase, int queuePosition, int step, int steps,
         ENCODING
     }
 
+    /** @throws IllegalArgumentException for a negative time left, or a load report in a phase other than LOADING */
     public VideoProgress {
         Objects.requireNonNull(phase, "phase");
         if (remaining != null && remaining.isNegative())
             throw new IllegalArgumentException("remaining must be 0 or more, not " + remaining);
+        if (loadReport != null && phase != Phase.LOADING)
+            throw new IllegalArgumentException("only LOADING has a load report, not " + phase);
+    }
+
+    /** With no load report: as before {@link #loadReport} was added. */
+    public VideoProgress(Phase phase, int queuePosition, int step, int steps, int stage, int stages, double fraction,
+                         Duration remaining) {
+        this(phase, queuePosition, step, steps, stage, stages, fraction, remaining, null);
     }
 
     /** With no estimate of the time left: as before {@link #remaining} was added. */

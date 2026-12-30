@@ -388,6 +388,8 @@ reply made without it: audio out (`modalities` other than `["text"]`, or `audio`
 A request that loads its model says so first, in comments, before any data: `: fornax loading` as the load begins
 and `: fornax loaded 3.214` (the seconds it took) once it is done. OpenAI's clients skip comments, as server-sent events
 have them; fornax-api's client gives them to its caller ([While the model loads](/docs/guides/fornax-api/#while-the-model-loads)).
+Just before `: fornax loading` comes the load's report, `: fornax load-report {...}`: what was unloaded to make room
+for the model, and about how long the load will take, as a video job's [`loading`](#video) says it.
 
 A stream's status goes out with its first event or comment: a load's, or a keep-alive (`: keep-alive`, every 3 seconds
 while the model loads or thinks). So a failure after that (a model that fails as it loads, an engine error) can't be a
@@ -899,6 +901,21 @@ The job, from the POST and from `GET /v1/videos/{id}`:
   model kept in that stage in the server's earlier clips, with the decode and the mp4's encoding at the pace they kept
   in the model's earlier clips. It is `null` where there is nothing to go by yet (a stage the model hasn't run since the
   server started, or the encoding of its first clip), and once the job is done.
+- `loading`, Fornax4j's own, is set while the `phase` is `loading` and the set's load has begun, else `null`: what the
+  load unloaded to make room, and about how long it will take. So an app can say why the clip waits ("Making room:
+  unloading qwen3-8b; loading takes about 20 s") rather than show a wait it can't explain:
+
+  ```json
+  "loading": {"model": "ltx-2.5-distilled", "expected_seconds": 21.4,
+              "unloaded": [{"id": "qwen3-8b", "bytes": 9126805504, "reload_seconds": 6.2, "expected": null}]}
+  ```
+
+  `unloaded` lists the models unloaded for the load, least recently used first, each with the bytes it held of the
+  memory budget and `reload_seconds`, how long it took to load last time, which loading it again takes; it is empty
+  where there was room. It names only models the caller may know of, as an `insufficient_memory` error's `holders` do.
+  `expected_seconds` is the median of the set's own last loads since the server started, else an estimate from its
+  size (files not in the page cache take longer); `null` where there is nothing to go by. `expected` is `null`: a model
+  unloaded loads again on its next use. Counts and times only: nothing of any request is kept.
 - `size` is the clip's: the distilled set refines its draft at twice its size, so its clip is twice `draft_size`, the
   size asked for (each side rounded to a multiple of 32 first, halves up). `seconds` is `frames` / `fps`, and `seed` the
   one it is made with, picked where none was asked for, so that the same request with it makes the same clip.
@@ -1086,13 +1103,14 @@ An alias in any case (`QWEN3-4B`) is the same model as its catalogue id (`qwen3-
 `org/name:TAG` reference or a path is taken as given, as the Hub and the filesystem may care about its case.
 
 A model is loaded on first use (unless [`--load explicit`](#loading-only-when-told-to---load-explicit)) and kept loaded in a [`ModelPool`](/docs/guides/model-pool/): within `--budget-gb` (models' file sizes, plus a llama.cpp chat model's KV cache for its context and slots), the least recently used are
-unloaded to make room, and a model unused for `--idle-minutes` is unloaded. If the models in use still leave too little
-of the budget, a model goes over it only while the machine keeps a free-memory floor (an eighth of its memory, or of
-a container's limit in one, and at least 16 GiB, but at most a quarter); otherwise the request gets a `409` with code `insufficient_memory`, whose
+unloaded to make room, and a model unused for `--idle-minutes` is unloaded. Every load keeps a free-memory floor (an
+eighth of the machine's memory, or of a container's limit in one, and at least 16 GiB, but at most a quarter), within
+the budget too: idle models are unloaded to keep it as they are to fit the budget. If the models in use still leave too
+little of the budget, a model goes over it while the floor holds; otherwise the request gets a `409` with code `insufficient_memory`, whose
 message says what the model needs, what is free and which models hold the rest, and whose `x-should-retry: false`
 header keeps OpenAI's clients from sending it again by themselves: it goes through only once memory is freed. A `--budget-gb` over the machine's
 memory less that floor (120 on a 121 GB machine, whose floor is 16 GB) is allowed, but the server logs a warning at
-start: loads within the budget aren't held to the floor, so they can leave less than it free. A model answers one
+start: the floor refuses loads before the budget is full. A model answers one
 request at a time; others wait for it, unless it has slots (below).
 
 ### What `GET /v1/models` lists
@@ -1143,12 +1161,13 @@ A model on disk that no route here runs (a model the language engine refuses, a 
 a 400 on `model`, as a request for it is: loading it would only hold memory.
 
 A load reports `loading` and then `loaded` in `GET /v1/models` as a request's load does, and logs the same lines; the
-route answers once it has loaded. Nothing is unloaded to make room for a load or a pin: either fits in the budget and
-keeps the free-memory floor as things are, or it is a `409` (`insufficient_memory`) whose message says what the model
-needs, what is free and which models hold the rest, the pinned ones included. Pinned models may take at most
-`--pin-cap-gb` together (`.pinCapBytes(...)`; by default half the budget, and never more than all of it, which the
-server refuses at start): a pin past that is a `409` too, naming the pinned models. Only a request's load unloads idle models
-to make room, never pinned ones, least recently used first.
+route answers once it has loaded. A load or a pin makes room as a request's load does: idle models that aren't pinned
+are unloaded for it, least recently used first, never one in use, and the server's log says which ("unloaded qwen3-4b
+to make room for flux2-klein"), as they are to keep the machine's free-memory floor, which every load keeps. If it
+still doesn't fit, it goes over the budget only while the floor holds; otherwise it is a `409` (`insufficient_memory`) whose message says what the model needs, what is
+free and which models hold the rest, those in use and the pinned ones. Pinned models may take at most `--pin-cap-gb`
+together (`.pinCapBytes(...)`; by default half the budget, and never more than all of it, which the server refuses at
+start): a pin past that is a `409` too, naming the pinned models, and no unload makes room in the pin cap.
 
 An unload never stops a reply under way: it waits for the model's running requests (a stream runs to its end), then
 unloads it. A request that comes meanwhile waits for the unload, then loads the model again. Unloading a pinned model
@@ -1316,9 +1335,10 @@ One entry for each `context_length` asked, in order: at least one, at most 16, e
 route is a `400` on `context_length`. `memory_bytes` is what a load with that size takes of the budget, worked out as
 the load itself works it out, without loading anything; `-1` for a size past the window so large that it can't be
 sized at all. `budget_bytes` is the whole budget and `available_bytes` what
-is free of it now, as an `insufficient_memory` 409 names them, the model's own memory counted as free if it is loaded
-(as it would be unloaded before a load with another size). `fits` says whether a load would be let in now: past the
-window it isn't, else as a load is held (`memory_bytes` within `available_bytes`, and the free-memory floor kept). `reason` says why one doesn't fit: `context_too_large` (past `max_context_length`) or
+is free of it now, as an `insufficient_memory` 409 names them: the idle models that aren't pinned counted as free, as
+a load unloads them to make room, and the model's own memory too if it is loaded (as it would be unloaded before a
+load with another size). `fits` says whether a load would be let in now: past the window it isn't, else as a load is
+held (`memory_bytes` within `available_bytes`, or over the budget with the free-memory floor kept). `reason` says why one doesn't fit: `context_too_large` (past `max_context_length`) or
 `insufficient_memory`.
 
 `pin_fits` says the same for a pin, by the pin's own check: a load that fits, and `memory_bytes` beside
@@ -1430,6 +1450,69 @@ refusals as for a chat model.
 curl -X POST -H "Authorization: Bearer $KEY" http://127.0.0.1:54154/v1/models/qwen3-4b/download
 ```
 
+### Importing a model file
+
+`POST /v1/models/{id}/import` puts a model file that is already on the server's machine (one an app ships, say) into
+the server's model cache, so that the server, `fornax` and other apps find it without downloading it. It doesn't load
+it. `{id}` is a catalogue id (`all-minilm-l6-v2`) or a pinned reference to one of a catalogue model's files
+(`org/name@<commit>:<file>`); the body names the file and whether to pin the model after:
+
+```json
+{"path": "/opt/some-app/models/all-MiniLM-L6-v2.Q8_0.gguf", "pin": false}
+```
+
+The server reads that file, and only places it as the bytes Fornax4j's own catalogue pins for the model's file: the
+repo, the commit and the sha256 come from the catalogue, never from the caller. The file is written into
+`blobs/<sha256>.incomplete` and hashed as it goes, and moved into place only when the hash matches; bytes with another
+sha256 are a `400` (`checksum_mismatch`, on `path`), with nothing left of them in the cache. Where the cache's file
+system can clone a file (a reflink on Btrfs or XFS, `clonefile` on APFS), the blob is a clone of it, which takes no room
+until either is changed, and is hashed all the same; elsewhere it is copied. It is never a hard link: the blob would
+share the app's file's owner and permissions, and the app's file may be read-only, signed, or on another volume. Importing
+takes the same locks as a download of the same file, so an import and a download (or two imports) never write
+it twice.
+
+The path must be absolute and name a regular file (a link to one is followed): a relative path, a folder or nothing
+there is a `400` (`invalid_path`, on `path`), and nothing is read. A name the catalogue doesn't pin (a reference by tag,
+or to a file of a repo the catalogue doesn't have) is a `400` (`model_not_importable`). A folder in the cache below its
+root (the repo's folder, `blobs`, `snapshots` or the snapshot's folder) that is a link is a `500`
+(`cache_not_writable`), and nothing is placed through it; the cache's root may be a link. The disk's refusal is a `409`
+(`insufficient_disk`) as for a download, counted only where the file has to be copied.
+
+It answers `200`, once the file is placed, found or refused, with the model as `GET /v1/models` lists it and what
+the import found:
+
+```json
+{"id": "all-minilm-l6-v2", "object": "model", "kind": "embedding", "loaded": false,
+ "state": {"status": "not_loaded"}, "pinned": false, "capabilities": ["embedding"],
+ "import": {"outcome": "written", "message": "all-MiniLM-L6-v2.Q8_0.gguf placed as leliuga/all-MiniLM-L6-v2-GGUF all-MiniLM-L6-v2.Q8_0.gguf"}}
+```
+
+| `outcome` | What it means |
+|---|---|
+| `written` | The file was placed, cloned or copied, and linked in the snapshot as a download links it. |
+| `present` | The cache has the file's bytes already. Nothing is read or written: the check is a few stats, so an app can import at every start. |
+| `wrong` | The snapshot's entry is there, but it is another blob, or a copy of another size. It is left as it is. |
+| `other` | Something not of the cache's layout is in its place (a folder, a link outside `blobs`). It is left as it is. |
+
+`wrong` and `other` change nothing: the message says what is there, and `fornax rm` then an import puts it right.
+With `"pin": true` the model is pinned after, as [`POST /v1/models/{id}/pin`](#load-unload-and-pin) pins it, whatever
+was found; a pin that doesn't fit is refused as that route refuses it, the import done all the same. While bytes are
+placed, the listing has the model `downloading`, with how far, and a failure is its `state.error`, as a download's is.
+`DELETE /v1/models/{id}/download` stops it then, as it stops a download: the import answers `409`
+(`import_cancelled`), with nothing of it left in the cache.
+
+The route is behind the server's key, and off with the download routes: with `--no-download-route` it is a `404`
+(`download_route_off`). Where a plugin [decides access](/docs/guides/server-plugins/#rules-and-records), the import is decided as a download of the
+model before the path is looked at, so a caller it refuses gets its `403` whether or not anything is at the path. fornax-api's `Fornax.importModel` calls it when `fornax.server` names the server
+([fornax-api guide](/docs/guides/fornax-api/#importing-a-model-file)), and `fornax models import` when the shared
+server runs ([CLI guide](/docs/guides/cli/#fornax-models-import)).
+
+```sh
+curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"path": "/opt/some-app/models/all-MiniLM-L6-v2.Q8_0.gguf"}' \
+  http://127.0.0.1:54154/v1/models/all-minilm-l6-v2/import
+```
+
 ### Loading only when told to: `--load explicit`
 
 By default (`--load on-request`) a request that names a model on disk but not loaded loads it, unloading idle models
@@ -1449,7 +1532,8 @@ video), is a `409` and loads nothing:
 whether to load it: the same as its `size_bytes` in `GET /v1/models`. Like `insufficient_memory`, the 409 has `x-should-retry: false`, so OpenAI's SDKs don't send it
 again by themselves. A model loaded or pinned answers as ever. A request for a model that a `/load` or `/pin` is
 loading waits for that load and runs on it, or, if the load fails, is refused. Once a model is unloaded (with
-`/unload`, after `--idle-minutes`, or after it failed), requests for it are refused again until it is loaded.
+`/unload`, after `--idle-minutes`, to make room for another model's `/load` or `/pin` while it was idle and not
+pinned, or after it failed), requests for it are refused again until it is loaded: pin the models a client needs.
 
 Nothing is downloaded for a request either, `--allow-downloads` or not: a model not on disk is a 404 that says to
 download it (`fornax pull`) and then load it. With `--load explicit`, `--allow-downloads` only lets requests and the
@@ -1826,7 +1910,7 @@ fornax-api's `ServerDiscoveryTest`.
   "url": "http://127.0.0.1:54154",
   "port": 54154,
   "pid": 41237,
-  "version": "0.4.10",
+  "version": "0.4.11",
   "token": "kM3v...43 characters, base64url, no padding",
   "started": "2026-12-18T05:12:09Z",
   "pidStarted": "2026-12-18T05:12:07.412Z"
@@ -1936,11 +2020,11 @@ token, a client asks the server itself, sending the token (or a key) as every ro
 it:
 
 ```json
-{"version": "0.4.10", "line": "0.4", "plugins": [{"name": "echo", "version": "1.2.3"}], "installed": "unknown"}
+{"version": "0.4.11", "line": "0.4", "plugins": [{"name": "echo", "version": "1.2.3"}], "installed": "unknown"}
 ```
 
 `version` is the server's own, as `server.json` says it (`dev` for a build run from source outside its jar). `line` is
-the versions it can be mixed with: `0.y` before 1.0, as a minor release may break what the one before did (`0.4.10` is
+the versions it can be mixed with: `0.y` before 1.0, as a minor release may break what the one before did (`0.4.11` is
 on `0.4`, `0.10.0` on `0.10`), the major version from 1.0 (`1.2.3` is on `1`); a `-SNAPSHOT` or other suffix doesn't
 change it, and it is `null` for `dev`. In Java, fornax-api's `CompatibilityLine.of(version)` gives it by the same rule.
 `plugins` is each [plugin](/docs/guides/server-plugins/)'s `name` and `version` (`null` where its jar doesn't say), `[]`

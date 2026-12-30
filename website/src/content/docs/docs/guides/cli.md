@@ -24,7 +24,7 @@ fornax video ltx-2.5-distilled "a fox in the snow at dusk"   # a clip with sound
 
   `jbang app install fornax@fornax4j` puts it on your `PATH` as `fornax`. The aliases are in
   [jbang-catalog.json](https://github.com/liberation-data/fornax4j/blob/main/jbang-catalog.json), and run
-  `org.fornax4j:fornax-cli`, which JBang can also run by those coordinates: `jbang org.fornax4j:fornax-cli:0.4.10 chat qwen3-4b`
+  `org.fornax4j:fornax-cli`, which JBang can also run by those coordinates: `jbang org.fornax4j:fornax-cli:0.4.11 chat qwen3-4b`
   (add `--java 22+ -R--enable-native-access=ALL-UNNAMED`, as the aliases do).
 - **With install.sh**, on Linux x86_64 or an Apple-silicon Mac, for a machine with no JBang, such
   as a server. It downloads the `fornax-cli` zip for your platform from the
@@ -81,8 +81,8 @@ fornax video ltx-2.5-distilled "a fox in the snow at dusk"   # a clip with sound
   ```json
   {
     "format": 1,
-    "launcher": "/home/jo/.local/share/fornax/fornax-cli-0.4.10/bin/fornax",
-    "version": "0.4.10",
+    "launcher": "/home/jo/.local/share/fornax/fornax-cli-0.4.11/bin/fornax",
+    "version": "0.4.11",
     "installedBy": "install.sh",
     "installedAt": "2026-12-23T01:02:03Z"
   }
@@ -91,7 +91,7 @@ fornax video ltx-2.5-distilled "a fox in the snow at dusk"   # a clip with sound
   The launcher is the installed version's own, by its real path, not `current`. The record says no compatibility line:
   `CompatibilityLine.of(version)` gives it. The file is `644`, as nothing in it is secret; apps take it only when no one
   else could change it or a folder above it. Run it again to update, which rewrites the record;
-  `FORNAX_VERSION=0.4.10` installs that release, and `FORNAX_HOME` and `FORNAX_BIN_DIR` move the two folders
+  `FORNAX_VERSION=0.4.11` installs that release, and `FORNAX_HOME` and `FORNAX_BIN_DIR` move the two folders
   (`FORNAX_HOME` is ignored unless it is a full path, and install.sh says so). `FORNAX_HOME` moves only the versions
   and `current`: the record stays in `~/.local/share/fornax/install.json`, naming the launcher in `FORNAX_HOME`, so
   apps that start the [shared server](/docs/guides/shared-server-config/) find the install. Fornax4j keeps fine-tune sets in your account's data folder (`~/.local/share/fornax/sets`), for every app; install.sh moves them there from an earlier `FORNAX_HOME` or `XDG_DATA_HOME` install.
@@ -116,13 +116,13 @@ fornax video ltx-2.5-distilled "a fox in the snow at dusk"   # a clip with sound
 
   ```sh
   git clone https://github.com/liberation-data/fornax4j.git && cd fornax4j
-  native/build.sh vulkan               # the engines, or skip this and add -Pfornax.cli.nativesVersion=0.4.10 below
+  native/build.sh vulkan               # the engines, or skip this and add -Pfornax.cli.nativesVersion=0.4.11 below
   ./gradlew :fornax-cli:installDist      # -> fornax-cli/build/install/fornax-cli/bin/fornax and lib/
   export PATH="$PWD/fornax-cli/build/install/fornax-cli/bin:$PATH"
   ```
 
   The distribution's `lib/` holds the Fornax4j jars and the natives jar for each platform built in `build/native/`.
-  `-Pfornax.cli.nativesVersion=0.4.10` takes this platform's natives jar from Maven Central instead. Copy the
+  `-Pfornax.cli.nativesVersion=0.4.11` takes this platform's natives jar from Maven Central instead. Copy the
   `fornax-cli` folder anywhere; `bin/fornax` can also be reached through a symlink.
 
 `fornax info` shows which Java, engines and cache it uses (and, on a `Config` line, a
@@ -319,6 +319,24 @@ fornax rm unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M   # a model pulled by refer
 
 A model whose files are all another's (`ace-step-turbo`'s are all in `ace-step`) would lose them when that one is
 removed. `fornax rm` names it and asks first; without a terminal it refuses, and `--yes` removes them anyway.
+
+### fornax models import
+
+```sh
+fornax models import all-minilm-l6-v2 ./models/all-MiniLM-L6-v2.Q8_0.gguf          # a model file you have, into the cache
+fornax models import all-minilm-l6-v2 ./models/all-MiniLM-L6-v2.Q8_0.gguf --pin    # and pinned in the running server
+```
+
+`fornax models import <model> <file>` puts a model file you already have (one an app ships, say) into the cache, so
+nothing downloads it again. `<model>` is a catalogue id or a pinned reference to one of its files
+(`org/name@<commit>:<file>`), and the file is placed only if its sha256 is the one Fornax4j's catalogue pins; else it
+stops, with nothing left in the cache. The file is cloned where the cache's file system can (a reflink on Btrfs or XFS,
+a clone on APFS, which takes no room) and copied elsewhere; never hard-linked, so your file stays your own. When the
+shared server runs, the import goes through it ([Importing a model file](/docs/guides/openai-server/#importing-a-model-file)),
+and `--pin` pins the model there after; else it is done here, into the cache `fornax pull` fills, and `--pin` is
+refused. It says what it found: `written`, `present` (in the cache already: nothing read), or `wrong` or `other`
+(something else is in the file's place, left as it is; exit code 1, and `fornax rm <model>` then an import puts it
+right).
 
 [Bring any model](/docs/guides/bring-any-model/) walks through a model that isn't in the catalogue, from `fornax pull`
 to running it. For one, the Hugging Face CLI (`hf download <repo> <file>...`) also works as a fallback:

@@ -914,7 +914,7 @@ project(':fornax-server') {
 project(':fornax-cli') {
     apply plugin: 'application'
     // The natives, as the samples take them: a fornax-natives jar, here every one this build has (settings.gradle
-    // includes a platform when native/build.sh has built it). -Pfornax.cli.nativesVersion=0.4.10 takes this platform's
+    // includes a platform when native/build.sh has built it). -Pfornax.cli.nativesVersion=0.4.11 takes this platform's
     // from Maven Central instead, for a build without natives of its own.
     def publishedNatives = findProperty('fornax.cli.nativesVersion')
     def hostPlatform = os != 'macos' ? 'linux-x86_64-vulkan' : 'macos-aarch64-metal'  // no Intel Mac natives (#123)
@@ -1070,8 +1070,8 @@ gradle.taskGraph.whenReady { graph ->
 
 // ./gradlew apiCompat: the binary-compatibility check (#1315). Each published module's jar (the keys of `published`;
 // not the BOM or the natives POMs and jars, which hold no Java API) against the same module's jar of the baseline, the
-// newest release on Maven Central older than this build's version: gradle.properties' 0.4.11-SNAPSHOT checks against
-// 0.4.10, and when step 11 of RELEASING.md moves main to the next -SNAPSHOT, the release it follows is the baseline. It
+// newest release on Maven Central older than this build's version: gradle.properties' 0.4.12-SNAPSHOT checks against
+// 0.4.11, and when step 11 of RELEASING.md moves main to the next -SNAPSHOT, the release it follows is the baseline. It
 // fails on a change that breaks binary compatibility unless api-changes.txt lists it, with the reason
 // (scripts/ApiCompat.java, japicmp; CONTRIBUTING.md). Not part of `check`: it needs Maven Central, where the release
 // builds offline, so CI runs it in a job of its own.
@@ -1273,6 +1273,10 @@ project(':fornax-studio-server') {
     apply plugin: 'application'
     dependencies {
         testImplementation project(':fornax-core').sourceSets.test.output   // GgufHeaderTest.gguf, to write test headers; TestHttpServers
+        // SizedTestEngines: a real server in Studio's backend over engines that load nothing, to hold Studio's Load to
+        // the server's (#733); and the fixtures it is made from
+        testImplementation project(':fornax-server').sourceSets.test.output
+        testImplementation testFixtures(project(':fornax-server'))
         implementation project(':fornax-llama')
         implementation project(':fornax-sd')
         implementation project(':fornax-acestep')

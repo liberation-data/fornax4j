@@ -116,6 +116,13 @@ class ModelCatalogTest {
             assertNull(ModelCatalog.require(r1).license(), r1);   // MIT, from Apache-2.0 Qwen bases: nothing to flag
             assertFalse(ModelCatalog.thinksTooLong(r1), r1);       // its reasoning can't be turned off, so nothing to default
         }
+        // Granite 4.2 8B: one GGUF, Apache-2.0; it reasons, calls tools, and its thinking switches off, so nothing to default
+        assertEquals(Kind.CHAT, ModelCatalog.require("granite-4.2-8b").kind());
+        assertEquals(List.of("gguf"), roles("granite-4.2-8b"));
+        assertNull(ModelCatalog.require("granite-4.2-8b").license());   // Apache-2.0: nothing to flag
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING),
+                ModelCatalog.declared(ModelCatalog.require("granite-4.2-8b")));
+        assertFalse(ModelCatalog.thinksTooLong("granite-4.2-8b"));
         for (String mt : List.of("hy-mt3-1.8b", "hy-mt3-7b")) {   // translation models are chat models asked to translate
             assertEquals(Kind.CHAT, ModelCatalog.require(mt).kind(), mt);
             assertNull(ModelCatalog.require(mt).license(), mt);   // plain Apache-2.0 (the repos' LICENSE.txt): nothing to flag

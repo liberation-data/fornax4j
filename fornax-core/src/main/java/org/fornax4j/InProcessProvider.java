@@ -426,6 +426,33 @@ public abstract class InProcessProvider implements LocalProvider {
     }
 
     /**
+     * Imports a file into the cache through its runtime ({@link LocalRuntime#importModel}), as a Fornax4j Server's
+     * {@code POST /v1/models/{id}/import} does, if the model is one of the uses this provider runs; else null, as
+     * {@link #open} gives. Then pins it where {@code pin} asks ({@link #manage(String, Action, int)}), whatever the
+     * import found. A file whose bytes aren't the catalogue's is an {@link IllegalArgumentException}, as a file that
+     * isn't one is; the disk without room a {@link org.fornax4j.api.NoDiskSpaceException}; the cache's other
+     * refusals an {@link IllegalStateException}, by the codes a download's are ({@link Downloads#code}).
+     *
+     * @throws IllegalStateException if this provider is closed
+     */
+    @Override public final org.fornax4j.api.ModelImport importModel(String id, java.nio.file.Path file, boolean pin) {
+        Capability use = ownUse(id);
+        if (use == null) return null;
+        org.fornax4j.hub.ImportResult r;
+        try { r = runtime.importModel(id, file); }
+        catch (org.fornax4j.hub.HubException e) {
+            if (e.reason() == org.fornax4j.hub.HubException.Reason.CHECKSUM_MISMATCH) throw new IllegalArgumentException(e.getMessage(), e);
+            throw Downloads.error(e).failure(runtime.downloadId(id));
+        } catch (java.io.IOException e) { throw Downloads.error(e).failure(runtime.downloadId(id)); }
+        catch (java.io.UncheckedIOException e) {   // the disk, resolving it for the gate, as download() has it
+            throw Downloads.error(e.getCause()).failure(runtime.downloadId(id));
+        }
+        String setId = r.set().id();
+        ModelInfo m = pin ? manage(setId, Action.PIN, 0) : runtime.info(setId, models.use(setId), traits(setId, models.use(setId)));
+        return new org.fornax4j.api.ModelImport(setId, r.outcome(), m, r.message());
+    }
+
+    /**
      * Loads, unloads, pins or unpins the model through its runtime ({@link LocalRuntime#manage}), as a Fornax4j Server's
      * model routes do, if it is one of the uses this provider runs; else null, as {@link #open} gives. Its failures are
      * fornax-api's, as a server's are: a model not on disk an {@link UnknownModelException}, one refused a
@@ -528,7 +555,7 @@ public abstract class InProcessProvider implements LocalProvider {
      * the pool (loaded first if it isn't), on the calling thread; or, where the runtime loads models only when told to
      * ({@link LocalRuntime.Loading#EXPLICIT}), only a model on disk and loaded already: one that isn't loaded is refused
      * with a {@link NotLoadedException}, and nothing is downloaded or loaded for it. A model its host keeps pinned
-     * ({@link LocalRuntime#pinsOnCall}) is pinned first, and a pin that fails (the pin cap, the strict budget) fails the
+     * ({@link LocalRuntime#pinsOnCall}) is pinned first, and a pin that fails (the pin cap, or no room even with idle models unloaded) fails the
      * call; one its host doesn't apply (a pin the gate refused, where the host has it so) is left out, and the model
      * loads without it. A call {@link #close}
      * cuts off fails with "this Fornax is closed", whatever the engine gave back; a model that failed fails it with
@@ -910,9 +937,7 @@ public abstract class InProcessProvider implements LocalProvider {
      * @throws NoRoomException if it doesn't fit
      */
     protected final ModelPool.Hold hold(String id, Capability use, String doing, long bytes) {
-        var admission = runtime.callAdmission() == ModelPool.Admission.ON_DEMAND
-                ? ModelPool.Admission.ON_DEMAND : ModelPool.Admission.STRICT;
-        return pool().hold(LocalModels.key(use, id) + " " + doing, bytes, admission);
+        return pool().hold(LocalModels.key(use, id) + " " + doing, bytes, runtime.callAdmission());
     }
 
     /**
@@ -1044,7 +1069,7 @@ public abstract class InProcessProvider implements LocalProvider {
                                                  ModelPool.Admission admission, LoadListener loads) {
         long[] took = {-1};
         ModelPool.Lease<AutoCloseable> lease = models.lease(found, extraBytes(found, context), slots(found), admission,
-                context, exact, loads::waiting, timed(loads, took, context));
+                context, exact, loads::waiting, reported(found, loads), timed(took, context));
         if (took[0] >= 0) {
             try { loads.loaded(Duration.ofNanos(took[0])); }
             catch (RuntimeException | Error e) {
@@ -1061,17 +1086,26 @@ public abstract class InProcessProvider implements LocalProvider {
      */
     private void pin(Found found, LocalRuntime.Context context, boolean exact, LoadListener loads) {
         long[] took = {-1};
-        models.pin(found, extraBytes(found, context), slots(found), context, exact, timed(loads, took, context));
+        models.pin(found, extraBytes(found, context), slots(found), context, exact, reported(found, loads),
+                timed(took, context));
         if (took[0] >= 0) loads.loaded(Duration.ofNanos(took[0]));
     }
 
     /**
-     * {@link #load(Found, LocalRuntime.Context)}, telling {@code loads} as it begins, and putting how long it took in
-     * {@code took[0]}.
+     * What tells {@code loads} that the pool has begun to load the model, once it has made room and before its loader
+     * runs: {@link LoadListener#loading(java.util.function.Supplier)}, the report of what was unloaded for it and about
+     * how long it will take ({@link LocalRuntime#report}) made only if the listener asks it, and once.
      */
-    private Function<Found, AutoCloseable> timed(LoadListener loads, long[] took, LocalRuntime.Context context) {
+    private java.util.function.Consumer<ModelPool.Loading> reported(Found found, LoadListener loads) {
+        return loading -> {
+            org.fornax4j.api.LoadReport[] made = {null};   // asked on the loading thread, as the listener is told
+            loads.loading(() -> made[0] != null ? made[0] : (made[0] = runtime.report(found.id(), loading)));
+        };
+    }
+
+    /** {@link #load(Found, LocalRuntime.Context)}, putting how long it took in {@code took[0]}. */
+    private Function<Found, AutoCloseable> timed(long[] took, LocalRuntime.Context context) {
         return f -> {
-            loads.loading();
             long t0 = System.nanoTime();
             AutoCloseable model = load(f, context);
             took[0] = System.nanoTime() - t0;

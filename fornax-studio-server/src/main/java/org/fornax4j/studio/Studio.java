@@ -47,6 +47,11 @@ final class Studio implements AutoCloseable, ModelListing {
      */
     private final java.util.function.Consumer<Double> stubPenalties;
     private final Path outputs;
+    /**
+     * What a stub's lease takes of the budget: nothing, as a stub loads nothing, but in a test that fills the budget with
+     * stubs to see what a load unloads to make room.
+     */
+    volatile long stubBytes;
     /** The ids being loaded now, for the Models panel to say so while a load takes its time. */
     private final Set<String> loading = ConcurrentHashMap.newKeySet();
     private final Map<String, Double> loadSeconds = new ConcurrentHashMap<>();
@@ -134,7 +139,7 @@ final class Studio implements AutoCloseable, ModelListing {
         this.budget = Budget.set(budgetBytes);
         this.pool = new ModelPool(budgetBytes, idleTimeout);
         this.stubs = Set.copyOf(stubs);
-        this.outputs = Files.createDirectories(outputs);
+        this.outputs = SaveFolders.privateFolder(outputs);   // a folder Studio makes: 0700 (fornax-studio#321)
     }
 
     Catalog catalog() { return catalog; }
@@ -272,7 +277,7 @@ final class Studio implements AutoCloseable, ModelListing {
         // A stub loads nothing, so it holds nothing of the budget; a language model holds its KV cache besides its weights.
         int context = takesContext(m) ? (contextLength > 0 ? contextLength : defaultContext(m)) : 0;
         // a header that can't be read for it counts no KV cache, as before sizes: the engine's load then says what is wrong
-        long size = stubbed(m.kind()) ? 0 : m.sizeBytes() + (context > 0 ? Math.max(0, kvOrNone(m, context)) : 0);
+        long size = stubbed(m.kind()) ? stubBytes : m.sizeBytes() + (context > 0 ? Math.max(0, kvOrNone(m, context)) : 0);
         var lease = pool.acquire(m.id(), size, 1, ModelPool.Admission.ON_DEMAND, context > 0 ? context : null,
                 contextLength > 0, () -> type.cast(load(m, context)));
         // the vision model answers chat now, so a chat model's copy of the same weights is let go once it is idle; not
@@ -432,8 +437,8 @@ final class Studio implements AutoCloseable, ModelListing {
     }
 
     /**
-     * What loading the model with each size would take here, and whether the pool would let it in now (a strict load's
-     * check, the model itself counted unloaded: {@link ModelPool#room}), as {@link ModelListing#estimate} gives it.
+     * What loading the model with each size would take here, and whether the pool would let it in now (a load's check,
+     * the idle unpinned models it would unload and the model itself counted unloaded: {@link ModelPool#room}), as {@link ModelListing#estimate} gives it.
      */
     @Override public List<Map<String, Object>> estimate(String id, List<Integer> contextLengths) {
         int[] sizes = ModelListing.sizes(contextLengths);

@@ -333,8 +333,8 @@ interface Engines extends AutoCloseable {
      *
      * @throws ApiError a 404 for a name that names nothing here, or a model not on disk (nor, to unload or unpin, in
      *                  memory); a 400 for one the server can't run
-     * @throws org.fornax4j.NoRoomException for a load or pin that doesn't fit as things are, or a pin over
-     *                  the pin cap (a 409)
+     * @throws org.fornax4j.NoRoomException for a load or pin that doesn't fit even with the idle unpinned models
+     *                  unloaded, or a pin over the pin cap (a 409)
      */
     default Listed manage(String model, LocalProvider.Action action) { return manage(model, action, 0); }
 
@@ -386,6 +386,26 @@ interface Engines extends AutoCloseable {
      *                  {@link #models} leaves out
      */
     Listed cancelDownload(String model);
+
+    /** An import asked for ({@link #importModel}): the model as listed after, what was found, and that in words. */
+    record Imported(Listed model, org.fornax4j.api.ModelImport.Outcome outcome, String message) {}
+
+    /**
+     * Imports a model file on this machine ({@code file}, absolute, a regular file) into the cache, placed only as the
+     * catalogue's bytes for the model ({@code LocalRuntime.importModel}), and gives the model as {@link #models} lists
+     * it after, with what the import found. Nothing is loaded. By default, engines that import nothing: a 400.
+     *
+     * @throws ApiError a 400 for a name the catalogue doesn't pin ({@code model_not_importable}), a file that can't be
+     *                  read ({@code invalid_path}) or whose bytes aren't the catalogue's ({@code checksum_mismatch}, on
+     *                  {@code path}); a 409 ({@code insufficient_disk}) when the disk hasn't room for a copy; a 500
+     *                  ({@code cache_not_writable}) for a cache that can't be written, or a folder in it that is a link
+     */
+    default Imported importModel(String model, java.nio.file.Path file) {
+        throw new ApiError(400, "invalid_request_error", "this server's engines import no models", null, NOT_IMPORTABLE);
+    }
+
+    /** The code of an import of a name that names no file the catalogue pins, or engines that import nothing. */
+    String NOT_IMPORTABLE = "model_not_importable";
 
     /** Whether the model is pinned now; false for a name that names nothing. For a model route's error, and the pins saved ({@link SavedPins}). */
     boolean pinned(String model);

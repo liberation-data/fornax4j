@@ -715,6 +715,25 @@ class GateTest {
     }
 
     /**
+     * An import and a cancel fetch nothing, so with a gate each is decided on the catalogue's pins without asking the Hub
+     * (#1415): a pinned model not in the cache, imported with bytes that aren't its own, is refused for its bytes, and its
+     * cancel (DELETE /download, which stops an import) forgets that failure, as it forgets a download's; the Hub is asked
+     * nothing for either.
+     */
+    @Test void anImportAndItsCancelAreDecidedOnThePinsWithoutTheHub() throws Exception {
+        List<Gate.Kind> kinds = new CopyOnWriteArrayList<>();
+        gate((model, kind) -> kinds.add(kind));
+        Path wrong = Files.write(dir.resolve("all-MiniLM-L6-v2.Q8_0.gguf"), new byte[] {1, 2, 3});
+        var e = assertThrows(org.fornax4j.hub.HubException.class, () -> runtime.importModel("all-minilm-l6-v2", wrong));
+        assertEquals(org.fornax4j.hub.HubException.Reason.CHECKSUM_MISMATCH, e.reason(), e.toString());
+        assertTrue(runtime.downloads().status("all-minilm-l6-v2").orElseThrow().failed(), "kept as a download's failure");
+        assertTrue(runtime.cancel("all-minilm-l6-v2", true).isPresent());
+        assertTrue(runtime.downloads().status("all-minilm-l6-v2").isEmpty(), "forgotten");
+        assertEquals(List.of(Gate.Kind.DOWNLOAD, Gate.Kind.CANCEL), kinds);
+        assertEquals(0, fake.requests(), "the Hub asked nothing");
+    }
+
+    /**
      * What a download was decided on is kept only while Downloads keeps the download: it says what the download fetches,
      * which a cancel asks the gate about.
      */

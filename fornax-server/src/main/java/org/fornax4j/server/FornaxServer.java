@@ -28,6 +28,7 @@ import org.fornax4j.api.SpeedMethod;
 import org.fornax4j.api.VideoRequest;
 import org.fornax4j.api.Voice;
 import org.fornax4j.api.internal.ChatAssembly;
+import org.fornax4j.api.internal.LoadReports;
 import org.fornax4j.api.internal.ContentTokens;
 import org.fornax4j.api.internal.Decisions;
 import org.fornax4j.api.internal.Hosting;
@@ -107,7 +108,8 @@ import java.util.function.Function;
  *       model's with the context it has ({@code context_length}) and the longest it was trained for
  *       ({@code max_context_length})</li>
  *   <li>{@code POST /v1/models/{id}/load}, {@code /unload} and {@code /pin}, and {@code DELETE /v1/models/{id}/pin}:
- *       a model on disk loaded strictly (nothing unloaded for it), unloaded once its requests are done, pinned or
+ *       a model on disk loaded as a request loads it (idle unpinned models unloaded to make room, least recently used
+ *       first, never one in use; a pin within the pin cap too), unloaded once its requests are done, pinned or
  *       unpinned ({@link LocalProvider.Action}), a load or pin with the body's {@code context_length} if it has one;
  *       the pins saved in the {@link Builder#dataDir}, if any, with their sizes, and restored at start, before the
  *       models it starts with; a model named by reference that loads or pins is served from then on, as one
@@ -119,6 +121,10 @@ import java.util.function.Function;
  *       or its download stopped, its partial files deleted ({@link Builder#downloadRoute}); a model named by reference
  *       served from then on, and saved in the {@link Builder#dataDir}, if any, to be served again at start while its
  *       files are in the cache ({@link SavedRequested})</li>
+ *   <li>{@code POST /v1/models/{id}/import}: a model file on this machine ({@code {"path", "pin"}}) put into the cache
+ *       only as the bytes the catalogue pins for the model, and pinned after if asked; its {@code outcome}
+ *       ({@code written}, {@code present}, {@code wrong}, {@code other}) in the reply, its progress in
+ *       {@code GET /v1/models}; behind the same key and switch as a download ({@link #importModel})</li>
  *   <li>{@code POST /v1/embeddings}: a string or an array of them, as floats or base64</li>
  *   <li>{@code POST /v1/rerank}: documents scored against a query by a reranker, best first, in the shape llama-server,
  *       Jina and Cohere use ({@code query}, {@code documents}, {@code top_n}; {@code results} of {@code index} and
@@ -413,6 +419,14 @@ public final class FornaxServer implements AutoCloseable {
                 // one call to it, not one per model; else each its own call, as ever
                 provided.gate(access::check, access.decidesTogether() ? access::decideAll : null);
                 access.knows(provided::mayKnow);   // a call's errors name only the models its caller may know of
+                // and so does a load's report of what it unloaded, as the 409's holders are weighed (Access#knowing)
+                // one predicate a report, so that a policy that fails on one model is asked of no more
+                // and with no call bound, none: whoever hears it isn't known, so nothing is told rather than everything
+                provided.reportsUnloaded(() -> {
+                    if (Access.current() == null) return key -> false;
+                    java.util.function.Predicate<String> knowing = Access.knowing();
+                    return knowing == null ? key -> true : knowing;
+                });
             }
             // the pool's own, which a test's engines set apart from the builder's
             this.idleTimeout = own != null ? own.idleTimeout() : b.idleTimeout;
@@ -847,6 +861,8 @@ public final class FornaxServer implements AutoCloseable {
                 if (post) return ex -> download(ex, id);
                 if (method.equals("DELETE")) return ex -> cancelDownload(ex, id);
             }
+            if (rest.endsWith("/import") && rest.length() > "/import".length() && post)
+                return ex -> importModel(ex, rest.substring(0, rest.length() - "/import".length()));
             if (rest.endsWith("/estimate") && rest.length() > "/estimate".length() && get) {
                 String id = rest.substring(0, rest.length() - "/estimate".length());
                 return ex -> estimate(ex, id);
@@ -1131,7 +1147,7 @@ public final class FornaxServer implements AutoCloseable {
      */
     static String allowed(String path) {
         if (path.startsWith("/v1/models/") && path.lastIndexOf('/') > "/v1/models/".length() - 1) {
-            if (path.endsWith("/load") || path.endsWith("/unload")) return "GET, HEAD, POST";
+            if (path.endsWith("/load") || path.endsWith("/unload") || path.endsWith("/import")) return "GET, HEAD, POST";
             if (path.endsWith("/pin") || path.endsWith("/download")) return "GET, HEAD, POST, DELETE";
         }
         if (path.equals("/v1/videos")) return "GET, HEAD, POST";
@@ -1211,7 +1227,8 @@ public final class FornaxServer implements AutoCloseable {
      *
      * <p>A request that loads its model says so first, in comments, which OpenAI's clients skip:
      * {@code : fornax loading} as the load begins and {@code : fornax loaded 3.214} (its seconds) once it is done,
-     * before any data ({@link ChatAssembly#LOADING_COMMENT}). fornax-api's client gives them to its caller as the load's deltas, as
+     * before any data ({@link ChatAssembly#LOADING_COMMENT}); just before the first, {@code : fornax load-report {...}},
+     * what the load unloaded to make room and about how long it will take ({@link LoadReports}). fornax-api's client gives them to its caller as the load's deltas, as
      * in-process, for an application to say why nothing comes yet and to time the generation apart from the load. The
      * status goes out with the first comment, so a load that starts and then fails is an error event, as one after the
      * first keep-alive was already; a model the server won't load is still refused with a status.
@@ -1247,7 +1264,10 @@ public final class FornaxServer implements AutoCloseable {
                 } else if (mark == JsonChat.LOGPROBS_MARK) {
                     if (logprobs != null) logprobs.add(text);
                 } else if (stops.accept(text)) stopper.stop();
-            }, stopper, LoadListener.of(() -> sse.comment(ChatAssembly.LOADING_COMMENT), took -> {
+            }, stopper, LoadListener.reporting(report -> {
+                if (report != null) sse.comment(LoadReports.comment(report));   // read with the load's comment, after
+                sse.comment(ChatAssembly.LOADING_COMMENT);
+            }, took -> {
                 sse.comment(ChatAssembly.loadedComment(took));
                 // gone while it loaded: a serial model's cancel() stops only a generation under way, so don't start one
                 if (stopper.requested()) throw new CancellationException("the client has gone");
@@ -1607,6 +1627,65 @@ public final class FornaxServer implements AutoCloseable {
         if (!downloadRoute) throw routeOff();
         json(ex, 200, listed(engines.cancelDownload(id)));
     }
+
+    /**
+     * Imports a model file on this machine into the server's cache ({@link Engines#importModel}): the body
+     * {@code {"path": "<absolute path>", "pin": false}}, and the reply, once the file is in place, found or refused, a 200
+     * with the model as {@code GET /v1/models} lists it after and {@code "import": {"outcome", "message"}}, the outcome
+     * {@code written}, {@code present}, {@code wrong} or {@code other}. With {@code "pin": true} the model is then pinned,
+     * as {@code POST /v1/models/{id}/pin} pins it (saved where there is a data directory), whatever was found; a pin that
+     * doesn't fit is refused as that route refuses it, the file imported all the same. Turned off with the download routes
+     * ({@link Builder#downloadRoute}), and behind the same key. The path names a file on the server's machine, which it
+     * reads: it must be absolute and a regular file (a link to one is followed), or it is a 400 on {@code path}
+     * ({@code invalid_path}), and nothing is read; the file is looked at only once the access policy lets the import
+     * through, as a download ({@code Gate.Kind.DOWNLOAD}), so a caller it refuses learns nothing of which paths exist. What it holds is only ever placed as the catalogue's bytes for the
+     * model, never as anything else: bytes with another sha256 are a 400 ({@code checksum_mismatch}), with nothing left
+     * of them. While bytes are placed, the listing has the model downloading, with how far; a failure then is its
+     * {@code state.error}, as a download's is; and {@code DELETE /v1/models/{id}/download} stops it, as it stops a
+     * download, the import answered with a 409 ({@code import_cancelled}).
+     */
+    private void importModel(HttpExchange ex, String id) throws IOException {
+        if (!downloadRoute) throw routeOff();
+        Map<String, Object> body = Json.object(body(ex));
+        if (!(body.get("path") instanceof String path) || path.isBlank())
+            throw ApiError.badRequest("path must be the absolute path of a model file on the server's machine", "path");
+        Object pin = body.getOrDefault("pin", false);
+        if (!(pin instanceof Boolean pinned)) throw ApiError.badRequest("pin must be true or false", "pin");
+        java.nio.file.Path file;   // only its spelling here: the file is looked at once the gate lets the import through
+        try { file = java.nio.file.Path.of(path); }
+        catch (java.nio.file.InvalidPathException e) {
+            throw new ApiError(400, "invalid_request_error", "not a path: " + path, "path", INVALID_PATH);
+        }
+        if (!file.isAbsolute())
+            throw new ApiError(400, "invalid_request_error", "the file to import is named by an absolute path, not " + path,
+                    "path", INVALID_PATH);
+        Engines.Imported r;
+        // stopped by DELETE /v1/models/{id}/download, as a download is: its caller, still waiting, is told so
+        try { r = engines.importModel(id, file); }
+        catch (CancellationException e) {
+            throw new ApiError(409, "invalid_request_error", id + "'s import was cancelled: nothing was placed", null,
+                    IMPORT_CANCELLED);
+        }
+        Map<String, Object> out;
+        if (pinned) {
+            String model = r.model().id();
+            Engines.Listed m;
+            try { m = engines.manage(model, LocalProvider.Action.PIN, 0); }
+            catch (ApiError e) { throw e.about(model, pinned(model)); }
+            if (pins != null) pins.changed(engines, m.id(), LocalProvider.Action.PIN, 0, m.contextLength());
+            out = listed(m);
+        } else {
+            out = listed(r.model());
+        }
+        out.put("import", Json.obj("outcome", r.outcome().name().toLowerCase(Locale.ROOT), "message", r.message()));
+        json(ex, 200, out);
+    }
+
+    /** The code of an import's path that isn't an absolute path to a regular file it can read. */
+    static final String INVALID_PATH = "invalid_path";
+
+    /** The code of an import stopped while it placed bytes, by a cancel of the model's download. */
+    static final String IMPORT_CANCELLED = "import_cancelled";
 
     private static ApiError routeOff() {
         return new ApiError(404, "invalid_request_error", "this server doesn't download models: it was started with "

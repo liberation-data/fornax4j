@@ -987,7 +987,7 @@ public final class LocalModels {
             try { set = hub.resolve(ModelRef.parse(f.id())); }   // the cache's, else the Hub's list, as a fetch has it
             catch (IOException e) { throw hubFailure(f.id(), e); }
         }
-        List<Resolved.File> files = resolveFiles(set, f.id());
+        List<Resolved.File> files = resolveFiles(set, f.id(), false);
         if (f.set() == null && use == Capability.TRANSCRIPTION && files.get(0).role().equals("gguf")) {
             files = new java.util.ArrayList<>(files);   // in the role finding it, or its path, gives it
             files.set(0, files.get(0).as("model"));
@@ -1005,8 +1005,18 @@ public final class LocalModels {
      *
      * @throws UncheckedIOException when the Hub or the disk fails
      */
-    Resolved resolveDownload(ModelSet set, Capability use) {
-        return new Resolved(set.id(), use, resolveFiles(set, set.id()), null, set, false);
+    Resolved resolveDownload(ModelSet set, Capability use) { return resolveDownload(set, use, false); }
+
+    /**
+     * {@link #resolveDownload}; {@code fromPins}: a file the catalogue pins to a commit and SHA-256 that isn't in the
+     * cache is resolved from that pin alone, never asking the Hub ({@link FornaxHub#planFromPins}), as what decides
+     * without fetching needs: an import ({@link LocalRuntime#importModel}), which places only the pinned bytes, so the
+     * gate decides it on an offline machine as on one online, and a cancel ({@link LocalRuntime#cancel}).
+     *
+     * @throws UncheckedIOException when the Hub (for a file not pinned) or the disk fails
+     */
+    Resolved resolveDownload(ModelSet set, Capability use, boolean fromPins) {
+        return new Resolved(set.id(), use, resolveFiles(set, set.id(), fromPins), null, set, false);
     }
 
     /**
@@ -1053,7 +1063,7 @@ public final class LocalModels {
                 .group(group);
         if (!hub.status(set).available())
             throw new UnknownModelException(set.id() + " isn't all on disk here, and is never downloaded for a call");
-        Resolved r = new Resolved(set.id(), null, resolveFiles(set, set.id()), null, set, false);
+        Resolved r = new Resolved(set.id(), null, resolveFiles(set, set.id(), false), null, set, false);
         requireOnDisk(r);
         return r;
     }
@@ -1074,7 +1084,7 @@ public final class LocalModels {
             if (!servable(m.id())) throw notServed(m.id(), "isn't downloaded");
             if (!fetch) throw notOnDisk(m.id(), m.id());
         }
-        return new Resolved(m.id(), null, resolveFiles(m, m.id()), null, m, false);
+        return new Resolved(m.id(), null, resolveFiles(m, m.id(), false), null, m, false);
     }
 
     /**
@@ -1205,11 +1215,12 @@ public final class LocalModels {
 
     /**
      * Each file of a set, as {@link FornaxHub#plan} has it: as it is on disk, or as the Hub names it now (a request
-     * each, for a file not on disk, as a pull makes them).
+     * each, for a file not on disk, as a pull makes them); {@code fromPins}, a pinned file not on disk as its pin
+     * names it, without a request ({@link FornaxHub#planFromPins}).
      */
-    private List<Resolved.File> resolveFiles(ModelSet set, String name) {
+    private List<Resolved.File> resolveFiles(ModelSet set, String name, boolean fromPins) {
         PullPlan plan;
-        try { plan = hub.plan(set); }
+        try { plan = fromPins ? hub.planFromPins(set) : hub.plan(set); }
         catch (IOException e) { throw hubFailure(name, e); }
         List<Resolved.File> out = new java.util.ArrayList<>();
         for (PullPlan.Item i : plan.items()) {
@@ -1545,14 +1556,14 @@ public final class LocalModels {
     }
 
     /**
-     * {@link #lease(Found, long, int, Function)}, loaded as {@code admission} allows: {@link ModelPool.Admission#STRICT}
-     * for an explicit load, which unloads nothing to make room.
+     * {@link #lease(Found, long, int, Function)}, loaded as {@code admission} allows:
+     * {@link ModelPool.Admission#EXISTING} for a call where models load only when told to, which loads nothing.
      *
      * @throws NoRoomException as {@link ModelPool#acquire(String, long, int, ModelPool.Admission, Supplier)} throws it
      */
     public <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f, long extraBytes, int slots,
                                                               ModelPool.Admission admission, Function<Found, M> loader) {
-        return lease(f, extraBytes, slots, admission, null, false, null, loader);
+        return lease(f, extraBytes, slots, admission, null, false, null, null, loader);
     }
 
     /**
@@ -1560,44 +1571,48 @@ public final class LocalModels {
      * with {@code mustMatch} refused for a model loaded, or loading, as another
      * ({@link ModelPool#acquire(String, long, int, ModelPool.Admission, Object, boolean, Supplier)}), telling
      * {@code waiting} (null for no one) if it waits its turn for a model in use
-     * ({@link ModelPool#acquire(String, long, int, ModelPool.Admission, Object, boolean, Runnable, Supplier)}).
+     * ({@link ModelPool#acquire(String, long, int, ModelPool.Admission, Object, boolean, Runnable, Supplier)}), and
+     * {@code loading} (null for no one) as its load begins, with what was unloaded for it ({@link ModelPool.Loading}).
      *
      * @throws VariantMismatchException with {@code mustMatch}, for a model loaded as another variant
      */
     <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f, long extraBytes, int slots,
                                                        ModelPool.Admission admission, Object variant, boolean mustMatch,
-                                                       Runnable waiting, Function<Found, M> loader) {
+                                                       Runnable waiting, Consumer<? super ModelPool.Loading> loading,
+                                                       Function<Found, M> loader) {
         f = admit.apply(f);
         leasing.accept(f);
         long size = sizeBytes(f, extraBytes);
-        try { return pool.acquire(f.key(), size, slots, admission, variant, mustMatch, waiting, logged(f, loader)); }
+        try {
+            return pool.acquire(f.key(), size, slots, admission, variant, mustMatch, waiting, loading, logged(f, loader));
+        }
         catch (UncheckedIOException e) { throw named(f, e); }
     }
 
     /**
-     * Pins the model ({@link ModelPool#pin}), loading it strictly first unless it is loaded, sized and logged as
-     * {@link #lease(Found, long, int, Function)} sizes and logs it.
+     * Pins the model ({@link ModelPool#pin}), loading it first unless it is loaded (making room as a lease does), sized
+     * and logged as {@link #lease(Found, long, int, Function)} sizes and logs it.
      *
-     * @throws NoRoomException as {@link ModelPool#pin} throws it: it doesn't fit as things stand, or would take the
-     *                         pinned models over the pin cap
+     * @throws NoRoomException as {@link ModelPool#pin} throws it: it doesn't fit even with the idle unpinned models
+     *                         unloaded, or would take the pinned models over the pin cap
      */
     public <M extends AutoCloseable> void pin(Found f, long extraBytes, int slots, Function<Found, M> loader) {
-        pin(f, extraBytes, slots, null, false, loader);
+        pin(f, extraBytes, slots, null, false, null, loader);
     }
 
     /**
      * {@link #pin(Found, long, int, Function)}, loaded as {@code variant} if this loads it, and with {@code mustMatch}
      * not pinning a model loaded, or loading, as another ({@link ModelPool#pin(String, long, int, Object, boolean,
-     * Supplier)}).
+     * Supplier)}), telling {@code loading} (null for no one) as its load begins, if it loads it.
      *
      * @throws VariantMismatchException with {@code mustMatch}, for a model loaded as another variant
      */
     <M extends AutoCloseable> void pin(Found f, long extraBytes, int slots, Object variant, boolean mustMatch,
-                                       Function<Found, M> loader) {
+                                       Consumer<? super ModelPool.Loading> loading, Function<Found, M> loader) {
         f = admit.apply(f);
         leasing.accept(f);
         long size = sizeBytes(f, extraBytes);
-        try { pool.pin(f.key(), size, slots, variant, mustMatch, logged(f, loader)); }
+        try { pool.pin(f.key(), size, slots, variant, mustMatch, loading, logged(f, loader)); }
         catch (UncheckedIOException e) { throw named(f, e); }
     }
 

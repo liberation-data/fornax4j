@@ -41,6 +41,7 @@ public final class Main {
               pull <model> [file...]   download from Hugging Face into the HF cache
               list                     the catalogue's models, what's downloaded, other GGUFs in the cache
               rm <alias|org/name>      delete a model's files from the cache
+              models import <model> <file>   put a model file you have into the cache, checked against the catalogue
               chat <model> ["prompt"]  chat with a GGUF language model (interactive without a prompt)
               image <model> "prompt"   draw an image (flux2-klein, ...)
               video <model> "prompt"   make a video clip with sound (ltx-2.5-distilled, ...)
@@ -61,6 +62,7 @@ public final class Main {
 
     private static final Map<String, String> COMMAND_USAGE = Map.ofEntries(
             Map.entry("pull", Pull.USAGE), Map.entry("list", Listing.USAGE), Map.entry("rm", Remove.USAGE),
+            Map.entry("models", ModelsImport.USAGE),
             Map.entry("chat", Chat.USAGE), Map.entry("image", Image.USAGE), Map.entry("video", Video.USAGE), Map.entry("song", Song.USAGE),
             Map.entry("speak", Speak.USAGE), Map.entry("transcribe", Transcribe.USAGE), Map.entry("see", See.USAGE),
             Map.entry("server", Server.USAGE), Map.entry("test", SmokeTest.USAGE), Map.entry("info", Info.USAGE));
@@ -176,6 +178,9 @@ public final class Main {
                         terminal()).run(a);
                 case "list" -> { noArgs(a); yield Listing.run(hub, cacheWhy, cache != null ? cache.foldersWhy() : null, out); }
                 case "rm" -> Remove.run(a, hub, out, in, terminal());
+                // through the shared server when it runs; a test's hub is never a running server's
+                case "models" -> ModelsImport.run(a, hub, hubs != null ? java.util.Optional::empty
+                        : org.fornax4j.api.ServerDiscovery::find, out, err);
                 case "chat" -> Chat.run(a, hub, in, out, err);
                 case "image" -> Image.run(a, hub, out, err);
                 case "video" -> Video.run(a, hub, out, err);
@@ -259,6 +264,7 @@ public final class Main {
             case "see" -> See.FLAGS;
             case "server" -> Server.FLAGS;
             case "rm" -> Remove.FLAGS;
+            case "models" -> ModelsImport.FLAGS;
             case "pull" -> Pull.FLAGS;
             default -> Set.of();
         };

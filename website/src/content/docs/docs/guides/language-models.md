@@ -84,8 +84,8 @@ context: send the whole conversation every time, with earlier replies as `Messag
 | `topP` | 0.9 | nucleus sampling |
 | `minP` | 0.05 | min-p sampling |
 | `seed` | -1 | -1 means random |
-| `thinking` | `true` | `false` asks a thinking model to answer without reasoning, where its chat template can turn it off (Qwen3.5, Qwen3's hybrids); other models ignore it |
-| `reasoningEffort` | `null` | `"low"`, `"medium"` or `"high"`: how long a model whose template takes it reasons (gpt-oss); `null` leaves it to the template |
+| `thinking` | `true` | `false` asks a thinking model to answer without reasoning, where its chat template can turn it off (Qwen3.5, Qwen3's hybrids, Granite 4.2); other models ignore it |
+| `reasoningEffort` | `null` | `"low"`, `"medium"` or `"high"`: how long a model whose template takes it reasons (gpt-oss; Granite 4.2 reads `"low"` alone); `null` leaves it to the template |
 
 <!-- snippet: LanguageModels#options -->
 ```java
@@ -149,6 +149,19 @@ the Radeon 8060S with Vulkan, with `fornax test <alias> --max-tokens 256`:
 DeepSeek's own large models (V3, R1, V4) are far too big for a desktop. Their architecture (llama.cpp's
 `deepseek2`) is tested on DeepSeek-V2-Lite-Chat, a 16B mixture of experts. That GGUF predates llama.cpp's
 compressed (MLA) KV cache, so only the uncompressed path is tested.
+
+### Granite 4.2 8B
+
+IBM's Granite 4.2 8B (`granite-4.2-8b`, `LlamaModel.Weights.GRANITE_4_2_8B`) is a dense 8B model, text only, with a
+128K-token context: about 5.3 GB at Q4_K_M, for 16 GB machines. Apache-2.0. It reasons in a `<think>` block before it
+answers, and the reasoning comes back in `Result.reasoning()`, apart from the answer. Unlike the DeepSeek-R1 distills',
+its template has a switch: with `withThinking(false)` it answers at once, with no reasoning, and with
+`withReasoningEffort("low")` it still reasons, but briefly (12 tokens in all, where the default effort took 124, for
+"What is 17 * 23?"). It calls tools in its template's own format (Qwen3-Coder's XML), reasoning first, and the calls
+come back as OpenAI tool calls; a JSON schema constrains its answer with thinking on or off. IBM's card recommends
+temperature 1.0 and top-p 0.95 for every task. Measured on the Radeon 8060S with Vulkan, with
+`fornax test granite-4.2-8b --max-tokens 256`: about 7 GB of GPU memory, and about 39 tokens a second (31 after an
+8,500-token prompt).
 
 ### Models not in the catalogue
 
