@@ -627,7 +627,12 @@ class ModelPoolTest {
      * to, which unloads nothing and stays within the budget.
      */
     record State(String name, Long free, long budget, long idle, long inUse, long kept, long need, boolean admitted,
-                 boolean existing) {}
+                 boolean existing, Memory.Trust trust) {
+        State(String name, Long free, long budget, long idle, long inUse, long kept, long need, boolean admitted,
+              boolean existing) {
+            this(name, free, budget, idle, inUse, kept, need, admitted, existing, Memory.Trust.FIRM);
+        }
+    }
 
     static final List<State> STATES = List.of(
             new State("fits", 10_000L, 100, 0, 0, 0, 50, true, true),
@@ -643,14 +648,25 @@ class ModelPoolTest {
             new State("unreadable, over the budget beside one in use", null, 100, 0, 70, 0, 50, false, false),
             new State("kept memory, within the budget", 10_000L, 100, 0, 30, 20, 40, true, true),
             new State("kept memory, over the budget", 10_000L, 100, 0, 50, 20, 40, false, false),
-            new State("kept memory, within the budget once idle goes", 10_000L, 100, 50, 0, 20, 40, true, false));
+            new State("kept memory, within the budget once idle goes", 10_000L, 100, 50, 0, 20, 40, true, false),
+            // a reading that may be low (a Mac's) holds only a load over the budget to the floor (#1440)
+            new State("may read low, within the budget, under the floor", 520L, 100, 0, 0, 0, 40, true, true,
+                    Memory.Trust.MAY_READ_LOW),
+            new State("may read low, within the budget beside one in use, under the floor", 520L, 100, 0, 30, 0, 40,
+                    true, true, Memory.Trust.MAY_READ_LOW),
+            new State("may read low, within the budget once idle goes, under the floor", 400L, 100, 60, 0, 0, 50, true,
+                    false, Memory.Trust.MAY_READ_LOW),
+            new State("may read low, over the budget beside one in use, the floor breaks", 520L, 100, 0, 70, 0, 50,
+                    false, false, Memory.Trust.MAY_READ_LOW),
+            new State("may read low, over the budget beside one in use, the floor holds", 10_000L, 100, 0, 70, 0, 50,
+                    true, false, Memory.Trust.MAY_READ_LOW));
 
     static final List<String> PATHS = List.of("room", "room pin", "acquire", "pin", "hold", "hold existing");
 
     /**
      * One rule admits every load (#733): a load is let in when, with the idle unpinned models it may unload counted as
-     * gone, the machine keeps its floor, and it goes over the budget only where free memory can be read and no failed
-     * model keeps memory. The same state is let in or refused alike by a request's load, a pin, a request's own memory
+     * gone, the machine keeps its floor (on a reading that may be low, only over the budget), and it goes over the
+     * budget only where free memory can be read and no failed model keeps memory. The same state is let in or refused alike by a request's load, a pin, a request's own memory
      * and {@link ModelPool#room}; a hold that unloads nothing ({@link ModelPool.Admission#EXISTING}) answers as the
      * table says.
      */
@@ -678,6 +694,7 @@ class ModelPoolTest {
             if (s.idle() > 0) pool.acquire("idle", s.idle(), () -> model.apply("idle", s.idle())).close();
             var busy = s.inUse() > 0 ? pool.acquire("busy", s.inUse(), () -> model.apply("busy", s.inUse())) : null;
             if (s.free() != null) machine.free = s.free();
+            machine.trust = s.trust();
             try {
                 switch (path) {
                     case "room" -> { return pool.room("x", s.need()).fits(); }
@@ -698,28 +715,34 @@ class ModelPoolTest {
     }
 
     /**
-     * A refusal for the floor on a reading that may be low ({@link Memory.Trust#MAY_READ_LOW}, a Mac's) says so: the
-     * load is refused all the same (#733), but its reader learns that more may be free than it read. A firm reading's
-     * says nothing of it. A load, a pin, a request's own memory and one where models load only when told to alike.
+     * A refusal for the floor on a reading that may be low ({@link Memory.Trust#MAY_READ_LOW}, a Mac's) says so: such a
+     * reading holds only a load over the budget to the floor (#1440), and there the load is refused all the same (#733),
+     * but its reader learns that more may be free than it read. A firm reading's says nothing of it. A load, a pin and a
+     * request's own memory alike; one where models load only when told to never goes over the budget, so the floor
+     * doesn't refuse it on such a reading.
      */
     @Test
     void aFloorRefusalOnAReadingThatMayReadLowSaysSo() {
         var machine = new Machine(520L);
         machine.trust = Memory.Trust.MAY_READ_LOW;
         List<String> log = new ArrayList<>();
-        try (var pool = on(machine, 100)) {
+        try (var pool = on(machine, 100, 1000, null)) {   // 140 is over the budget, and 520 - 140 under the floor
             List<NoRoomException> refused = List.of(
-                    assertThrows(NoRoomException.class, () -> pool.acquire("a", 40, () -> new Fake("a", log)).close()),
-                    assertThrows(NoRoomException.class, () -> pool.pin("a", 40, () -> new Fake("a", log))),
-                    assertThrows(NoRoomException.class, () -> pool.hold("a working", 40)),
-                    assertThrows(NoRoomException.class, () -> pool.hold("a working", 40, ModelPool.Admission.EXISTING)));
+                    assertThrows(NoRoomException.class, () -> pool.acquire("a", 140, () -> new Fake("a", log)).close()),
+                    assertThrows(NoRoomException.class, () -> pool.pin("a", 140, () -> new Fake("a", log))),
+                    assertThrows(NoRoomException.class, () -> pool.hold("a working", 140)));
             for (var e : refused) {
+                assertTrue(e.getMessage().contains("Going over the budget would leave"), e.getMessage());
                 assertTrue(e.getMessage().contains("kept for the rest of it"), e.getMessage());
                 assertTrue(e.getMessage().contains("may read low on macOS"), e.getMessage());
             }
+            pool.hold("a working", 40, ModelPool.Admission.EXISTING).close();   // within the budget: let in
             machine.trust = Memory.Trust.FIRM;
-            var firm = assertThrows(NoRoomException.class, () -> pool.acquire("a", 40, () -> new Fake("a", log)).close());
+            var firm = assertThrows(NoRoomException.class, () -> pool.acquire("a", 140, () -> new Fake("a", log)).close());
             assertFalse(firm.getMessage().contains("macOS"), firm.getMessage());
+            var within = assertThrows(NoRoomException.class, () -> pool.acquire("a", 40, () -> new Fake("a", log)).close());
+            assertTrue(within.getMessage().contains("It fits in the budget, but would leave"), within.getMessage());
+            assertFalse(within.getMessage().contains("macOS"), within.getMessage());
             assertEquals(List.of(), log);
         }
     }
