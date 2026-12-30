@@ -1105,12 +1105,15 @@ An alias in any case (`QWEN3-4B`) is the same model as its catalogue id (`qwen3-
 A model is loaded on first use (unless [`--load explicit`](#loading-only-when-told-to---load-explicit)) and kept loaded in a [`ModelPool`](/docs/guides/model-pool/): within `--budget-gb` (models' file sizes, plus a llama.cpp chat model's KV cache for its context and slots), the least recently used are
 unloaded to make room, and a model unused for `--idle-minutes` is unloaded. Every load keeps a free-memory floor (an
 eighth of the machine's memory, or of a container's limit in one, and at least 16 GiB, but at most a quarter), within
-the budget too: idle models are unloaded to keep it as they are to fit the budget. If the models in use still leave too
+the budget too (on a Mac, where what reads as free may read low while a model's file is mapped, only over it: a load
+within the budget that would break the floor is let in, with a warning in the log): idle models are unloaded to keep it
+as they are to fit the budget. If the models in use still leave too
 little of the budget, a model goes over it while the floor holds; otherwise the request gets a `409` with code `insufficient_memory`, whose
 message says what the model needs, what is free and which models hold the rest, and whose `x-should-retry: false`
 header keeps OpenAI's clients from sending it again by themselves: it goes through only once memory is freed. A `--budget-gb` over the machine's
 memory less that floor (120 on a 121 GB machine, whose floor is 16 GB) is allowed, but the server logs a warning at
-start: the floor refuses loads before the budget is full. A model answers one
+start: the floor refuses loads before the budget is full (on a Mac: a load within the budget may leave the machine
+less than the floor free). A model answers one
 request at a time; others wait for it, unless it has slots (below).
 
 ### What `GET /v1/models` lists
