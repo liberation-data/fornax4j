@@ -14,6 +14,7 @@ import java.util.OptionalInt;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -432,6 +433,34 @@ class GpuCheckTest {
             assertTrue(e.getMessage().startsWith("Fornax found no GPU for libfornax_light.so, which is built for Vulkan"),
                     e.getMessage());
             assertEquals(false, latch.ranOnCpu(), "a CPU-light model's run isn't the CPU allowed");
+        } finally {
+            GpuCheck.counter = counter;
+            GpuCheck.forget();
+        }
+    }
+
+    /**
+     * With a GPU, a CPU-light model's load goes to the GPU as any other's does, its library loaded as any other's, and
+     * nothing is said of the CPU.
+     */
+    @Test
+    void withAGpuACpuLightModelsLoadGoesToTheGpu() throws IOException {
+        assumeTrue(System.getProperty("os.name").toLowerCase().startsWith("linux"));
+        Path vulkan = lib("libfornax_light_gpu.so", ascii("\0libvulkan.so.1\0"));
+        var latch = new NativesLatch(() -> null, () -> false, (k, v) -> {});
+        var counter = GpuCheck.counter;
+        GpuCheck.counter = g -> OptionalInt.of(1);
+        GpuCheck.forget();
+        try {
+            assertDoesNotThrow(() -> org.fornax4j.internal.CpuPlacement.light(() -> {
+                GpuCheck.requireGpu(vulkan, latch, null);
+                return null;
+            }));
+            List<String> said = new ArrayList<>();
+            assertFalse(GpuCheck.requireGpuFor(vulkan, "bge-m3-q8_0.gguf", true, latch, null, said::add));
+            assertFalse(GpuCheck.requireGpuFor(vulkan, "Qwen3-4B.gguf", false, latch, null, said::add));
+            assertEquals(List.of(), said);
+            assertFalse(latch.ranOnCpu());
         } finally {
             GpuCheck.counter = counter;
             GpuCheck.forget();

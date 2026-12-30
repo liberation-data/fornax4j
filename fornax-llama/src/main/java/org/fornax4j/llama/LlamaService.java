@@ -49,9 +49,8 @@ public final class LlamaService implements WorkerService {
     @Override public byte[] call(String method, byte[] args, Call call, Consumer<byte[]> events) {
         Wire.In in = new Wire.In(args == null ? new byte[0] : args);
         return switch (method) {
-            case "info" -> new Wire.Out().bool(model.supportsVision())
-                    .integer(model.mode() == Mode.EMBED ? model.embeddingSize() : 0)
-                    .bool(model.supportsAudio()).integer(model.audioSampleRate()).bool(model.noGpu()).toBytes();
+            case "info" -> new Info(model.supportsVision(), model.mode() == Mode.EMBED ? model.embeddingSize() : 0,
+                    model.supportsAudio(), model.audioSampleRate(), model.noGpu()).toBytes();
             case "chatJson" -> {
                 ChatJsonCall c = ChatJsonCall.read(in);
                 yield utf8(model.chatJsonOn(call, c.caller(), c.request(), c.images(), c.audio(),
@@ -111,6 +110,23 @@ public final class LlamaService implements WorkerService {
      * A chat as the worker reads it ({@link #chatJsonArgs}): caller is the parent's token of who it is for, which the
      * worker hands to the engine as it is, to compare with the caller of the chat that left the kept prompt (#1130).
      */
+    /**
+     * What the worker's model tells its parent once loaded ({@code info}): whether it takes images, an embedding model's
+     * size (0 for any other), whether it takes audio and at what rate (-1 for none), and whether its load found no GPU
+     * and runs it on the CPU (#1436), which the parent lists as where it runs.
+     */
+    record Info(boolean vision, int embeddingSize, boolean takesAudio, int audioRate, boolean noGpu) {
+        byte[] toBytes() {
+            return new Wire.Out().bool(vision).integer(embeddingSize).bool(takesAudio).integer(audioRate).bool(noGpu)
+                    .toBytes();
+        }
+
+        static Info read(byte[] bytes) {
+            Wire.In in = new Wire.In(bytes);
+            return new Info(in.bool(), in.integer(), in.bool(), in.integer(), in.bool());
+        }
+    }
+
     record ChatJsonCall(long caller, String request, List<Image> images, List<Audio> audio, boolean stream) {
         static ChatJsonCall read(Wire.In in) {
             long caller = in.longValue();
