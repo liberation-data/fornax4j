@@ -99,6 +99,12 @@ final class NativesLatch {
     /** Whether a GPU build of this JVM's natives has run on the CPU ({@link #runOnCpu}). */
     synchronized boolean ranOnCpu() { return ranOnCpu; }
 
+    /**
+     * Whether {@code work} runs on the CPU ({@link GpuWork#onCpu}, #1436): it isn't on the GPU, or this JVM's GPU build
+     * was let run on the CPU for want of a GPU ({@link #runOnCpu}), which runs every model of it there.
+     */
+    boolean onCpu(GpuWork work) { return !work.onGpu() || ranOnCpu(); }
+
     /** What the last {@link #require} with advice gave; null before one. */
     synchronized Advice advice() { return advice; }
 
