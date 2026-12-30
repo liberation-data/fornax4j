@@ -581,6 +581,9 @@ const theme = 'vitesse-dark';
             .feature h3 { margin: 0; font-size: 21px; font-weight: 700; }
             .feature p { margin: 0; font-size: 16px; line-height: 1.6; color: var(--muted); }
             .how .row { gap: 40px 48px; }
+            /* Will a crash take down my app?: its three choices in one row, or in one column, never two and one. */
+            #crashes .row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+            @media (max-width: 880px) { #crashes .row { grid-template-columns: minmax(0, 68ch); } }
 
             .studio { padding: 96px 32px; }
             .studio .wrap { display: flex; flex-direction: column; gap: 36px; }
@@ -902,6 +905,27 @@ const theme = 'vitesse-dark';
                         <div data-pane="songs" hidden><Code code={samples.songs} lang="java" theme={theme} /></div>
                         <div data-pane="images" hidden><Code code={samples.images} lang="java" theme={theme} /></div>
                         <p class="note">A catalogue name or a Hugging Face reference downloads into your Hugging Face cache on first use; a file path never downloads anything.</p>
+                    </div>
+                </div>
+            </section>
+
+            {/* Source: docs/guides/isolation.md (what it covers, and its cost table for the 15 µs) and
+                fornax-api's ServerUnreachableException (what a client sees when its server goes) */}
+            <section class="how" id="crashes" aria-labelledby="crashes-title">
+                <div class="wrap">
+                    <header>
+                        <p class="eyebrow">In production</p>
+                        <h2 id="crashes-title">Will a crash take down my app?</h2>
+                        <p>
+                            In-process, it can. The engines are native code, and a native crash, such as a failed assert or a malformed
+                            model file, ends the process it happens in: Java can’t catch it. In production, move the model out of your JVM,
+                            with the same code.
+                        </p>
+                    </header>
+                    <div class="row">
+                        <article class="feature"><h3>In-process</h3><p>The default, for development and tests, and the fast path: a call is a native function call, on your GPU. A crash ends your JVM.</p></article>
+                        <article class="feature"><h3>On a Fornax4j Server</h3><p>Point <code>fornax.server</code> at a server, and your fornax-api code is unchanged. A crash takes down only the server: the calls in flight fail with a <code>ServerUnreachableException</code>, and your app goes on. Each call is an HTTP round trip.</p><p><a href="/docs/guides/fornax-api/">Chat through fornax-api</a></p></article>
+                        <article class="feature"><h3>In a worker process</h3><p>Set <code>-Dfornax.isolation=process</code>, or load with <code>LlamaModel.isolated(...)</code>: the same API. A crash fails the call in flight with a <code>WorkerCrashedException</code>, and the next call starts a new worker. It costs about 15&nbsp;µs a call. For language, embedding, reranking and ONNX models today.</p><p><a href="/docs/guides/isolation/">Isolation</a></p></article>
                     </div>
                 </div>
             </section>

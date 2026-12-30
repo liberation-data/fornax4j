@@ -28,6 +28,15 @@ try (var llm = new LlamaModel("Qwen3-4B-Instruct-2507-Q4_K_M.gguf")) {   // weig
 That is a language model running in your own process. There is no Python, no model server, no HTTP and no second
 process. The weights stay loaded between calls, and tokens stream back to a Java callback as they are produced.
 
+That is the fast default, for development and tests, and it has one catch: a native crash in an engine (a failed
+assert, a segfault, a malformed GGUF) ends your JVM. In production, move the model out of it, with the same code.
+Point `fornax.server` at a [Fornax4j Server](/docs/guides/fornax-api/), and your fornax-api code is unchanged: a
+crash takes down only the server, and the calls in flight fail with a `ServerUnreachableException`. Or set
+`-Dfornax.isolation=process`, or load with `LlamaModel.isolated(...)`: the model runs in a worker process behind the
+same API, a crash fails the call in flight with a `WorkerCrashedException`, and the next call starts a new worker.
+That costs about 15 µs a call, and covers `LlamaModel` (chat, embeddings and reranking) and ONNX models today
+([Isolation](/docs/guides/isolation/#running-in-production)).
+
 ## What you get
 
 Fornax4j binds the C and C++ inference engines that the open-model world already runs on. They are the same engines
