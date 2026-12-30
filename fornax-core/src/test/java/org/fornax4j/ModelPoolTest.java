@@ -1287,6 +1287,28 @@ class ModelPoolTest {
     }
 
     /**
+     * A hold counts against the machine's floor until its request has taken its memory (#1428). With 600 free and a
+     * floor of 500, a hold of 80 is let in (520 left); a load of 80 before the request has its memory would leave 440
+     * once both have theirs, under the floor, so it is refused, nothing loaded, and {@link ModelPool#room} agrees.
+     * Closing the hold gives it back: the load is let in then.
+     */
+    @Test
+    void aHoldCountsAgainstTheFloorUntilItsRequestHasAllocated() {
+        List<String> log = new ArrayList<>();
+        var machine = new Machine(600L);
+        try (var pool = on(machine, 1000)) {
+            ModelPool.Hold held = pool.hold("STEMS:x separating 9 s of audio", 80);
+            NoRoomException e = assertThrows(NoRoomException.class, () -> pool.acquire("a", 80, () -> new Fake("a", log)).close());
+            assertTrue(e.getMessage().contains("It fits in the budget, but would leave"), e.getMessage());
+            assertFalse(pool.room("a", 80).fits());
+            assertEquals(List.of(), log);
+            held.close();
+            pool.acquire("a", 80, () -> new Fake("a", log)).close();
+            assertEquals(List.of("load a"), log);
+        }
+    }
+
+    /**
      * A hold that doesn't fit, with the models in use and going over the budget breaking the floor, is refused as a
      * load would be, naming what it is for; models in use aren't unloaded for it, and nothing is held.
      */
