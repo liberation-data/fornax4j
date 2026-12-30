@@ -49,7 +49,9 @@ import java.util.function.Supplier;
  *       the budget, least recently used first. If what is left still doesn't fit in the budget, the load may go over it
  *       while the floor holds. Otherwise, and past the budget where free memory can't be read, {@code acquire} throws
  *       {@link NoRoomException}, naming the models that hold the budget. Where free memory can't be read, the budget
- *       alone decides. The budget alone is an estimate, from file sizes; the floor is what keeps the machine usable. A
+ *       alone decides. On a Mac, where what reads as free may read low while a model's file is mapped
+ *       ({@link Memory.Trust#MAY_READ_LOW}), the floor holds only a load over the budget: one within it is let in, with
+ *       a warning in the log where the reading says it would break the floor (#1440). The budget alone is an estimate, from file sizes; the floor is what keeps the machine usable. A
  *       budget over the machine's memory less the floor is allowed, with a warning in the log: the floor, not the
  *       budget, then refuses loads first.</li>
  *   <li>An explicit load and a pin make room as a request's load does, a pin within the pin cap besides ({@link #pin}):
@@ -97,7 +99,7 @@ public final class ModelPool implements AutoCloseable {
          * A load, whoever asks for it (a request, an explicit load, a pin): idle unpinned models are unloaded, least
          * recently used first, to fit it in the budget and keep the machine's free-memory floor, and if it still
          * doesn't fit in the budget, it goes over it only while the floor holds; a load that can't keep the floor is
-         * refused ({@link NoRoomException}).
+         * refused ({@link NoRoomException}), though on a reading that may be low (a Mac's) only over the budget.
          */
         ON_DEMAND,
         /** Only a model already loaded is lent; one that isn't throws {@link NotLoadedException}, and nothing loads. */
@@ -847,7 +849,8 @@ public final class ModelPool implements AutoCloseable {
     /**
      * {@link #hold(String, long)}, admitted as {@code admission} says: {@link Admission#ON_DEMAND} as a load is, or, for
      * a host whose requests load nothing ({@link Admission#EXISTING}), unloading nothing: it must fit in the budget and
-     * keep the floor as things are. Unloading the models such a host loaded, for one request's memory, would leave its
+     * keep the floor as things are (on a reading that may be low, a Mac's, fitting in the budget is enough, with a
+     * warning where the reading says it would break the floor: #1440). Unloading the models such a host loaded, for one request's memory, would leave its
      * other requests refused, as not loaded.
      */
     public Hold hold(String what, long bytes, Admission admission) {
@@ -1048,27 +1051,29 @@ public final class ModelPool implements AutoCloseable {
      * @return the models unloaded for it, in the order unloaded: none where there was room
      */
     private List<Unloaded> makeRoomOrRefuse(String key, long needed, Slot requester) {
-        if (roomMade(needed)) {
-            warnIfTheReadingMayBeLow(key, needed);
+        Verdict now = admission(needed, 0);
+        if (roomMade(now)) {
+            warnIfTheReadingMayBeLow(key, needed, now);
             return List.of();
         }
         long idle = idleBytes(requester);
         admitOrRefuse(key, needed, idle, requester, true);   // as if every idle model were gone, before any is
         List<Unloaded> unloaded = makeRoom(needed, requester);
-        admitOrRefuse(key, needed, 0, requester, true);   // on the memory free once they are: an unload may give less back
-        warnIfTheReadingMayBeLow(key, needed);
+        // on the memory free once they are: an unload may give less back
+        warnIfTheReadingMayBeLow(key, needed, admitOrRefuse(key, needed, 0, requester, true));
         return unloaded;
     }
 
     /**
      * Warns of a load let in within the budget on a reading that may be low ({@link Memory.Trust#MAY_READ_LOW}, a
      * Mac's), which would leave less than the floor free if it were right (#1440): one warning per load, naming it, the
-     * free memory read and the floor. Holds budgetLock.
+     * free memory read and the floor, by the reading it was let in on ({@code admitted}, {@link #admission}'s with
+     * nothing unloadable), not one taken after it. Holds budgetLock.
      */
-    private void warnIfTheReadingMayBeLow(String key, long needed) {
-        Left left = leftAfter(needed, 0);
-        if (left.trust() != Memory.Trust.MAY_READ_LOW || left.bytes().isEmpty() || left.bytes().getAsLong() >= floor
-                || heldBytes() + needed > budget) return;
+    private void warnIfTheReadingMayBeLow(String key, long needed, Verdict admitted) {
+        Left left = admitted.left();
+        if (admitted.over() || left.trust() != Memory.Trust.MAY_READ_LOW || left.bytes().isEmpty()
+                || left.bytes().getAsLong() >= floor) return;
         System.getLogger(ModelPool.class.getName()).log(System.Logger.Level.WARNING, key + " ("
                 + NoRoomException.gb(needed) + ") is let in: it fits in the budget, though the "
                 + NoRoomException.gb(left.read()) + " of free memory read would leave less than the "
@@ -1106,11 +1111,13 @@ public final class ModelPool implements AutoCloseable {
      * Throws {@link #admission}'s refusal, if it refuses.
      *
      * @param idleFree whether idle models count as free, for the refusal to say: they do for a load that unloads them
+     * @return the verdict, where it lets the load in
      */
-    private void admitOrRefuse(String key, long needed, long unloadable, Slot requester, boolean idleFree) {
+    private Verdict admitOrRefuse(String key, long needed, long unloadable, Slot requester, boolean idleFree) {
         Verdict v = admission(needed, unloadable);
         if (v.refusal() == Refusal.KEPT) throw noRoom(key);
         if (v.refusal() == Refusal.FLOOR) throw floorRefusal(key, needed, v, unloadable, requester, idleFree);
+        return v;
     }
 
     /**
@@ -1118,14 +1125,16 @@ public final class ModelPool implements AutoCloseable {
      * are (on a reading that may be low, fitting in the budget is enough: {@link Left#keeps}). What making room unloads
      * for, and stops at. Holds budgetLock.
      */
-    private boolean roomMade(long needed) {
-        return heldBytes() + needed <= budget && leftAfter(needed, 0).keeps(floor, false);
-    }
+    private boolean roomMade(long needed) { return roomMade(admission(needed, 0)); }
+
+    /** {@link #roomMade(long)}, by {@link #admission}'s verdict with nothing unloadable: let in, within the budget. */
+    private static boolean roomMade(Verdict now) { return now.refusal() == null && !now.over(); }
 
     /**
      * What a load or a pin of {@code neededBytes} would find now, as the load's own check finds it, without loading or
      * unloading anything: the budget free for it, counting the idle unpinned models it would unload as free, and whether
-     * it would be let in (within that or over the budget, keeping the machine's floor either way); and for a pin, the
+     * it would be let in (within that or over the budget, keeping the machine's floor either way, though on a reading
+     * that may be low, a Mac's, only over the budget: #1440); and for a pin, the
      * pin cap and whether it would be let in within that too, as {@link #pin}'s own check finds it. The model under {@code key}, if it
      * is loaded, counts as unloaded, its size free, and if it is pinned, its pin as unpinned, as a refusal of its pin
      * counts only the other pinned models: what a client weighing another size for it (an estimate) needs, as it would
@@ -1186,8 +1195,7 @@ public final class ModelPool implements AutoCloseable {
         if (needed > free)
             throw noRoomFor(what, needed, free, ". Nothing is unloaded to make room for " + forWhat + ":"
                     + " unload or unpin a model first, or raise the budget", null);
-        admitOrRefuse(what, needed, 0, null, false);
-        warnIfTheReadingMayBeLow(what, needed);
+        warnIfTheReadingMayBeLow(what, needed, admitOrRefuse(what, needed, 0, null, false));
     }
 
     /**
