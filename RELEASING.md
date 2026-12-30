@@ -356,7 +356,8 @@ proven one moves to a small shared repository that each project pins by tag.
 
 ## The engines' natives jars
 
-`org.fornax4j:fornax-natives-<os>-<arch>-<backend>` (for `linux-x86_64-vulkan` and `macos-aarch64-metal`) hold the
+`org.fornax4j:fornax-natives-<os>-<arch>-<backend>` (for `linux-x86_64-vulkan` and `macos-aarch64-metal`, and
+`windows-x86_64-vulkan` and `windows-x86_64-cpu` once `platforms` lists them, below) hold the
 engines' libraries that `native/build.sh` builds: llama.cpp, stable-diffusion.cpp, acestep.cpp, yue2.cpp, whisper.cpp
 and stems.cpp, each one self-contained library, packed as `natives.tar.xz` with the `natives.sha256` list that unpacking
 checks them by ([#795](https://github.com/liberation-data/fornax4j/issues/795)).
@@ -372,16 +373,33 @@ the release builds them (the `natives` jobs, then the Metal smoke test) and publ
 there, and the release skips `natives` and `metal-smoke` and takes them (`-Pfornax.natives.central=true`); anything else
 stops it. A pin is the SHA-256 of the jar's `natives.sha256`.
 
+**Windows' jars** are built by `windows.yml`, the workflow that tests the DLLs on every pull request that touches them:
+the release's `natives-windows` job calls it for each `windows-x86_64-<backend>` that `platforms` in
+`native/natives.properties` lists, and it builds them on `windows-latest` in MSYS2's UCRT64 shell from the release's
+checkout, checks each DLL's imports and exports, packs the natives jar and loads every DLL from it, and generates text
+on each backend (Vulkan on Mesa's lavapipe) before it uploads `natives-windows-x86_64-<backend>`. From there they go
+through what the other natives jars do: the stamp, signing, the pins and `natives-central.sh`. The selector POM
+`fornax-natives` names one jar per OS and arch, the backend fornax-core prefers, so on Windows the Vulkan one; an app
+that wants the CPU build names `fornax-natives-windows-x86_64-cpu` itself. `platforms` doesn't list them until a model
+has run on a real Windows GPU ([#137](https://github.com/liberation-data/fornax4j/issues/137)), and until then the
+release builds no Windows natives. Listing them is the switch: the inputs hash covers `platforms`, so the build then
+asks for the new `artifact.inputs`, and `artifact.version` moves to the release in progress if Central has the current
+one already (Central has no Windows jar at it, so `natives-central.sh` would stop the release otherwise). Before that
+pull request merges, a dry run on its branch (step 3) must pass with the `natives-windows` jobs in it. The two jars
+add about 53 MB to a release that publishes the natives (33.1 MB Vulkan and 19.9 MB CPU, packed on `windows-latest`;
+`windows.yml` prints each jar's size), and nothing to one that reuses them.
+
 **Each jar is stamped** with its version and the inputs hash, in `org/fornax4j/natives/<platform>/SOURCE.txt`, and
 fornax-core is built knowing the hash its engines bind to. Loading from a natives jar whose stamp has another hash, or
 none (0.4.3's and earlier), fails with a message naming both versions: one built from other sources may not export the
 functions this fornax-core calls. Libraries from a folder (`fornax.library.path`, `FORNAX_LIBRARY_PATH`) aren't checked.
 
-**Changing the native sources** (`native/build.sh`, `engines.properties`, `exports.map`, the headers in `native/`, the
-patches in `native/patches/`, or a module's shim in `fornax-*/native/`): every build fails until `artifact.inputs` in
-`natives.properties` is the hash of the new inputs, and its message gives the hash. The first such change in a
-release's cycle also sets `artifact.version` to that release (the message says so) and deletes the `artifact.sha256`
-lines; later ones in the same cycle change only `artifact.inputs`, since nothing on Central is built from them yet.
+**Changing the native sources** (`native/build.sh`, `native/winpthreads.sh`, `engines.properties`, `exports.map`, the
+headers in `native/`, the patches in `native/patches/`, or a module's shim in `fornax-*/native/`): every build fails
+until `artifact.inputs` in `natives.properties` is the hash of the new inputs, and its message gives the hash. The
+first such change in a release's cycle also sets `artifact.version` to that release (the message says so) and deletes
+the `artifact.sha256` lines; later ones in the same cycle change only `artifact.inputs`, since nothing on Central is
+built from them yet.
 `native/ffmpeg/` and `native/onnxruntime/` are their own jars' inputs, and `native/test/` is in no library.
 
 ## The docs zip

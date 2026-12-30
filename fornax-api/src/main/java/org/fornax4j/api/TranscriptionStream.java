@@ -1,5 +1,7 @@
 package org.fornax4j.api;
 
+import java.time.Duration;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -42,6 +44,17 @@ public interface TranscriptionStream extends AutoCloseable {
      * @throws IllegalStateException after {@link #close()}
      */
     CompletableFuture<Void> finish();
+
+    /**
+     * How far behind the audio fed it the stream is: the audio given to {@link #feed} that the model hasn't heard yet,
+     * counted in the audio's own time, with a read it is stuck in counted as it goes on. Near zero on a stream that
+     * keeps up, through speech, silence and endpointing alike; growing while the model is starved of its GPU or CPU,
+     * which otherwise looks like silence. Cheap, and safe to call from any thread at any time; zero once the stream is
+     * closed or has failed, as it owes nothing then. {@link ListenOptions#withProgress} tells the same, unasked.
+     *
+     * @return empty for a stream that can't tell
+     */
+    default Optional<Duration> backlog() { return Optional.empty(); }
 
     /**
      * Stops the stream at once: a decode under way is stopped, events not yet given are dropped, and none is given

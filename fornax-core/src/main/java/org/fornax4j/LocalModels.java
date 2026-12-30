@@ -775,6 +775,19 @@ public final class LocalModels {
     }
 
     /**
+     * The catalogue set a name names for use while it isn't wholly on disk, found without files (nothing is fetched),
+     * whether or not it would be downloaded here: what the catalogue says of a model before its download is weighed by
+     * ({@link LocalRuntime#estimate}). Empty for a name that names no catalogue set, one of a kind the use doesn't
+     * take (as {@link #find} refuses it), a use whose models are named by file, or a set wholly on disk.
+     */
+    public Optional<Found> notDownloaded(String model, Capability use) {
+        if (!USES.contains(use)) return Optional.empty();
+        return ModelCatalog.byName(canonical(model, use)).filter(m -> fits(m.kind(), use))
+                .filter(m -> !hub.status(m).available())
+                .map(m -> new Found(key(use, m.id()), m.id(), use, Map.of(), m));
+    }
+
+    /**
      * The file of a model known by name (an embedding model, a reranker), if it is downloaded: at the commit its
      * reference pins, where it pins one ({@code bge-m3}), as another commit's file isn't the one a load would fetch, or
      * under another commit as the blob of the sha256 it was given for that reference; else in any snapshot;
@@ -974,7 +987,7 @@ public final class LocalModels {
             try { set = hub.resolve(ModelRef.parse(f.id())); }   // the cache's, else the Hub's list, as a fetch has it
             catch (IOException e) { throw hubFailure(f.id(), e); }
         }
-        List<Resolved.File> files = resolveFiles(set, f.id());
+        List<Resolved.File> files = resolveFiles(set, f.id(), false);
         if (f.set() == null && use == Capability.TRANSCRIPTION && files.get(0).role().equals("gguf")) {
             files = new java.util.ArrayList<>(files);   // in the role finding it, or its path, gives it
             files.set(0, files.get(0).as("model"));
@@ -992,8 +1005,39 @@ public final class LocalModels {
      *
      * @throws UncheckedIOException when the Hub or the disk fails
      */
-    Resolved resolveDownload(ModelSet set, Capability use) {
-        return new Resolved(set.id(), use, resolveFiles(set, set.id()), null, set, false);
+    Resolved resolveDownload(ModelSet set, Capability use) { return resolveDownload(set, use, false); }
+
+    /**
+     * {@link #resolveDownload}; {@code fromPins}: a file the catalogue pins to a commit and SHA-256 that isn't in the
+     * cache is resolved from that pin alone, never asking the Hub ({@link FornaxHub#planFromPins}), as what decides
+     * without fetching needs: an import ({@link LocalRuntime#importModel}), which places only the pinned bytes, so the
+     * gate decides it on an offline machine as on one online, and a cancel ({@link LocalRuntime#cancel}).
+     *
+     * @throws UncheckedIOException when the Hub (for a file not pinned) or the disk fails
+     */
+    Resolved resolveDownload(ModelSet set, Capability use, boolean fromPins) {
+        return new Resolved(set.id(), use, resolveFiles(set, set.id(), fromPins), null, set, false);
+    }
+
+    /**
+     * The files a download of {@code set} would fetch, resolved from the disk and the catalogue alone, asking the Hub
+     * nothing: each part on disk as it is there, each other part as its source pins it (its commit and SHA-256, which a
+     * download is checked against, so it is the file a download would fetch). What a {@link Gate} decides an estimate
+     * of a catalogue model not downloaded on ({@link LocalRuntime#estimate}), which mustn't touch the network. Empty
+     * for a set with a part not on disk that its source doesn't pin.
+     *
+     * @throws UncheckedIOException when the disk fails
+     */
+    Optional<Resolved> resolvePinned(ModelSet set, Capability use) {
+        List<Resolved.File> out = new java.util.ArrayList<>();
+        for (var p : hub.status(set).parts()) {
+            String role = p.part().role();
+            if (p.state() == org.fornax4j.hub.ModelStatus.State.PRESENT) { out.add(onDisk(role, p.path(), p.part())); continue; }
+            ModelSet.Source s = p.part().primary();
+            if (!s.pinned()) return Optional.empty();
+            out.add(Resolved.File.hub(role, s.repo(), s.revision(), s.file(), Resolved.By.SHA256, s.sha256(), null, hashes));
+        }
+        return Optional.of(new Resolved(set.id(), use, out, null, set, false));
     }
 
     /**
@@ -1019,7 +1063,7 @@ public final class LocalModels {
                 .group(group);
         if (!hub.status(set).available())
             throw new UnknownModelException(set.id() + " isn't all on disk here, and is never downloaded for a call");
-        Resolved r = new Resolved(set.id(), null, resolveFiles(set, set.id()), null, set, false);
+        Resolved r = new Resolved(set.id(), null, resolveFiles(set, set.id(), false), null, set, false);
         requireOnDisk(r);
         return r;
     }
@@ -1040,7 +1084,7 @@ public final class LocalModels {
             if (!servable(m.id())) throw notServed(m.id(), "isn't downloaded");
             if (!fetch) throw notOnDisk(m.id(), m.id());
         }
-        return new Resolved(m.id(), null, resolveFiles(m, m.id()), null, m, false);
+        return new Resolved(m.id(), null, resolveFiles(m, m.id(), false), null, m, false);
     }
 
     /**
@@ -1171,11 +1215,12 @@ public final class LocalModels {
 
     /**
      * Each file of a set, as {@link FornaxHub#plan} has it: as it is on disk, or as the Hub names it now (a request
-     * each, for a file not on disk, as a pull makes them).
+     * each, for a file not on disk, as a pull makes them); {@code fromPins}, a pinned file not on disk as its pin
+     * names it, without a request ({@link FornaxHub#planFromPins}).
      */
-    private List<Resolved.File> resolveFiles(ModelSet set, String name) {
+    private List<Resolved.File> resolveFiles(ModelSet set, String name, boolean fromPins) {
         PullPlan plan;
-        try { plan = hub.plan(set); }
+        try { plan = fromPins ? hub.planFromPins(set) : hub.plan(set); }
         catch (IOException e) { throw hubFailure(name, e); }
         List<Resolved.File> out = new java.util.ArrayList<>();
         for (PullPlan.Item i : plan.items()) {

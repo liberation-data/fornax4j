@@ -1345,12 +1345,42 @@ held (`memory_bytes` within `available_bytes`, or over the budget with the free-
 own pin counted as free if it is pinned. So a size may fit for a load and not for a pin, as 8192 tokens don't above,
 beside an 8.5 GB pinned model. `pin_reason` says why a pin wouldn't be let in, as the pin checks, in this order:
 `context_too_large`, `pin_cap_exceeded` (its refusal is the `insufficient_memory` 409 with `pin_cap_bytes`), then
-`insufficient_memory`. A model not on disk is a `404`, and one that takes no size a `400`, as for a load. Nothing is
-loaded or unloaded.
+`insufficient_memory`. One that takes no size is a `400`, as for a load. Nothing is loaded, unloaded or
+downloaded.
+
+Each entry also says how it was sized, and what the model's download would take of the disk, so that an app can ask,
+before it offers a model, whether this computer can run it and has room for it:
+
+```json
+{"context_length": 8192, "memory_bytes": 5465345884, "fits": true, "budget_bytes": 25769803776,
+ "available_bytes": 17179869184, "pin_fits": true, "pin_cap_bytes": 12884901888, "pinned_bytes": 0,
+ "sized": "measured", "download_bytes": 2497281120, "disk_free_bytes": 214748364800, "disk_fits": true}
+```
+
+`sized` is `files` for a model on disk, sized from its files as above. A [catalogue](/docs/models/) language model
+that isn't downloaded yet is answered too, sized from the catalogue: by the largest peak memory
+[measured](/docs/catalogue-benchmarks/) for it (`measured`), else by 1.2 times its download (`estimated`), and weighed
+against the budget and the pin cap as a model on disk is. That figure is the whole process's peak running the model,
+so it is more than a load of it is held to, never less, and it doesn't grow with the context: it covers up to 10,240
+tokens over all the model's slots (`context_length` times `--parallel`), the longer of the measurements' contexts,
+which the default 8192 is within. A size past that can't be sized before the download, and is answered as one too
+large to size: `memory_bytes` `-1`, `fits` and `pin_fits` `false`, `context_too_large`. Once the model is downloaded,
+each size is sized from its files. The Hub isn't asked: the figures, and the files an access policy decides the
+estimate on (those a download would fetch, at the commit and hash the catalogue pins), come with the server. A model
+not on disk that the catalogue doesn't have (a Hub reference not downloaded) is a `404`, as for a load.
+
+`download_bytes` is what downloading the model still takes: the catalogue's size of each of its files not in the
+model cache or a model folder, less what an interrupted download of it left, which a download resumes; `0` for a model
+on disk. `disk_free_bytes` is what is free on the disk the model cache is on, and `disk_fits` says whether a
+[download](#downloading-a-model) would find room there now, by the download's own check: `download_bytes` within the
+free bytes, with the server's reserve (1 GB) kept. It is always `true` for a model on disk. Where the cache's disk
+can't link a file into its snapshot, a download also copies it there; `disk_fits` doesn't count that copy, and the
+download itself still refuses for it. These are the same for every size of one answer.
+
 With an [access policy](/docs/guides/server-plugins/#rules-and-records), a caller it doesn't let `observe` the
-server gets each size without the server-wide totals, `budget_bytes`, `available_bytes`, `pin_cap_bytes` and
-`pinned_bytes`, which tell how much the server's other callers hold: `context_length`, `memory_bytes`, `fits` and
-`pin_fits`, with their reasons, stay.
+server gets each size without the server-wide totals, `budget_bytes`, `available_bytes`, `pin_cap_bytes`,
+`pinned_bytes` and `disk_free_bytes`, which tell how much the server's other callers hold: `context_length`,
+`memory_bytes`, `fits` and `pin_fits`, with their reasons, `sized`, `download_bytes` and `disk_fits` stay.
 
 ### Downloading a model
 
@@ -1417,6 +1447,69 @@ refusals as for a chat model.
 
 ```sh
 curl -X POST -H "Authorization: Bearer $KEY" http://127.0.0.1:54154/v1/models/qwen3-4b/download
+```
+
+### Importing a model file
+
+`POST /v1/models/{id}/import` puts a model file that is already on the server's machine (one an app ships, say) into
+the server's model cache, so that the server, `fornax` and other apps find it without downloading it. It doesn't load
+it. `{id}` is a catalogue id (`all-minilm-l6-v2`) or a pinned reference to one of a catalogue model's files
+(`org/name@<commit>:<file>`); the body names the file and whether to pin the model after:
+
+```json
+{"path": "/opt/some-app/models/all-MiniLM-L6-v2.Q8_0.gguf", "pin": false}
+```
+
+The server reads that file, and only places it as the bytes Fornax4j's own catalogue pins for the model's file: the
+repo, the commit and the sha256 come from the catalogue, never from the caller. The file is written into
+`blobs/<sha256>.incomplete` and hashed as it goes, and moved into place only when the hash matches; bytes with another
+sha256 are a `400` (`checksum_mismatch`, on `path`), with nothing left of them in the cache. Where the cache's file
+system can clone a file (a reflink on Btrfs or XFS, `clonefile` on APFS), the blob is a clone of it, which takes no room
+until either is changed, and is hashed all the same; elsewhere it is copied. It is never a hard link: the blob would
+share the app's file's owner and permissions, and the app's file may be read-only, signed, or on another volume. Importing
+takes the same locks as a download of the same file, so an import and a download (or two imports) never write
+it twice.
+
+The path must be absolute and name a regular file (a link to one is followed): a relative path, a folder or nothing
+there is a `400` (`invalid_path`, on `path`), and nothing is read. A name the catalogue doesn't pin (a reference by tag,
+or to a file of a repo the catalogue doesn't have) is a `400` (`model_not_importable`). A folder in the cache below its
+root (the repo's folder, `blobs`, `snapshots` or the snapshot's folder) that is a link is a `500`
+(`cache_not_writable`), and nothing is placed through it; the cache's root may be a link. The disk's refusal is a `409`
+(`insufficient_disk`) as for a download, counted only where the file has to be copied.
+
+It answers `200`, once the file is placed, found or refused, with the model as `GET /v1/models` lists it and what
+the import found:
+
+```json
+{"id": "all-minilm-l6-v2", "object": "model", "kind": "embedding", "loaded": false,
+ "state": {"status": "not_loaded"}, "pinned": false, "capabilities": ["embedding"],
+ "import": {"outcome": "written", "message": "all-MiniLM-L6-v2.Q8_0.gguf placed as leliuga/all-MiniLM-L6-v2-GGUF all-MiniLM-L6-v2.Q8_0.gguf"}}
+```
+
+| `outcome` | What it means |
+|---|---|
+| `written` | The file was placed, cloned or copied, and linked in the snapshot as a download links it. |
+| `present` | The cache has the file's bytes already. Nothing is read or written: the check is a few stats, so an app can import at every start. |
+| `wrong` | The snapshot's entry is there, but it is another blob, or a copy of another size. It is left as it is. |
+| `other` | Something not of the cache's layout is in its place (a folder, a link outside `blobs`). It is left as it is. |
+
+`wrong` and `other` change nothing: the message says what is there, and `fornax rm` then an import puts it right.
+With `"pin": true` the model is pinned after, as [`POST /v1/models/{id}/pin`](#load-unload-and-pin) pins it, whatever
+was found; a pin that doesn't fit is refused as that route refuses it, the import done all the same. While bytes are
+placed, the listing has the model `downloading`, with how far, and a failure is its `state.error`, as a download's is.
+`DELETE /v1/models/{id}/download` stops it then, as it stops a download: the import answers `409`
+(`import_cancelled`), with nothing of it left in the cache.
+
+The route is behind the server's key, and off with the download routes: with `--no-download-route` it is a `404`
+(`download_route_off`). Where a plugin [decides access](/docs/guides/server-plugins/#rules-and-records), the import is decided as a download of the
+model before the path is looked at, so a caller it refuses gets its `403` whether or not anything is at the path. fornax-api's `Fornax.importModel` calls it when `fornax.server` names the server
+([fornax-api guide](/docs/guides/fornax-api/#importing-a-model-file)), and `fornax models import` when the shared
+server runs ([CLI guide](/docs/guides/cli/#fornax-models-import)).
+
+```sh
+curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"path": "/opt/some-app/models/all-MiniLM-L6-v2.Q8_0.gguf"}' \
+  http://127.0.0.1:54154/v1/models/all-minilm-l6-v2/import
 ```
 
 ### Loading only when told to: `--load explicit`
@@ -1816,7 +1909,7 @@ fornax-api's `ServerDiscoveryTest`.
   "url": "http://127.0.0.1:54154",
   "port": 54154,
   "pid": 41237,
-  "version": "0.4.10",
+  "version": "0.4.11",
   "token": "kM3v...43 characters, base64url, no padding",
   "started": "2026-12-18T05:12:09Z",
   "pidStarted": "2026-12-18T05:12:07.412Z"
@@ -1926,11 +2019,11 @@ token, a client asks the server itself, sending the token (or a key) as every ro
 it:
 
 ```json
-{"version": "0.4.10", "line": "0.4", "plugins": [{"name": "echo", "version": "1.2.3"}], "installed": "unknown"}
+{"version": "0.4.11", "line": "0.4", "plugins": [{"name": "echo", "version": "1.2.3"}], "installed": "unknown"}
 ```
 
 `version` is the server's own, as `server.json` says it (`dev` for a build run from source outside its jar). `line` is
-the versions it can be mixed with: `0.y` before 1.0, as a minor release may break what the one before did (`0.4.10` is
+the versions it can be mixed with: `0.y` before 1.0, as a minor release may break what the one before did (`0.4.11` is
 on `0.4`, `0.10.0` on `0.10`), the major version from 1.0 (`1.2.3` is on `1`); a `-SNAPSHOT` or other suffix doesn't
 change it, and it is `null` for `dev`. In Java, fornax-api's `CompatibilityLine.of(version)` gives it by the same rule.
 `plugins` is each [plugin](/docs/guides/server-plugins/)'s `name` and `version` (`null` where its jar doesn't say), `[]`

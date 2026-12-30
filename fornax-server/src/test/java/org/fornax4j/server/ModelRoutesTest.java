@@ -13,6 +13,7 @@ import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelFolders;
 import org.fornax4j.hub.PullListener;
+import org.fornax4j.internal.CatalogueFigures;
 import org.fornax4j.internal.LoadListener;
 import org.fornax4j.internal.Stopper;
 
@@ -90,7 +91,8 @@ class ModelRoutesTest {
      */
     private void start(LocalRuntime.Loading loading, List<String> models, boolean allowDownloads) throws Exception {
         if (server != null) server.close();
-        var hubs = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(new ModelFolders(List.of(dir.resolve("models"))));
+        var hubs = org.fornax4j.hub.FreeSpace.of(FornaxHub.builder().cacheRoot(dir.resolve("hf"))
+                .modelFolders(new ModelFolders(List.of(dir.resolve("models")))), DISK_FREE);
         FornaxHub hub = hubEndpoint == null ? hubs.offline(true).build()
                 : hubs.offline(false).token(null).endpoint(hubEndpoint).build();
         LocalProvider.Factory factory = (config, shared) -> {
@@ -356,13 +358,43 @@ class ModelRoutesTest {
 
     /** With a key set, each route needs it, as every /v1 route does; nothing is loaded for a request without it. */
     @Test void theRoutesNeedTheKey() throws Exception {
-        for (var mp : List.of(List.of("POST", "load"), List.of("POST", "unload"), List.of("POST", "pin"), List.of("DELETE", "pin"))) {
+        for (var mp : List.of(List.of("POST", "load"), List.of("POST", "unload"), List.of("POST", "pin"), List.of("DELETE", "pin"),
+                List.of("POST", "import"))) {
             var r = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/models/" + CHAT + "/" + mp.get(1)))
                     .method(mp.get(0), HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
             assertEquals(401, r.statusCode(), mp + ": " + r.body());
             assertEquals("invalid_api_key", get(json(r), "error", "code"));
         }
         assertEquals(List.of(), fake.loaded);
+    }
+
+    /**
+     * An import through the real runtime and hub (#1415): bytes that aren't the catalogue's pin for MiniLM are a 400
+     * ({@code checksum_mismatch}), nothing is left in the server's cache, and the listing says why, as a failed
+     * download's does, until the next. A name the catalogue doesn't pin, by reference, is a 400 before anything is read.
+     */
+    @Test void anImportOfBytesThatArentTheCataloguesIsRefusedAndLeavesNothing() throws Exception {
+        Path app = dir.resolve("app/all-MiniLM-L6-v2.Q8_0.gguf");
+        Files.createDirectories(app.getParent());
+        Files.write(app, ProviderEnginesTest.header(1024));
+        String model = "all-minilm-l6-v2";
+        var r = post("/v1/models/" + model + "/import", "{\"path\": " + org.fornax4j.api.internal.Json.write(app.toString()) + "}");
+        assertEquals(400, r.statusCode(), r.body());
+        assertEquals("checksum_mismatch", get(json(r), "error", "code"));
+        assertEquals("path", get(json(r), "error", "param"));
+        Path repo = dir.resolve("hf/models--leliuga--all-MiniLM-L6-v2-GGUF");
+        if (Files.exists(repo)) {
+            try (var w = Files.walk(repo)) { assertEquals(List.of(), w.filter(Files::isRegularFile).toList()); }
+        }
+        var listed = request("/v1/models/" + model).GET().build();
+        var l = http.send(listed, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, l.statusCode(), l.body());
+        assertEquals("checksum_mismatch", get(json(l), "state", "error", "code"));
+
+        var unpinned = post("/v1/models/someone%2Fsome-GGUF:Q4_K_M/import", "{\"path\": " + org.fornax4j.api.internal.Json.write(app.toString()) + "}");
+        assertEquals(400, unpinned.statusCode(), unpinned.body());
+        assertEquals(Engines.NOT_IMPORTABLE, get(json(unpinned), "error", "code"));
+        assertTrue(Files.exists(app), "the app's file is left as it is");
     }
 
     /**
@@ -2075,6 +2107,39 @@ class ModelRoutesTest {
         assertTrue(((Number) get(json(r), 1, "memory_bytes")).longValue() >= 300 * MB + WINDOW * KV, r.body());
         assertEquals(false, get(json(r), 2, "fits"));
         assertEquals("context_too_large", get(json(r), 2, "reason"));
+        assertEquals(List.of(), fake.loaded, "nothing loaded");
+    }
+
+    /** The bytes free on the made-up disk the server's model cache is on. */
+    static final long DISK_FREE = 100L << 30;
+
+    /**
+     * A catalogue model not downloaded is estimated from the catalogue (#1408): each size up to what the catalogue
+     * measured at by its measured peak, weighed as a model on disk is, said to be {@code measured}; one past that can't
+     * be sized before the download. Each says what the download takes, the bytes free where the model cache is, and
+     * that they hold it. A model on disk is sized from its files, with nothing to download.
+     */
+    @Test void aCatalogueModelNotDownloadedIsEstimatedFromTheCatalogue() throws Exception {
+        sized();
+        String id = "qwen3-4b";
+        var r = estimate(id, "?context_length=4096&context_length=" + (CatalogueFigures.CONTEXT + 1));
+        assertEquals(200, r.statusCode(), r.body());
+        Object doc = json(r);
+        assertEquals(CatalogueFigures.memory(id).orElseThrow().bytes(), ((Number) get(doc, 0, "memory_bytes")).longValue());
+        assertEquals("measured", get(doc, 0, "sized"));
+        assertEquals(false, get(doc, 0, "fits"), "a 5 GB peak in a 1 GB budget");
+        assertEquals("insufficient_memory", get(doc, 0, "reason"));
+        assertEquals(-1, number(doc, 1, "memory_bytes"));
+        assertEquals("context_too_large", get(doc, 1, "reason"));
+        for (int i = 0; i < 2; i++) {
+            assertEquals(ModelsContract.download(id), ((Number) get(doc, i, "download_bytes")).longValue(), r.body());
+            assertEquals(DISK_FREE, ((Number) get(doc, i, "disk_free_bytes")).longValue(), r.body());
+            assertEquals(true, get(doc, i, "disk_fits"), r.body());
+        }
+        var here = json(estimate(CHAT, "?context_length=4096"));
+        assertEquals("files", get(here, 0, "sized"));
+        assertEquals(0, number(here, 0, "download_bytes"));
+        assertEquals(true, get(here, 0, "disk_fits"));
         assertEquals(List.of(), fake.loaded, "nothing loaded");
     }
 

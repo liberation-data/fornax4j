@@ -67,11 +67,15 @@ public final class Downloads implements AutoCloseable {
         private volatile Status failure;   // once it has failed
 
         private Download(ModelSet set, FornaxHub hub, PullPlan plan, Consumer<ModelSet> downloaded) {
+            this(set, hub, plan.bytesTotal(), plan.bytesTotal() - plan.bytesToDownload(), downloaded);
+        }
+
+        private Download(ModelSet set, FornaxHub hub, long planned, long plannedDone, Consumer<ModelSet> downloaded) {
             this.set = set;
             this.hub = hub;
             this.downloaded = downloaded;
-            this.planned = plan.bytesTotal();
-            this.plannedDone = plan.bytesTotal() - plan.bytesToDownload();
+            this.planned = planned;
+            this.plannedDone = plannedDone;
         }
 
         public ModelSet set() { return set; }
@@ -256,6 +260,84 @@ public final class Downloads implements AutoCloseable {
      * one that has failed and is settling, whose failure a joiner would get (#862).
      */
     private static boolean joinable(Download d) { return d != null && !d.cancelled() && d.failure == null; }
+
+    /** An import's work ({@link #importing}): told the bytes it has placed so far, on its own thread. */
+    @FunctionalInterface
+    public interface Importing<T> { T run(java.util.function.LongConsumer placed) throws IOException; }
+
+    /**
+     * Runs an import of a file into the cache ({@link FornaxHub#importFile}) on this thread, listed as the set's download
+     * while it places bytes, so that its progress and its failure are told as a download's are, by {@link #status} and
+     * {@link #statuses}: once {@code work} first says how far it has got, it is under way with {@code totalBytes} to place
+     * (and the set's last failure is forgotten); if it then fails, the failure is kept until the set's next download or
+     * import, as a download's is. An import that finds its file in place says nothing and isn't listed at all; nor is
+     * one while a download of the set is under way, which it waits for at the blob's lock, and whose progress is the
+     * one told. A cancel of the set ({@link #cancel}) interrupts this thread, as it does a download waiting its turn.
+     * An import takes no download's turn: it reads the disk, not the Hub.
+     *
+     * @throws IllegalStateException once closed
+     */
+    public <T> T importing(ModelSet set, FornaxHub hub, long totalBytes, Importing<T> work) throws IOException {
+        Objects.requireNonNull(set, "set");
+        Objects.requireNonNull(hub, "hub");
+        Objects.requireNonNull(work, "work");
+        if (closed) throw new IllegalStateException("closed");
+        Download[] listed = {null};
+        boolean[] unlisted = {false};
+        java.util.function.LongConsumer placed = bytes -> {
+            if (unlisted[0]) return;
+            Download d = listed[0];
+            if (d == null) {
+                synchronized (active) {
+                    if (closed) throw new CancellationException("closed");
+                    if (joinable(active.get(set.id()))) { unlisted[0] = true; return; }   // a download's is the one told
+                    d = new Download(set, hub, totalBytes, 0, s -> {});
+                    synchronized (d) { d.thread = Thread.currentThread(); }
+                    failed.remove(set.id());
+                    active.put(set.id(), d);
+                    listed[0] = d;
+                }
+            }
+            d.progress(new PullProgress(set, set.parts().get(0), 0, 1, PullProgress.Phase.COPYING, bytes, totalBytes,
+                    bytes, totalBytes, 0));
+        };
+        T out;
+        try {
+            out = work.run(placed);
+        } catch (IOException | RuntimeException | Error e) {
+            Download d = listed[0];
+            if (d != null) settle(d, e);
+            throw e;
+        }
+        Download d = listed[0];
+        synchronized (active) {
+            if (d != null) {
+                boolean late;
+                synchronized (d) { d.thread = null; late = d.cancelled; }
+                if (late) Thread.interrupted();   // a cancel as it ended: done all the same, this thread not left interrupted
+                active.remove(set.id(), d);
+            } else if (!unlisted[0]) failed.remove(set.id());   // in place now: a failure before says nothing of it
+        }
+        if (d != null) d.result.complete(Map.of());
+        return out;
+    }
+
+    /** An import listed under way that failed: kept as a failed download is (unless cancelled), and no longer under way. */
+    private void settle(Download d, Throwable failure) {
+        boolean cancelled;
+        synchronized (d) { d.thread = null; cancelled = d.cancelled || failure instanceof CancellationException; }
+        if (cancelled) Thread.interrupted();   // its cancel's interrupt is spent: the thread goes on to answer
+        synchronized (active) {
+            if (!cancelled) {
+                Status at = d.status();
+                d.failure = new Status(d.set.id(), at.downloadedBytes(), at.totalBytes(), failure);
+                failed.put(d.set.id(), d);
+            }
+            active.remove(d.set.id(), d);
+        }
+        d.result.completeExceptionally(cancelled && !(failure instanceof CancellationException)
+                ? new CancellationException("cancelled") : failure);
+    }
 
     /** The set's download under way, by its id, if one is. */
     public Optional<Download> active(String id) { return Optional.ofNullable(active.get(id)); }

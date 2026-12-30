@@ -426,9 +426,14 @@ the code a load would be refused with. `pinFits()` says whether a pin with that 
 check: as a load that fits, and within the pin cap (`pinCapBytes()`) beside what the other pinned models hold
 (`pinnedBytes()`, the model's own pin counted as free if it is pinned), with the `pinReason()` where it wouldn't
 (`CONTEXT_TOO_LARGE`, `PIN_CAP_EXCEEDED`, `INSUFFICIENT_MEMORY`, in the order the pin checks), so an app can offer a
-size for a load but not for a pin. A pin refused for the pin cap is a `NoRoomException` whose `pinCapBytes()` says
+size for a load but not for a pin. A catalogue language model not downloaded yet is estimated too, from the
+catalogue: `sized()` says how (`FILES` for a model on disk, `MEASURED` or `ESTIMATED` for one sized by the catalogue's
+figure, which covers up to 10,240 tokens over all its slots, a larger size answered as `CONTEXT_TOO_LARGE` with
+`memoryBytes()` -1), `downloadBytes()` what its download still takes, `diskFreeBytes()` what is free where the models
+are kept, and `diskFits()` whether the download would find room, as the
+[server's estimate](/docs/guides/openai-server/#context-size) says them. A pin refused for the pin cap is a `NoRoomException` whose `pinCapBytes()` says
 the cap (-1 for any other refusal), and whose `available()` is what is left of it. A server leaves the estimate's
-`budgetBytes()`, `availableBytes()`, `pinCapBytes()` and `pinnedBytes()`, and a refusal's `available()`,
+`budgetBytes()`, `availableBytes()`, `pinCapBytes()`, `pinnedBytes()` and `diskFreeBytes()`, and a refusal's `available()`,
 `budgetBytes()` and `pinCapBytes()`, out for a caller its [access policy](/docs/guides/server-plugins/#rules-and-records)
 doesn't let `observe` it: they are -1 then, not said, never 0. A refusal's `limit()`, `BUDGET` or `PIN_CAP`, still says
 which refused it. A size past the trained window, or one for a model that takes none (an
@@ -482,6 +487,35 @@ downloader, else an `IllegalStateException` that says what the Hub or the disk r
 `NOT_LOADED` with a `downloadError()`, its `code` (`insufficient_disk`, `hub_access_denied`, `model_not_found`, ...:
 switch on that, never the message) and `message`, and `failure(id)` gives the exception above. It is gone once the
 model's next download starts or the model is on disk, and a cancelled download leaves none.
+
+### Importing a model file
+
+`importModel(id, file)` puts a model file the app already has (one it ships) into the cache, so it isn't downloaded:
+`id` is a catalogue id or a pinned reference to one of its files (`org/name@<commit>:<file>`), and `file` an absolute
+path to a regular file. The file is placed only as the bytes Fornax4j's catalogue pins for that file, checked by its
+sha256 as it is written; it is cloned where the file system can, else copied, never hard-linked. `importModel(id, file,
+true)` pins the model after, whatever was found. Its `ModelImport` says what the import found (`outcome()`) and the
+model as listed after (`model()`):
+
+<!-- snippet: FornaxApi#importModel -->
+```java
+import org.fornax4j.api.ModelImport;
+
+ModelImport m = fornax.importModel("all-minilm-l6-v2", Path.of("/opt/some-app/models/all-MiniLM-L6-v2.Q8_0.gguf"));
+switch (m.outcome()) {
+    case WRITTEN, PRESENT -> System.out.println(m.id() + " is in the cache");   // m.inCache()
+    case WRONG, OTHER -> System.out.println(m.message());   // something else in its place, left as it is
+}
+```
+
+`PRESENT` reads none of the file, so an app can import at every start. Bytes that aren't the catalogue's, a path that
+isn't absolute or a regular file, or a name the catalogue doesn't pin are an `IllegalArgumentException` in-process; on
+a server they are a `ServerInvalidRequestException` whose code is `checksum_mismatch`, `invalid_path` or
+`model_not_importable`. A disk without room for a copy is a `NoDiskSpaceException`. A cancel of the model's
+download while bytes are placed (on a server, `DELETE /v1/models/{id}/download`) stops it with a
+`CancellationException`, nothing of it left in the cache. With `fornax.server` it calls the
+server's import route, and `file` is a path on the server's machine
+([server guide](/docs/guides/openai-server/#importing-a-model-file)).
 
 ## Join the shared server
 
@@ -719,24 +753,24 @@ when the server is joined again, so read it again in `onRejoin`, where it alread
 keep the first one. Its `toString()` hides the token, but `token().reveal()` is the real one: don't log it or send it
 anywhere but that server.
 
-**Versions.** By default, a server on the app's own compatibility line at its version or later: `[0.4.10,0.5)` for an
-app on fornax-api 0.4.10. The app's version is fornax-api's own, from its jar's manifest (`Implementation-Version`);
+**Versions.** By default, a server on the app's own compatibility line at its version or later: `[0.4.11,0.5)` for an
+app on fornax-api 0.4.11. The app's version is fornax-api's own, from its jar's manifest (`Implementation-Version`);
 classes run outside a jar, a build from source or a test, have none, and then no version is checked. `versions(range)`
 takes another:
 
 - `*`: any version, unchecked (a server built from source says `dev`, which only `*` takes);
 - a [compatibility line](/docs/guides/openai-server/#its-version-get-v1info): `0.4` (any 0.4.x, snapshots included)
   or `1`;
-- an interval, as Maven writes them: `[0.4.10,0.5)` (0.4.10 or later before 0.5), `[0.4.10,)` (0.4.10 or later); `[`
-  and `]` take their bound, `(` and `)` leave it out. A pre-release is just below its release (`0.4.10-SNAPSHOT` is
-  below `0.4.10`), and an upper bound left out leaves out its pre-releases too, so `[0.4,0.5)` never takes a
+- an interval, as Maven writes them: `[0.4.11,0.5)` (0.4.11 or later before 0.5), `[0.4.11,)` (0.4.11 or later); `[`
+  and `]` take their bound, `(` and `)` leave it out. A pre-release is just below its release (`0.4.11-SNAPSHOT` is
+  below `0.4.11`), and an upper bound left out leaves out its pre-releases too, so `[0.4,0.5)` never takes a
   `0.5.0-SNAPSHOT`.
 
-A bare version (`0.4.10`) is refused, as it could mean "exactly" or "or later". A server of another version is left
+A bare version (`0.4.11`) is refused, as it could mean "exactly" or "or later". A server of another version is left
 running, as it is other apps' too.
 
 An app whose jar's manifest doesn't say its version, because the app ships one jar of every module with a manifest of
-its own, gives it with `clientVersion("0.4.10")`, for the same default range; without it, no version is checked.
+its own, gives it with `clientVersion("0.4.11")`, for the same default range; without it, no version is checked.
 
 **An installed launcher too old for the app.** By default an installed launcher is run whatever its version, as above.
 An app that bundles its own (`serverCommand`) can ask for an older install to be passed over for it, with

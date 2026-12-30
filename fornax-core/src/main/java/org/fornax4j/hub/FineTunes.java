@@ -10,7 +10,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -122,18 +121,10 @@ public final class FineTunes {
     }
 
     /**
-     * A manifest written whole and then moved into place, so a reader never sees half of one; a temporary file of its
-     * own, so two pulls of one reference at once each move a whole manifest into place.
+     * A manifest written whole and then moved into place ({@link CacheLayout#writeWhole}, as a ref is), so a reader never
+     * sees half of one, and two pulls of one reference at once each move a whole manifest into place.
      */
-    private void write(Path target, String json) throws IOException {
-        Path tmp = Files.createTempFile(dir, target.getFileName().toString(), ".tmp");
-        try {
-            Files.writeString(tmp, json, StandardCharsets.UTF_8);
-            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } finally {
-            Files.deleteIfExists(tmp);
-        }
-    }
+    private void write(Path target, String json) throws IOException { CacheLayout.writeWhole(target, json); }
 
     /** What changes a manifest's name, or writes one that may have a name: never two at once, in this JVM or another. */
     private <T> T locked(Locked<T> work) throws IOException {

@@ -68,6 +68,19 @@ grep -q "status code 429" <<< "$out" || { echo "FAILED: a failed try shows what 
 
 run "passes on try 1" 100000 1 0 "Fetched on try 1" 1 ""
 
+# natives built here (natives.central=false): a directory for each platform natives.properties lists, Windows' too
+# (#121), named as native/build.sh names it (arm64 on macOS)
+mkdir -p "$t/native"
+echo 'platforms=linux-x86_64-vulkan,macos-aarch64-metal,windows-x86_64-vulkan,windows-x86_64-cpu' > "$t/native/natives.properties"
+rm -rf "$t/build"; echo 1 > "$d/pass"; rm -f "$d/tries"
+(PATH="$d/bin:$PATH" RUNNER_TEMP=$d/runner VERSION=1.2.3 RESOLVE=org.apache.maven.plugins:maven-dependency-plugin:3.8.1:resolve \
+  NAT=-Pfornax.natives.central=false ORT=-Pfornax.onnxruntime.central=true FF=-Pfornax.ffmpeg.central=true \
+  "$t/.github/scripts/release-deps.sh" fetch > /dev/null 2>&1) || { echo "FAILED: the fetch with natives built here"; fail=1; }
+dirs=$(cd "$t/build/native" 2> /dev/null && LC_ALL=C ls | tr '\n' ' ')
+[ "$dirs" = "linux-x86_64-vulkan macos-arm64-metal windows-x86_64-cpu windows-x86_64-vulkan " ] \
+  && echo "ok: a directory for each platform listed" || { echo "FAILED: the platforms' directories: '$dirs'"; fail=1; }
+rm -rf "$t/build" "$t/native"
+
 # 200 s: waits of 60 and 120 leave a minute for a try after them; 240 wouldn't, so try 3 is the last, with no wait
 run "gives up when no try fits" 200 99 1 "couldn't fetch the release's dependencies in 3 tries" 3 "60 120 "
 

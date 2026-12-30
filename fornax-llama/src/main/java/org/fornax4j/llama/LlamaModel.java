@@ -450,6 +450,12 @@ public final class LlamaModel implements FailableModel, GpuWork {
          */
         DEEPSEEK_R1_32B("unsloth/DeepSeek-R1-Distill-Qwen-32B-GGUF", "DeepSeek-R1-Distill-Qwen-32B-Q4_K_M.gguf", null),
         /**
+         * IBM Granite 4.2 8B (Q4_K_M, 5.3 GB): dense, text only, a 128K-token context, for 16 GB machines; it calls tools.
+         * It reasons before answering unless {@link Options#withThinking withThinking(false)} asks it not to, and
+         * {@link Options#withReasoningEffort withReasoningEffort("low")} shortens it. Apache-2.0.
+         */
+        GRANITE_4_2_8B("ibm-granite/granite-4.2-8b-GGUF", "granite-4.2-8b-Q4_K_M.gguf", null),
+        /**
          * Tencent Hy-MT3 1.8B (Q4_K_M, 1.3 GB): translation between 102 languages, as a chat model with no system
          * prompt. Ask in its card's form, the language by its full name: {@code "Translate the following text into
          * French. Note that you should only output the translated result without any additional explanation:\n\n"}
@@ -661,11 +667,12 @@ public final class LlamaModel implements FailableModel, GpuWork {
      * temperature <= 0 means greedy. seed -1 means random. maxTokens <= 0 means until end-of-turn or context full.
      *
      * <p>{@code thinking} false asks a model whose chat template can turn its reasoning off (Qwen3.5, Qwen3's hybrids,
-     * OCRia-1) to answer without it, as {@code "enable_thinking": false} does in a {@link #chatJson} request. A model
+     * OCRia-1, Granite 4.2) to answer without it, as {@code "enable_thinking": false} does in a {@link #chatJson} request. A model
      * with no such switch ignores it. true, the default, leaves the template as it is.
      *
      * <p>{@code reasoningEffort} is how long a model whose template takes it reasons: "low", "medium" or "high"
-     * (gpt-oss). null, the default, leaves it to the template; a model whose template doesn't take it ignores it.
+     * (gpt-oss; Granite 4.2's template reads "low" alone, and reasons as by default at the others). null, the default,
+     * leaves it to the template; a model whose template doesn't take it ignores it.
      *
      * <p>{@code frequencyPenalty} is OpenAI's {@code frequency_penalty}, from -2 to 2, as a {@link #chatJson} request's:
      * above 0 the model repeats itself less. null, the default, is none; 0 is none too. A chat only: {@link #complete}

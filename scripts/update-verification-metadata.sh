@@ -118,8 +118,8 @@ remove_created
 # release <natives> <onnxruntime> <ffmpeg>: the release's fetch with those flags, a directory for each platform built here
 release() {
   echo "== The release's fetch at $release: natives.central=$1 onnxruntime.central=$2 ffmpeg.central=$3"
-  if [ "$1" = false ]; then platform_dir build/native/linux-x86_64-vulkan; platform_dir build/native/macos-arm64-metal; fi
   local p
+  if [ "$1" = false ]; then for p in $(platforms native/natives.properties); do platform_dir "build/native/${p/#macos-aarch64-/macos-arm64-}"; done; fi
   if [ "$2" = false ]; then for p in $(platforms native/onnxruntime/onnxruntime.properties); do platform_dir "build/onnxruntime/$p"; done; fi
   if [ "$3" = false ]; then for p in $(platforms native/ffmpeg/ffmpeg.properties); do platform_dir "build/ffmpeg/$p"; done; fi
   ./gradlew "${gradle[@]}" -Pversion="$release" -Pfornax.natives.central="$1" -Pfornax.onnxruntime.central="$2" \

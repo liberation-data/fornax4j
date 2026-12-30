@@ -1,5 +1,6 @@
 package org.fornax4j;
 
+import org.fornax4j.internal.CatalogueFigures;
 import org.fornax4j.internal.LoadListener;
 import org.fornax4j.internal.WarmListener;
 
@@ -14,6 +15,7 @@ import org.fornax4j.api.spi.LocalProvider;
 import org.fornax4j.hub.FineTuneRef;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.HubException;
+import org.fornax4j.hub.ImportResult;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelFacts;
 import org.fornax4j.hub.ModelRef;
@@ -32,6 +34,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -911,11 +914,22 @@ public final class LocalRuntime implements AutoCloseable {
      * What loading the model by this name with each context size would claim of the budget, and whether each would be
      * let in now, as a load and as a pin, as {@link #manage(String, LocalProvider.Action, int)} would load,
      * pin or refuse it: sized by the provider a load goes to ({@link Leases#sizeBytes(Found, Context)}) and weighed by
-     * the pool as a load and a pin are ({@link ModelPool#room}: the idle unpinned models they would unload counted free), the model's own memory counted as free if it is
-     * loaded, and its own pin if it is pinned. A size past its window doesn't fit, for that reason. Only a model on
-     * disk that something here runs (the host's check first, as for a load); nothing is loaded or downloaded.
+     * the pool as a load and a pin are ({@link ModelPool#room}: the idle unpinned models they would unload counted
+     * free), the model's own memory counted as free if it is loaded, and its own pin if it is pinned. A size past its
+     * window doesn't fit, for that reason. Only a model that something here runs (the host's check first, as for a
+     * load); nothing is loaded or downloaded.
      *
-     * @throws UnknownModelException  for a name that names nothing here, or a model not on disk
+     * <p>A catalogue model not wholly on disk is sized from the catalogue instead ({@link CatalogueFigures}: its
+     * measured peak, else its estimate), whether or not this runtime would download it, and weighed as one on disk is;
+     * with a gate, decided on as the files its download would fetch, as the catalogue pins them, the Hub asked nothing
+     * ({@link LocalModels#resolvePinned}). That figure covers up to
+     * {@link CatalogueFigures#CONTEXT} tokens over all of the model's slots, so a size past that is answered as one too
+     * large to size ({@code memoryBytes} -1, {@link ContextEstimate.Reason#CONTEXT_TOO_LARGE}). Each estimate says how
+     * it was sized ({@link ContextEstimate#sized}), and what its download still takes of the hub's disk and whether that
+     * has room ({@link FornaxHub#toDownload}, {@link FornaxHub#hasRoom}).
+     *
+     * @throws UnknownModelException  for a name that names nothing here, or a model not on disk that isn't a catalogue
+     *                                language model the catalogue has figures for
      * @throws ModelRefusedException  as {@link #manage(String, LocalProvider.Action, int)} refuses a model, and
      *                                for one whose files can't be sized (a header its engine can't read)
      * @throws ContextLengthException for a model that takes no context size
@@ -924,22 +938,41 @@ public final class LocalRuntime implements AutoCloseable {
         Capability use = models.use(name);
         Found f;
         Gating g = gating();
+        CatalogueFigures.Memory catalogue = null;
+        long download = 0;
         try {
-            f = g.gate() == null ? models.findDownloaded(name, use)
-                    : decideAndFind(g, models.resolve(name, use, false), Gate.Kind.ESTIMATE, false);
+            try {
+                f = g.gate() == null ? models.findDownloaded(name, use)
+                        : decideAndFind(g, models.resolve(name, use, false), Gate.Kind.ESTIMATE, false);
+            } catch (org.fornax4j.api.UnknownModelException e) {   // not on disk: a catalogue model, by the catalogue
+                f = models.notDownloaded(name, use).orElseThrow(() -> e);
+                OptionalLong toDownload = settings.hub().toDownload(f.set());
+                catalogue = CatalogueFigures.memory(f.id()).orElse(null);
+                if (catalogue == null || toDownload.isEmpty()) throw e;
+                download = toDownload.getAsLong();
+                if (g.gate() != null)   // decided on as the files its download would fetch, as the catalogue pins them
+                    decide(g.gate(), models.resolvePinned(f.set(), use).orElseThrow(() -> e), Gate.Kind.ESTIMATE);
+            }
             runnable(f, loadable.get());
         } catch (IllegalArgumentException e) { throw refused(e); }
         Leases leases = leases(f.id(), use);
         if (!leases.takesContextSize(f))
             throw new ContextLengthException(f.id() + " takes no context size: only a language model's memory depends on "
                     + "one", ContextLengthException.Reason.CONTEXT_LENGTH_UNSUPPORTED, -1);
+        ContextEstimate.Sizing sized = catalogue == null ? ContextEstimate.Sizing.FILES
+                : catalogue.measured() ? ContextEstimate.Sizing.MEASURED : ContextEstimate.Sizing.ESTIMATED;
+        long diskFree = settings.hub().freeBytes();
+        boolean diskFits = settings.hub().hasRoom(download);
         int window = window(f);
         List<ContextEstimate> out = new ArrayList<>();
         for (int n : contextSizes) {
             if (n < 1) throw new IllegalArgumentException("a context size must be 1 or more, not " + n);
-            boolean tooLarge = window > 0 && n > window;
+            // the catalogue's figure covers so many tokens over all the slots, and no more
+            boolean tooLarge = catalogue != null ? (long) n * settings.parallel() > CatalogueFigures.CONTEXT
+                    : window > 0 && n > window;
             long bytes;
-            try { bytes = leases.sizeBytes(f, new Context(n)); }
+            if (catalogue != null) bytes = tooLarge ? -1 : catalogue.bytes();
+            else try { bytes = leases.sizeBytes(f, new Context(n)); }
             catch (RuntimeException e) {   // a file gone, a header the engine can't size a KV cache from
                 // past the window, so many tokens in all its slots that no engine takes them: not a fault of the model's,
                 // and refused for its size alone
@@ -955,7 +988,7 @@ public final class LocalRuntime implements AutoCloseable {
                     : !room.inPinCap() ? ContextEstimate.Reason.PIN_CAP_EXCEEDED
                     : room.fits() ? null : ContextEstimate.Reason.INSUFFICIENT_MEMORY;
             out.add(new ContextEstimate(n, bytes, why == null, room.budgetBytes(), room.freeBytes(), why,
-                    pinWhy == null, pinWhy, room.pinCapBytes(), room.pinnedBytes()));
+                    pinWhy == null, pinWhy, room.pinCapBytes(), room.pinnedBytes(), sized, download, diskFree, diskFits));
         }
         return List.copyOf(out);
     }
@@ -1919,7 +1952,7 @@ public final class LocalRuntime implements AutoCloseable {
             var active = downloads.active(id);
             if (r == null || active.isPresent() && !active.get().set().equals(models.pinned(r))) {
                 ModelSet set = active.isPresent() ? active.get().set() : models.downloadable(id);
-                r = models.resolveDownload(set, models.use(id));
+                r = models.resolveDownload(set, models.use(id), true);   // a cancel fetches nothing: the pins, not the Hub
             }
             decide(g.gate(), r, Gate.Kind.CANCEL);
         }
@@ -1928,4 +1961,34 @@ public final class LocalRuntime implements AutoCloseable {
 
     /** The downloads asked for here: those under way, and the last failure of each that failed. */
     public Downloads downloads() { return downloads; }
+
+    // ---- imports ----
+
+    /**
+     * Imports a model file the caller has on disk into its hub's cache ({@link FornaxHub#importFile}): a catalogue id,
+     * or a pinned reference to one of the catalogue's files ({@link FornaxHub#importable}), whose pin alone says what
+     * the file must be. Listed as the model's download while it places bytes, its failure kept as a download's is
+     * ({@link Downloads#importing}). Once the cache has the model ({@code WRITTEN} or {@code PRESENT}), it is served as
+     * one downloaded here is ({@link #requested}). With a {@link Gate}, decided on first, before the file is looked at,
+     * as a download of it is ({@link Gate.Kind#DOWNLOAD}): it fills the cache as one does. Decided on the catalogue's
+     * pins alone, never asking the Hub, so an offline machine imports too. Nothing is loaded.
+     *
+     * @throws IllegalArgumentException as {@link FornaxHub#importable} and {@link FornaxHub#importFile} refuse a name or
+     *                                  a file
+     * @throws IOException              as {@link FornaxHub#importFile} throws: {@link HubException} for bytes that
+     *                                  aren't the catalogue's, a linked folder in the cache, or too little disk
+     * @throws GateRefusedException     as the gate refuses it
+     */
+    public ImportResult importModel(String name, Path file) throws IOException {
+        ModelSet set = settings.hub().importable(name);
+        Gate g = gating().gate();
+        if (g != null) decide(g, models.resolveDownload(set, models.use(set.id()), true), Gate.Kind.DOWNLOAD);   // the pins alone
+        long size = -1;
+        try { if (file != null && file.isAbsolute()) size = java.nio.file.Files.size(file); }
+        catch (IOException e) { /* the import says what is wrong with it */ }
+        ImportResult r = downloads.importing(set, settings.hub(), size, placed -> settings.hub().importFile(set, file, placed));
+        if (r.outcome() == org.fornax4j.api.ModelImport.Outcome.WRITTEN || r.outcome() == org.fornax4j.api.ModelImport.Outcome.PRESENT)
+            requested(set.id());
+        return r;
+    }
 }

@@ -1035,6 +1035,38 @@ class AccessTest {
         assertEquals(List.of(), fake.loaded);
     }
 
+    /**
+     * An import is decided on as a download before its path is looked at (#1415): a caller the policy refuses downloads
+     * gets the refusal whether or not a file is there, so it can't learn which paths exist on the server's machine; one
+     * allowed is told what is wrong with the path. Decided on the catalogue's pins, so the offline hub isn't asked.
+     */
+    @Test void anImportIsDecidedOnBeforeItsPathIsLookedAt() throws Exception {
+        withRules();
+        decide = (c, a) -> a.kind().equals("download") ? Decision.refuse("no downloads") : Decision.allow();
+        Path there = Files.write(dir.resolve("all-MiniLM-L6-v2.Q8_0.gguf"), new byte[] {1, 2, 3});
+        for (Path p : List.of(dir.resolve("missing.gguf"), dir, there)) {
+            var r = sendAs("POST", "/v1/models/all-minilm-l6-v2/import",
+                    "{\"path\": " + org.fornax4j.api.internal.Json.write(p.toString()) + "}", "alice");
+            assertEquals(403, r.statusCode(), p + ": " + r.body());
+            assertNotEquals(FornaxServer.INVALID_PATH, get(org.fornax4j.Json.parse(r.body()), "error", "code"), p + ": " + r.body());
+        }
+        assertTrue(askedOn("download", "all-minilm-l6-v2"), "asked: " + asked);
+
+        decide = (c, a) -> Decision.allow();   // a caller allowed is told what is wrong with the path
+        for (Path p : List.of(dir.resolve("missing.gguf"), dir)) {
+            var r = sendAs("POST", "/v1/models/all-minilm-l6-v2/import",
+                    "{\"path\": " + org.fornax4j.api.internal.Json.write(p.toString()) + "}", "alice");
+            assertEquals(400, r.statusCode(), p + ": " + r.body());
+            assertEquals(FornaxServer.INVALID_PATH, get(org.fornax4j.Json.parse(r.body()), "error", "code"), p + ": " + r.body());
+            assertEquals("path", get(org.fornax4j.Json.parse(r.body()), "error", "param"), p + ": " + r.body());
+        }
+        // decided on the catalogue's pins alone: the offline hub isn't asked about a file not in the cache
+        var wrong = sendAs("POST", "/v1/models/all-minilm-l6-v2/import",
+                "{\"path\": " + org.fornax4j.api.internal.Json.write(there.toString()) + "}", "alice");
+        assertEquals(400, wrong.statusCode(), wrong.body());
+        assertEquals("checksum_mismatch", get(org.fornax4j.Json.parse(wrong.body()), "error", "code"), wrong.body());
+    }
+
     /** The path of {@code id}'s main file in the model folder, as {@code -m} names it. */
     private String fileOf(String id) throws Exception {
         return dir.resolve("models").resolve(ModelCatalog.require(id).parts().getFirst().primary().file()).toRealPath()
@@ -3514,8 +3546,11 @@ class AccessTest {
         assertEquals(200, r.statusCode(), r.body());
         List<Object> sizes = org.fornax4j.api.internal.Json.list(org.fornax4j.api.internal.Json.parse(r.body()));
         assertEquals(2, sizes.size(), r.body());
-        for (Object o : sizes)
+        for (Object o : sizes) {
             assertEquals(ESTIMATE, List.copyOf(((Map<?, ?>) o).keySet()).subList(0, ESTIMATE.size()), r.body());
+            for (String disk : List.of("sized", "download_bytes", "disk_free_bytes", "disk_fits"))
+                assertTrue(((Map<?, ?>) o).containsKey(disk), disk + ": " + r.body());
+        }
     }
 
     /**
@@ -3535,8 +3570,10 @@ class AccessTest {
             assertEquals(List.of("context_length", "memory_bytes", "fits", "pin_fits"),
                     List.copyOf(m.keySet()).subList(0, 4), r.body());
             assertInstanceOf(Boolean.class, m.get("fits"), "it still says whether it fits");
-            for (String total : List.of("budget_bytes", "available_bytes", "pin_cap_bytes", "pinned_bytes"))
+            for (String total : List.of("budget_bytes", "available_bytes", "pin_cap_bytes", "pinned_bytes",
+                    "disk_free_bytes"))
                 assertFalse(m.containsKey(total), total + ": " + r.body());
+            assertEquals(true, m.get("disk_fits"), "it still says whether a download would fit: " + r.body());
         }
         Event e = recordOf("observe");
         assertNotNull(e, "recorded");
@@ -3639,6 +3676,9 @@ class AccessTest {
                         : List.of("context_length", "memory_bytes", "fits", "pin_fits"));
                 if (!Boolean.TRUE.equals(m.get("fits"))) expected.add("reason");
                 if (!Boolean.TRUE.equals(m.get("pin_fits"))) expected.add("pin_reason");
+                // how it was sized, and the disk: the free bytes a server-wide total, as the memory's are
+                expected.addAll(observes ? List.of("sized", "download_bytes", "disk_free_bytes", "disk_fits")
+                        : List.of("sized", "download_bytes", "disk_fits"));
                 assertEquals(expected, List.copyOf(m.keySet()), (observes ? "whole: " : "reduced: ") + r.body());
             }
         }

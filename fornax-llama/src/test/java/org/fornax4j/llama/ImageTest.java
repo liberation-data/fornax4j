@@ -231,6 +231,8 @@ class ImageTest {
         assertEquals(LlamaModel.Weights.DEEPSEEK_R1_8B, LlamaModel.Weights.named("deepseek-r1-8b"));
         assertEquals(LlamaModel.Weights.DEEPSEEK_R1_32B, LlamaModel.Weights.named("deepseek-r1-32b"));
         assertFalse(LlamaModel.Weights.DEEPSEEK_R1_14B.vision());
+        assertEquals(LlamaModel.Weights.GRANITE_4_2_8B, LlamaModel.Weights.named("granite-4.2-8b"));
+        assertFalse(LlamaModel.Weights.GRANITE_4_2_8B.vision());
         assertTrue(LlamaModel.Weights.GEMMA4_26B.vision());
         assertFalse(LlamaModel.Weights.GPT_OSS_120B.vision());
         assertTrue(LlamaModel.Weights.OCRIA_1.vision());
