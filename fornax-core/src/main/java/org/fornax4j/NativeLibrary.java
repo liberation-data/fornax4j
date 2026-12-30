@@ -37,7 +37,8 @@ import java.util.Optional;
  *
  * <p>On Linux, a library built for a GPU (Vulkan, HIP, CUDA), and on Windows one built for Vulkan, refuses to start
  * on a machine where that GPU runtime finds no GPU, since its engine would otherwise run on the CPU without a word,
- * and says what to install. Set
+ * and says what to install. A CPU-light
+ * model's load is let in there, to run on the CPU and say so ({@link #requireGpuFor}). Set
  * {@code -Dfornax.allowCpu=true} (or {@code FORNAX_ALLOW_CPU=true}) to run on the CPU anyway, read as each library
  * loads. Once a GPU build has run on the CPU so, that stays allowed for the JVM's life: the library stays loaded
  * ({@link #require}). See {@link GpuCheck}.

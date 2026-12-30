@@ -35,7 +35,8 @@ import java.util.function.Predicate;
  * loads, Fornax asks the GPU runtime how many GPUs it can use, the way the engine will, and when the answer is none it
  * refuses with an error that says what to install. {@code -Dfornax.allowCpu=true} (or {@code FORNAX_ALLOW_CPU=true})
  * runs on the CPU anyway, with a loud warning. When Fornax can't tell (an unexpected error from the runtime, or a
- * device list chosen with {@code GGML_VK_VISIBLE_DEVICES}), it lets the engine decide.
+ * device list chosen with {@code GGML_VK_VISIBLE_DEVICES}), it lets the engine decide. A CPU-light model (a small
+ * embedding model or reranker) isn't refused: it loads on the CPU, saying so ({@link #requireGpuFor}, #1436).
  *
  * <p>A Vulkan build also can't load at all without the Vulkan loader ({@code libvulkan.so.1}, or {@code vulkan-1.dll}
  * on Windows); that failure gets the same advice. On Windows the GPU driver installs the loader, and with the loader

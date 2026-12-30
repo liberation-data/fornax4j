@@ -14,6 +14,8 @@ There's nothing to install. Fornax4j uses Metal, which is built into macOS. Appl
 
 Fornax4j checks for a GPU when an engine loads. If it finds none, it stops with an error that points here, rather than
 quietly running on the CPU, which is many times slower. See [Fornax says it found no GPU](#fornax-says-it-found-no-gpu).
+[Small embedding models and rerankers](#embedding-models-and-rerankers-run-on-the-cpu) are the exception: they load on
+the CPU, and say so.
 
 ## 1. Find your GPU
 

@@ -138,7 +138,8 @@ No Windows natives jar yet: `native/build.sh` builds the engines in MSYS2's UCRT
 
 On Linux, the GPU's Vulkan driver must be installed (it usually is; if not, see
 [Installing GPU drivers](https://fornax4j.org/docs/gpu-drivers/)). With no GPU, Fornax stops rather than run on the CPU
-(on Linux, and for a Vulkan build on Windows), unless `-Dfornax.allowCpu=true` (or `FORNAX_ALLOW_CPU=true`).
+(on Linux, and for a Vulkan build on Windows), unless `-Dfornax.allowCpu=true` (or `FORNAX_ALLOW_CPU=true`). The
+exception is an embedding model or reranker of at most 1 GB, which loads on the CPU and says so.
 
 Maven: import the BOM, then add modules without versions. `fornax-natives` brings in the natives jar for the machine
 that builds (Maven activates its profiles by OS and arch):
