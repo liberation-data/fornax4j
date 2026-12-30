@@ -17,7 +17,6 @@ import org.fornax4j.Once;
 import org.fornax4j.Scored;
 import org.fornax4j.StreamOverflowException;
 import org.fornax4j.Vectors;
-import org.fornax4j.Wire;
 import org.fornax4j.Worker;
 import org.fornax4j.WorkerCrashedException;
 import org.fornax4j.api.Capability;
@@ -184,8 +183,9 @@ public final class LlamaModel implements FailableModel, GpuWork {
     @Override public boolean keepsMemory() { return kept; }
 
     /**
-     * False for a CPU build of the library ({@link NativeLibrary#gpuBuild}): its calls then take no turn of the GPU's
-     * gate. A GPU build's model takes one even with no layer offloaded, as llama.cpp still runs a prompt's batches on the
+     * False for a CPU build of the library ({@link NativeLibrary#gpuBuild}), and for a model its load found no GPU for
+     * (#1436: a CPU-light one, or one {@code fornax.allowCpu} let run on the CPU): its calls then take no turn of the
+     * GPU's gate. A GPU build's model takes one even with no layer offloaded, as llama.cpp still runs a prompt's batches on the
      * GPU (its op offload). An isolated model's library is the worker's: its file is read here, without loading it in
      * this JVM.
      */
@@ -193,9 +193,6 @@ public final class LlamaModel implements FailableModel, GpuWork {
 
     /** Whether it runs on the CPU for want of a GPU (#1436), as its load found: what a worker tells its parent. */
     boolean noGpu() { return noGpu; }
-
-    /** Whether it runs on the CPU: with no GPU found (#1436), or on a CPU build of the library. */
-    @Override public boolean onCpu() { return !onGpu(); }
 
     /**
      * Whether a model loaded in {@code mode} from {@code gguf} is CPU-light ({@link ModelSet.Kind#cpuLight(long)}): an
@@ -1008,12 +1005,12 @@ public final class LlamaModel implements FailableModel, GpuWork {
             try {
                 r = worker.open(LlamaService.class.getName(),
                         LlamaService.config(ggufPath, mmprojPath, mode, gpuLayers, contextSize, slots, fullWindowCache), slots);
-                Wire.In info = new Wire.In(r.invoke("info", null));
-                vision = info.bool();
-                embeddingSize = info.integer();
-                takesAudio = info.bool();
-                audioRate = info.integer();
-                noGpu = info.bool();
+                LlamaService.Info info = LlamaService.Info.read(r.invoke("info", null));
+                vision = info.vision();
+                embeddingSize = info.embeddingSize();
+                takesAudio = info.takesAudio();
+                audioRate = info.audioRate();
+                noGpu = info.noGpu();
             } catch (RuntimeException | Error e) {
                 if (r != null) r.close();
                 if (ownsWorker) worker.close();
