@@ -331,7 +331,10 @@ public final class LocalRuntime implements AutoCloseable {
          */
         ModelPool.Lease<?> lease(Found f, ModelPool.Admission admission, LoadListener loads);
 
-        /** Pins the model ({@link ModelPool#pin}), loading it strictly first if it isn't; {@code loads} as for a lease. */
+        /**
+         * Pins the model ({@link ModelPool#pin}), loading it first if it isn't, making room as a lease does;
+         * {@code loads} as for a lease.
+         */
         void pin(Found f, LoadListener loads);
 
         /**
@@ -610,12 +613,14 @@ public final class LocalRuntime implements AutoCloseable {
     }
 
     /**
-     * Loads the model found unless it is loaded, as an explicit load ({@link ModelPool.Admission#STRICT}: nothing is
-     * unloaded to make room for it), through its use's provider, and leaves it in the pool, logging "loaded ... in ...s"
-     * if it loaded it. A load under way is waited for; a model loaded already isn't leased, so the requests running on
-     * it aren't waited for. The model must be found with its files: this downloads nothing.
+     * Loads the model found unless it is loaded, through its use's provider, making room as a request's load does
+     * ({@link ModelPool.Admission#ON_DEMAND}: idle unpinned models are unloaded for it, least recently used first, never
+     * one in use), and leaves it in the pool, logging "unloaded ... to make room for ..." for each model it unloaded and
+     * "loaded ... in ...s" if it loaded it. A load under way is waited for; a model loaded already isn't leased, so the
+     * requests running on it aren't waited for. The model must be found with its files: this downloads nothing.
      *
-     * @throws NoRoomException       if it doesn't fit in the budget, or would break the free-memory floor, as things are
+     * @throws NoRoomException       as a request's load is refused: if, even with the idle unpinned models unloaded, it
+     *                               would break the free-memory floor, within the budget or over it
      * @throws IllegalStateException for a model whose use no provider here runs
      * @throws RuntimeException      as the provider's load throws
      */
@@ -631,12 +636,12 @@ public final class LocalRuntime implements AutoCloseable {
     void load(Found f, Context context, boolean exact) {
         var leases = leases(f.id(), f.use());
         if (pool.touchIfLoaded(f.key(), context, exact)) return;
-        leases.lease(f, context, exact, ModelPool.Admission.STRICT, loadedLog(f)).close();
+        leases.lease(f, context, exact, ModelPool.Admission.ON_DEMAND, loadedLog(f)).close();
     }
 
     /**
-     * Pins the model found ({@link ModelPool#pin}), loading it first as {@link #load} does unless it is loaded: it stays
-     * loaded until it is unpinned or unloaded. Pinning a pinned model does nothing.
+     * Pins the model found ({@link ModelPool#pin}), loading it first as {@link #load} does unless it is loaded, making
+     * room as it does: it stays loaded until it is unpinned or unloaded. Pinning a pinned model does nothing.
      *
      * @throws NoRoomException       as {@link #load} throws it, or if the pinned models with it would be over the pin cap
      * @throws IllegalStateException for a model whose use no provider here runs
@@ -707,7 +712,7 @@ public final class LocalRuntime implements AutoCloseable {
      * load or pin takes only a model already downloaded ({@link LocalModels#findDownloaded}) that something can be asked
      * of here, checked by the host's check first ({@link #loadable}: a server's refusal of one no route of its runs, in
      * its words), and goes
-     * through {@link #load} or {@link #pin}, strictly; an
+     * through {@link #load} or {@link #pin}, which make room as a request's load does; an
      * unload or unpin takes one in memory as well, and goes to the pool ({@link ModelPool#unload}, which waits for the
      * model's calls to finish, and {@link ModelPool#unpin}); an unload takes the model's variants with it
      * ({@link LocalModels.Found#withFile}). Nothing is downloaded.
@@ -719,7 +724,8 @@ public final class LocalRuntime implements AutoCloseable {
      *                                provider's load refuses (another kind, a file that isn't a GGUF, an architecture
      *                                the engine doesn't run): an {@link IllegalArgumentException} from either, as a
      *                                call's lease takes it
-     * @throws NoRoomException        for a load or pin that doesn't fit as things are, or a pin over the pin cap
+     * @throws NoRoomException        for a load or pin that doesn't fit even with the idle unpinned models unloaded
+     *                                ({@link #load}), or a pin over the pin cap
      * @throws IllegalStateException  for a model whose use no provider here runs
      * @throws RuntimeException       as the host's check throws ({@link #loadable}), and as the provider's load throws
      */
@@ -909,9 +915,10 @@ public final class LocalRuntime implements AutoCloseable {
      * What loading the model by this name with each context size would claim of the budget, and whether each would be
      * let in now, as a load and as a pin, as {@link #manage(String, LocalProvider.Action, int)} would load,
      * pin or refuse it: sized by the provider a load goes to ({@link Leases#sizeBytes(Found, Context)}) and weighed by
-     * the pool as a strict load and a pin are ({@link ModelPool#room}), the model's own memory counted as free if it is
-     * loaded, and its own pin if it is pinned. A size past its window doesn't fit, for that reason. Only a model that
-     * something here runs (the host's check first, as for a load); nothing is loaded or downloaded.
+     * the pool as a load and a pin are ({@link ModelPool#room}: the idle unpinned models they would unload counted
+     * free), the model's own memory counted as free if it is loaded, and its own pin if it is pinned. A size past its
+     * window doesn't fit, for that reason. Only a model that something here runs (the host's check first, as for a
+     * load); nothing is loaded or downloaded.
      *
      * <p>A catalogue model not wholly on disk is sized from the catalogue instead ({@link CatalogueFigures}: its
      * measured peak, else its estimate), whether or not this runtime would download it, and weighed as one on disk is;
@@ -1071,10 +1078,17 @@ public final class LocalRuntime implements AutoCloseable {
                 contexts.maxContextLength(), kind, title, voices);
     }
 
-    /** Logs "loaded ... in ...s" once a load it is told of is done, as {@link #warm} logs each. */
+    /**
+     * Logs "unloaded ... to make room for ..." for each model its load's report names ({@link #report}: those the call
+     * may know of), as the load begins, and "loaded ... in ...s" once it is done, as {@link #warm} logs each: what an
+     * explicit load or pin says of itself.
+     */
     private LoadListener loadedLog(Found f) {
-        return LoadListener.of(() -> {}, took -> settings.log().accept(
-                String.format(Locale.ROOT, "loaded %s in %.1fs", f.id(), took.toNanos() / 1e9)));
+        return LoadListener.reporting(report -> {
+            if (report != null)
+                for (var u : report.unloaded())
+                    settings.log().accept("unloaded " + u.model() + " to make room for " + f.id());
+        }, took -> settings.log().accept(String.format(Locale.ROOT, "loaded %s in %.1fs", f.id(), took.toNanos() / 1e9)));
     }
 
     /**
@@ -1252,7 +1266,7 @@ public final class LocalRuntime implements AutoCloseable {
      * The models its host keeps pinned, by id ({@link Found#id}), even when not pinned now: Fornax4j Server's saved
      * pins, one kept from a start that couldn't honour it. A call that leases one, where calls load models
      * ({@link Loading#ON_REQUEST}), pins it first ({@link #pinsOnCall}), downloaded first if need be: its load is a pin,
-     * held to the pin cap and the strict budget, and a pin that fails those fails the call. With a gate, the pin is
+     * held to the pin cap and the budget, making room as any load does, and a pin that fails those fails the call. With a gate, the pin is
      * decided as the call's own unless its host decides it otherwise ({@link #savedPins(java.util.function.Predicate,
      * java.util.function.ToIntFunction, java.util.function.BiPredicate)}). None unless set (in-process).
      */

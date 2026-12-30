@@ -213,7 +213,7 @@ class FornaxApi {
     void models(Fornax fornax) {
         // --8<-- [start:models]
         try {
-            fornax.load("qwen3-4b");                 // ahead of the first call; nothing is unloaded to make room
+            fornax.load("qwen3-4b");                 // ahead of the first call; idle models are unloaded to make room
         } catch (NoRoomException e) {
             System.out.println(e.getMessage());      // what it needs, what is free, and which models hold the rest
             for (var h : e.holders()) System.out.println("held by " + h.id() + (h.pinned() ? " (pinned)" : ""));

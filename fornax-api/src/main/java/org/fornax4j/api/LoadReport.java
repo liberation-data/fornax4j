@@ -14,8 +14,8 @@ import java.util.Objects;
  *
  * @param model        the model being loaded, by id
  * @param unloaded     the models unloaded to make room for it, in the order they were unloaded (least recently used
- *                     first); empty where there was room, or where the load unloads nothing (an explicit load or a
- *                     pin). A server names only the models its caller may know of, as an {@code insufficient_memory}
+ *                     first); empty where there was room. A request's load, an explicit load and a pin each make
+ *                     room so. A server names only the models its caller may know of, as an {@code insufficient_memory}
  *                     refusal's holders are named
  * @param expectedLoad about how long the load will take: from the model's own loads, where it has loaded before in
  *                     this process, else an estimate from its size, which files not in the page cache can outlast;

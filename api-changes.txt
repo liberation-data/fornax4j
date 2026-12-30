@@ -17,3 +17,6 @@
 #
 # Once the baseline passes the line's release (the release that published these changes is out, and main is on the
 # next -SNAPSHOT), the check ignores the entries and says so: take them out then, and the baseline line with them.
+
+baseline 0.4.10
+org.fornax4j.ModelPool$Admission#STRICT     removed (#733): an explicit load and a pin make room as a request's load does, so there is no strict admission; use ON_DEMAND, or EXISTING for a model loaded already

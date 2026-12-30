@@ -1103,13 +1103,14 @@ An alias in any case (`QWEN3-4B`) is the same model as its catalogue id (`qwen3-
 `org/name:TAG` reference or a path is taken as given, as the Hub and the filesystem may care about its case.
 
 A model is loaded on first use (unless [`--load explicit`](#loading-only-when-told-to---load-explicit)) and kept loaded in a [`ModelPool`](/docs/guides/model-pool/): within `--budget-gb` (models' file sizes, plus a llama.cpp chat model's KV cache for its context and slots), the least recently used are
-unloaded to make room, and a model unused for `--idle-minutes` is unloaded. If the models in use still leave too little
-of the budget, a model goes over it only while the machine keeps a free-memory floor (an eighth of its memory, or of
-a container's limit in one, and at least 16 GiB, but at most a quarter); otherwise the request gets a `409` with code `insufficient_memory`, whose
+unloaded to make room, and a model unused for `--idle-minutes` is unloaded. Every load keeps a free-memory floor (an
+eighth of the machine's memory, or of a container's limit in one, and at least 16 GiB, but at most a quarter), within
+the budget too: idle models are unloaded to keep it as they are to fit the budget. If the models in use still leave too
+little of the budget, a model goes over it while the floor holds; otherwise the request gets a `409` with code `insufficient_memory`, whose
 message says what the model needs, what is free and which models hold the rest, and whose `x-should-retry: false`
 header keeps OpenAI's clients from sending it again by themselves: it goes through only once memory is freed. A `--budget-gb` over the machine's
 memory less that floor (120 on a 121 GB machine, whose floor is 16 GB) is allowed, but the server logs a warning at
-start: loads within the budget aren't held to the floor, so they can leave less than it free. A model answers one
+start: the floor refuses loads before the budget is full. A model answers one
 request at a time; others wait for it, unless it has slots (below).
 
 ### What `GET /v1/models` lists
@@ -1160,12 +1161,13 @@ A model on disk that no route here runs (a model the language engine refuses, a 
 a 400 on `model`, as a request for it is: loading it would only hold memory.
 
 A load reports `loading` and then `loaded` in `GET /v1/models` as a request's load does, and logs the same lines; the
-route answers once it has loaded. Nothing is unloaded to make room for a load or a pin: either fits in the budget and
-keeps the free-memory floor as things are, or it is a `409` (`insufficient_memory`) whose message says what the model
-needs, what is free and which models hold the rest, the pinned ones included. Pinned models may take at most
-`--pin-cap-gb` together (`.pinCapBytes(...)`; by default half the budget, and never more than all of it, which the
-server refuses at start): a pin past that is a `409` too, naming the pinned models. Only a request's load unloads idle models
-to make room, never pinned ones, least recently used first.
+route answers once it has loaded. A load or a pin makes room as a request's load does: idle models that aren't pinned
+are unloaded for it, least recently used first, never one in use, and the server's log says which ("unloaded qwen3-4b
+to make room for flux2-klein"), as they are to keep the machine's free-memory floor, which every load keeps. If it
+still doesn't fit, it goes over the budget only while the floor holds; otherwise it is a `409` (`insufficient_memory`) whose message says what the model needs, what is
+free and which models hold the rest, those in use and the pinned ones. Pinned models may take at most `--pin-cap-gb`
+together (`.pinCapBytes(...)`; by default half the budget, and never more than all of it, which the server refuses at
+start): a pin past that is a `409` too, naming the pinned models, and no unload makes room in the pin cap.
 
 An unload never stops a reply under way: it waits for the model's running requests (a stream runs to its end), then
 unloads it. A request that comes meanwhile waits for the unload, then loads the model again. Unloading a pinned model
@@ -1333,9 +1335,10 @@ One entry for each `context_length` asked, in order: at least one, at most 16, e
 route is a `400` on `context_length`. `memory_bytes` is what a load with that size takes of the budget, worked out as
 the load itself works it out, without loading anything; `-1` for a size past the window so large that it can't be
 sized at all. `budget_bytes` is the whole budget and `available_bytes` what
-is free of it now, as an `insufficient_memory` 409 names them, the model's own memory counted as free if it is loaded
-(as it would be unloaded before a load with another size). `fits` says whether a load would be let in now: past the
-window it isn't, else as a load is held (`memory_bytes` within `available_bytes`, and the free-memory floor kept). `reason` says why one doesn't fit: `context_too_large` (past `max_context_length`) or
+is free of it now, as an `insufficient_memory` 409 names them: the idle models that aren't pinned counted as free, as
+a load unloads them to make room, and the model's own memory too if it is loaded (as it would be unloaded before a
+load with another size). `fits` says whether a load would be let in now: past the window it isn't, else as a load is
+held (`memory_bytes` within `available_bytes`, or over the budget with the free-memory floor kept). `reason` says why one doesn't fit: `context_too_large` (past `max_context_length`) or
 `insufficient_memory`.
 
 `pin_fits` says the same for a pin, by the pin's own check: a load that fits, and `memory_bytes` beside
@@ -1529,7 +1532,8 @@ video), is a `409` and loads nothing:
 whether to load it: the same as its `size_bytes` in `GET /v1/models`. Like `insufficient_memory`, the 409 has `x-should-retry: false`, so OpenAI's SDKs don't send it
 again by themselves. A model loaded or pinned answers as ever. A request for a model that a `/load` or `/pin` is
 loading waits for that load and runs on it, or, if the load fails, is refused. Once a model is unloaded (with
-`/unload`, after `--idle-minutes`, or after it failed), requests for it are refused again until it is loaded.
+`/unload`, after `--idle-minutes`, to make room for another model's `/load` or `/pin` while it was idle and not
+pinned, or after it failed), requests for it are refused again until it is loaded: pin the models a client needs.
 
 Nothing is downloaded for a request either, `--allow-downloads` or not: a model not on disk is a 404 that says to
 download it (`fornax pull`) and then load it. With `--load explicit`, `--allow-downloads` only lets requests and the

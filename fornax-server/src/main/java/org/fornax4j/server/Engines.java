@@ -333,8 +333,8 @@ interface Engines extends AutoCloseable {
      *
      * @throws ApiError a 404 for a name that names nothing here, or a model not on disk (nor, to unload or unpin, in
      *                  memory); a 400 for one the server can't run
-     * @throws org.fornax4j.NoRoomException for a load or pin that doesn't fit as things are, or a pin over
-     *                  the pin cap (a 409)
+     * @throws org.fornax4j.NoRoomException for a load or pin that doesn't fit even with the idle unpinned models
+     *                  unloaded, or a pin over the pin cap (a 409)
      */
     default Listed manage(String model, LocalProvider.Action action) { return manage(model, action, 0); }
 

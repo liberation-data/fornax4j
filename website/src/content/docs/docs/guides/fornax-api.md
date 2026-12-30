@@ -382,7 +382,7 @@ import org.fornax4j.api.ModelInfo;
 import org.fornax4j.api.NoRoomException;
 
 try {
-    fornax.load("qwen3-4b");                 // ahead of the first call; nothing is unloaded to make room
+    fornax.load("qwen3-4b");                 // ahead of the first call; idle models are unloaded to make room
 } catch (NoRoomException e) {
     System.out.println(e.getMessage());      // what it needs, what is free, and which models hold the rest
     for (var h : e.holders()) System.out.println("held by " + h.id() + (h.pinned() ? " (pinned)" : ""));
@@ -397,9 +397,11 @@ fornax.unload("qwen3-4b");                   // once its running calls are done;
 ```
 
 Only models already on disk load this way: nothing is downloaded (`download(id)` or `fornax pull` fetches one), and a model that isn't
-there is an `UnknownModelException`. A load or a pin unloads nothing to make room. One that doesn't fit in the memory
-budget, or would leave the machine less free memory than the floor kept for the rest of it, is a `NoRoomException`
-whose `holders()` are the models holding the memory, pinned ones included, by id and bytes, so a UI can offer to unload
+there is an `UnknownModelException`. A load or a pin makes room as a call's load does: idle models that aren't pinned
+are unloaded for it, least recently used first, never one in use, to fit the budget and to keep the machine's
+free-memory floor. One that would leave the machine less free memory than the floor kept for the rest of it even so,
+within the budget or over it, is a `NoRoomException`
+whose `holders()` are the models holding the memory, in use or pinned, by id and bytes, so a UI can offer to unload
 them; a pin is refused too once the pinned models would take more than the pin cap (half the budget by default). A
 load of a loaded model, a pin of a pinned one and an unload of one not loaded do nothing. Unloading a pinned model
 unpins it without asking: a UI that wants to ask ("qwen3-4b is pinned. Unload it anyway?") checks `pinned()` first. A

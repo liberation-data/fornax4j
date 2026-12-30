@@ -68,6 +68,14 @@ class InProcessProviderTest {
                 allowDownloads, Map.of("tiny-embedding", "org/tiny-embedding-GGUF:tiny.gguf"), Map.of(), d.wording(), d.pulls(), d.log());
     }
 
+    /**
+     * Puts in {@code shared} a runtime of the default settings on a made-up machine with memory to spare, so that a test
+     * that fills the budget isn't held to this machine's free-memory floor, which every load keeps (#733).
+     */
+    void onARoomyMachine() {
+        shared.put(LocalRuntime.class, new LocalRuntime(settings(hub(), true), MadeUp.roomy()));
+    }
+
     FornaxHub hub() {
         return FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
     }
@@ -972,6 +980,7 @@ class InProcessProviderTest {
      */
     @Test
     void aCallsLoadReportsWhatItUnloaded() throws Exception {
+        onARoomyMachine();
         try (var p = new Echo(shared, hub())) {
             String a = chatGguf("a.gguf").toString(), b = chatGguf("b.gguf").toString();
             List<org.fornax4j.api.LoadReport> reports = new CopyOnWriteArrayList<>();
@@ -1007,6 +1016,7 @@ class InProcessProviderTest {
      */
     @Test
     void aReportNoListenerTakesIsNeverMade() throws Exception {
+        onARoomyMachine();
         try (var p = new Echo(shared, hub())) {
             String a = chatGguf("a.gguf").toString(), b = chatGguf("b.gguf").toString();
             var asked = new java.util.concurrent.atomic.AtomicInteger();
@@ -1571,6 +1581,7 @@ class InProcessProviderTest {
     void aProviderClosedAsListenTakesItsHoldGivesItBack() throws Exception {
         String other = Files.writeString(dir.resolve("ggml-whisper-base.bin"), "x").toString();
         String id = whisperFile().toString();
+        onARoomyMachine();
         var p = new Hears(shared, hub());
         try {
             var t = (Hears.Handle) p.open(id);

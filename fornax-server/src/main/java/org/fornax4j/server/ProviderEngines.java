@@ -1318,7 +1318,8 @@ final class ProviderEngines implements Engines {
     /**
      * Through the runtime ({@link LocalRuntime#manage}), as fornax-api's {@code Fornax.load} and the rest do in-process:
      * a model loads as a request's load does (its provider's loader, size and slots, its "loading" state and log lines),
-     * but strictly, nothing unloaded to make room, and only if it is on disk and a route here runs it
+     * making room as it does (idle unpinned models unloaded, least recently used first), and only if it is on disk and
+     * a route here runs it
      * ({@link #runnable}). What the lookup or the load refuses is a 404 or a 400, as for a request ({@link #apiError}).
      * A model named by Hub reference that loads or pins, and that the server wasn't started with, is served from then on
      * as one downloaded by the route is ({@link LocalRuntime#requested}): listed once unloaded, and kept for the next

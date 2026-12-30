@@ -173,7 +173,8 @@ class StudioContextTest {
 
     @SuppressWarnings("unchecked")
     @Test void aSizeThatWontFitIsSaidSo() throws Exception {
-        start(EnumSet.complementOf(EnumSet.of(Catalog.Kind.chat)), 16L << 20);
+        // a GB a token: past the budget and past any machine's memory, so going over the budget can't let it in either
+        start(EnumSet.complementOf(EnumSet.of(Catalog.Kind.chat)), 16L << 20, (gguf, tokens) -> (1L << 30) * tokens);
         var r = post("/api/models/estimate", Json.obj("id", QWEN, "contextLengths", List.of(32768)));
         var e = ((List<Map<String, Object>>) Json.object(r.body()).get("estimates")).getFirst();
         assertEquals(false, e.get("fits"));
