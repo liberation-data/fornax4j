@@ -195,8 +195,11 @@ bge-m3-q8_0.gguf: running on the CPU: no GPU found
 ```
 
 Any other model is refused with the error above: chat, vision, image, speech and the rest, and an embedding model over
-1 GB. A server lists where each loaded model runs as `runs_on` (`cpu` or `gpu`), and Fornax4j Studio shows a CPU badge
-on a model that runs on the CPU. `allowCpu` works as before, and runs every model on the CPU.
+1 GB. A server lists where each loaded model runs as `runs_on` (`cpu` or `gpu`), for an app to show. `allowCpu` works
+as before, and runs every model on the CPU.
+
+The engine still has to load, so the GPU runtime's own library must be there: a Vulkan build needs the Vulkan loader
+(below), even to run an embedding model on the CPU.
 
 If the error says Fornax **has no Vulkan loader** (`libvulkan.so.1`), install the loader package from
 [step 2](#2-amd-or-intel-install-mesas-vulkan-driver) (`vulkan-loader`, `libvulkan1` or `vulkan-icd-loader`).
