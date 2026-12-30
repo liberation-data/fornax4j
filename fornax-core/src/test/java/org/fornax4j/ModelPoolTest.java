@@ -411,11 +411,14 @@ class ModelPoolTest {
     static final class Machine implements SystemReader {
         volatile Long free;
         volatile Memory.Trust trust = Memory.Trust.FIRM;
+        /** Readings to give, one per read, before {@link #free} is read again. */
+        final java.util.Queue<Long> next = new java.util.concurrent.ConcurrentLinkedQueue<>();
 
         Machine(Long free) { this.free = free; }
 
         @Override public java.util.Optional<Reading> read() {
-            Long f = free;
+            Long n = next.poll();
+            Long f = n != null ? n : free;
             return f == null ? java.util.Optional.empty() : java.util.Optional.of(new Reading(new Memory.Room(f, 1L << 40)));
         }
 
@@ -779,6 +782,38 @@ class ModelPoolTest {
             pool.hold("w", 20, ModelPool.Admission.EXISTING).close();   // 80 + 20 within it, 510 - 20 under the floor
             assertEquals(List.of("load a", "load b", "close a", "load c"), log);
             assertEquals(List.of("b", "c", "w"), said);
+        } finally {
+            logger.removeHandler(h);
+        }
+    }
+
+    /**
+     * The warning of a load let in under the floor within the budget goes by the reading the load was let in on, not
+     * one taken after it (#1440): a load whose reading kept the floor isn't warned of because the next reading wouldn't.
+     * A request's load and a hold that unloads nothing ({@link ModelPool.Admission#EXISTING}) alike.
+     */
+    @Test
+    void theWarningOfALoadUnderTheFloorGoesByTheReadingItWasLetInOn() {
+        var machine = new Machine(520L);
+        machine.trust = Memory.Trust.MAY_READ_LOW;
+        List<String> log = new ArrayList<>();
+        var said = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var logger = java.util.logging.Logger.getLogger(ModelPool.class.getName());
+        var h = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) {
+                if (r.getMessage().contains(" is let in: ")) said.add(r.getMessage().split(" ")[0]);
+            }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        logger.addHandler(h);
+        try (var pool = on(machine, 100)) {   // floor 500
+            machine.next.add(10_000L);   // the load's own reading keeps the floor; any after it, 520, wouldn't
+            pool.acquire("a", 40, () -> new Fake("a", log)).close();
+            machine.next.add(10_000L);
+            pool.hold("w", 30, ModelPool.Admission.EXISTING).close();   // 40 + 30 within the budget, 520 - 30 under the floor
+            assertEquals(List.of("load a"), log);
+            assertEquals(List.of(), said);
         } finally {
             logger.removeHandler(h);
         }
