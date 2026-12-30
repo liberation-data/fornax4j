@@ -62,9 +62,11 @@ Closing the pool unloads everything.
   of the budget, the load may still go over it while the floor holds. The floor is an eighth of the machine's memory
   (a container's limit, in one) and at least 16 GiB, but at most a quarter of it (`ModelPool.defaultFloorBytes()`;
   16 GiB where the machine's memory can't be read). On a Mac, free memory is macOS's own memory-pressure level, the
-  figure it goes by when it kills a process. It may read low while a model's file is mapped: a load that would break
-  the floor is refused all the same, and the refusal says the reading may be low on macOS. Where free memory can't be read, the budget alone decides: a load within
-  it is let in, one past it refused. Otherwise `acquire` throws a `NoRoomException` that says what the model needs,
+  figure it goes by when it kills a process. It may read low while a model's file is mapped, so on a Mac the floor
+  holds only a load over the budget: one within the budget that the reading says would break the floor is let in, with
+  a warning in the log naming the model, the free memory read and the floor, while one over the budget is refused, and
+  the refusal says the reading may be low on macOS. Where free memory can't be read, the budget alone decides: a load
+  within it is let in, one past it refused. Otherwise `acquire` throws a `NoRoomException` that says what the model needs,
   what is free and which models hold the rest, pinned ones included (`needed()`, `available()`, `budget()`,
   `floor()`, `holders()`). Nothing is unloaded for a load that is then refused, unless unloading idle models gives the
   machine back less memory than the pool counted on: it reads free memory again after each unload, and unloads the
