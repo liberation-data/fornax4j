@@ -20,12 +20,12 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
  * chat template, greedy, so the same reasoning and the same answer over the first {@link #MAX_TOKENS} tokens. For a
  * model that reasons at length those tokens are all reasoning, and the answer compared is the empty one. Greedy
  * decoding on another GPU backend can differ by a token from the one the reference was made with; the references here
- * were made with llama-server on HIP, and Fornax matches them on Vulkan too, except where a backend's own reference
- * ({@code chat/<name>.<backend>.txt}, from llama-server on that backend) says otherwise: since llama.cpp b13264 (#1035)
- * llama-server on Vulkan takes another word partway through DeepSeek-R1-0528-Qwen3-8B's reasoning ("I remember" for
- * HIP's "I know"), and Fornax with it. On the CPU alone a long reply drifts from
- * them (a model's reasoning takes another word partway), so the check is skipped there, saying so: the CPU build is
- * tested for running, not as a model's reference (#646).
+ * were made with llama-server on HIP (Granite 4.2 8B's on Vulkan, #1402), and Fornax matches the HIP ones on Vulkan
+ * too, except where a backend's own reference ({@code chat/<name>.<backend>.txt}, from llama-server on that backend)
+ * says otherwise: since llama.cpp b13264 (#1035) llama-server on Vulkan takes another word partway through
+ * DeepSeek-R1-0528-Qwen3-8B's reasoning ("I remember" for HIP's "I know"), and Fornax with it. On the CPU alone a long
+ * reply drifts from them (a model's reasoning takes another word partway), so the check is skipped there, saying so: the
+ * CPU build is tested for running, not as a model's reference (#646).
  */
 final class ChatReference {
     private ChatReference() {}
