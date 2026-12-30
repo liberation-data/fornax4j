@@ -1,15 +1,16 @@
 // The reasoning budget chat_sampling sets for thinking off (#1392), built with fornax_llama.cpp itself (SHIM), with no
 // model: each template's vocabulary alone loaded, from llama.cpp's own vocab GGUFs (models/ggml-vocab-*.gguf). The
-// templates are the models' own where a GGUF of the model was at hand: tokenizer.chat_template read from it, in
-// native/test/templates (Gemma 4 E4B, Qwen3, Qwen3.5, DeepSeek-R1-Distill-Qwen-32B, gpt-oss 20b); else llama.cpp's
-// copies, models/templates (Gemma 4 31B, Ministral 3 Reasoning, DeepSeek-R1-Distill-Llama-8B, Llama 3.1). Only Gemma 4,
-// the chat format llama.cpp parses as Gemma 4's (COMMON_CHAT_FORMAT_PEG_GEMMA4), gets a budget with thinking off: 0, its
-// start tag, its end tags, and its first end tag forced (<channel|>, never <|tool_call>, with tools too). The sampler is
-// fed the generation prompt first, as common_sampler_init feeds it: 31B's closes its own empty thought, which leaves the
-// budget done; E4B's has none and leaves it waiting, so nothing is forced until the model opens a thought, which is then
-// closed at once. Every other template sets no budget, thinking on or off, as in 0.4.11: Qwen3's and Qwen3.5's write an
-// empty thought themselves; DeepSeek-R1's distills always think, and their own templates (unlike llama.cpp's copy of
-// the Qwen 32B's) neither open nor close the thought, so a budget of 0 would cut the model's thought at its first token;
+// templates are the models' own, tokenizer.chat_template read from their GGUFs, where llama.cpp's copy differs, in
+// native/test/templates (Gemma 4 E4B, Qwen3, Qwen3.5, DeepSeek-R1-Distill-Qwen-32B: see its README); else llama.cpp's
+// copies, models/templates (Gemma 4 31B, gpt-oss, whose 20b GGUF's is the same, Ministral 3 Reasoning,
+// DeepSeek-R1-Distill-Llama-8B, Llama 3.1). Only Gemma 4, the chat format llama.cpp parses as Gemma 4's
+// (COMMON_CHAT_FORMAT_PEG_GEMMA4), gets a budget with thinking off: 0, its start tag, its end tags, and its first end
+// tag forced (<channel|>, never <|tool_call>, with tools or a response format too). The sampler is fed the generation
+// prompt first, as common_sampler_init feeds it: 31B's closes its own empty thought, which leaves the budget done;
+// E4B's has none and leaves it waiting, so nothing is forced until the model opens a thought, which is then closed at
+// once. Every other template sets no budget, thinking on or off, as in 0.4.11: Qwen3's and Qwen3.5's write an empty
+// thought themselves; DeepSeek-R1's distills always think, and their own templates (unlike llama.cpp's copy of the Qwen
+// 32B's) neither open nor close the thought, so a budget of 0 would cut the model's thought at its first token;
 // gpt-oss's and Ministral 3 Reasoning's ignore enable_thinking; Llama 3.1's has no thinking tags.
 // Qwen3's vocab is llama.cpp's Qwen2 one (ggml-vocab-qwen35.gguf) with Qwen3's added tokens put in at their ids, as
 // thinking_budget.sh writes it, so that <think> and </think> are a token each, as a Qwen3 GGUF's are.
@@ -31,6 +32,9 @@ static std::string read_file(const std::string & path) {
 
 static const char * TOOLS = R"(, "tools": [{"type": "function", "function": {"name": "get_time", "description": "The time now",
                                  "parameters": {"type": "object", "properties": {}}}}])";
+// A response format, as fornax-llama sends a json_schema one (#1392's case)
+static const char * SCHEMA = R"(, "json_schema": {"type": "object", "properties": {"time": {"type": "string"}},
+                                  "required": ["time"]})";
 
 // A request's sampling, as a chat makes it: chat_inputs, the session, then chat_sampling. `extra`: more of the
 // request, after its messages.
@@ -92,7 +96,7 @@ static int gemma4(const vocab_model & vm, const std::string & src, bool closes) 
           == COMMON_CHAT_FORMAT_PEG_GEMMA4);
     const llama_tokens start = common_tokenize(v, "<|channel>thought", false, true), close = common_tokenize(v, "<channel|>", false, true),
                        call = common_tokenize(v, "<|tool_call>", false, true);
-    for (const char * extra : {"", TOOLS}) {
+    for (const char * extra : {"", TOOLS, SCHEMA}) {
         auto sp = sampling(t.get(), v, std::string(", \"enable_thinking\": false") + extra);
         CHECK(sp.reasoning_budget_tokens == 0);
         CHECK(sp.reasoning_budget_start == start);
@@ -115,9 +119,9 @@ static int gemma4(const vocab_model & vm, const std::string & src, bool closes) 
     return 0;
 }
 
-// A template other than Gemma 4's: no budget, thinking on or off, with tools or without
+// A template other than Gemma 4's: no budget, thinking on or off, with tools, a response format or neither
 static int none(const llama_vocab * v, const common_chat_templates * t) {
-    for (const char * extra : {"", TOOLS}) {
+    for (const char * extra : {"", TOOLS, SCHEMA}) {
         CHECK(no_budget(sampling(t, v, std::string(", \"enable_thinking\": false") + extra)));
         CHECK(no_budget(sampling(t, v, std::string(R"(, "chat_template_kwargs": {"enable_thinking": false})") + extra)));
         CHECK(no_budget(sampling(t, v, extra)));
@@ -155,7 +159,7 @@ int main(int argc, char ** argv) {
         {"R1-Distill-Qwen-32B (its GGUF's)",        qv, qwen.m,   own + "/unsloth-DeepSeek-R1-Distill-Qwen-32B.jinja"},
         {"R1-Distill-Qwen-32B (llama.cpp's)",       qv, qwen.m,   dir + "/templates/deepseek-ai-DeepSeek-R1-Distill-Qwen-32B.jinja"},
         {"R1-Distill-Llama-8B (llama.cpp's)",       lv, llama3.m, dir + "/templates/deepseek-ai-DeepSeek-R1-Distill-Llama-8B.jinja"},
-        {"gpt-oss-20b (its GGUF's)",                gv, gpt2.m,   own + "/ggml-org-gpt-oss-20b.jinja"},
+        {"gpt-oss (llama.cpp's, the 20b GGUF's)",   gv, gpt2.m,   dir + "/templates/openai-gpt-oss-120b.jinja"},
         {"Ministral-3-14B-Reasoning (llama.cpp's)", gv, gpt2.m,   dir + "/templates/mistralai-Ministral-3-14B-Reasoning-2512.jinja"},
         {"Llama-3.1-8B-Instruct (llama.cpp's)",     lv, llama3.m, dir + "/templates/meta-llama-Llama-3.1-8B-Instruct.jinja"},
     };
