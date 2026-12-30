@@ -99,6 +99,30 @@ public final class PromptUpsampler {
          * About how much memory the model takes loaded, for a pool to hold while it is: its files' bytes, by default.
          */
         default long bytes(Path gguf, Path mmproj) { return ModelPool.sizeOf(gguf, mmproj); }
+
+        /**
+         * This loader, telling {@code held}, the pool's hold of the model's memory ({@link #bytes}), that its memory is
+         * taken ({@link ModelPool.Hold#allocated}) once the model has loaded: from then on the machine's free memory
+         * shows it, and the hold no longer counts against the pool's floor besides (#1428).
+         */
+        default Loader allocating(ModelPool.Hold held) {
+            Objects.requireNonNull(held, "held");
+            Loader self = this;
+            return new Loader() {
+                @Override public Model load(Path gguf, Path mmproj) { return taken(self.load(gguf, mmproj)); }
+
+                @Override public Model load(Path gguf, Path mmproj, org.fornax4j.Worker.Options worker) {
+                    return taken(self.load(gguf, mmproj, worker));
+                }
+
+                @Override public long bytes(Path gguf, Path mmproj) { return self.bytes(gguf, mmproj); }
+
+                private Model taken(Model model) {
+                    held.allocated();
+                    return model;
+                }
+            };
+        }
     }
 
     /**
