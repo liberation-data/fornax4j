@@ -637,11 +637,13 @@ class ModelPoolTest {
             new State("over the budget beside one in use, the floor breaks", 520L, 100, 0, 70, 0, 50, false, false),
             new State("over the budget until idle goes, the floor holds", 10_000L, 100, 70, 0, 0, 50, true, false),
             new State("over the budget even with idle gone, the floor holds", 10_000L, 100, 30, 50, 0, 60, true, false),
+            new State("the floor breaks even with idle gone", 400L, 100, 60, 0, 0, 30, false, false),
             new State("unreadable, within the budget", null, 100, 0, 30, 0, 50, true, true),
             new State("unreadable, within the budget once idle goes", null, 100, 70, 0, 0, 50, true, false),
             new State("unreadable, over the budget beside one in use", null, 100, 0, 70, 0, 50, false, false),
             new State("kept memory, within the budget", 10_000L, 100, 0, 30, 20, 40, true, true),
-            new State("kept memory, over the budget", 10_000L, 100, 0, 50, 20, 40, false, false));
+            new State("kept memory, over the budget", 10_000L, 100, 0, 50, 20, 40, false, false),
+            new State("kept memory, within the budget once idle goes", 10_000L, 100, 50, 0, 20, 40, true, false));
 
     static final List<String> PATHS = List.of("room", "room pin", "acquire", "pin", "hold", "hold existing");
 
