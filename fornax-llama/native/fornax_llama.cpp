@@ -778,19 +778,6 @@ std::vector<llama_logit_bias> chat_logit_bias(const common_json & req, const lla
     return out;
 }
 
-// Whether the session's generation prompt opens a thought it doesn't close: its last thinking start tag has no end tag
-// after it. Such a template thinks whatever enable_thinking says, as DeepSeek-R1's distills' do (<think> after the
-// assistant's turn, and no switch); one that can turn thinking off writes no start tag (Gemma 4 E4B, gpt-oss, Ministral 3
-// Reasoning) or closes its block (Qwen3, Gemma 4 31B).
-bool opens_thought(const common_chat_session & session) {
-    const std::string & prompt = session.generation_prompt();
-    const size_t at = prompt.rfind(session.thinking_start_tag());
-    if (at == std::string::npos) return false;
-    for (const auto & tag : session.thinking_end_tags())
-        if (!tag.empty() && prompt.find(tag, at + session.thinking_start_tag().size()) != std::string::npos) return false;
-    return true;
-}
-
 // A request's sampling options, with the session's grammar (tools, a JSON schema) and its triggers. OpenAI's
 // frequency_penalty and presence_penalty count the tokens generated so far over llama.cpp's default window, the last 64
 // (penalty_last_n), as llama-server's chat completions do; apply_sampling sets only the grammar and its triggers.
@@ -808,14 +795,14 @@ common_params_sampling chat_sampling(const common_json & req, const common_chat_
     sp.penalty_present = number("presence_penalty");
     sp.logit_bias      = chat_logit_bias(req, vocab);
     session.apply_sampling(sp);
-    // Thinking off: a thought the model opens anyway is closed at once, as llama-server's --reasoning-budget 0 does. A
-    // template's switch may only ever turn thinking on: Gemma 4's, off, writes no <|think|> and leaves the thought
-    // channel unclosed, and its grammar allows a whole thought before a schema's answer, which E4B then opens by itself
-    // (#1392). The prompt's own closed block (Qwen3's empty <think></think>) is read as the generation prompt is. A
-    // template whose prompt opens the thought itself has a model that always thinks (DeepSeek-R1's distills): a budget
-    // of 0 would close that thought before a word of it and leave its end tag in the answer, so it gets none.
-    if (!chat_thinking(req) && !session.thinking_start_tag().empty() && !session.thinking_end_tags().empty()
-            && !opens_thought(session)) {
+    // Thinking off, Gemma 4 (the chat format llama.cpp parses as Gemma 4's): a thought the model opens anyway is closed at
+    // once, as llama-server's --reasoning-budget 0 does. Gemma 4's template, off, writes no <|think|> and leaves the
+    // thought channel unclosed, and its grammar allows a whole thought before a schema's answer, which E4B then opens by
+    // itself (#1392). Only Gemma 4: other templates keep their own thinking, as before. Qwen3's writes an empty block
+    // itself; DeepSeek-R1's distills always think, and their own templates open no thought, so a budget of 0 would cut
+    // theirs at its first token; gpt-oss's and Ministral 3 Reasoning's ignore enable_thinking.
+    if (!chat_thinking(req) && session.format() == COMMON_CHAT_FORMAT_PEG_GEMMA4 && !session.thinking_start_tag().empty()
+            && !session.thinking_end_tags().empty()) {
         sp.reasoning_budget_tokens = 0;
         sp.reasoning_budget_start  = common_tokenize(vocab, session.thinking_start_tag(), false, true);
         sp.reasoning_budget_end.clear();
