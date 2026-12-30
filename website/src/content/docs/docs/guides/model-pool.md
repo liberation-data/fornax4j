@@ -191,6 +191,13 @@ only when told to, as unloading the models loaded for one request's memory would
 separation and Whisper transcription hold their decoded audio and output this way, Studio's own Whisper transcription
 too: 15 minutes of a song into four stereo stems is about 2.7 GB.
 
+Until the request has taken that memory, the machine's free memory doesn't show it yet, so a hold counts against the
+floor too, as a load under way does: else a load let in meanwhile could leave the machine under its floor once both
+have their memory. Call the hold's `allocated()` once the request has its memory, and from then on it counts in the
+budget only, as the free memory now shows it; until then, or without the call, it counts against the floor until it
+is closed, which errs on the side of the floor. Fornax4j's prompt upsampler says so once its model has loaded; stem
+separation and transcription, whose memory grows until they end, don't.
+
 ## Looking inside, and letting go
 
 <!-- snippet: ModelPoolGuide#entries -->

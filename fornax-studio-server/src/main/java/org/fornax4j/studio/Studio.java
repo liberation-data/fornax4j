@@ -365,9 +365,13 @@ final class Studio implements AutoCloseable, ModelListing {
             throw e;
         }
         var given = new AtomicBoolean();
-        return () -> {
-            if (!given.compareAndSet(false, true)) return;
-            try { held.close(); } finally { giveBack.run(); }
+        return new ModelPool.Hold() {
+            @Override public void allocated() { held.allocated(); }
+
+            @Override public void close() {
+                if (!given.compareAndSet(false, true)) return;
+                try { held.close(); } finally { giveBack.run(); }
+            }
         };
     }
 
