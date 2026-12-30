@@ -60,6 +60,71 @@ class VideoJobsTest {
     }
 
     /**
+     * A job loading its set says what the load unloaded to make room and about how long it takes, as its engine tells
+     * it ({@code loading}, #733): null until the load reports, the report while it loads, as fornax-api's client reads
+     * it back, and null again once it generates.
+     */
+    @Test void aLoadingJobNamesWhatItUnloaded() throws Exception {
+        var report = new org.fornax4j.api.LoadReport("ltx-2.5-distilled", List.of(new org.fornax4j.api.LoadReport.Unloaded(
+                "qwen3-8b", 9_000_000_000L, java.time.Duration.ofMillis(6250))), java.time.Duration.ofSeconds(21));
+        var told = new java.util.concurrent.SynchronousQueue<String>();
+        var next = new java.util.concurrent.SynchronousQueue<String>();
+        var engines = new StubEngines() {
+            @Override public Video video(VideoJob job, Consumer<VideoProgress> progress, Stopper stop) {
+                try {
+                    progress.accept(new VideoProgress(VideoProgress.Phase.LOADING, 0, 0, 0, 1, 2, 0));
+                    told.put("loading");
+                    next.take();
+                    progress.accept(new VideoProgress(VideoProgress.Phase.LOADING, 0, 0, 0, 1, 2, 0, null, report));
+                    told.put("reported");
+                    next.take();
+                    progress.accept(new VideoProgress(VideoProgress.Phase.QUEUED, -1, 0, 0, 1, 2, 0));
+                    told.put("queued");
+                    next.take();
+                    progress.accept(new VideoProgress(VideoProgress.Phase.GENERATING, 0, 1, 8, 1, 2, 0.1));
+                    told.put("generating");
+                    next.take();
+                } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                throw new IllegalStateException("not made");
+            }
+        };
+        try (var jobs = new VideoJobs(engines, null, InstantSource.system(), 1L << 20, m -> {})) {
+            var job = jobs.submit(plan(1));
+            assertEquals("loading", told.poll(30, TimeUnit.SECONDS));
+            assertNull(job.json().get("loading"), "the load hasn't reported yet");
+            assertTrue(job.json().containsKey("loading"));
+            next.put("go");
+            assertEquals("reported", told.poll(30, TimeUnit.SECONDS));
+            var json = job.json();
+            assertEquals("loading", json.get("phase"));
+            assertEquals(Map.of("model", "ltx-2.5-distilled", "expected_seconds", 21.0, "unloaded", List.of(Map.of(
+                    "id", "qwen3-8b", "bytes", 9_000_000_000L, "reload_seconds", 6.25))),
+                    withoutNulls(json.get("loading")));
+            assertEquals(report, org.fornax4j.api.internal.LoadReports.parse(
+                    org.fornax4j.Json.parse(Json.write(json.get("loading")))), "as fornax-api's client reads it back");
+            next.put("go");
+            assertEquals("queued", told.poll(30, TimeUnit.SECONDS));
+            assertNotNull(job.json().get("loading"), "waiting its turn again is the same wait");
+            next.put("go");
+            assertEquals("generating", told.poll(30, TimeUnit.SECONDS));
+            assertNull(job.json().get("loading"), "loaded: nothing more to say");
+            next.put("go");
+        }
+    }
+
+    /** A JSON value with its maps' null fields left out, for comparing with {@code Map.of}. */
+    @SuppressWarnings("unchecked")
+    static Object withoutNulls(Object v) {
+        if (v instanceof Map<?, ?> m) {
+            var out = new java.util.LinkedHashMap<String, Object>();
+            m.forEach((k, x) -> { if (x != null) out.put((String) k, withoutNulls(x)); });
+            return out;
+        }
+        if (v instanceof List<?> l) return l.stream().map(VideoJobsTest::withoutNulls).toList();
+        return v;
+    }
+
+    /**
      * A clip is made at the class its request asked for ({@code X-Fornax-Priority}), though the maker's thread that
      * makes it has none of its own: the job takes it as it is asked for, on the request's thread (#975).
      */

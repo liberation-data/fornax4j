@@ -242,7 +242,8 @@ public final class VideoProvider extends InProcessProvider {
         /**
          * Cancelling the future stops the clip between the engine's steps ({@link #make}). A clip that waits its turn
          * for the set, held by another call, is told {@link Phase#QUEUED} once first, its place unknown (the pool's line
-         * says it waits, not behind how many); one that loads it, {@link Phase#LOADING}.
+         * says it waits, not behind how many); one that loads it, {@link Phase#LOADING}, with what the load unloaded to
+         * make room and about how long it will take ({@link VideoProgress#loadReport}).
          */
         @Override public CompletableFuture<Video> videoAsync(VideoRequest request, Consumer<VideoProgress> progress) {
             need(Capability.VIDEO);
@@ -252,7 +253,15 @@ public final class VideoProvider extends InProcessProvider {
             LoadListener loads = new LoadListener() {
                 @Override public void waiting() { progress.accept(new VideoProgress(Phase.QUEUED, -1, 0, 0, 1, stages, 0)); }
 
-                @Override public void loading() { progress.accept(new VideoProgress(Phase.LOADING, 0, 0, 0, 1, stages, 0)); }
+                @Override public void loading() { told(null); }
+
+                @Override public void loading(java.util.function.Supplier<org.fornax4j.api.LoadReport> report) {
+                    told(report.get());
+                }
+
+                private void told(org.fornax4j.api.LoadReport report) {
+                    progress.accept(new VideoProgress(Phase.LOADING, 0, 0, 0, 1, stages, 0, null, report));
+                }
 
                 @Override public void loaded(java.time.Duration took) {}
             };

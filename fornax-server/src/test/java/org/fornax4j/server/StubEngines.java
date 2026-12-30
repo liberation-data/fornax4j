@@ -85,6 +85,8 @@ class StubEngines implements Engines {
      * then the model is loaded.
      */
     volatile java.time.Duration coldLoad;
+    /** What a {@link #coldLoad} reports as it begins ({@link LoadListener#loading(java.util.function.Supplier)}), or null for none. */
+    volatile org.fornax4j.api.LoadReport coldReport;
     /** Thrown by a {@link #coldLoad} once it has begun (a model that fails as it loads), or null for none. */
     volatile RuntimeException loadFailure;
     /** Counted down when a {@link #coldLoad} ends, loaded or not; {@link #generated} counts the chats that went on. */
@@ -169,7 +171,8 @@ class StubEngines implements Engines {
         coldLoad = null;
         if (load != null) {
             try {
-                loads.loading();
+                if (coldReport != null) loads.loading(() -> coldReport);
+                else loads.loading();
                 try { Thread.sleep(load); }
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); }
                 if (loadFailure != null) throw loadFailure;

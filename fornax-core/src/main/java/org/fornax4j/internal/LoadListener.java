@@ -1,9 +1,11 @@
 package org.fornax4j.internal;
 
 import org.fornax4j.api.CallTiming;
+import org.fornax4j.api.LoadReport;
 
 import java.time.Duration;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Told when a call's model has to be loaded before the call can run, and when it is ready: what fornax-api's streamed
@@ -31,6 +33,17 @@ public interface LoadListener {
 
     /** The model isn't loaded, and loading it begins now. On the thread that loads it, which the call waits on. */
     void loading();
+
+    /**
+     * {@link #loading()}, with what the pool unloaded to make room for the load and about how long it will take
+     * ({@link LoadReport}): what {@code InProcessProvider} tells, once room is made and before its loader runs, on the
+     * thread that loads it. The report is made only when {@code report} is asked, and made once however often it is: a
+     * report asks whoever decides what its caller may know of about each model the load unloaded (a server's access
+     * policy), which isn't asked for a report no one hears. So a listener that says the report asks it here, on this
+     * thread, where the call is bound, and one that doesn't leaves it unasked. By default, {@link #loading()}: a
+     * listener with nothing to say of the report tells the load as ever, and no report is made.
+     */
+    default void loading(Supplier<LoadReport> report) { loading(); }
 
     /** The model has loaded, in {@code took}, and the call runs on it next. */
     void loaded(Duration took);
@@ -60,7 +73,9 @@ public interface LoadListener {
 
     /**
      * Tells {@code loads} everything as it is: a listener that adds to one of its methods overrides that one alone and
-     * calls {@code super}, so that a method added here is forwarded by them all.
+     * calls {@code super}, so that a method added here is forwarded by them all. A load is told as
+     * {@link #loading(Supplier)} where there is a report, which this forwards unasked: one that adds to the load's start
+     * overrides that one.
      */
     class Forwarding implements LoadListener {
         private final LoadListener loads;
@@ -70,6 +85,8 @@ public interface LoadListener {
         @Override public void waiting() { loads.waiting(); }
 
         @Override public void loading() { loads.loading(); }
+
+        @Override public void loading(Supplier<LoadReport> report) { loads.loading(report); }
 
         @Override public void loaded(Duration took) { loads.loaded(took); }
 
@@ -83,6 +100,21 @@ public interface LoadListener {
                 timed.accept(timing);
                 super.timed(timing);
             }
+        };
+    }
+
+    /**
+     * {@link #of}, the load's report made and given to {@code loading}: for a caller that says it (a stream's
+     * {@code LOADING}, {@link org.fornax4j.api.ChatDelta#loading(LoadReport)}). {@code loading} is given null when told
+     * the load without a report.
+     */
+    static LoadListener reporting(Consumer<LoadReport> loading, Consumer<Duration> loaded) {
+        return new LoadListener() {
+            @Override public void loading() { loading.accept(null); }
+
+            @Override public void loading(Supplier<LoadReport> report) { loading.accept(report.get()); }
+
+            @Override public void loaded(Duration took) { loaded.accept(took); }
         };
     }
 

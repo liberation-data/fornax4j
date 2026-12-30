@@ -3897,6 +3897,104 @@ class AccessTest {
     }
 
     /**
+     * A load's report names no model it unloaded that its caller may not know of (#733), as a 409's holders don't: a
+     * streamed chat that unloads the hidden model to make room reports nothing unloaded to her, and the model to a
+     * caller who may know of it. Hidden by the decision a listing makes, which is no refusal of her request.
+     */
+    @Test void aLoadsReportNamesNoModelItsCallerMayNotKnowOf() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherHiddenFromAlice();
+        otherLoaded(f -> 600 * MB);   // with the chat's 600 MB, over the 1 GB budget: the idle one goes
+        String ask = "{\"model\": \"" + CHAT + "\", \"stream\": true, \"messages\": [{\"role\": \"user\", "
+                + "\"content\": \"Hi\"}]}";
+
+        var r = sendAs("POST", "/v1/chat/completions", ask, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.body().startsWith(": fornax load-report {\"model\":\"" + CHAT + "\",\"expected_seconds\":"), r.body());
+        assertTrue(r.body().contains("\"unloaded\":[]}"), "the hidden model left out: " + r.body());
+        assertFalse(r.body().contains(OTHER), "names the hidden model: " + r.body());
+        assertEquals(Event.Outcome.COMPLETED, recordOf("alice", 200, CHAT).outcome(), "no refusal of her request");
+
+        assertEquals(200, sendAs("POST", "/v1/models/" + CHAT + "/unload", null, "admin").statusCode());
+        otherLoaded(f -> 600 * MB);
+        var told = sendAs("POST", "/v1/chat/completions", ask, "admin");
+        assertEquals(200, told.statusCode(), told.body());
+        assertTrue(told.body().contains("\"unloaded\":[{\"id\":\"" + OTHER + "\""), "named to her: " + told.body());
+    }
+
+    /**
+     * Once the policy fails on one model a load unloaded, its report decides on no more, as a 409's holders don't
+     * (#733): each would wait for the policy as long, so every model after it is left out unasked.
+     */
+    @Test void aLoadsReportDecidesOnNoMoreModelsOnceThePolicyFails() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherLoaded(f -> f.id().equals(CHAT) ? 600 * MB : 450 * MB);   // both idle ones go to make room for the chat
+        assertEquals(200, sendAs("POST", "/v1/models/" + THIRD + "/load", null, "admin").statusCode());
+        var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        decide = (c, a) -> {
+            if (!c.name().equals("alice") || !a.kind().equals("info") || a.model().equals(CHAT)) return Decision.allow();
+            asked.add(a.model());
+            if (a.model().equals(OTHER)) throw new IllegalStateException("down");
+            return Decision.allow();
+        };
+        String ask = "{\"model\": \"" + CHAT + "\", \"stream\": true, \"messages\": [{\"role\": \"user\", "
+                + "\"content\": \"Hi\"}]}";
+
+        var r = sendAs("POST", "/v1/chat/completions", ask, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.body().contains("\"unloaded\":[]}"), "the one it failed on, and the one after: " + r.body());
+        assertEquals(List.of(OTHER), asked, "the first unloaded, then no more");
+    }
+
+    /**
+     * With rules, a load's report made with no call bound names no model it unloaded (#733): whoever hears it isn't
+     * known, so nothing is told rather than everything, and the policy isn't asked on no one's behalf.
+     */
+    @Test void aLoadsReportWithNoCallBoundNamesNothing() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherLoaded(f -> 600 * MB);
+        var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        decide = (c, a) -> {
+            if (a.kind().equals("info") && a.model().equals(OTHER)) asked.add(c.name());
+            return Decision.allow();
+        };
+        var runtime = engines.runtime();
+        String other = runtime.poolKey(org.fornax4j.LocalModels.key(org.fornax4j.api.Capability.CHAT, OTHER));
+        var loading = new org.fornax4j.ModelPool.Loading("CHAT:" + CHAT, 600 * MB,
+                List.of(new org.fornax4j.ModelPool.Unloaded(other, 600 * MB, null)), Duration.ofSeconds(1), false);
+
+        assertNull(Access.current(), "no call bound on the test's thread");
+        assertEquals(List.of(), runtime.report(CHAT, loading).unloaded(), "named with no one to tell it to");
+        assertEquals(List.of(), asked, "the policy asked on no one's behalf");
+    }
+
+    /**
+     * A load whose report no one is told (a chat that isn't streamed) asks the policy nothing about the models it
+     * unloaded (#733): no wait on the policy for a report that goes nowhere, and no decision recorded for the call about
+     * a model it was never told of.
+     */
+    @Test void aLoadsReportNoOneHearsAsksThePolicyNothing() throws Exception {
+        filesOfTheirOwn();
+        withRules();
+        otherLoaded(f -> 600 * MB);   // with the chat's 600 MB, over the 1 GB budget: the idle one goes
+        var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        decide = (c, a) -> {
+            if (c.name().equals("alice") && a.kind().equals("info") && a.model().equals(OTHER)) asked.add(a.model());
+            return Decision.allow();
+        };
+        String ask = "{\"model\": \"" + CHAT + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}";
+
+        var r = sendAs("POST", "/v1/chat/completions", ask, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        var other = sendAs("GET", "/v1/models/" + OTHER, null, "admin");
+        assertTrue(other.body().contains("\"not_loaded\""), "the idle one went to make room: " + other.body());
+        assertEquals(List.of(), asked, "asked about a model for a report no one hears");
+    }
+
+    /**
      * A model loaded whose files are gone from disk since is still decided on, as what it was decided on when loaded:
      * it is hidden from a caller the rules refuse, not named because its files can no longer be read.
      */

@@ -2511,8 +2511,9 @@ final class RemoteServer {
      * What a job queued or in progress says, as {@link VideoProgress}: queued, its {@code queue_position}; in progress,
      * its {@code phase} ({@code loading}, {@code generating} or {@code encoding}), its {@code step} and {@code steps},
      * {@code stage} and {@code stages}, its {@code progress} as the fraction done, and its {@code remaining_seconds} as
-     * the time left (none where it is missing or isn't from 0 to a year). A number missing or out of range is 0 (and a
-     * stage 1).
+     * the time left (none where it is missing or isn't from 0 to a year), and while loading its {@code loading}, what the
+     * load unloaded and about how long it takes ({@link LoadReport}; none where it is missing or doesn't read). A number
+     * missing or out of range is 0 (and a stage 1).
      */
     private static VideoProgress videoProgress(Map<String, Object> job) {
         int stages = Math.max(1, count(job.get("stages"))), stage = Math.clamp(count(job.get("stage")), 1, stages);
@@ -2523,7 +2524,8 @@ final class RemoteServer {
         double done = job.get("progress") instanceof Number n ? Math.clamp(n.doubleValue() / 100, 0, 1) : 0;
         java.time.Duration left = ProgressComments.remaining(job.get("remaining_seconds"));
         return switch (String.valueOf(job.get("phase"))) {
-            case "loading" -> new VideoProgress(VideoProgress.Phase.LOADING, 0, 0, 0, 1, stages, 0, left);
+            case "loading" -> new VideoProgress(VideoProgress.Phase.LOADING, 0, 0, 0, 1, stages, 0, left,
+                    org.fornax4j.api.internal.LoadReports.parse(job.get("loading")));
             case "encoding" -> new VideoProgress(VideoProgress.Phase.ENCODING, 0, count(job.get("steps")),
                     count(job.get("steps")), stage, stages, 1, left);
             default -> new VideoProgress(VideoProgress.Phase.GENERATING, 0, count(job.get("step")),

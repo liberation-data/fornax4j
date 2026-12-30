@@ -107,7 +107,19 @@ public final class ChatAssembly {
     }
 
     /** The call's model isn't loaded, and loading it has begun. */
-    public synchronized void loading() { tell(ChatDelta.loading()); }
+    public synchronized void loading() { loading(null); }
+
+    /**
+     * The call's model isn't loaded, and loading it has begun, as {@code report} says of it (null for no report): what
+     * was unloaded to make room, and about how long it will take.
+     */
+    public synchronized void loading(org.fornax4j.api.LoadReport report) {
+        reported = null;
+        tell(ChatDelta.loading(report));
+    }
+
+    /** The report a server's stream sent before its load's comment ({@link LoadReports#comment}), until that comes. */
+    private org.fornax4j.api.LoadReport reported;
 
     /**
      * The model has loaded, in {@code took} as the engine or the server timed it: the generation is timed from now, and
@@ -143,12 +155,19 @@ public final class ChatAssembly {
      * place the client reads what {@link #LOADING_COMMENT} and {@link #loadedComment} write. A load time it can't read
      * makes it no load's comment, rather than a load of a time made up; so is any other comment (a keep-alive).
      *
+     * A load's report ({@link LoadReports#comment}), which a server sends just before its load's comment, is kept, and
+     * given on with the load's {@link ChatDelta.Kind#LOADING}; one that doesn't read is passed over.
+     *
      * @return whether it was a load's comment, given on as {@link #loading} or {@link #loaded}
      */
-    public boolean comment(String comment) {
+    public synchronized boolean comment(String comment) {
+        if (comment.startsWith(LoadReports.PREFIX)) {
+            reported = LoadReports.fromComment(comment);
+            return false;
+        }
         String seconds = comment.startsWith(LOADED_COMMENT + " ")
                 ? comment.substring(LOADED_COMMENT.length() + 1) : null;
-        if (comment.equals(LOADING_COMMENT)) loading();
+        if (comment.equals(LOADING_COMMENT)) loading(reported);
         else if (seconds != null && SECONDS.matcher(seconds).matches())
             loaded(Duration.ofNanos(Math.round(Double.parseDouble(seconds) * 1e9)));
         else return false;

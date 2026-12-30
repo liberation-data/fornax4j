@@ -388,6 +388,8 @@ reply made without it: audio out (`modalities` other than `["text"]`, or `audio`
 A request that loads its model says so first, in comments, before any data: `: fornax loading` as the load begins
 and `: fornax loaded 3.214` (the seconds it took) once it is done. OpenAI's clients skip comments, as server-sent events
 have them; fornax-api's client gives them to its caller ([While the model loads](/docs/guides/fornax-api/#while-the-model-loads)).
+Just before `: fornax loading` comes the load's report, `: fornax load-report {...}`: what was unloaded to make room
+for the model, and about how long the load will take, as a video job's [`loading`](#video) says it.
 
 A stream's status goes out with its first event or comment: a load's, or a keep-alive (`: keep-alive`, every 3 seconds
 while the model loads or thinks). So a failure after that (a model that fails as it loads, an engine error) can't be a
@@ -899,6 +901,21 @@ The job, from the POST and from `GET /v1/videos/{id}`:
   model kept in that stage in the server's earlier clips, with the decode and the mp4's encoding at the pace they kept
   in the model's earlier clips. It is `null` where there is nothing to go by yet (a stage the model hasn't run since the
   server started, or the encoding of its first clip), and once the job is done.
+- `loading`, Fornax4j's own, is set while the `phase` is `loading` and the set's load has begun, else `null`: what the
+  load unloaded to make room, and about how long it will take. So an app can say why the clip waits ("Making room:
+  unloading qwen3-8b; loading takes about 20 s") rather than show a wait it can't explain:
+
+  ```json
+  "loading": {"model": "ltx-2.5-distilled", "expected_seconds": 21.4,
+              "unloaded": [{"id": "qwen3-8b", "bytes": 9126805504, "reload_seconds": 6.2, "expected": null}]}
+  ```
+
+  `unloaded` lists the models unloaded for the load, least recently used first, each with the bytes it held of the
+  memory budget and `reload_seconds`, how long it took to load last time, which loading it again takes; it is empty
+  where there was room. It names only models the caller may know of, as an `insufficient_memory` error's `holders` do.
+  `expected_seconds` is the median of the set's own last loads since the server started, else an estimate from its
+  size (files not in the page cache take longer); `null` where there is nothing to go by. `expected` is `null`: a model
+  unloaded loads again on its next use. Counts and times only: nothing of any request is kept.
 - `size` is the clip's: the distilled set refines its draft at twice its size, so its clip is twice `draft_size`, the
   size asked for (each side rounded to a multiple of 32 first, halves up). `seconds` is `frames` / `fps`, and `seed` the
   one it is made with, picked where none was asked for, so that the same request with it makes the same clip.

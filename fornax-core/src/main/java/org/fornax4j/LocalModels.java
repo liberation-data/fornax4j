@@ -1563,7 +1563,7 @@ public final class LocalModels {
      */
     public <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f, long extraBytes, int slots,
                                                               ModelPool.Admission admission, Function<Found, M> loader) {
-        return lease(f, extraBytes, slots, admission, null, false, null, loader);
+        return lease(f, extraBytes, slots, admission, null, false, null, null, loader);
     }
 
     /**
@@ -1571,17 +1571,21 @@ public final class LocalModels {
      * with {@code mustMatch} refused for a model loaded, or loading, as another
      * ({@link ModelPool#acquire(String, long, int, ModelPool.Admission, Object, boolean, Supplier)}), telling
      * {@code waiting} (null for no one) if it waits its turn for a model in use
-     * ({@link ModelPool#acquire(String, long, int, ModelPool.Admission, Object, boolean, Runnable, Supplier)}).
+     * ({@link ModelPool#acquire(String, long, int, ModelPool.Admission, Object, boolean, Runnable, Supplier)}), and
+     * {@code loading} (null for no one) as its load begins, with what was unloaded for it ({@link ModelPool.Loading}).
      *
      * @throws VariantMismatchException with {@code mustMatch}, for a model loaded as another variant
      */
     <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f, long extraBytes, int slots,
                                                        ModelPool.Admission admission, Object variant, boolean mustMatch,
-                                                       Runnable waiting, Function<Found, M> loader) {
+                                                       Runnable waiting, Consumer<? super ModelPool.Loading> loading,
+                                                       Function<Found, M> loader) {
         f = admit.apply(f);
         leasing.accept(f);
         long size = sizeBytes(f, extraBytes);
-        try { return pool.acquire(f.key(), size, slots, admission, variant, mustMatch, waiting, logged(f, loader)); }
+        try {
+            return pool.acquire(f.key(), size, slots, admission, variant, mustMatch, waiting, loading, logged(f, loader));
+        }
         catch (UncheckedIOException e) { throw named(f, e); }
     }
 
@@ -1593,22 +1597,22 @@ public final class LocalModels {
      *                         pinned models over the pin cap
      */
     public <M extends AutoCloseable> void pin(Found f, long extraBytes, int slots, Function<Found, M> loader) {
-        pin(f, extraBytes, slots, null, false, loader);
+        pin(f, extraBytes, slots, null, false, null, loader);
     }
 
     /**
      * {@link #pin(Found, long, int, Function)}, loaded as {@code variant} if this loads it, and with {@code mustMatch}
      * not pinning a model loaded, or loading, as another ({@link ModelPool#pin(String, long, int, Object, boolean,
-     * Supplier)}).
+     * Supplier)}), telling {@code loading} (null for no one) as its load begins, if it loads it.
      *
      * @throws VariantMismatchException with {@code mustMatch}, for a model loaded as another variant
      */
     <M extends AutoCloseable> void pin(Found f, long extraBytes, int slots, Object variant, boolean mustMatch,
-                                       Function<Found, M> loader) {
+                                       Consumer<? super ModelPool.Loading> loading, Function<Found, M> loader) {
         f = admit.apply(f);
         leasing.accept(f);
         long size = sizeBytes(f, extraBytes);
-        try { pool.pin(f.key(), size, slots, variant, mustMatch, logged(f, loader)); }
+        try { pool.pin(f.key(), size, slots, variant, mustMatch, loading, logged(f, loader)); }
         catch (UncheckedIOException e) { throw named(f, e); }
     }
 
