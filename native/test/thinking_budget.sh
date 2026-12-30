@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Tests the reasoning budget fornax_llama.cpp's chat_sampling sets for thinking off (#1392): a budget of 0 with the
 # template's own thinking tags, its first end tag forced, and a generation prompt that forces nothing by itself; none
-# with thinking on, or for a template with no thinking tags. fornax_llama.cpp itself, built into the test, on llama.cpp's
-# copies of Gemma 4's, Qwen3's, Qwen3.5's and Llama 3.1's templates and its vocab-only GGUFs, with no model. Its Qwen
+# with thinking on, for a template with no thinking tags, or for one whose generation prompt opens the thought itself
+# (DeepSeek-R1's distills). fornax_llama.cpp itself, built into the test, on llama.cpp's copies of Gemma 4's, Qwen3's,
+# Qwen3.5's, DeepSeek-R1's distills', gpt-oss's, Ministral 3 Reasoning's and Llama 3.1's templates and its vocab-only
+# GGUFs, with no model. Its Qwen
 # vocab is Qwen2's, without <think>: the test gets a copy with Qwen3's added tokens at their ids (151657 on).
 # After native/build.sh cpu llama:  native/test/thinking_budget.sh
 set -u

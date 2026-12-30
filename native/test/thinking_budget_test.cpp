@@ -5,7 +5,9 @@
 // sampler is fed the generation prompt first, as common_sampler_init feeds it: a prompt that closes its own block
 // (Qwen3's empty <think></think>, Gemma 4 31B's empty thought) leaves it done, a prompt with none (Gemma 4 E4B's)
 // leaves it waiting, so nothing is forced until the model opens a thought, which is then closed at once. With thinking
-// on, and for a template with no thinking tags (Llama 3.1), the sampling has no budget, as before.
+// on, and for a template with no thinking tags (Llama 3.1), the sampling has no budget, as before; nor with thinking off
+// for a template that opens the thought itself in its generation prompt, as DeepSeek-R1's distills' do, whose model
+// always thinks. gpt-oss's and Ministral 3 Reasoning's templates have no switch but open no thought: they get the budget.
 // Qwen3's vocab is llama.cpp's Qwen2 one (ggml-vocab-qwen35.gguf) with Qwen3's added tokens put in at their ids, as
 // thinking_budget.sh writes it, so that <think> and </think> are a token each, as a Qwen3 GGUF's are.
 //   thinking_budget_test <llama.cpp's models> <Qwen3's vocab>
@@ -147,6 +149,60 @@ int main(int argc, char ** argv) {
         CHECK(b.forced(qv) == sp.reasoning_budget_forced[0]);
         CHECK(no_budget(sampling(t.get(), qv, "")));
         printf("ok\n");
+    }
+
+    // DeepSeek-R1's distills: the template opens the thought itself, <think> after the assistant's turn, with no switch
+    // to turn it off, so the model always thinks (DeepSeekIT's reasonsWhateverThinkingAndEffortSay). Thinking off sets no
+    // budget: one of 0 would close the thought the prompt opened at once and leave its </think> in the answer. The
+    // Llama 8B's template as it is, and the Qwen 32B's without the switch llama.cpp's copy has (the model's own has none);
+    // with that switch, thinking off closes the block in the prompt, and gets the budget, as Qwen3's does.
+    {
+        vocab_model llama3(dir + "/ggml-vocab-llama-bpe.gguf");
+        CHECK(llama3.m != nullptr);
+        const llama_vocab * v = llama_model_get_vocab(llama3.m);
+        auto t = common_chat_templates_init(llama3.m, read_file(dir + "/templates/deepseek-ai-DeepSeek-R1-Distill-Llama-8B.jinja"));
+        printf("== %-28s ", "DeepSeek-R1-Distill-Llama-8B");
+        CHECK(no_budget(sampling(t.get(), v, ", \"enable_thinking\": false")));
+        CHECK(no_budget(sampling(t.get(), v, "")));
+        printf("ok\n");
+    }
+    {
+        const std::string with_switch = read_file(dir + "/templates/deepseek-ai-DeepSeek-R1-Distill-Qwen-32B.jinja");
+        std::string own = with_switch;
+        replace_all(own, R"({% if not enable_thinking %}{{- '</think>' -}}{% endif %})", "");
+        CHECK(own != with_switch);
+        auto t = common_chat_templates_init(qwen.m, own);
+        printf("== %-28s ", "R1-Distill-Qwen-32B, its own");
+        CHECK(no_budget(sampling(t.get(), qv, ", \"enable_thinking\": false")));
+        CHECK(no_budget(sampling(t.get(), qv, "")));
+        printf("ok\n");
+        auto ts = common_chat_templates_init(qwen.m, with_switch);
+        printf("== %-28s ", "R1-Distill-Qwen-32B, switch");
+        auto sp = sampling(ts.get(), qv, ", \"enable_thinking\": false");
+        CHECK(sp.reasoning_budget_tokens == 0);
+        budget b(qv, sp);
+        CHECK(b.state() == REASONING_BUDGET_DONE);
+        CHECK(b.forced(qv) == LLAMA_TOKEN_NULL);
+        printf("ok\n");
+    }
+
+    // gpt-oss and Ministral 3 Reasoning: templates with no switch, but none that opens the thought either, so the model
+    // opens it, and thinking off's budget of 0 closes it at once. GPT-2's vocab stands in for theirs: the budget is
+    // set from the template's tags, whatever tokens they make.
+    {
+        vocab_model gpt2(dir + "/ggml-vocab-gpt-2.gguf");
+        CHECK(gpt2.m != nullptr);
+        const llama_vocab * v = llama_model_get_vocab(gpt2.m);
+        for (const char * name : {"openai-gpt-oss-120b", "mistralai-Ministral-3-14B-Reasoning-2512"}) {
+            auto t = common_chat_templates_init(gpt2.m, read_file(dir + "/templates/" + name + ".jinja"));
+            printf("== %-28.28s ", name);
+            auto sp = sampling(t.get(), v, ", \"enable_thinking\": false");
+            CHECK(sp.reasoning_budget_tokens == 0 && !sp.reasoning_budget_start.empty() && !sp.reasoning_budget_forced.empty());
+            budget b(v, sp);
+            CHECK(b.state() == REASONING_BUDGET_IDLE);
+            CHECK(no_budget(sampling(t.get(), v, "")));
+            printf("ok\n");
+        }
     }
 
     // Llama 3.1: no thinking tags, so thinking off sets no budget
