@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Tests the reasoning budget fornax_llama.cpp's chat_sampling sets for thinking off (#1392): a budget of 0 with the
-# template's own thinking tags, its first end tag forced, and a generation prompt that forces nothing by itself; none
-# with thinking on, for a template with no thinking tags, or for one whose generation prompt opens the thought itself
-# (DeepSeek-R1's distills). fornax_llama.cpp itself, built into the test, on llama.cpp's copies of Gemma 4's, Qwen3's,
-# Qwen3.5's, DeepSeek-R1's distills', gpt-oss's, Ministral 3 Reasoning's and Llama 3.1's templates and its vocab-only
-# GGUFs, with no model. Its Qwen
-# vocab is Qwen2's, without <think>: the test gets a copy with Qwen3's added tokens at their ids (151657 on).
+# Tests the reasoning budget fornax_llama.cpp's chat_sampling sets for thinking off (#1392): Gemma 4's chat format only,
+# a budget of 0 with its thinking tags, its first end tag forced, and a generation prompt that forces nothing by itself;
+# none with thinking on, nor for any other template (Qwen3, Qwen3.5, DeepSeek-R1's distills, gpt-oss, Ministral 3
+# Reasoning, Llama 3.1), as in 0.4.11. fornax_llama.cpp itself, built into the test, on the models' own templates where
+# a GGUF was at hand (native/test/templates, read from each GGUF's tokenizer.chat_template), else llama.cpp's copies,
+# and llama.cpp's vocab-only GGUFs, with no model. Its Qwen vocab is Qwen2's, without <think>: the test gets a copy with
+# Qwen3's added tokens at their ids (151657 on).
 # After native/build.sh cpu llama:  native/test/thinking_budget.sh
 set -u
 ulimit -c 1
@@ -57,4 +57,4 @@ for _ in range(n_kv):
     kvs.append(b[start:pos])
 open(out, "wb").write(b"GGUF" + struct.pack("<IQQ", 3, 0, len(kvs)) + b"".join(kvs))
 PY
-"$OUT/t" "$L/models" "$OUT/qwen3.gguf"
+"$OUT/t" "$L/models" "$OUT/qwen3.gguf" "$HERE/templates"
