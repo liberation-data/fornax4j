@@ -724,7 +724,8 @@ public final class LocalRuntime implements AutoCloseable {
      *                                provider's load refuses (another kind, a file that isn't a GGUF, an architecture
      *                                the engine doesn't run): an {@link IllegalArgumentException} from either, as a
      *                                call's lease takes it
-     * @throws NoRoomException        for a load or pin that doesn't fit as things are, or a pin over the pin cap
+     * @throws NoRoomException        for a load or pin that doesn't fit even with the idle unpinned models unloaded
+     *                                ({@link #load}), or a pin over the pin cap
      * @throws IllegalStateException  for a model whose use no provider here runs
      * @throws RuntimeException       as the host's check throws ({@link #loadable}), and as the provider's load throws
      */

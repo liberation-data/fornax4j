@@ -311,9 +311,10 @@ public final class Fornax implements AutoCloseable {
      *
      * @throws UnknownModelException  for a name that names nothing there, or a model not on disk
      * @throws ModelRefusedException  for a model there that nothing there runs (a reranker where nothing reranks)
-     * @throws NoRoomException        if it doesn't fit even with the idle unpinned models unloaded, and going over the
-     *                                memory budget would leave the machine too little free: it names the models in use
-     *                                and pinned that hold the memory
+     * @throws NoRoomException        if, even with the idle unpinned models unloaded, it would leave the machine less
+     *                                free memory than its floor (within the memory budget or over it), or would go over
+     *                                the budget where it may not: it names the models in use and pinned that hold the
+     *                                memory
      * @throws ServerRefusedException from a server that refuses the key (a 401 or 403)
      * @throws ServerFailedException  from a server that fails otherwise, in its own words
      * @throws UnexpectedReplyException from a server that answers with something that isn't a model

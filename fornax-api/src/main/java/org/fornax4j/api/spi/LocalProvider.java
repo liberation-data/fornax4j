@@ -81,8 +81,8 @@ public interface LocalProvider extends AutoCloseable {
      * @throws org.fornax4j.api.UnknownModelException  for a model not on disk (nor, to unload or unpin, in
      *                                                              memory)
      * @throws org.fornax4j.api.ModelRefusedException  for one it can't run
-     * @throws org.fornax4j.api.NoRoomException        for a load or pin that doesn't fit as things are, or
-     *                                                              a pin over the pin cap
+     * @throws org.fornax4j.api.NoRoomException        for a load or pin that doesn't fit even with the idle
+     *                                                              unpinned models unloaded, or a pin over the pin cap
      */
     default ModelInfo manage(String id, Action action) { return null; }
 
