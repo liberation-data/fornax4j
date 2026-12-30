@@ -305,7 +305,7 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   caller sent.
   With one, a video job is seen only by the caller named for the request that made it.
 - **Whether.** An `AccessPolicy` decides each `Action`: what is asked (`run`, `load`, `pin`, `unpin`, `unload`,
-  `download`, `cancel`, `estimate`, `info` or `observe`), what the model is used as (`chat`, `embedding`, `rerank`,
+  `download` (an import too), `cancel`, `estimate`, `info` or `observe`), what the model is used as (`chat`, `embedding`, `rerank`,
   `image`, `video`, `speech`, `transcription`, `song`, `detection` or `stems`), the model's id as `GET /v1/models` lists
   it, the SHA-256 of its main file (the Hub's for a file it keeps in LFS, before its download too; none for a file it
   keeps in git until that is downloaded, when it is decided on again), the request's id, and the id of the call it is

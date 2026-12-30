@@ -1430,6 +1430,69 @@ refusals as for a chat model.
 curl -X POST -H "Authorization: Bearer $KEY" http://127.0.0.1:54154/v1/models/qwen3-4b/download
 ```
 
+### Importing a model file
+
+`POST /v1/models/{id}/import` puts a model file that is already on the server's machine (one an app ships, say) into
+the server's model cache, so that the server, `fornax` and other apps find it without downloading it. It doesn't load
+it. `{id}` is a catalogue id (`all-minilm-l6-v2`) or a pinned reference to one of a catalogue model's files
+(`org/name@<commit>:<file>`); the body names the file and whether to pin the model after:
+
+```json
+{"path": "/opt/some-app/models/all-MiniLM-L6-v2.Q8_0.gguf", "pin": false}
+```
+
+The server reads that file, and only places it as the bytes Fornax4j's own catalogue pins for the model's file: the
+repo, the commit and the sha256 come from the catalogue, never from the caller. The file is written into
+`blobs/<sha256>.incomplete` and hashed as it goes, and moved into place only when the hash matches; bytes with another
+sha256 are a `400` (`checksum_mismatch`, on `path`), with nothing left of them in the cache. Where the cache's file
+system can clone a file (a reflink on Btrfs or XFS, `clonefile` on APFS), the blob is a clone of it, which takes no room
+until either is changed, and is hashed all the same; elsewhere it is copied. It is never a hard link: the blob would
+share the app's file's owner and permissions, and the app's file may be read-only, signed, or on another volume. Importing
+takes the same locks as a download of the same file, so an import and a download (or two imports) never write
+it twice.
+
+The path must be absolute and name a regular file (a link to one is followed): a relative path, a folder or nothing
+there is a `400` (`invalid_path`, on `path`), and nothing is read. A name the catalogue doesn't pin (a reference by tag,
+or to a file of a repo the catalogue doesn't have) is a `400` (`model_not_importable`). A folder in the cache below its
+root (the repo's folder, `blobs`, `snapshots` or the snapshot's folder) that is a link is a `500`
+(`cache_not_writable`), and nothing is placed through it; the cache's root may be a link. The disk's refusal is a `409`
+(`insufficient_disk`) as for a download, counted only where the file has to be copied.
+
+It answers `200`, once the file is placed, found or refused, with the model as `GET /v1/models` lists it and what
+the import found:
+
+```json
+{"id": "all-minilm-l6-v2", "object": "model", "kind": "embedding", "loaded": false,
+ "state": {"status": "not_loaded"}, "pinned": false, "capabilities": ["embedding"],
+ "import": {"outcome": "written", "message": "all-MiniLM-L6-v2.Q8_0.gguf placed as leliuga/all-MiniLM-L6-v2-GGUF all-MiniLM-L6-v2.Q8_0.gguf"}}
+```
+
+| `outcome` | What it means |
+|---|---|
+| `written` | The file was placed, cloned or copied, and linked in the snapshot as a download links it. |
+| `present` | The cache has the file's bytes already. Nothing is read or written: the check is a few stats, so an app can import at every start. |
+| `wrong` | The snapshot's entry is there, but it is another blob, or a copy of another size. It is left as it is. |
+| `other` | Something not of the cache's layout is in its place (a folder, a link outside `blobs`). It is left as it is. |
+
+`wrong` and `other` change nothing: the message says what is there, and `fornax rm` then an import puts it right.
+With `"pin": true` the model is pinned after, as [`POST /v1/models/{id}/pin`](#load-unload-and-pin) pins it, whatever
+was found; a pin that doesn't fit is refused as that route refuses it, the import done all the same. While bytes are
+placed, the listing has the model `downloading`, with how far, and a failure is its `state.error`, as a download's is.
+`DELETE /v1/models/{id}/download` stops it then, as it stops a download: the import answers `409`
+(`import_cancelled`), with nothing of it left in the cache.
+
+The route is behind the server's key, and off with the download routes: with `--no-download-route` it is a `404`
+(`download_route_off`). Where a plugin [decides access](/docs/guides/server-plugins/#rules-and-records), the import is decided as a download of the
+model before the path is looked at, so a caller it refuses gets its `403` whether or not anything is at the path. fornax-api's `Fornax.importModel` calls it when `fornax.server` names the server
+([fornax-api guide](/docs/guides/fornax-api/#importing-a-model-file)), and `fornax models import` when the shared
+server runs ([CLI guide](/docs/guides/cli/#fornax-models-import)).
+
+```sh
+curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"path": "/opt/some-app/models/all-MiniLM-L6-v2.Q8_0.gguf"}' \
+  http://127.0.0.1:54154/v1/models/all-minilm-l6-v2/import
+```
+
 ### Loading only when told to: `--load explicit`
 
 By default (`--load on-request`) a request that names a model on disk but not loaded loads it, unloading idle models

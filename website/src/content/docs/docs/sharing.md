@@ -529,6 +529,30 @@ The file, in Fornax4j's install folder:
 - <a id="rule-6-3" href="#rule-6-3">**Rule 6.3**</a> **Load, unload and pin through the server**
   ([Load, unload and pin](/docs/guides/openai-server/#load-unload-and-pin)). An app SHOULD pin only what the person
   asked to keep loaded.
+- <a id="rule-6-4" href="#rule-6-4">**Rule 6.4**</a> **Import a model file an app ships through the server**
+  ([Importing a model file](/docs/guides/openai-server/#importing-a-model-file)). An app that carries a model file
+  of the catalogue SHOULD put it into the one cache with `POST /v1/models/{id}/import`, never by writing the cache's
+  layout itself, so that its file is placed under the same locks as a download. The route makes the server read a
+  file at a path the caller names on the server's machine. That is sound only because of what the server does with
+  it, which this rule fixes:
+  - The path MUST be absolute and name a regular file (a link to one is followed); a relative path, a folder or
+    nothing there is refused, and nothing is read.
+  - The server MUST place the file only when its bytes have the sha256 Fornax4j's own catalogue pins for the model's
+    file, at the repo and commit the catalogue pins. The caller names the model, never the repo, commit, path or
+    sha256: a name the catalogue doesn't pin is refused. The server MUST NOT treat the file as anything but those
+    bytes.
+  - Bytes with another sha256 MUST leave nothing behind in the cache, and the caller is told so
+    (`checksum_mismatch`), without the sha256 the file has.
+  - The server MUST read no more of the file than the size it had when checked, plus one byte: a file swapped since
+    for one that never ends (`/dev/zero`) or a bigger one is refused the same way.
+  - The route MUST be behind the same API key as `/download`, and MUST be off wherever `/download` is off.
+  - Where an access policy decides, it MUST decide the import as a download of the model before the path is looked
+    at: a caller it refuses is refused alike whether or not anything is at the path.
+  - An entry already in the file's place that isn't the catalogue's bytes, or isn't a file of the cache's layout, MUST
+    be left as it is, and said (`wrong`, `other`).
+
+  An app MAY import its file at every start: a file already in place (`present`) costs the server a few stats and no
+  read.
 - **Asking by role and size.** An app can ask for "a chat model for summaries, the largest that fits this machine"
   rather than a model's name, and Fornax4j picks from a role catalogue by the GPU memory free. Or it names a model from
   the [catalogue](/docs/models/).
@@ -699,6 +723,7 @@ here, its MUSTs always and its SHOULDs as RFC 2119 says.
 - [Rule 6.1](#rule-6-1): one model cache
 - [Rule 6.2](#rule-6-2): asking before a model download
 - [Rule 6.3](#rule-6-3): pinning
+- [Rule 6.4](#rule-6-4): importing a model file an app ships
 - [Rule 7.1](#rule-7-1): `X-Fornax-Priority: background`
 - [Rule 7.2](#rule-7-2): work waiting for the GPU
 - [Rule 8.1](#rule-8-1): a server of its own

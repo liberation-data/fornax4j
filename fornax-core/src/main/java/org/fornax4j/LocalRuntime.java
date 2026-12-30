@@ -15,6 +15,7 @@ import org.fornax4j.api.spi.LocalProvider;
 import org.fornax4j.hub.FineTuneRef;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.HubException;
+import org.fornax4j.hub.ImportResult;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelFacts;
 import org.fornax4j.hub.ModelRef;
@@ -1890,7 +1891,7 @@ public final class LocalRuntime implements AutoCloseable {
             var active = downloads.active(id);
             if (r == null || active.isPresent() && !active.get().set().equals(models.pinned(r))) {
                 ModelSet set = active.isPresent() ? active.get().set() : models.downloadable(id);
-                r = models.resolveDownload(set, models.use(id));
+                r = models.resolveDownload(set, models.use(id), true);   // a cancel fetches nothing: the pins, not the Hub
             }
             decide(g.gate(), r, Gate.Kind.CANCEL);
         }
@@ -1899,4 +1900,34 @@ public final class LocalRuntime implements AutoCloseable {
 
     /** The downloads asked for here: those under way, and the last failure of each that failed. */
     public Downloads downloads() { return downloads; }
+
+    // ---- imports ----
+
+    /**
+     * Imports a model file the caller has on disk into its hub's cache ({@link FornaxHub#importFile}): a catalogue id,
+     * or a pinned reference to one of the catalogue's files ({@link FornaxHub#importable}), whose pin alone says what
+     * the file must be. Listed as the model's download while it places bytes, its failure kept as a download's is
+     * ({@link Downloads#importing}). Once the cache has the model ({@code WRITTEN} or {@code PRESENT}), it is served as
+     * one downloaded here is ({@link #requested}). With a {@link Gate}, decided on first, before the file is looked at,
+     * as a download of it is ({@link Gate.Kind#DOWNLOAD}): it fills the cache as one does. Decided on the catalogue's
+     * pins alone, never asking the Hub, so an offline machine imports too. Nothing is loaded.
+     *
+     * @throws IllegalArgumentException as {@link FornaxHub#importable} and {@link FornaxHub#importFile} refuse a name or
+     *                                  a file
+     * @throws IOException              as {@link FornaxHub#importFile} throws: {@link HubException} for bytes that
+     *                                  aren't the catalogue's, a linked folder in the cache, or too little disk
+     * @throws GateRefusedException     as the gate refuses it
+     */
+    public ImportResult importModel(String name, Path file) throws IOException {
+        ModelSet set = settings.hub().importable(name);
+        Gate g = gating().gate();
+        if (g != null) decide(g, models.resolveDownload(set, models.use(set.id()), true), Gate.Kind.DOWNLOAD);   // the pins alone
+        long size = -1;
+        try { if (file != null && file.isAbsolute()) size = java.nio.file.Files.size(file); }
+        catch (IOException e) { /* the import says what is wrong with it */ }
+        ImportResult r = downloads.importing(set, settings.hub(), size, placed -> settings.hub().importFile(set, file, placed));
+        if (r.outcome() == org.fornax4j.api.ModelImport.Outcome.WRITTEN || r.outcome() == org.fornax4j.api.ModelImport.Outcome.PRESENT)
+            requested(set.id());
+        return r;
+    }
 }

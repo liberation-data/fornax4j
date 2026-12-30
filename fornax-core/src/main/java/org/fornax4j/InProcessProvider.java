@@ -426,6 +426,33 @@ public abstract class InProcessProvider implements LocalProvider {
     }
 
     /**
+     * Imports a file into the cache through its runtime ({@link LocalRuntime#importModel}), as a Fornax4j Server's
+     * {@code POST /v1/models/{id}/import} does, if the model is one of the uses this provider runs; else null, as
+     * {@link #open} gives. Then pins it where {@code pin} asks ({@link #manage(String, Action, int)}), whatever the
+     * import found. A file whose bytes aren't the catalogue's is an {@link IllegalArgumentException}, as a file that
+     * isn't one is; the disk without room a {@link org.fornax4j.api.NoDiskSpaceException}; the cache's other
+     * refusals an {@link IllegalStateException}, by the codes a download's are ({@link Downloads#code}).
+     *
+     * @throws IllegalStateException if this provider is closed
+     */
+    @Override public final org.fornax4j.api.ModelImport importModel(String id, java.nio.file.Path file, boolean pin) {
+        Capability use = ownUse(id);
+        if (use == null) return null;
+        org.fornax4j.hub.ImportResult r;
+        try { r = runtime.importModel(id, file); }
+        catch (org.fornax4j.hub.HubException e) {
+            if (e.reason() == org.fornax4j.hub.HubException.Reason.CHECKSUM_MISMATCH) throw new IllegalArgumentException(e.getMessage(), e);
+            throw Downloads.error(e).failure(runtime.downloadId(id));
+        } catch (java.io.IOException e) { throw Downloads.error(e).failure(runtime.downloadId(id)); }
+        catch (java.io.UncheckedIOException e) {   // the disk, resolving it for the gate, as download() has it
+            throw Downloads.error(e.getCause()).failure(runtime.downloadId(id));
+        }
+        String setId = r.set().id();
+        ModelInfo m = pin ? manage(setId, Action.PIN, 0) : runtime.info(setId, models.use(setId), traits(setId, models.use(setId)));
+        return new org.fornax4j.api.ModelImport(setId, r.outcome(), m, r.message());
+    }
+
+    /**
      * Loads, unloads, pins or unpins the model through its runtime ({@link LocalRuntime#manage}), as a Fornax4j Server's
      * model routes do, if it is one of the uses this provider runs; else null, as {@link #open} gives. Its failures are
      * fornax-api's, as a server's are: a model not on disk an {@link UnknownModelException}, one refused a

@@ -348,13 +348,43 @@ class ModelRoutesTest {
 
     /** With a key set, each route needs it, as every /v1 route does; nothing is loaded for a request without it. */
     @Test void theRoutesNeedTheKey() throws Exception {
-        for (var mp : List.of(List.of("POST", "load"), List.of("POST", "unload"), List.of("POST", "pin"), List.of("DELETE", "pin"))) {
+        for (var mp : List.of(List.of("POST", "load"), List.of("POST", "unload"), List.of("POST", "pin"), List.of("DELETE", "pin"),
+                List.of("POST", "import"))) {
             var r = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/models/" + CHAT + "/" + mp.get(1)))
                     .method(mp.get(0), HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
             assertEquals(401, r.statusCode(), mp + ": " + r.body());
             assertEquals("invalid_api_key", get(json(r), "error", "code"));
         }
         assertEquals(List.of(), fake.loaded);
+    }
+
+    /**
+     * An import through the real runtime and hub (#1415): bytes that aren't the catalogue's pin for MiniLM are a 400
+     * ({@code checksum_mismatch}), nothing is left in the server's cache, and the listing says why, as a failed
+     * download's does, until the next. A name the catalogue doesn't pin, by reference, is a 400 before anything is read.
+     */
+    @Test void anImportOfBytesThatArentTheCataloguesIsRefusedAndLeavesNothing() throws Exception {
+        Path app = dir.resolve("app/all-MiniLM-L6-v2.Q8_0.gguf");
+        Files.createDirectories(app.getParent());
+        Files.write(app, ProviderEnginesTest.header(1024));
+        String model = "all-minilm-l6-v2";
+        var r = post("/v1/models/" + model + "/import", "{\"path\": " + org.fornax4j.api.internal.Json.write(app.toString()) + "}");
+        assertEquals(400, r.statusCode(), r.body());
+        assertEquals("checksum_mismatch", get(json(r), "error", "code"));
+        assertEquals("path", get(json(r), "error", "param"));
+        Path repo = dir.resolve("hf/models--leliuga--all-MiniLM-L6-v2-GGUF");
+        if (Files.exists(repo)) {
+            try (var w = Files.walk(repo)) { assertEquals(List.of(), w.filter(Files::isRegularFile).toList()); }
+        }
+        var listed = request("/v1/models/" + model).GET().build();
+        var l = http.send(listed, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, l.statusCode(), l.body());
+        assertEquals("checksum_mismatch", get(json(l), "state", "error", "code"));
+
+        var unpinned = post("/v1/models/someone%2Fsome-GGUF:Q4_K_M/import", "{\"path\": " + org.fornax4j.api.internal.Json.write(app.toString()) + "}");
+        assertEquals(400, unpinned.statusCode(), unpinned.body());
+        assertEquals(Engines.NOT_IMPORTABLE, get(json(unpinned), "error", "code"));
+        assertTrue(Files.exists(app), "the app's file is left as it is");
     }
 
     /**

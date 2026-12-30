@@ -135,6 +135,9 @@ class GateCoverageTest {
             e.runtime.savedPins(id -> true);
             return ON_DISK.run(e);
         }, CHAT, RUN, PIN));
+        // an import of a file in the cache already: decided as a download is, and nothing read
+        DRIVEN.put("LocalRuntime.importModel(String,Path)", driven(GateCoverageTest::miniLmOnDisk,
+                e -> e.runtime.importModel("all-minilm-l6-v2", appFile(e)), Gate.Kind.DOWNLOAD));
         DRIVEN.put("LocalRuntime.download(String)", driven(NOTHING, e -> {
             var d = e.runtime.download(REF);
             return d == null ? null : d.result().get();
@@ -180,6 +183,8 @@ class GateCoverageTest {
             var listed = e.provider.models();
             return listed.isEmpty() ? null : listed;
         }, null));
+        DRIVEN.put("InProcessProvider.importModel(String,Path,boolean)", driven(GateCoverageTest::miniLmOnDisk,
+                e -> e.provider.importModel("all-minilm-l6-v2", appFile(e), false), Gate.Kind.DOWNLOAD));   // its info reads nothing here
         DRIVEN.put("InProcessProvider.download(String,Consumer)", driven(NOTHING, e -> e.provider.download(REF, p -> {}).result().get(),
                 Gate.Kind.DOWNLOAD, INFO, INFO, INFO, INFO));   // and listed once downloaded
         DRIVEN.put("InProcessProvider.manage(String,Action)", driven(ON_DISK, e -> e.provider.manage(REF, LocalProvider.Action.LOAD),
@@ -240,6 +245,19 @@ class GateCoverageTest {
     static Object vadOnDisk(Env e) throws Exception {
         ModelSet.Source s = ModelCatalog.byName("silero-vad").orElseThrow().parts().getFirst().primary();
         return ResolvedTest.cached(e.cache, s.repo(), s.revision(), s.file(), "vad".getBytes(), s.sha256());
+    }
+
+    /** The catalogue's MiniLM in the cache already, its blob named for the catalogue's hash, as an import would place it. */
+    static Object miniLmOnDisk(Env e) throws Exception {
+        ModelSet.Source s = ModelCatalog.byName("all-minilm-l6-v2").orElseThrow().parts().getFirst().primary();
+        return ResolvedTest.cached(e.cache, s.repo(), s.revision(), s.file(), "minilm".getBytes(), s.sha256());
+    }
+
+    /** The file an app ships, to import: an absolute path to a regular file beside the cache. */
+    static Path appFile(Env e) throws Exception {
+        Path f = e.cache.resolveSibling("app-minilm.gguf");
+        if (!java.nio.file.Files.exists(f)) java.nio.file.Files.write(f, "minilm".getBytes());
+        return f;
     }
 
     /** FLUX 3 Image Klein's prompt upsampler in the cache already, each file's blob named for its hash, as the Hub's tools name it. */

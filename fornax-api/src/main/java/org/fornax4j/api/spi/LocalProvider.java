@@ -129,6 +129,23 @@ public interface LocalProvider extends AutoCloseable {
             java.util.function.Consumer<org.fornax4j.api.DownloadProgress> progress) { return null; }
 
     /**
+     * Imports a model file the caller has on disk ({@code file}, named by an absolute path) into the cache, if the model
+     * by this name is one this provider runs: placed only as the bytes the catalogue's pin of it has, and pinned after
+     * where {@code pin} asks, whatever the import found ({@code Fornax.importModel}). Null if it isn't one this provider
+     * runs (for {@code Fornax} to ask the next provider), which is all a provider that downloads nothing need say.
+     *
+     * @throws IllegalArgumentException                          for a file that isn't named by an absolute path, isn't
+     *                                                           a regular file or can't be read, a name the catalogue
+     *                                                           doesn't pin, or a file whose bytes aren't the
+     *                                                           catalogue's (and nothing is left of it)
+     * @throws org.fornax4j.api.NoDiskSpaceException             when the disk hasn't room for a copy
+     * @throws IllegalStateException                             as the cache refuses it (a folder in it that is a
+     *                                                           link, a cache that can't be written)
+     * @throws org.fornax4j.api.NoRoomException                  for a pin that doesn't fit, as {@link #manage} throws
+     */
+    default org.fornax4j.api.ModelImport importModel(String id, java.nio.file.Path file, boolean pin) { return null; }
+
+    /**
      * How long a model it loaded stays loaded unused before it is unloaded; empty for never. The providers of one
      * {@code Fornax} keep their models in one pool, so they give the same answer, the pool's. By default empty: a
      * provider that keeps no models in a pool unloads none for being idle.
