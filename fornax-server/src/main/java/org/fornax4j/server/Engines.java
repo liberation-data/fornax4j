@@ -52,8 +52,8 @@ interface Engines extends AutoCloseable {
             voices = voices == null ? List.of() : List.copyOf(voices);
         }
 
-        /** A model of where it runs not known (not loaded): {@code runs_on} left out. */
-        Listed(String id, String kind, State state, ModelFacts facts, List<String> capabilities, long residentBytes,
+        /** A model of where it runs not known (not loaded): {@code runs_on} left out. The canonical constructor before it. */
+        public Listed(String id, String kind, State state, ModelFacts facts, List<String> capabilities, long residentBytes,
                long sizeBytes, long diskBytes, boolean pinned, int contextLength, List<Voice> voices) {
             this(id, kind, state, facts, capabilities, residentBytes, sizeBytes, diskBytes, pinned, contextLength, voices,
                     null);
