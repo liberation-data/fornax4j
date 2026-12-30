@@ -8,6 +8,9 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -116,13 +119,25 @@ class Gemma4E4bQ4IT {
      */
     @Test
     void neverThinksBeforeASchemaWithThinkingOff() {
-        assertNoThought(List.of(Map.of("role", "user", "content", THREAD)));
+        Map<String, Object> req = new LinkedHashMap<>();
+        req.put("messages", List.of(Map.of("role", "user", "content", THREAD)));
+        req.put("json_schema", SUMMARY);
+        req.put("max_tokens", 1536);
+        assertNoThought(req, "summary");
     }
 
-    /** The same behind a long system message, with a strict schema of several fields, as a mail client sends it. */
+    /**
+     * The same behind a long system message, with a strict schema of several fields, as a mail client sends it:
+     * requests/summary.json is liberation-data/mail's summary request (its Summariser at 3b47e125) as the server hands
+     * it to the engine, its system message word for word, the mail a made-up thread as the JSON it sends, its schema and
+     * max_tokens. It sends no temperature, so the default; and no seed, where this test gives one per run.
+     */
     @Test
-    void neverThinksBeforeASchemaBehindASystemMessage() {
-        assertNoThought(List.of(Map.of("role", "system", "content", SUMMARISER), Map.of("role", "user", "content", THREAD)));
+    void neverThinksBeforeASchemaBehindASystemMessage() throws IOException {
+        try (InputStream in = Gemma4E4bQ4IT.class.getResourceAsStream("/requests/summary.json")) {
+            assertNotNull(in, "requests/summary.json");
+            assertNoThought(Json.map(Json.parse(new String(in.readAllBytes(), StandardCharsets.UTF_8))), "notes");
+        }
     }
 
     static final String THREAD = """
@@ -138,39 +153,25 @@ class Gemma4E4bQ4IT {
             Finance agreed. Deposit paid this morning, and the hotel says yes to vegetarian lunches. I'll send the \
             agenda next week.""";
 
-    static final String SUMMARISER = """
-            You are an assistant that summarises email threads for a busy reader. You read the whole thread, oldest \
-            message first, and write what the reader needs to know without opening it.
-
-            Write the summary in plain English, in the third person, in at most three sentences. Name people by their \
-            first names. Keep figures, dates and amounts exactly as the thread gives them. Do not invent facts that \
-            the thread does not state, and do not give advice.
-
-            Then say what, if anything, the reader must do next, in one short sentence, or "Nothing" when the thread \
-            asks nothing of them. Finally give the thread a status: "open" while a question in it is unanswered, \
-            "decided" once it settles something, or "info" when it only informs.
-
-            Answer with JSON only, as the schema gives it.""";
-
     static final Map<String, Object> SUMMARY = Map.of("type", "object", "additionalProperties", false,
             "properties", Map.of("summary", Map.of("type", "string"), "next", Map.of("type", "string"),
                     "status", Map.of("type", "string")),
             "required", List.of("summary", "next", "status"));
 
-    /** Asks with the messages 20 times, one seed each, and fails on any reply that thought or isn't the schema's JSON. */
-    static void assertNoThought(List<Map<String, String>> messages) {
+    /**
+     * Sends the request 20 times, one seed each, and fails on any reply that thought or whose JSON hasn't the string
+     * field.
+     */
+    static void assertNoThought(Map<String, Object> request, String field) {
         List<String> thought = new ArrayList<>();
         for (int seed = 1; seed <= 20; seed++) {
-            Map<String, Object> req = new LinkedHashMap<>();
-            req.put("messages", messages);
-            req.put("json_schema", SUMMARY);
+            Map<String, Object> req = new LinkedHashMap<>(request);
             req.put("seed", seed);
-            req.put("max_tokens", 1536);
             Object r = chat(Json.write(req), false);
             assertEquals("stop", Json.get(r, "finish_reason"), String.valueOf(r));
             if (Json.get(r, "message", "reasoning_content") != null) thought.add("seed " + seed);
             Object answer = Json.parse((String) Json.get(r, "message", "content"));
-            assertInstanceOf(String.class, Json.get(answer, "summary"), String.valueOf(r));
+            assertInstanceOf(String.class, Json.get(answer, field), String.valueOf(r));
         }
         assertEquals(List.of(), thought, "thought with thinking off");
     }
