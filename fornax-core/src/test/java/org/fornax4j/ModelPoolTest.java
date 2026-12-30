@@ -1100,6 +1100,15 @@ class ModelPoolTest {
             new ModelPool(20 * g, null, ModelPool.defaultFloorBytes(container), 0, container, new Stranded()).close();
             assertEquals(List.of("WARNING the 20 GB budget is over this process's 16 GB memory limit (of the machine's 64 GB) less"
                     + " the 4 GB floor: the floor refuses loads before the budget is full"), said);
+            said.clear();
+            // on a reading that may be low (a Mac's), the floor refuses only a load over the budget (#1440): within such
+            // a budget, nothing keeps the floor, and the warning says so rather than that the floor refuses loads
+            var mac = new MemoryReader(new MadeUp.Ram(new Memory.Room(20 * g, 32 * g), Memory.Trust.MAY_READ_LOW),
+                    GpuReader.UNIFIED);
+            new ModelPool(30 * g, null, 8 * g, 0, mac, new Stranded()).close();   // 30 > 32 - 8
+            assertEquals(List.of("WARNING the 30 GB budget is over this machine's 32 GB less the 8 GB floor: on macOS the"
+                    + " floor refuses only a load over the budget, so a load within it may leave the machine less than"
+                    + " the floor free"), said);
         } finally {
             log.removeHandler(h);
         }
