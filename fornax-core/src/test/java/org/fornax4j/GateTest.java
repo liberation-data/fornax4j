@@ -715,6 +715,21 @@ class GateTest {
     }
 
     /**
+     * aDownloadIsCancelledOffline's race made to happen every time (#1447): the Hub stops before the download's thread
+     * makes its first request, and the download has failed by the time it is cancelled.
+     */
+    @Test void aDownloadThatFailedBeforeItsCancelOffline() throws Exception {
+        fake.add(REPO, FILE, 1 << 20, true);
+        fake.pauseMillis = 50;
+        gate((model, kind) -> {});
+        runtime.downloads().listing = fake::stopHub;   // planned, listed, its thread not yet started
+        var d = runtime.download(REF);
+        try { d.result().join(); } catch (java.util.concurrent.CompletionException e) { /* failed, before the cancel */ }
+        assertSame(d, runtime.cancel(d.set().id(), true).orElseThrow());
+        assertThrows(java.util.concurrent.CancellationException.class, () -> d.result().join());
+    }
+
+    /**
      * An import and a cancel fetch nothing, so with a gate each is decided on the catalogue's pins without asking the Hub
      * (#1415): a pinned model not in the cache, imported with bytes that aren't its own, is refused for its bytes, and its
      * cancel (DELETE /download, which stops an import) forgets that failure, as it forgets a download's; the Hub is asked
