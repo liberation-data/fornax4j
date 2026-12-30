@@ -165,8 +165,9 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
          * The set found, as it is, once the upsampler has written the caption ({@code starting} run first): loaded,
          * asked and freed here, holding the pool's budget for its memory meanwhile ({@link #hold}: idle models unloaded
          * to make room, as for a load), so that it never shares memory the pool doesn't know of, and the floor until it
-         * has loaded (#1428). A caption longer than an image prompt may be fails the call ({@link PromptUpsampler#drawable}), as one the model left empty does: the model's answer, not
-         * the request, is at fault. The engine requests are made with it here too, before the set is leased, so that
+         * has loaded (#1428). A caption longer than an image prompt may be fails the call
+         * ({@link PromptUpsampler#drawable}), as one the model left empty does: the model's answer, not the request, is
+         * at fault. The engine requests are made with it here too, before the set is leased, so that
          * one the engine would refuse (a caption naming a file) is refused before the set loads.
          *
          * @throws IllegalStateException        for an empty or too long caption, or system prompts not the model's
