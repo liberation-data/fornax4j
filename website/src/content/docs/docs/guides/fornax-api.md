@@ -398,8 +398,9 @@ fornax.unload("qwen3-4b");                   // once its running calls are done;
 
 Only models already on disk load this way: nothing is downloaded (`download(id)` or `fornax pull` fetches one), and a model that isn't
 there is an `UnknownModelException`. A load or a pin makes room as a call's load does: idle models that aren't pinned
-are unloaded for it, least recently used first, never one in use. One that doesn't fit even so, and would leave the
-machine less free memory than the floor kept for the rest of it by going over the budget, is a `NoRoomException`
+are unloaded for it, least recently used first, never one in use, to fit the budget and to keep the machine's
+free-memory floor. One that would leave the machine less free memory than the floor kept for the rest of it even so,
+within the budget or over it, is a `NoRoomException`
 whose `holders()` are the models holding the memory, in use or pinned, by id and bytes, so a UI can offer to unload
 them; a pin is refused too once the pinned models would take more than the pin cap (half the budget by default). A
 load of a loaded model, a pin of a pinned one and an unload of one not loaded do nothing. Unloading a pinned model

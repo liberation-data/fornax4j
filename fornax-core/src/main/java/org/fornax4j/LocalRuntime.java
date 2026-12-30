@@ -619,8 +619,8 @@ public final class LocalRuntime implements AutoCloseable {
      * "loaded ... in ...s" if it loaded it. A load under way is waited for; a model loaded already isn't leased, so the
      * requests running on it aren't waited for. The model must be found with its files: this downloads nothing.
      *
-     * @throws NoRoomException       as a request's load is refused: if it doesn't fit even with the idle unpinned models
-     *                               unloaded, and going over the budget would break the free-memory floor
+     * @throws NoRoomException       as a request's load is refused: if, even with the idle unpinned models unloaded, it
+     *                               would break the free-memory floor, within the budget or over it
      * @throws IllegalStateException for a model whose use no provider here runs
      * @throws RuntimeException      as the provider's load throws
      */

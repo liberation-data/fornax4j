@@ -1903,7 +1903,9 @@ class ModelRoutesTest {
      */
     @Test void aSizeThatDoesntFitIsA409WithTheBudgetAndTheWindow() throws Exception {
         sized();
-        free((4L << 30) + 100 * MB);   // going over the budget would break the machine's floor
+        // every load keeps the machine's 4 GiB floor: the 16384 tokens' 0.77 GiB within the budget would, going over
+        // it with the window's 1.2 GiB wouldn't
+        free((4L << 30) + 900 * MB);
         for (String action : List.of("load", "pin")) {
             var r = manage(CHAT, action, WINDOW);
             assertEquals(409, r.statusCode(), r.body());
@@ -2109,7 +2111,8 @@ class ModelRoutesTest {
      */
     @Test void anEstimateSaysWhatEachSizeTakesAndWhetherItFits() throws Exception {
         sized();
-        free((4L << 30) + 100 * MB);   // going over the budget would break the machine's floor
+        // every load keeps the machine's 4 GiB floor: the sizes within the budget would, going over it wouldn't
+        free((4L << 30) + 900 * MB);
         var r = estimate(CHAT, "?context_length=4096");
         assertEquals(200, r.statusCode(), r.body());
         List<?> one = (List<?>) json(r);

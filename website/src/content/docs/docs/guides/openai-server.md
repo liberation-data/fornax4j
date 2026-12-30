@@ -1103,13 +1103,14 @@ An alias in any case (`QWEN3-4B`) is the same model as its catalogue id (`qwen3-
 `org/name:TAG` reference or a path is taken as given, as the Hub and the filesystem may care about its case.
 
 A model is loaded on first use (unless [`--load explicit`](#loading-only-when-told-to---load-explicit)) and kept loaded in a [`ModelPool`](/docs/guides/model-pool/): within `--budget-gb` (models' file sizes, plus a llama.cpp chat model's KV cache for its context and slots), the least recently used are
-unloaded to make room, and a model unused for `--idle-minutes` is unloaded. If the models in use still leave too little
-of the budget, a model goes over it only while the machine keeps a free-memory floor (an eighth of its memory, or of
-a container's limit in one, and at least 16 GiB, but at most a quarter); otherwise the request gets a `409` with code `insufficient_memory`, whose
+unloaded to make room, and a model unused for `--idle-minutes` is unloaded. Every load keeps a free-memory floor (an
+eighth of the machine's memory, or of a container's limit in one, and at least 16 GiB, but at most a quarter), within
+the budget too: idle models are unloaded to keep it as they are to fit the budget. If the models in use still leave too
+little of the budget, a model goes over it while the floor holds; otherwise the request gets a `409` with code `insufficient_memory`, whose
 message says what the model needs, what is free and which models hold the rest, and whose `x-should-retry: false`
 header keeps OpenAI's clients from sending it again by themselves: it goes through only once memory is freed. A `--budget-gb` over the machine's
 memory less that floor (120 on a 121 GB machine, whose floor is 16 GB) is allowed, but the server logs a warning at
-start: loads within the budget aren't held to the floor, so they can leave less than it free. A model answers one
+start: the floor refuses loads before the budget is full. A model answers one
 request at a time; others wait for it, unless it has slots (below).
 
 ### What `GET /v1/models` lists
@@ -1162,8 +1163,8 @@ a 400 on `model`, as a request for it is: loading it would only hold memory.
 A load reports `loading` and then `loaded` in `GET /v1/models` as a request's load does, and logs the same lines; the
 route answers once it has loaded. A load or a pin makes room as a request's load does: idle models that aren't pinned
 are unloaded for it, least recently used first, never one in use, and the server's log says which ("unloaded qwen3-4b
-to make room for flux2-klein"). If it still doesn't fit, it goes over the budget only while the machine keeps its
-free-memory floor; otherwise it is a `409` (`insufficient_memory`) whose message says what the model needs, what is
+to make room for flux2-klein"), as they are to keep the machine's free-memory floor, which every load keeps. If it
+still doesn't fit, it goes over the budget only while the floor holds; otherwise it is a `409` (`insufficient_memory`) whose message says what the model needs, what is
 free and which models hold the rest, those in use and the pinned ones. Pinned models may take at most `--pin-cap-gb`
 together (`.pinCapBytes(...)`; by default half the budget, and never more than all of it, which the server refuses at
 start): a pin past that is a `409` too, naming the pinned models, and no unload makes room in the pin cap.
