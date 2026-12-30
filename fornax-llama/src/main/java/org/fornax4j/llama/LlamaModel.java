@@ -199,7 +199,8 @@ public final class LlamaModel implements FailableModel, GpuWork {
 
     /**
      * Whether a model loaded in {@code mode} from {@code gguf} is CPU-light ({@link ModelSet.Kind#cpuLight(long)}): an
-     * embedding model or a reranker whose file is within the cap.
+     * embedding model or a reranker whose files are within the cap, every part of a split GGUF counted
+     * ({@link GgufFiles#allParts}); a part that can't be read is a size not known.
      */
     static boolean cpuLight(Mode mode, Path gguf) {
         ModelSet.Kind kind = switch (mode) {
@@ -207,8 +208,12 @@ public final class LlamaModel implements FailableModel, GpuWork {
             case RERANK -> ModelSet.Kind.RERANK;
             case CHAT -> ModelSet.Kind.CHAT;
         };
-        long bytes;
-        try { bytes = Files.size(gguf); } catch (IOException e) { bytes = -1; }
+        long bytes = 0;
+        try {
+            for (String part : GgufFiles.allParts(List.of(gguf.toString()))) bytes += Files.size(Path.of(part));
+        } catch (IOException e) {
+            bytes = -1;
+        }
         return kind.cpuLight(bytes);
     }
 
