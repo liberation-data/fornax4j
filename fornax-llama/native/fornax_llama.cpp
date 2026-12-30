@@ -695,6 +695,17 @@ int eval_chunks(fornax_llama * h, const mtmd_input_chunks * chunks, int * out_po
     return 0;
 }
 
+// Whether an OpenAI-style chat request asks for thinking: its own boolean enable_thinking, then chat_template_kwargs' one,
+// else on. The one reading for the prompt (chat_inputs) and the sampler (chat_sampling), so the two never disagree.
+bool chat_thinking(const common_json & req) {
+    if (req.contains("enable_thinking")) return req.value("enable_thinking", true);
+    if (req.contains("chat_template_kwargs") && req.at("chat_template_kwargs").is_object()) {
+        const common_json & kwargs = req.at("chat_template_kwargs");
+        if (kwargs.contains("enable_thinking") && kwargs.at("enable_thinking").is_boolean()) return kwargs.at("enable_thinking").get<bool>();
+    }
+    return true;
+}
+
 // The template inputs of an OpenAI-style chat request: messages, tools, tool choice, thinking, a JSON schema, and
 // variables for the template: chat_template_kwargs as llama-server takes them, and reasoning_effort (gpt-oss's
 // low, medium or high), which is one of them.
@@ -709,12 +720,9 @@ common_chat_templates_inputs chat_inputs(const common_json & req) {
         in.tool_choice = common_chat_tool_choice_parse_oaicompat(choice, in.tools);
     }
     in.parallel_tool_calls = req.value("parallel_tool_calls", true);
-    in.enable_thinking     = req.value("enable_thinking", true);
+    in.enable_thinking     = chat_thinking(req);
     if (req.contains("chat_template_kwargs") && req.at("chat_template_kwargs").is_object()) {
-        for (const auto & [k, v] : req.at("chat_template_kwargs").items()) {
-            in.chat_template_kwargs[k] = v.dump();
-            if (k == "enable_thinking" && v.is_boolean() && !req.contains("enable_thinking")) in.enable_thinking = v.get<bool>();
-        }
+        for (const auto & [k, v] : req.at("chat_template_kwargs").items()) in.chat_template_kwargs[k] = v.dump();
         // the template reads kwargs over in.enable_thinking: drop it, so the prompt and the parser agree on one value
         in.chat_template_kwargs.erase("enable_thinking");
     }
@@ -787,6 +795,21 @@ common_params_sampling chat_sampling(const common_json & req, const common_chat_
     sp.penalty_present = number("presence_penalty");
     sp.logit_bias      = chat_logit_bias(req, vocab);
     session.apply_sampling(sp);
+    // Thinking off, Gemma 4 (the chat format llama.cpp parses as Gemma 4's): a thought the model opens anyway is closed at
+    // once, as llama-server's --reasoning-budget 0 does. Gemma 4's template, off, writes no <|think|> and leaves the
+    // thought channel unclosed, and its grammar allows a whole thought before a schema's answer, which E4B then opens by
+    // itself (#1392). Only Gemma 4: other templates keep their own thinking, as before. Qwen3's writes an empty block
+    // itself; DeepSeek-R1's distills always think, and their own templates open no thought, so a budget of 0 would cut
+    // theirs at its first token; gpt-oss's and Ministral 3 Reasoning's ignore enable_thinking.
+    if (!chat_thinking(req) && session.format() == COMMON_CHAT_FORMAT_PEG_GEMMA4 && !session.thinking_start_tag().empty()
+            && !session.thinking_end_tags().empty()) {
+        sp.reasoning_budget_tokens = 0;
+        sp.reasoning_budget_start  = common_tokenize(vocab, session.thinking_start_tag(), false, true);
+        sp.reasoning_budget_end.clear();
+        for (const auto & tag : session.thinking_end_tags())
+            if (!tag.empty()) sp.reasoning_budget_end.push_back(common_tokenize(vocab, tag, false, true));
+        if (!sp.reasoning_budget_end.empty()) sp.reasoning_budget_forced = sp.reasoning_budget_end.front();
+    }
     return sp;
 }
 
