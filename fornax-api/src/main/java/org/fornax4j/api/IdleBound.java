@@ -1,5 +1,7 @@
 package org.fornax4j.api;
 
+import org.fornax4j.api.internal.Clock;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.http.HttpResponse;
@@ -7,7 +9,6 @@ import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -24,7 +25,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * while the reader is busy with what it has (a chat's {@code onDelta}).
  *
  * <p>The threads share only atomics, and take no lock of this class's: the reader's thread marks a read begun and
- * ended in {@link #state}; a watchdog on one timer thread for every body ({@link #CLOCK}), one check pending a body at
+ * ended in {@link #state}; a watchdog on the shared timer thread ({@link Clock}), one check pending a body at
  * most ({@link #pending}), finds a read begun too long ago, marks it timed out by a compare-and-set on that very read,
  * and closes the body under it. So the JDK's {@code close}, and its cancel, are called with no lock of ours held,
  * and nothing calls into a caller's code at all; the blocked read wakes with the JDK's {@code IOException}, which the
@@ -43,25 +44,6 @@ final class IdleBound extends InputStream {
         ReadTimeoutException(String message, Throwable cause) { super(message, cause); }
     }
 
-    /**
-     * Runs every body's checks: one daemon thread, made when a body first needs it and gone once none has needed it for
-     * a while, so a client that stops calling servers keeps no thread. A check cancelled is taken off at once, so a
-     * body closed isn't held until its check's time.
-     */
-    private static final ScheduledThreadPoolExecutor CLOCK = clock();
-
-    private static ScheduledThreadPoolExecutor clock() {
-        var c = new ScheduledThreadPoolExecutor(1, r -> {
-            Thread t = new Thread(r, "fornax-read-timeout");
-            t.setDaemon(true);
-            return t;
-        });
-        c.setRemoveOnCancelPolicy(true);
-        c.setKeepAliveTime(10, TimeUnit.SECONDS);
-        c.allowCoreThreadTimeOut(true);
-        return c;
-    }
-
     /** A read under way, since {@link #since} ({@link System#nanoTime}): one object a read, so a check can CAS on it. */
     private record Reading(long since) {}
 
@@ -78,7 +60,7 @@ final class IdleBound extends InputStream {
      */
     static HttpResponse.BodyHandler<InputStream> handler(Duration bound, String message) {
         return info -> HttpResponse.BodySubscribers.mapping(HttpResponse.BodySubscribers.ofInputStream(),
-                in -> new IdleBound(in, bound, message, CLOCK));
+                in -> new IdleBound(in, bound, message, Clock.shared()));
     }
 
     private final InputStream in;

@@ -37,6 +37,8 @@ final class EventDelivery {
     private boolean over;        // guarded by state: the last event is queued ({@link #end}, or a Failed)
     private boolean ended;       // guarded by state: the thread has stopped, so steps run where they are asked for
     private int waiting;         // guarded by state: the events in the queue, steps aside
+    /** The progress report waiting, apart from the queue ({@link #progress}); null for none: guarded by state. */
+    private Runnable progress;
 
     /**
      * @param onCallbackFailure told of an exception the callback throws (not for a {@link ListenEvent.Failed}, after
@@ -106,6 +108,22 @@ final class EventDelivery {
     }
 
     /**
+     * Runs {@code report} on this thread before the next thing queued, in place of one still waiting: a slot of its own,
+     * apart from the events, so a report never stands between two Partials and stops the later replacing the earlier,
+     * and a callback that falls behind is given the latest report once. Never two in a row while something is queued,
+     * so a report slower than the ticks asking for it doesn't keep the events waiting. Dropped once closed or once
+     * the last event is queued, though events before it are still given.
+     */
+    void progress(Runnable report) {
+        Objects.requireNonNull(report, "report");
+        synchronized (state) {
+            if (closed || over) return;
+            progress = report;
+            state.notifyAll();
+        }
+    }
+
+    /**
      * Gives nothing more: drops what is waiting, after a callback under way returns, unless called from the callback.
      * Steps dropped are not run. Idempotent.
      */
@@ -114,6 +132,7 @@ final class EventDelivery {
             closed = true;
             queue.clear();
             waiting = 0;
+            progress = null;
             state.notifyAll();
         }
         if (!isDeliveryThread()) {
@@ -123,18 +142,27 @@ final class EventDelivery {
     }
 
     private void run() {
+        boolean reported = false;   // the last thing run was a report: the queue goes next
         while (true) {
             Object next;
             synchronized (state) {
-                while (queue.isEmpty() && !closed && !over) {
+                while (queue.isEmpty() && progress == null && !closed && !over) {
                     try { state.wait(); } catch (InterruptedException ignored) {}
                 }
-                if (closed || queue.isEmpty()) {   // closed, or over with everything given
+                if (over) progress = null;   // nothing is told once the last event is queued
+                if (closed || (queue.isEmpty() && progress == null)) {   // closed, or over with everything given
                     ended = true;
                     return;
                 }
-                next = queue.pollFirst();
-                if (next instanceof ListenEvent) waiting--;
+                if (progress != null && !(reported && !queue.isEmpty())) {
+                    next = progress;
+                    progress = null;
+                    reported = true;
+                } else {
+                    reported = false;
+                    next = queue.pollFirst();
+                    if (next instanceof ListenEvent) waiting--;
+                }
             }
             delivering.lock();
             try {
