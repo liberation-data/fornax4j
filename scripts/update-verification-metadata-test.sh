@@ -18,9 +18,9 @@ mkdir -p "$caller/wrapper/dists/gradle-9.1.0-bin" && echo dist > "$caller/wrappe
 echo 'fornax.onnxruntime.source=microsoft' > "$caller/gradle.properties"
 caller_before=$(cd "$caller" && find . | sort)
 # props <natives pinned> <onnxruntime pinned> <ffmpeg pinned>: the three properties files, pinned (artifact.sha256
-# lines) or not
+# lines) or not; the engines' platforms are $NPLATFORMS when set
 props() {
-  printf 'platforms=linux-x86_64-vulkan,macos-aarch64-metal\nartifact.version=0.4.7\n' > "$t/native/natives.properties"
+  printf 'platforms=%s\nartifact.version=0.4.7\n' "${NPLATFORMS:-linux-x86_64-vulkan,macos-aarch64-metal}" > "$t/native/natives.properties"
   printf 'platforms=linux-x86_64,macos-aarch64\nartifact.version=1.29.0-1\n' > "$t/native/onnxruntime/onnxruntime.properties"
   printf 'platforms=linux-x86_64\nartifact.version=9.1-1\n' > "$t/native/ffmpeg/ffmpeg.properties"
   [ "$1" = no ] || echo 'artifact.sha256.linux-x86_64-vulkan=aa' >> "$t/native/natives.properties"
@@ -121,6 +121,10 @@ props yes no yes; run 0
 props no yes yes; run 0
 [[ $(line 3) == *'-Pfornax.natives.central=false -Pfornax.onnxruntime.central=true -Pfornax.ffmpeg.central=true resolveDependencies spotlessCheck dirs:native/linux-x86_64-vulkan native/macos-arm64-metal ' ]] \
   || bad "the release with the engines' natives built here: $(line 3)"
+# ... with Windows' listed (#121): a directory for each of its backends too
+NPLATFORMS=linux-x86_64-vulkan,macos-aarch64-metal,windows-x86_64-vulkan,windows-x86_64-cpu props no yes yes; run 0
+[[ $(line 3) == *'-Pfornax.natives.central=false -Pfornax.onnxruntime.central=true -Pfornax.ffmpeg.central=true resolveDependencies spotlessCheck dirs:native/linux-x86_64-vulkan native/macos-arm64-metal native/windows-x86_64-cpu native/windows-x86_64-vulkan ' ]] \
+  || bad "the release with Windows' natives built here: $(line 3)"
 # Nothing pinned: the run with every natives jar built here is the release's, so no third
 props no no no; run 0
 [ "$(cat "$d/tries")" = 2 ] || bad "$(cat "$d/tries") runs with nothing pinned, not 2: $(cat "$d/args")"
