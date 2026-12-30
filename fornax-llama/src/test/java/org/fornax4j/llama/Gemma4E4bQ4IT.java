@@ -8,8 +8,13 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -103,5 +108,71 @@ class Gemma4E4bQ4IT {
         Object answer = Json.parse((String) Json.get(r, "message", "content"));
         assertEquals("paris", ((String) Json.get(answer, "city")).toLowerCase(Locale.ROOT));
         assertEquals("france", ((String) Json.get(answer, "country")).toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * With thinking off it never thinks before a schema's answer (#1392). Gemma 4's template only turns thinking on:
+     * off, its generation prompt ({@code <|turn>model\n}) leaves the thought channel unopened but not closed, and
+     * llama.cpp's Gemma 4 grammar allows a whole thought before the JSON, so E4B often opens {@code <|channel>thought}
+     * by itself: 11 of 20 seeds asked by the user alone, about one in three behind a long system message. The default
+     * temperature, as a server's clients send it, over 20 seeds each.
+     */
+    @Test
+    void neverThinksBeforeASchemaWithThinkingOff() {
+        Map<String, Object> req = new LinkedHashMap<>();
+        req.put("messages", List.of(Map.of("role", "user", "content", THREAD)));
+        req.put("json_schema", SUMMARY);
+        req.put("max_tokens", 1536);
+        assertNoThought(req, "summary");
+    }
+
+    /**
+     * The same behind a long system message, with a strict schema of several fields, as a mail client sends it:
+     * requests/summary.json is liberation-data/mail's summary request (its Summariser at 3b47e125) as the server hands
+     * it to the engine, its system message word for word, the mail a made-up thread as the JSON it sends, its schema and
+     * max_tokens. It sends no temperature, so the default; and no seed, where this test gives one per run.
+     */
+    @Test
+    void neverThinksBeforeASchemaBehindASystemMessage() throws IOException {
+        try (InputStream in = Gemma4E4bQ4IT.class.getResourceAsStream("/requests/summary.json")) {
+            assertNotNull(in, "requests/summary.json");
+            assertNoThought(Json.map(Json.parse(new String(in.readAllBytes(), StandardCharsets.UTF_8))), "notes");
+        }
+    }
+
+    static final String THREAD = """
+            Summarise this email thread.
+            From: Ana <ana@example.org> To: Ben <ben@example.org> Subject: Venue for the March offsite
+            Ben, the hotel in Leeds can hold 40 of us on the 12th and 13th, but they want a deposit of 2,000 pounds by \
+            Friday. The other option, the conference centre in York, is cheaper but only has the 19th free. Which do you \
+            prefer? I need to tell finance today.
+            From: Ben To: Ana
+            Leeds, if finance agrees to the deposit. The 19th clashes with the release. Can you also ask whether the \
+            hotel does a vegetarian lunch? Priya asked last time.
+            From: Ana To: Ben
+            Finance agreed. Deposit paid this morning, and the hotel says yes to vegetarian lunches. I'll send the \
+            agenda next week.""";
+
+    static final Map<String, Object> SUMMARY = Map.of("type", "object", "additionalProperties", false,
+            "properties", Map.of("summary", Map.of("type", "string"), "next", Map.of("type", "string"),
+                    "status", Map.of("type", "string")),
+            "required", List.of("summary", "next", "status"));
+
+    /**
+     * Sends the request 20 times, one seed each, and fails on any reply that thought or whose JSON hasn't the string
+     * field.
+     */
+    static void assertNoThought(Map<String, Object> request, String field) {
+        List<String> thought = new ArrayList<>();
+        for (int seed = 1; seed <= 20; seed++) {
+            Map<String, Object> req = new LinkedHashMap<>(request);
+            req.put("seed", seed);
+            Object r = chat(Json.write(req), false);
+            assertEquals("stop", Json.get(r, "finish_reason"), String.valueOf(r));
+            if (Json.get(r, "message", "reasoning_content") != null) thought.add("seed " + seed);
+            Object answer = Json.parse((String) Json.get(r, "message", "content"));
+            assertInstanceOf(String.class, Json.get(answer, field), String.valueOf(r));
+        }
+        assertEquals(List.of(), thought, "thought with thinking off");
     }
 }
