@@ -748,6 +748,43 @@ class ModelPoolTest {
     }
 
     /**
+     * The warning of a load let in under the floor within the budget is said once per load, and only for such a load
+     * (#1440): not on a firm reading, which refuses it, nor for a load that keeps the floor. A load that unloads an idle
+     * model to fit the budget is warned of once, after the unload, and so is a hold that unloads nothing
+     * ({@link ModelPool.Admission#EXISTING}).
+     */
+    @Test
+    void theWarningOfALoadUnderTheFloorIsSaidOncePerLoadAndOnlyForOne() {
+        var machine = new Machine(520L);
+        List<String> log = new ArrayList<>();
+        var said = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var logger = java.util.logging.Logger.getLogger(ModelPool.class.getName());
+        var h = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) {
+                if (r.getMessage().contains(" is let in: ")) said.add(r.getMessage().split(" ")[0]);
+            }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        logger.addHandler(h);
+        try (var pool = on(machine, 100)) {   // floor 500
+            assertThrows(NoRoomException.class, () -> pool.acquire("firm", 40, () -> new Fake("firm", log)).close());
+            machine.trust = Memory.Trust.MAY_READ_LOW;
+            machine.free = 10_000L;
+            pool.acquire("a", 40, () -> new Fake("a", log)).close();   // 10 000 - 40 keeps the floor
+            machine.free = 520L;
+            pool.acquire("b", 50, () -> new Fake("b", log)).close();   // 40 + 50 within the budget, 520 - 50 under the floor
+            pool.acquire("c", 30, () -> new Fake("c", log)).close();   // 90 + 30 over it: a goes, then under the floor
+            machine.free = 510L;
+            pool.hold("w", 20, ModelPool.Admission.EXISTING).close();   // 80 + 20 within it, 510 - 20 under the floor
+            assertEquals(List.of("load a", "load b", "close a", "load c"), log);
+            assertEquals(List.of("b", "c", "w"), said);
+        } finally {
+            logger.removeHandler(h);
+        }
+    }
+
+    /**
      * Within the budget, a reading that may be low ({@link Memory.Trust#MAY_READ_LOW}, a Mac's) doesn't hold a load to
      * the floor (#1440): on a 32 GB Mac, with 11.2 GB read free, a 3.5 GB model that fits in the 21.3 GB budget would
      * leave 7.7 GB, under the 8 GB floor, and is let in, with one warning that names it, the free memory read and the
