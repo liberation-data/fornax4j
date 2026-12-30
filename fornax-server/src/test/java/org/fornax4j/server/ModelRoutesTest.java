@@ -232,6 +232,30 @@ class ModelRoutesTest {
     }
 
     /**
+     * A load that fits in the budget but would leave the machine less than its free-memory floor (4 GiB on a 16 GiB
+     * machine) is a 409 that says so, and nothing is loaded; a pin is held to it too, and an estimate says it doesn't
+     * fit (#733, "A: every load holds the floor"). With more free, it loads.
+     */
+    @Test void aLoadThatWouldBreakTheFloorIsA409() throws Exception {
+        free((4L << 30) + 100 * MB);   // 0.3 GB more would leave under 4 GiB
+        var r = post("/v1/models/" + CHAT + "/load");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        String message = (String) get(json(r), "error", "message");
+        assertTrue(message.contains("under the 4 GB kept for the rest of it"), message);
+        assertEquals("budget", get(json(r), "limit"), "the budget's refusal, the floor kept");
+        assertEquals(false, get(json(r), "pinned"));
+        assertEquals(409, post("/v1/models/" + CHAT + "/pin").statusCode(), "a pin is held to it too");
+        var estimate = estimate(CHAT, "?context_length=2048");
+        assertEquals(200, estimate.statusCode(), estimate.body());
+        assertEquals(false, get(json(estimate), 0, "fits"), "the estimate agrees: " + estimate.body());
+        assertEquals(List.of(), fake.loaded);
+
+        free(6L << 30);
+        assertEquals(200, post("/v1/models/" + CHAT + "/load").statusCode());
+    }
+
+    /**
      * An unload while a stream runs on the model waits for it: the reply finishes whole, then the model is unloaded,
      * and the next request loads it again.
      */

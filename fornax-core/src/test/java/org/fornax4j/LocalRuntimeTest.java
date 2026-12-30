@@ -778,6 +778,39 @@ class LocalRuntimeTest {
         }
     }
 
+    /**
+     * An explicit load and a pin keep the machine's free-memory floor within the budget too (#733, "A: every load holds
+     * the floor"): on a 16 GiB machine (a floor of 4 GiB) with 4 GiB and 100 MiB free, 600 MiB in the 1 GiB budget
+     * would leave under the floor, and nothing idle can be unloaded, so each is refused and nothing loads.
+     */
+    @Test
+    void anExplicitLoadAndAPinKeepTheFloorWithinTheBudget() throws Exception {
+        String a = chatGguf("a.gguf").toString();
+        long big = 600L << 20;
+        var tight = new MemoryReader(new MadeUp.Ram(new Memory.Room((4L << 30) + (100L << 20), 16L << 30),
+                Memory.Trust.FIRM), GpuReader.UNKNOWN);
+        try (var r = new LocalRuntime(settings(List.of(a)), tight)) {
+            r.leases(Capability.CHAT, new LocalRuntime.Leases() {
+                @Override public ModelPool.Lease<?> lease(Found f, ModelPool.Admission admission,
+                                                         org.fornax4j.internal.LoadListener loads) {
+                    return r.models().lease(f, big, 1, admission, x -> () -> {});
+                }
+
+                @Override public void pin(Found f, org.fornax4j.internal.LoadListener loads) {
+                    r.models().pin(f, big, 1, x -> () -> {});
+                }
+
+                @Override public long sizeBytes(Found f) { return LocalModels.sizeBytes(f, big); }
+            });
+            Found f = r.models().findDownloaded(a, Capability.CHAT);
+            var load = assertThrows(NoRoomException.class, () -> r.load(f));
+            assertTrue(load.getMessage().contains("under the 4 GB kept for the rest of it"), load.getMessage());
+            var pin = assertThrows(NoRoomException.class, () -> r.pin(f));
+            assertTrue(pin.getMessage().contains("under the 4 GB kept for the rest of it"), pin.getMessage());
+            assertEquals(List.of(), loadedKeys(r));
+        }
+    }
+
     /** The keys of the models loaded in the runtime's pool, sorted. */
     private static List<String> loadedKeys(LocalRuntime r) {
         return r.pool().entries().stream().filter(ModelPool.Entry::loaded).map(ModelPool.Entry::key).sorted().toList();
