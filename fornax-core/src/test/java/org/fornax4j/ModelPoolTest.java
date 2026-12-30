@@ -622,12 +622,19 @@ class ModelPoolTest {
     /**
      * One memory state for {@link #oneRuleAdmitsEveryLoad}, on a pool whose floor is 500 and whose pin cap is its
      * budget: what the machine has free with its models loaded ({@code free}, null where it can't be read), an idle
-     * model and one in use (0 for none), failed models' kept memory, and what is asked for. {@code admitted} is the
-     * rule's answer for every path that may unload idle models; {@code existing} a hold where models load only when told
-     * to, which unloads nothing and stays within the budget.
+     * model and one in use (0 for none), failed models' kept memory, and what is asked for; a request's hold taken
+     * before it ({@code held}, 0 for none), and whether its request has taken that memory from {@code free} and said so
+     * ({@link ModelPool.Hold#allocated}). {@code admitted} is the rule's answer for every path that may unload idle
+     * models; {@code existing} a hold where models load only when told to, which unloads nothing and stays within the
+     * budget.
      */
     record State(String name, Long free, long budget, long idle, long inUse, long kept, long need, boolean admitted,
-                 boolean existing) {}
+                 boolean existing, long held, boolean allocated) {
+        State(String name, Long free, long budget, long idle, long inUse, long kept, long need, boolean admitted,
+              boolean existing) {
+            this(name, free, budget, idle, inUse, kept, need, admitted, existing, 0, false);
+        }
+    }
 
     static final List<State> STATES = List.of(
             new State("fits", 10_000L, 100, 0, 0, 0, 50, true, true),
@@ -643,7 +650,12 @@ class ModelPoolTest {
             new State("unreadable, over the budget beside one in use", null, 100, 0, 70, 0, 50, false, false),
             new State("kept memory, within the budget", 10_000L, 100, 0, 30, 20, 40, true, true),
             new State("kept memory, over the budget", 10_000L, 100, 0, 50, 20, 40, false, false),
-            new State("kept memory, within the budget once idle goes", 10_000L, 100, 50, 0, 20, 40, true, false));
+            new State("kept memory, within the budget once idle goes", 10_000L, 100, 50, 0, 20, 40, true, false),
+            // a request's hold of 80 taken first (#1428): before its request allocates, it counts against the floor
+            new State("a hold not yet allocated, the floor holds", 10_000L, 1000, 0, 0, 0, 80, true, true, 80, false),
+            new State("a hold not yet allocated, the floor breaks", 600L, 1000, 0, 0, 0, 80, false, false, 80, false),
+            new State("a hold allocated, the floor kept", 600L, 1000, 0, 0, 0, 20, true, true, 80, true),
+            new State("a hold allocated, the floor breaks", 600L, 1000, 0, 0, 0, 30, false, false, 80, true));
 
     static final List<String> PATHS = List.of("room", "room pin", "acquire", "pin", "hold", "hold existing");
 
@@ -678,6 +690,11 @@ class ModelPoolTest {
             if (s.idle() > 0) pool.acquire("idle", s.idle(), () -> model.apply("idle", s.idle())).close();
             var busy = s.inUse() > 0 ? pool.acquire("busy", s.inUse(), () -> model.apply("busy", s.inUse())) : null;
             if (s.free() != null) machine.free = s.free();
+            ModelPool.Hold held = s.held() > 0 ? pool.hold("y working", s.held()) : null;
+            if (held != null && s.allocated()) {
+                if (s.free() != null) machine.free = s.free() - s.held();   // its request took its memory
+                held.allocated();
+            }
             try {
                 switch (path) {
                     case "room" -> { return pool.room("x", s.need()).fits(); }
@@ -692,6 +709,7 @@ class ModelPoolTest {
             } catch (NoRoomException | ModelFailedException e) {
                 return false;
             } finally {
+                if (held != null) held.close();
                 if (busy != null) busy.close();
             }
         }
@@ -1305,6 +1323,38 @@ class ModelPoolTest {
             held.close();
             pool.acquire("a", 80, () -> new Fake("a", log)).close();
             assertEquals(List.of("load a"), log);
+        }
+    }
+
+    /**
+     * Once its request has taken its memory ({@link ModelPool.Hold#allocated}), a hold counts in the budget only, not
+     * against the floor a second time (#1428): the machine's free memory shows it then. With 700 free and a hold of 150
+     * whose request has taken it (550 free), a load of 50 that leaves 500 is refused while the hold still counts, and
+     * let in once it is said to be allocated. Saying so again, or once the hold is closed, gives nothing more back.
+     */
+    @Test
+    void aHoldNoLongerCountsAgainstTheFloorOnceItsRequestHasAllocated() {
+        List<String> log = new ArrayList<>();
+        var machine = new Machine(700L);
+        try (var pool = on(machine, 1000)) {
+            ModelPool.Hold held = pool.hold("STEMS:x separating 9 s of audio", 150);
+            machine.free = 550L;   // the request took its memory
+            assertThrows(NoRoomException.class, () -> pool.acquire("a", 50, () -> new Fake("a", log)).close());
+            held.allocated();
+            held.allocated();   // again: nothing more is given back
+            assertTrue(pool.room("a", 50).fits());
+            pool.acquire("a", 50, () -> new Fake("a", log)).close();
+            assertEquals(List.of("load a"), log);
+            assertEquals(150, pool.workingBytes(), "still in the budget");
+            // a, idle, counts as free for another load: 550 + 50 less the load, the hold counted once, in the reading
+            assertTrue(pool.room("b", 100).fits());
+            assertFalse(pool.room("b", 101).fits());
+            held.close();
+            held.allocated();   // once closed: nothing
+            assertEquals(0, pool.workingBytes());
+            machine.free = 700L;   // the request gave its memory back
+            assertTrue(pool.room("b", 250).fits());
+            assertFalse(pool.room("b", 251).fits(), "nothing given back twice");
         }
     }
 

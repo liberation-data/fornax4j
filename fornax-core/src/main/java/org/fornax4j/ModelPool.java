@@ -309,6 +309,11 @@ public final class ModelPool implements AutoCloseable {
     /** What requests hold of their own while they run ({@link #hold}): their input and output, apart from any model. */
     private long working;
     /**
+     * What of {@link #working} the requests haven't taken yet ({@link Hold#allocated}): the floor is held against it, as
+     * against loads under way, since the machine's free memory doesn't show it yet. Under budgetLock.
+     */
+    private long unallocated;
+    /**
      * Making room and reserving it are one step: two loads at once can't both take the same free space. Held only
      * around the accounting and the unloading of idle models (which other loads wait for), never while a loader runs,
      * and nothing blocks under it: makeRoom only tries other models' locks.
@@ -835,6 +840,9 @@ public final class ModelPool implements AutoCloseable {
      * as a request's load is ({@link Admission#ON_DEMAND}): idle unpinned models are unloaded to make room and keep the
      * machine's floor, and past the budget only while the floor holds. Taken once the request's model is leased, so
      * that its own model, in use, isn't unloaded for it. Closing the hold gives it back; closing it again does nothing.
+     * Until its request has taken its memory ({@link Hold#allocated}), or the hold is closed, it counts against the
+     * machine's floor too, as a load under way does (#1428): else a load let in meanwhile could leave the machine under
+     * its floor once both have their memory.
      *
      * @param what  what holds it, for the refusal to name ("STEMS:htdemucs separating 180 s of audio"); the pool's key
      *              of the model first, so that a refusal tells it by the model's id as a load's does
@@ -856,16 +864,51 @@ public final class ModelPool implements AutoCloseable {
             if (admission == Admission.ON_DEMAND) makeRoomOrRefuse(what, bytes, null);
             else admitAsThingsAre(what, bytes, "a request's own memory where models load only when told to");
             working += bytes;
+            unallocated += bytes;
         }
-        var given = new java.util.concurrent.atomic.AtomicBoolean();
-        return () -> {
-            if (given.compareAndSet(false, true)) synchronized (budgetLock) { working -= bytes; }
-        };
+        return new Held(bytes);
     }
 
-    /** A request's hold on the budget ({@link #hold}): closing it gives it back, and throws nothing. */
+    /**
+     * A request's hold on the budget ({@link #hold}): closing it gives it back, and throws nothing. Until
+     * {@link #allocated} is called, or it is closed, it counts against the machine's free-memory floor too.
+     */
     public interface Hold extends AutoCloseable {
         @Override void close();
+
+        /**
+         * Says the request has taken the memory held for it, as the machine's free memory now shows: from now on the
+         * hold counts in the budget only, not against the floor a second time. Call it once the memory is allocated, as
+         * once a model the request loads beside its own has loaded; a hold whose memory grows until the request ends
+         * needn't call it. Calling it again, or once the hold is closed, does nothing. By default, nothing: a hold of
+         * nothing counts against nothing.
+         */
+        default void allocated() {}
+    }
+
+    /** {@link #hold}'s hold of {@code bytes}. */
+    private final class Held implements Hold {
+        private final long bytes;
+        private boolean closed, allocated;   // under budgetLock
+
+        Held(long bytes) { this.bytes = bytes; }
+
+        @Override public void allocated() {
+            synchronized (budgetLock) {
+                if (closed || allocated) return;
+                allocated = true;
+                unallocated -= bytes;
+            }
+        }
+
+        @Override public void close() {
+            synchronized (budgetLock) {
+                if (closed) return;
+                closed = true;
+                working -= bytes;
+                if (!allocated) unallocated -= bytes;
+            }
+        }
     }
 
     /** Bytes requests hold now of their own ({@link #hold}), a snapshot. */
@@ -1267,12 +1310,14 @@ public final class ModelPool implements AutoCloseable {
      * The machine's memory left free once the model has loaded, which the floor is held against; empty where free memory
      * can't be read. It is what is free for this process (within its container's limit, if any), read now, as an unload
      * frees what the system says it did and no more; plus what unloading {@code freed} bytes of idle models would give
-     * back; less the model, and less the loads under way, which haven't taken all of theirs yet.
+     * back; less the model, and less the loads under way and the holds whose requests haven't taken their memory yet
+     * ({@link Hold#allocated}), which the reading doesn't show yet. Holds budgetLock.
      */
     private Left leftAfter(long needed, long freed) {
         var room = memory.room(false);
         return room.isEmpty() ? new Left(OptionalLong.empty(), Memory.Trust.FIRM)
-                : new Left(OptionalLong.of(room.get().free() + freed - reservedBytes() - needed), room.get().trust());
+                : new Left(OptionalLong.of(room.get().free() + freed - reservedBytes() - unallocated - needed),
+                        room.get().trust());
     }
 
     /**
