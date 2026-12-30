@@ -1310,7 +1310,8 @@ final class ProviderEngines implements Engines {
             case NOT_LOADED, DOWNLOADING -> State.NOT_LOADED;   // the pool's: a download is told apart in models()
         };
         return new Listed(id, info.kind(), state, runtime.facts(id, use), capabilities(id, use), info.residentBytes(),
-                info.sizeBytes(), info.diskBytes(), info.pinned(), info.contextLength(), runtime.voices(id, use));
+                info.sizeBytes(), info.diskBytes(), info.pinned(), info.contextLength(), runtime.voices(id, use),
+                info.runsOn());
     }
 
     // ---- load, unload, pin ----

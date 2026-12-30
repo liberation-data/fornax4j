@@ -118,13 +118,20 @@ public final class ModelPool implements AutoCloseable {
      * loading it as ({@link #acquire(String, long, int, Admission, Object, boolean, Supplier)}), or, pinned, what it was
      * loaded as before it failed (a pin outlasts that, so its owner can load it again as it was); null while it is none
      * of these, or for none: the pool compares it and nothing more. {@code churn} is how often it has loaded and been
-     * unloaded, and how long its loads took ({@link Churn}).
+     * unloaded, and how long its loads took ({@link Churn}). {@code onCpu} is whether the model loaded runs on the CPU, as
+     * it says ({@link GpuWork#onCpu}, #1436): false while it isn't loaded, and for a model that isn't a {@code GpuWork}.
      */
     public record Entry(String key, long sizeBytes, boolean loaded, boolean inUse, Instant lastUsed, boolean loading,
-                        double loadFraction, boolean pinned, Object variant, Churn churn) {
+                        double loadFraction, boolean pinned, Object variant, Churn churn, boolean onCpu) {
         /** Its churn never null: {@link Churn#NONE} for none. */
         public Entry {
             if (churn == null) churn = Churn.NONE;
+        }
+
+        /** An entry of a model not on the CPU: as before {@link #onCpu} was added. */
+        public Entry(String key, long sizeBytes, boolean loaded, boolean inUse, Instant lastUsed, boolean loading,
+                     double loadFraction, boolean pinned, Object variant, Churn churn) {
+            this(key, sizeBytes, loaded, inUse, lastUsed, loading, loadFraction, pinned, variant, churn, false);
         }
 
         /** An entry with no churn counted: as before {@link #churn} was added. */
@@ -819,7 +826,7 @@ public final class ModelPool implements AutoCloseable {
         boolean loading = p != null || m == null && s.reserved > 0;
         return new Entry(s.key, s.size, m != null, s.use.availablePermits() < s.concurrency, s.lastUsed,
                 p != null, p == null ? Double.NaN : p.value(), s.pinned, m != null || loading || s.pinned ? variant : null,
-                s.churn());
+                s.churn(), false);
     }
 
     /** Estimated bytes held by loaded models. */

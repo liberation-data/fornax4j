@@ -160,6 +160,21 @@ class ServerModelsTest {
                 "0 from a server that doesn't say, as fornax-api reads it: the page falls back to the file's size");
     }
 
+    /** Where a loaded model runs, as the server lists it, for the page's CPU badge (#1436): null where it doesn't say. */
+    @Test void aLoadedModelIsListedWithWhereItRuns() throws Exception {
+        String bge = "ggml-org/bge-m3-Q8_0-GGUF@9eba04c5d75ba5a1595e45de734d36bef4e5cb98:bge-m3-q8_0.gguf";
+        remote.served = Map.of(bge, List.of("embedding"), "Qwen3-0.6B", List.of("chat"));
+        remote.runsOn.put(bge, "cpu");
+        remote.runsOn.put("Qwen3-0.6B", "gpu");
+        assertNull(listed("embedding:" + bge).get("runsOn"), "not loaded: not known");
+        remote.loaded.add(bge);
+        remote.loaded.add("Qwen3-0.6B");
+        assertEquals("cpu", listed("embedding:" + bge).get("runsOn"));
+        assertEquals("gpu", listed("chat:qwen3-0.6b").get("runsOn"));
+        remote.runsOn.clear();
+        assertNull(listed("chat:qwen3-0.6b").get("runsOn"), "a server from before it was listed");
+    }
+
     @SuppressWarnings("unchecked")
     @Test void aDownloadUnderWayOrFailedIsListedButNotAvailable() throws Exception {
         var downloading = listed("chat:" + DOWNLOADING);
