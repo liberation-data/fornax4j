@@ -112,6 +112,23 @@ public final class NativeLibrary {
     }
 
     /**
+     * Where a model loaded on this library runs, decided for each load (#1436): true when it runs on the CPU for want of
+     * a GPU. A GPU build on a machine whose GPU runtime finds no GPU runs a CPU-light model
+     * ({@link org.fornax4j.hub.ModelSet.Kind#cpuLight(long)}) on the CPU, and logs "{@code model}: running on the CPU:
+     * no GPU found"; it refuses any other model as {@link #load} refuses the library, unless {@code fornax.allowCpu}
+     * lets it run there too. False for a CPU build, on macOS, with a GPU, and where Fornax can't tell. Bind the library
+     * for a CPU-light model's load with {@link org.fornax4j.internal.CpuPlacement#light}, so that its first load, if
+     * this is it, lets it in.
+     *
+     * @param model the model's name, as the log says it
+     * @throws UnsatisfiedLinkError for a model that isn't CPU-light, with no GPU, the CPU not allowed
+     */
+    public boolean requireGpuFor(String model, boolean cpuLight) {
+        return GpuCheck.requireGpuFor(path, model, cpuLight, NativesLatch.JVM, sharedAdvice(),
+                message -> System.getLogger(NativeLibrary.class.getName()).log(System.Logger.Level.INFO, message));
+    }
+
+    /**
      * Library {@code name}, found and opened as {@link #load} does, but without its GPU check ({@link GpuCheck}): for a
      * process that only reads files through the library and runs no model on it, where the check would reach the GPU
      * driver for nothing. fornax-llama's header reader uses it, in the helper process that reads GGUF headers under

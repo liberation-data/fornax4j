@@ -51,7 +51,7 @@ public final class LlamaService implements WorkerService {
         return switch (method) {
             case "info" -> new Wire.Out().bool(model.supportsVision())
                     .integer(model.mode() == Mode.EMBED ? model.embeddingSize() : 0)
-                    .bool(model.supportsAudio()).integer(model.audioSampleRate()).toBytes();
+                    .bool(model.supportsAudio()).integer(model.audioSampleRate()).bool(model.noGpu()).toBytes();
             case "chatJson" -> {
                 ChatJsonCall c = ChatJsonCall.read(in);
                 yield utf8(model.chatJsonOn(call, c.caller(), c.request(), c.images(), c.audio(),

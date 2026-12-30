@@ -24,4 +24,11 @@ public interface GpuWork {
      * batch work back.
      */
     default boolean onGpu() { return true; }
+
+    /**
+     * Whether it runs on the CPU, as a model's listing says it ({@code runs_on}, #1436): a CPU build's, a CPU-light
+     * model's loaded on the CPU on a machine with no GPU, and one the CPU was allowed for there. By default, not
+     * {@link #onGpu}.
+     */
+    default boolean onCpu() { return !onGpu(); }
 }

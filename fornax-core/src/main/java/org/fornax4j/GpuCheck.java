@@ -1,5 +1,7 @@
 package org.fornax4j;
 
+import org.fornax4j.internal.CpuPlacement;
+
 import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
@@ -158,9 +160,63 @@ final class GpuCheck {
         if (!isLinux() && !isWindows()) return;
         Gpu gpu = linksTo(lib);
         if (gpu == Gpu.NONE || !checked(gpu, isWindows()) || passed.contains(gpu)) return;
-        decide(gpu, lib.getFileName().toString(), gpus(gpu), latch::runOnCpu, message ->
-                System.getLogger(GpuCheck.class.getName()).log(System.Logger.Level.WARNING, message), shared);
+        OptionalInt gpus = counted(gpu);
+        // a CPU-light model's load (#1436): let in, for the load to say where it runs (requireGpuFor), not passed, so
+        // that the next model's load is decided for itself
+        if (CpuPlacement.light() && gpus.isPresent() && gpus.getAsInt() == 0) return;
+        decide(gpu, lib.getFileName().toString(), gpus, latch::runOnCpu, GpuCheck::warn, shared);
         passed.add(gpu);
+    }
+
+    /**
+     * For one model's load on the library at {@code lib}, once the library is loaded (#1436): whether {@code model}
+     * runs on the CPU for want of a GPU, as {@link #place} decides it, refusing it as {@link #decide} does where it
+     * isn't CPU-light and the CPU isn't allowed. False for a CPU build, on macOS, with a GPU, or where Fornax can't tell.
+     * {@code say} is told where a CPU-light model runs.
+     */
+    static synchronized boolean requireGpuFor(Path lib, String model, boolean cpuLight, NativesLatch latch, String shared,
+            Consumer<String> say) {
+        if (!isLinux() && !isWindows()) return false;
+        Gpu gpu = linksTo(lib);
+        if (gpu == Gpu.NONE || !checked(gpu, isWindows())) return false;
+        OptionalInt gpus = counted(gpu);
+        if (gpus.isEmpty() || gpus.getAsInt() > 0) return false;
+        if (!cpuLight && passed.contains(gpu)) return true;    // let run on the CPU as the library loaded, and said so
+        boolean onCpu = place(gpu, lib.getFileName().toString(), model, cpuLight, gpus, latch::runOnCpu, say,
+                GpuCheck::warn, shared);
+        if (!cpuLight) passed.add(gpu);
+        return onCpu;
+    }
+
+    /**
+     * Where one model's load runs, given how many usable GPUs the runtime reported (empty: it couldn't tell), and
+     * whether the model is CPU-light ({@link org.fornax4j.hub.ModelSet.Kind#cpuLight(long)}): true for the CPU. With a
+     * GPU, or where Fornax can't tell, on the GPU, saying nothing. With none, a CPU-light model on the CPU, {@code say}
+     * told "{@code model}: {@value CpuPlacement#NO_GPU}"; any other refused, or let run on the CPU with a warning, as
+     * {@link #decide} does.
+     */
+    static boolean place(Gpu gpu, String lib, String model, boolean cpuLight, OptionalInt gpus, BooleanSupplier runOnCpu,
+            Consumer<String> say, Consumer<String> warn, String shared) {
+        decide(gpu, lib, gpus, runOnCpu, warn, shared);
+        return gpus.isPresent() && gpus.getAsInt() == 0;
+    }
+
+    /** How many GPUs each runtime has, counted once a JVM ({@link #counter}): the answer doesn't change while it runs. */
+    private static final java.util.Map<Gpu, OptionalInt> counts = new java.util.EnumMap<>(Gpu.class);
+
+    /** What counts a runtime's GPUs: {@link #gpus}, or a test's. */
+    static java.util.function.Function<Gpu, OptionalInt> counter = GpuCheck::gpus;
+
+    private static OptionalInt counted(Gpu gpu) { return counts.computeIfAbsent(gpu, counter); }
+
+    /** Forgets what was counted and passed: for a test that makes up the GPUs. */
+    static synchronized void forget() {
+        counts.clear();
+        passed.clear();
+    }
+
+    private static void warn(String message) {
+        System.getLogger(GpuCheck.class.getName()).log(System.Logger.Level.WARNING, message);
     }
 
     /** Refuses (throws) or warns, given how many usable GPUs the runtime reported; empty means it couldn't tell. */

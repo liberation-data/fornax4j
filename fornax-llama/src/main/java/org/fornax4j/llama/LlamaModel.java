@@ -10,6 +10,7 @@ import org.fornax4j.Isolation;
 import org.fornax4j.ModelFailedException;
 import org.fornax4j.ModelThread;
 import org.fornax4j.internal.CallScope;
+import org.fornax4j.internal.CpuPlacement;
 import org.fornax4j.internal.LoadProgress;
 import org.fornax4j.NativeLibrary;
 import org.fornax4j.Once;
@@ -188,7 +189,28 @@ public final class LlamaModel implements FailableModel, GpuWork {
      * GPU (its op offload). An isolated model's library is the worker's: its file is read here, without loading it in
      * this JVM.
      */
-    @Override public boolean onGpu() { return remote != null ? workerGpu() : n().lib.gpuBuild(); }
+    @Override public boolean onGpu() { return !noGpu && (remote != null ? workerGpu() : n().lib.gpuBuild()); }
+
+    /** Whether it runs on the CPU for want of a GPU (#1436), as its load found: what a worker tells its parent. */
+    boolean noGpu() { return noGpu; }
+
+    /** Whether it runs on the CPU: with no GPU found (#1436), or on a CPU build of the library. */
+    @Override public boolean onCpu() { return !onGpu(); }
+
+    /**
+     * Whether a model loaded in {@code mode} from {@code gguf} is CPU-light ({@link ModelSet.Kind#cpuLight(long)}): an
+     * embedding model or a reranker whose file is within the cap.
+     */
+    static boolean cpuLight(Mode mode, Path gguf) {
+        ModelSet.Kind kind = switch (mode) {
+            case EMBED -> ModelSet.Kind.EMBEDDING;
+            case RERANK -> ModelSet.Kind.RERANK;
+            case CHAT -> ModelSet.Kind.CHAT;
+        };
+        long bytes;
+        try { bytes = Files.size(gguf); } catch (IOException e) { bytes = -1; }
+        return kind.cpuLight(bytes);
+    }
 
     /** Whether the library a worker loads is a GPU build, read from its file once it is found. */
     private static final Once<Boolean> WORKER_GPU =
@@ -804,6 +826,8 @@ public final class LlamaModel implements FailableModel, GpuWork {
     private final Worker.Instance remote;  // isolated
     private final Worker worker;           // isolated
     private final boolean vision, takesAudio;
+    /** Whether it runs on the CPU for want of a GPU (#1436): in a worker, the worker's load says. */
+    private final boolean noGpu;
     private final int audioRate;      // the audio encoder's sample rate, or -1 when it takes no audio
     private final Mode mode;
     private final int embeddingSize;  // 0 unless EMBED
@@ -984,6 +1008,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
                 embeddingSize = info.integer();
                 takesAudio = info.bool();
                 audioRate = info.integer();
+                noGpu = info.bool();
             } catch (RuntimeException | Error e) {
                 if (r != null) r.close();
                 if (ownsWorker) worker.close();
@@ -1003,6 +1028,11 @@ public final class LlamaModel implements FailableModel, GpuWork {
             return;
         }
         remote = null;
+        // where it runs (#1436): a CPU-light model on the CPU on a machine with no GPU, saying so; any other refused there
+        // as its library is, unless the CPU is allowed. Its library bound for it, so that a first load lets it in.
+        boolean light = cpuLight(mode, gguf);
+        NativeLibrary lib = light ? CpuPlacement.light(() -> n().lib) : n().lib;
+        noGpu = lib.requireGpuFor(name, light);
         // a pool's load reports how far it has got (LoadProgress), from the engine's own load callback
         reportLoad(LoadProgress.current().map(LoadProgress::fraction).orElse(MemorySegment.NULL));
         try {
