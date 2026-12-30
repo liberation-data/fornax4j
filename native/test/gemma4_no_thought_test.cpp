@@ -5,7 +5,7 @@
 // grammar now allows only an empty thought there, as the 31B template writes in its generation prompt, and the empty
 // one still parses to the answer as content; with thinking on, a thought is allowed as before.
 // On llama.cpp's copy of the 31B template (models/templates), as it is and without the empty thought it writes for
-// thinking off, which is E4B's case. Given Gemma 4's GGUF too, its vocabulary alone is loaded (no weights, no backend),
+// thinking off, which is E4B's case; and on E4B's own, read from its GGUF (native/test/templates). Given Gemma 4's GGUF too, its vocabulary alone is loaded (no weights, no backend),
 // and the grammar and reply are its own template's and tokens, as a loaded model's are.
 #include "chat.h"
 #include "common.h"
@@ -117,7 +117,7 @@ static int check(const common_chat_templates * t, bool closes) {
     return 0;
 }
 
-// gemma4_no_thought <llama.cpp's Gemma 4 31B template> [Gemma 4's GGUF]
+// gemma4_no_thought <llama.cpp's Gemma 4 31B template, or E4B's> [Gemma 4's GGUF]
 int main(int argc, char ** argv) {
     if (argc != 2 && argc != 3) { printf("usage: gemma4_no_thought <template.jinja> [model.gguf]\n"); return 2; }
     if (argc == 3) {
@@ -136,6 +136,15 @@ int main(int argc, char ** argv) {
         return rc;
     }
     const std::string closed = read(argv[1]);
+    CHECK(!closed.empty());
+    if (closed.find(R"({{- '<|channel>thought\n<channel|>' -}})") == std::string::npos) {
+        // a template that writes no empty thought for thinking off, E4B's own (native/test/templates)
+        auto t = common_chat_templates_init(nullptr, closed);
+        CHECK(session(t.get(), false)->generation_prompt().find("<channel|>") == std::string::npos);
+        if (check(t.get(), false) != 0) return 1;
+        printf("ok\n");
+        return 0;
+    }
     std::string open = closed;
     replace_all(open, R"({{- '<|channel>thought\n<channel|>' -}})", "");
     CHECK(open != closed);   // the 31B template writes the empty thought for thinking off: taken out, it is E4B's case
