@@ -37,7 +37,8 @@ import java.util.Optional;
  *
  * <p>On Linux, a library built for a GPU (Vulkan, HIP, CUDA), and on Windows one built for Vulkan, refuses to start
  * on a machine where that GPU runtime finds no GPU, since its engine would otherwise run on the CPU without a word,
- * and says what to install. Set
+ * and says what to install. A CPU-light
+ * model's load is let in there, to run on the CPU and say so ({@link #requireGpuFor}). Set
  * {@code -Dfornax.allowCpu=true} (or {@code FORNAX_ALLOW_CPU=true}) to run on the CPU anyway, read as each library
  * loads. Once a GPU build has run on the CPU so, that stays allowed for the JVM's life: the library stays loaded
  * ({@link #require}). See {@link GpuCheck}.
@@ -109,6 +110,23 @@ public final class NativeLibrary {
         NativeLibrary lib = openAndRecord(name);
         GpuCheck.requireGpu(lib.path, sharedAdvice());
         return lib;
+    }
+
+    /**
+     * Where a model loaded on this library runs, decided for each load (#1436): true when it runs on the CPU for want of
+     * a GPU. A GPU build on a machine whose GPU runtime finds no GPU runs a CPU-light model
+     * ({@link org.fornax4j.hub.ModelSet.Kind#cpuLight(long)}) on the CPU, and logs "{@code model}: running on the CPU:
+     * no GPU found"; it refuses any other model as {@link #load} refuses the library, unless {@code fornax.allowCpu}
+     * lets it run there too. False for a CPU build, on macOS, with a GPU, and where Fornax can't tell. Bind the library
+     * for a CPU-light model's load with {@link org.fornax4j.internal.CpuPlacement#light}, so that its first load, if
+     * this is it, lets it in.
+     *
+     * @param model the model's name, as the log says it
+     * @throws UnsatisfiedLinkError for a model that isn't CPU-light, with no GPU, the CPU not allowed
+     */
+    public boolean requireGpuFor(String model, boolean cpuLight) {
+        return GpuCheck.requireGpuFor(path, model, cpuLight, NativesLatch.JVM, sharedAdvice(),
+                message -> System.getLogger(NativeLibrary.class.getName()).log(System.Logger.Level.INFO, message));
     }
 
     /**

@@ -1353,8 +1353,10 @@ class FornaxServerTest {
         // sizes not known: left out, not null or -1, as a client takes a size there as known
         Map<?, ?> klein = (Map<?, ?>) get(j, "data", 1);
         assertFalse(klein.containsKey("size_bytes") || klein.containsKey("disk_bytes"), klein.toString());
+        assertEquals("gpu", get(j, "data", 0, "runs_on"), "where a loaded model runs (#1436)");
+        assertFalse(klein.containsKey("runs_on"), "not known for one not loaded: left out");
         assertEquals(List.of("id", "object", "created", "owned_by", "title", "kind", "loaded", "state", "resident_bytes",
-                "size_bytes", "disk_bytes", "pinned", "context_length", "max_context_length", "capabilities"),
+                "size_bytes", "disk_bytes", "pinned", "runs_on", "context_length", "max_context_length", "capabilities"),
                 List.copyOf(((Map<?, ?>) get(j, "data", 0)).keySet()), "the sizes beside resident_bytes");
         assertEquals("flux2-klein", get(json(getPath("/v1/models/flux2-klein")), "id"));
         assertEquals(404, getPath("/v1/models/nope").statusCode());

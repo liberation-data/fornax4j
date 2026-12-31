@@ -24,4 +24,11 @@ public interface GpuWork {
      * batch work back.
      */
     default boolean onGpu() { return true; }
+
+    /**
+     * Whether it runs on the CPU, as a model's listing says it ({@code runs_on}, #1436): a CPU build's, a CPU-light
+     * model's loaded on the CPU on a machine with no GPU, and one the CPU was allowed for there. By default, not
+     * {@link #onGpu}, or a GPU build of this JVM's natives let run on the CPU ({@code fornax.allowCpu}).
+     */
+    default boolean onCpu() { return NativesLatch.JVM.onCpu(this); }
 }

@@ -52,7 +52,8 @@ Everything on the [Introduction](/docs/#status)'s results table ran on Vulkan, o
 
 **Running it** needs your GPU's Vulkan driver and the Vulkan loader. Desktop Linux usually has both; see
 [Installing GPU drivers](/docs/gpu-drivers/) if not. Fornax4j won't quietly fall back to the CPU: with no GPU it stops and
-says what to install.
+says what to install. Only small embedding models and rerankers
+[load on the CPU there](/docs/gpu-drivers/#embedding-models-and-rerankers-run-on-the-cpu), and their load says so.
 
 **The driver's compute timeout.** A GPU driver resets a GPU that runs one piece of work for too long (amdgpu: 2 s),
 and the work in flight is lost. Fornax4j gives ggml's Vulkan backend a time budget per submission to the GPU,

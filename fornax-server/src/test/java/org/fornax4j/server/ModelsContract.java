@@ -339,7 +339,7 @@ abstract class ModelsContract {
         String id = reranker().toString();
         ModelInfo pinned = fornax.pin(id);
         assertEquals(new ModelInfo(id, Set.of(Capability.RERANK), ModelInfo.State.LOADED, size(id), size(id), disk(id), true,
-                null, -1, -1, "rerank"), pinned);
+                null, -1, -1, "rerank", null, List.of(), ModelInfo.GPU), pinned);
         assertTrue(pinned.residentBytes() >= 300 * MB, pinned.toString());
         assertEquals(pinned, listed().get(id));
         assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(id).state());
@@ -370,7 +370,7 @@ abstract class ModelsContract {
         String id = separator().toString();
         ModelInfo pinned = fornax.pin(id);
         assertEquals(new ModelInfo(id, Set.of(Capability.STEMS), ModelInfo.State.LOADED, size(id), size(id), disk(id), true,
-                null, -1, -1, "stems"), pinned);
+                null, -1, -1, "stems", null, List.of(), ModelInfo.GPU), pinned);
         assertEquals(pinned, listed().get(id));
         assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(id).state());
         assertEquals(ModelInfo.State.LOADED, fornax.load(id).state());
@@ -422,7 +422,7 @@ abstract class ModelsContract {
     @Test void aSongSetLoadsAndPinsAsItsOwnUse() {
         ModelInfo pinned = fornax.pin(SONG);
         assertEquals(new ModelInfo(SONG, Set.of(Capability.SONG), ModelInfo.State.LOADED, size(SONG), size(SONG), disk(SONG), true,
-                null, -1, -1, "song"), pinned);
+                null, -1, -1, "song", null, List.of(), ModelInfo.GPU), pinned);
         assertEquals(pinned, listed().get(SONG));
         assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(SONG).state());
         assertEquals(ModelInfo.State.LOADED, fornax.load(SONG).state());
@@ -440,7 +440,7 @@ abstract class ModelsContract {
                     false, null, -1, -1, "transcription"), listed.get(id), id);
         ModelInfo pinned = fornax.pin(ASR);
         assertEquals(new ModelInfo(ASR, Set.of(Capability.TRANSCRIPTION), ModelInfo.State.LOADED, size(ASR), size(ASR),
-                disk(ASR), true, null, -1, -1, "transcription"), pinned);
+                disk(ASR), true, null, -1, -1, "transcription", null, List.of(), ModelInfo.GPU), pinned);
         assertEquals(pinned, listed().get(ASR));
         assertEquals(List.of("TRANSCRIPTION:" + ASR), fake.loaded);
     }
@@ -609,7 +609,7 @@ abstract class ModelsContract {
         assertTrue(fornax.models(Capability.CHAT).stream().noneMatch(m -> m.id().equals(VIDEO)));
         ModelInfo pinned = fornax.pin(VIDEO);
         assertEquals(new ModelInfo(VIDEO, Set.of(Capability.VIDEO), ModelInfo.State.LOADED, size(VIDEO), size(VIDEO),
-                disk(VIDEO), true, null, -1, -1, "video"), pinned);
+                disk(VIDEO), true, null, -1, -1, "video", null, List.of(), ModelInfo.GPU), pinned);
         assertEquals(List.of("VIDEO:" + VIDEO), fake.loaded);
     }
 

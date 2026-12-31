@@ -47,9 +47,16 @@ interface Engines extends AutoCloseable {
      * ({@code LocalRuntime.voices}): empty where none are known.
      */
     record Listed(String id, String kind, State state, ModelFacts facts, List<String> capabilities, long residentBytes,
-                  long sizeBytes, long diskBytes, boolean pinned, int contextLength, List<Voice> voices) {
+                  long sizeBytes, long diskBytes, boolean pinned, int contextLength, List<Voice> voices, String runsOn) {
         public Listed {
             voices = voices == null ? List.of() : List.copyOf(voices);
+        }
+
+        /** A model of where it runs not known (not loaded): {@code runs_on} left out. The canonical constructor before it. */
+        public Listed(String id, String kind, State state, ModelFacts facts, List<String> capabilities, long residentBytes,
+               long sizeBytes, long diskBytes, boolean pinned, int contextLength, List<Voice> voices) {
+            this(id, kind, state, facts, capabilities, residentBytes, sizeBytes, diskBytes, pinned, contextLength, voices,
+                    null);
         }
 
         /** A model of no voices known. */
@@ -75,7 +82,7 @@ interface Engines extends AutoCloseable {
             boolean downloading = s.status() == Status.DOWNLOADING;
             return new Listed(id, kind, s, facts, capabilities, residentBytes, downloading ? -1 : sizeBytes,
                     downloading ? -1 : diskBytes, pinned, downloading ? -1 : contextLength,
-                    downloading ? List.of() : voices);
+                    downloading ? List.of() : voices, downloading ? null : runsOn);
         }
     }
 

@@ -70,6 +70,8 @@ allow-user-config = true
   `hip`, `cuda`, `metal`, `cpu`). By default Fornax4j's own choice. No app's `FORNAX_BACKEND` reaches the shared server.
 - `allow-cpu`: `true` or `false`, as `FORNAX_ALLOW_CPU` and `-Dfornax.allowCpu` say: whether a GPU build may run on
   the CPU when it finds no GPU. By default `false`. With no GPU, the shared server's error names this key and its file.
+  An embedding model or reranker of at most 1 GB loads on the CPU without it, saying so
+  ([CPU-light models](/docs/gpu-drivers/#embedding-models-and-rerankers-run-on-the-cpu)).
 - `hub-endpoint`: the Hub the shared server downloads models from, as `HF_ENDPOINT` names it: a mirror, or a Hub
   inside your network. An `http` or `https` URL with a host, and nothing after its path (no `?`, `#`, user name or
   password: Fornax4j never sends those). Write a host with letters outside ASCII in its `xn--` (punycode) form. By

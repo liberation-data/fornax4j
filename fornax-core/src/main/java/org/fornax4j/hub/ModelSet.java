@@ -109,6 +109,23 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
             };
         }
 
+        /**
+         * The most a CPU-light model's files may take ({@link #cpuLight(long)}): 1 GB. The catalogue's embedding models
+         * and its reranker are 25 MB (all-MiniLM-L6-v2) to 639 MB (Qwen3 Reranker 0.6B), so each fits with room for a
+         * larger quant of one of them; anything past it is slow enough on a CPU to want the GPU.
+         */
+        public static final long CPU_LIGHT_MAX_BYTES = 1_000_000_000L;
+
+        /**
+         * Whether a model of this kind whose files take {@code bytes} is CPU-light (#1436): small and fast enough on a
+         * CPU that, on a machine with no GPU, it loads there, saying so, where every other model is refused. Embedding
+         * models and rerankers, of at most {@link #CPU_LIGHT_MAX_BYTES}; false for a size not known (negative).
+         */
+        public boolean cpuLight(long bytes) {
+            // tiny speech models may join them (#1435), each kind with its own cap if it needs one
+            return (this == EMBEDDING || this == RERANK) && bytes >= 0 && bytes <= CPU_LIGHT_MAX_BYTES;
+        }
+
         /** {@link #noun()} with its article: "a chat model", "an image model", "an object detector". */
         public String aNoun() {
             String n = noun();

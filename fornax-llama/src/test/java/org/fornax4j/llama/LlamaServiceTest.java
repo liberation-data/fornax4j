@@ -19,6 +19,17 @@ class LlamaServiceTest {
     static final Image RED = new Image(1, 2, new byte[]{(byte) 255, 0, 0, (byte) 255, 0, 0});
     static final Options ODD = new Options(-1, 0f, 0.5f, 0.25f, 42);
 
+    /**
+     * What a worker's model tells its parent once loaded crosses whole, where it runs among it (#1436): a CPU-light
+     * model the worker's load found no GPU for is listed by the parent as on the CPU.
+     */
+    @Test
+    void aWorkersModelTellsItsParentWhetherItRunsOnTheCpu() {
+        for (var info : List.of(new LlamaService.Info(false, 1024, false, -1, true),
+                new LlamaService.Info(true, 0, true, 16000, false)))
+            assertEquals(info, LlamaService.Info.read(info.toBytes()));
+    }
+
     @Test
     void chatJsonCompleteAndDecideArgumentsRoundTrip() {
         var c = LlamaService.ChatJsonCall.read(new Wire.In(

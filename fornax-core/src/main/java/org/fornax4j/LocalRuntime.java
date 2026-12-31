@@ -1075,7 +1075,13 @@ public final class LocalRuntime implements AutoCloseable {
                 : e.loading() ? ModelInfo.State.LOADING : ModelInfo.State.NOT_LOADED;
         return new ModelInfo(id, traits, state, state == ModelInfo.State.NOT_LOADED ? 0 : e.sizeBytes(),
                 sizes.sizeBytes(), sizes.diskBytes(), e != null && e.pinned(), null, contexts.contextLength(),
-                contexts.maxContextLength(), kind, title, voices);
+                contexts.maxContextLength(), kind, title, voices, runsOn(e));
+    }
+
+    /** Where a loaded model runs ({@link ModelInfo#runsOn}): null for one not loaded, or still loading. */
+    static String runsOn(ModelPool.Entry e) {
+        if (e == null || !e.loaded()) return null;
+        return e.onCpu() ? ModelInfo.CPU : ModelInfo.GPU;
     }
 
     /**

@@ -182,6 +182,30 @@ class ManageModelsTest {
         }
     }
 
+    /**
+     * The listing says where each loaded model runs ({@code runs_on}, #1436): a plain string, as {@code kind} is; null
+     * where the server leaves it out (a model not loaded, or a server from before it was listed) or gives a blank.
+     */
+    @Test
+    void theListingSaysWhereEachModelRuns() {
+        reply("GET /v1/models", 200, "{\"object\":\"list\",\"data\":["
+                + "{\"id\":\"bge-m3\",\"kind\":\"embedding\",\"state\":{\"status\":\"loaded\"},\"runs_on\":\"cpu\"},"
+                + "{\"id\":\"qwen3-4b\",\"kind\":\"chat\",\"state\":{\"status\":\"loaded\"},\"runs_on\":\"gpu\"},"
+                + "{\"id\":\"older\",\"state\":{\"status\":\"loaded\"}},{\"id\":\"blank\",\"runs_on\":\" \"},"
+                + "{\"id\":\"odd\",\"runs_on\":7}]}");
+        try (Fornax fornax = remote()) {
+            Map<String, String> runsOn = new java.util.HashMap<>();
+            for (ModelInfo m : fornax.models()) runsOn.put(m.id(), m.runsOn());
+            assertEquals(ModelInfo.CPU, runsOn.get("bge-m3"));
+            assertEquals(ModelInfo.GPU, runsOn.get("qwen3-4b"));
+            assertNull(runsOn.get("older"));
+            assertNull(runsOn.get("blank"));
+            assertNull(runsOn.get("odd"));
+        }
+        assertNull(new ModelInfo("m", Set.of(), ModelInfo.State.LOADED, 0, -1, -1, false, null, -1, -1, "chat", null,
+                List.of()).runsOn(), "a ModelInfo made as before: not known");
+    }
+
     /** A reply to a model route that isn't a model is the server's fault, not a model of no name. */
     @Test
     void anAnswerThatIsntAModelIsTheServersFault() {

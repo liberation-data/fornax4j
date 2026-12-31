@@ -98,12 +98,14 @@ class StudioContextTest {
         var m = listed(QWEN);
         assertEquals(true, m.get("loaded"));
         assertEquals(32768, n(m.get("contextLength")));
+        assertEquals("gpu", m.get("runsOn"), "where it runs while loaded, for the CPU badge (#1436)");
         // a load without a size keeps the size it has
         assertEquals(200, post("/api/models/load", Json.obj("id", QWEN)).statusCode());
         assertEquals(32768, n(listed(QWEN).get("contextLength")));
         // unloaded, it is listed with what a load without a size gives it again
         assertEquals(200, post("/api/models/unload", Json.obj("id", QWEN)).statusCode());
         assertEquals(8192, n(listed(QWEN).get("contextLength")));
+        assertNull(listed(QWEN).get("runsOn"), "not loaded: runs nowhere");
     }
 
     @Test void anotherSizeThanItHasIsAConflictWithTheSizeItHas() throws Exception {

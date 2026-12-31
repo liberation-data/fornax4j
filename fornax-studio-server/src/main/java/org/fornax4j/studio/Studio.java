@@ -6,6 +6,7 @@ import org.fornax4j.MemoryReader;
 import org.fornax4j.ModelPool;
 import org.fornax4j.VariantMismatchException;
 import org.fornax4j.api.Capability;
+import org.fornax4j.api.ModelInfo;
 import org.fornax4j.hub.ModelFacts;
 import org.fornax4j.hub.ModelSet;
 import org.fornax4j.hub.TextEncoders;
@@ -606,6 +607,8 @@ final class Studio implements AutoCloseable, ModelListing {
                     "loaded", loaded, "inUse", e != null && e.inUse() && e.loaded() || variantInUse.contains(m.id()), "loading", loadingNow.contains(m.id()),
                     "lastUsed", e == null ? null : e.lastUsed().toString(), "loadSeconds", loadSeconds.get(m.id()),
                     "stub", stubbed(m.kind()), "license", m.license(), "residentBytes", resident.getOrDefault(m.id(), 0L),
+                    // where it runs while loaded, cpu or gpu, as its pool entry says (#1436): for the page's CPU badge
+                    "runsOn", e != null && e.loaded() ? (e.onCpu() ? ModelInfo.CPU : ModelInfo.GPU) : null,
                     // a chat model whose card says it is a text encoder for image models: which presets take it (#758)
                     "textEncoderFor", catalog.textEncoderFor(m),
                     "capabilities", Catalog.wire(Catalog.traits(m, templates)), "takesContext", takesContext(m),
