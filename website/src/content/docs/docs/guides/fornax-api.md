@@ -590,6 +590,10 @@ How it goes:
      server keeps. One that someone else could change is refused, as sshd's
      StrictModes would: every folder on its path, every link to it and the file itself must be root's or the user's,
      and written by no one else;
+   - on Linux, the launcher the machine's install record names, `/usr/share/fornax4j/install.json`, which a package
+     installed for all users writes (Fornax4j Studio's rpm and deb), checked the same way. A record that names an
+     `app` (Fornax4j Studio's, which it writes on each launch) is passed over once that app has moved or been
+     removed, and with nothing else found, `connect()` throws `InstallMoved`, a `NotInstalled` naming where the app was;
    - `serverCommand(path)`, the fallback: an app that bundles Fornax4j names its own bundled `fornax` here, so the
      server starts on a machine where Fornax4j isn't installed. An installed one comes first, so that the user's
      install, which they keep up to date, serves every app, rather than whichever app's bundled version started first.
@@ -794,7 +798,8 @@ for the server it finds to prove itself and say its version. `start(false)`, to 
 - `NotRunning`: none runs, and `start(false)` said not to start one; `dataDir()` says where it looked.
 - `NotInstalled`: none runs, and no launcher was found (an install record or an installed launcher others could change
   is refused, and the message says why), or the one named isn't an executable file; `searched()` lists where it
-  looked, the install record first.
+  looked, the install record first. `InstallMoved`, a `NotInstalled`, is one where the only install found was an
+  app's that has moved or been removed since it last ran: `record()` names its install record, `app()` where it was.
 - `IncompatibleServer`: the server's version isn't in the range; `found()`, `wanted()`, `url()` and `pid()`.
 - `ServerStartFailed`: the launcher didn't start one. `exitCode()` is 1 for a server that exited before serving, 2
   for a usage mistake (a launcher from before `--detach`, likely), or any other code it exited with (-1 where it

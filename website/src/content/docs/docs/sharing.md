@@ -169,6 +169,7 @@ apart, and say them to the person in its own words:
 | State | Java | What the app says |
 |---|---|---|
 | Not installed | `NotInstalled` (`searched()`) | Offer to install it (section 3). |
+| Installed by an app that has since moved or been removed | `InstallMoved`, a `NotInstalled` (`record()`, `app()`) | Open that app once, where it now is, or install Fornax4j (section 3). |
 | Not running, and the app chose not to start it | `NotRunning` | Offer to start it. |
 | Running, wrong version | `IncompatibleServer` (`found()`, `wanted()`) | The version found and the one needed (section 4). |
 | Failed to start | `ServerStartFailed` (`exitCode()`, `output()`) | The reason, from the end of the output. |
@@ -202,11 +203,15 @@ It doesn't search `PATH`: a `fornax` there may be another program of that name. 
 3. `current/bin/fornax` in `$FORNAX_HOME` when that is set; else in `~/.local/share/fornax`, then in
    `$XDG_DATA_HOME/fornax`. This finds an install from before the record.
 4. `fornax` in `$FORNAX_BIN_DIR`, by default `~/.local/bin/fornax`.
-5. The app's own launcher, `serverCommand(path)`, for a machine where Fornax4j isn't installed.
+5. On Linux, the launcher the machine's install record names: `/usr/share/fornax4j/install.json`, in the same format,
+   which a package installed for all users writes (Fornax4j Studio's rpm and deb name `/usr/bin/fornax`). It is taken
+   only as the account's record is. Not on macOS or Windows, where an app can be moved: there the app writes the
+   account's record (below).
+6. The app's own launcher, `serverCommand(path)`, for a machine where Fornax4j isn't installed.
 
 `~` is the account's home as the OS records it, never `HOME`. `FORNAX_HOME`, `FORNAX_BIN_DIR` and `XDG_DATA_HOME` are
 read from the calling app's environment, as its own choices; one that isn't a full path counts as unset. A launcher
-from steps 2–4 is passed over when it isn't an executable file, and refused, on Linux and macOS, when someone else
+from steps 2–5 is passed over when it isn't an executable file, and refused, on Linux and macOS, when someone else
 could change it. It runs the launcher as `<launcher> server --detach --wait <seconds> --data-dir <data directory>`
 ([Join the shared server](/docs/guides/fornax-api/#join-the-shared-server)).
 
@@ -218,6 +223,18 @@ example (the path, version and time are made up):
 {"format": 1, "launcher": "/home/jo/.local/share/fornax/fornax-cli-0.4.13/bin/fornax", "version": "0.4.13",
  "installedBy": "install.sh", "installedAt": "2026-12-25T01:02:03Z"}
 ```
+
+An app that can be moved, as Fornax4j Studio can on macOS, adds `app`: the full path of the folder its launcher depends
+on (the `.app` bundle, or its install folder). It writes the record on each launch, as the user, naming a launcher of
+its own in its settings folder, which stays put when the app moves. It writes the record only where there is none or
+where the one there is its own (the same `installedBy`), so an install made by an installer is left alone. Any record
+that names an `app`, the account's or the machine's and whatever its `installedBy`, is passed over when `app`, links
+followed, isn't a folder (it is missing, a file, or a link to nothing), or when its launcher, links followed, isn't an
+executable file: the app has moved or been removed since it last ran. A record whose `app` isn't a full path is
+refused. The `app` check only says whether the app is there; it vouches for nothing, and the launcher is checked as any
+record's is. When nothing else is found, `connect()` fails with `InstallMoved`, a `NotInstalled` that names the record
+and the app's old place, so an app can say "open Fornax4j Studio once to fix this" rather than that Fornax4j isn't
+installed.
 
 <a id="rule-3-1" href="#rule-3-1">**Rule 3.1**</a> `installedBy` says which installer or package manager owns the
 install. The server reports it as `installed` in

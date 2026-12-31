@@ -39,7 +39,8 @@ import java.util.ServiceLoader;
  * and goes on; one run with {@code --illegal-native-access=deny} refuses them, an {@link Unknown} here that says so.
  *
  * <p>For Fornax4j's own tests, which can't write in the real account's home, a {@link Source} found by
- * {@link ServiceLoader} may give the home in place of the OS. Only the tests' sources declare one (a provider and its
+ * {@link ServiceLoader} may give the home in place of the OS, and a folder in place of {@code /} for the machine's
+ * install record ({@link #systemRoot}), so that no test runs the machine's own. Only the tests' sources declare one (a provider and its
  * {@code META-INF/services} file under {@code src/test}); the build fails a published jar or distribution that holds
  * either (scripts/PublishedJars.java). There is no system property or environment variable for it.
  *
@@ -56,6 +57,13 @@ public final class AccountHome {
     public interface Source {
         /** The account's home, a full path; or null to leave it to the next source, or to the OS. */
         String home();
+
+        /**
+         * A folder that stands in for {@code /} where the machine's install record is looked for
+         * ({@code /usr/share/fornax4j/install.json}), so that a test on a machine with one doesn't run its launcher; or null to
+         * leave it to the next source, or to the real places.
+         */
+        default String systemRoot() { return null; }
     }
 
     /**
@@ -81,6 +89,19 @@ public final class AccountHome {
         String h = home;
         if (h == null) home = h = find(System.getProperty("os.name", ""), sources(), REAL);
         return h;
+    }
+
+    /**
+     * The folder a {@link Source} puts in place of {@code /} for the machine's install record, or null for
+     * the real places: the first that gives one, as for {@link #home()}. No published jar declares a source, so outside
+     * Fornax4j's own tests it is always null.
+     */
+    public static String systemRoot() {
+        for (Source source : sources()) {
+            String root = source.systemRoot();
+            if (root != null) return root;
+        }
+        return null;
     }
 
     /** The OS's calls, apart so that a test can say what each OS's would return. */

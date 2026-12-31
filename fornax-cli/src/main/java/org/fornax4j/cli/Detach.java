@@ -396,14 +396,34 @@ final class Detach {
      * How this {@code fornax} was installed, for the server's {@code GET /v1/info}: the install record's
      * {@code installedBy} ({@code install.sh}) when the record ({@link InstallRecord#recordHomes}, from
      * {@code env} and the account's home, asked of the OS only for a launcher of this run) is taken ({@link InstallRecord#read}) and names this launcher ({@link #LAUNCHER_PROPERTY}, the
-     * same file, links followed); else null, said as {@code unknown}. A server run some other way (an app's own
+     * same file, links followed); else, on Linux, the machine's record ({@link InstallRecord#machineRecord}, under
+     * {@link org.fornax4j.api.internal.AccountHome#systemRoot}'s stand-in for {@code /} in Fornax4j's tests), its
+     * {@code dnf} or {@code apt}, taken ({@link InstallRecord#readMachine}) and naming this launcher alike (#1462); else
+     * null, said as {@code unknown}. A server run some other way (an app's own
      * launcher, a build from source, an app that runs a server itself) is no more the install's for its jars being
      * alike, and a record that names another launcher says nothing about this one.
      */
     static String installedBy(Function<String, String> env, String osName, java.util.function.Supplier<String> userHome) {
         if (launcher(launcher) == null) return null;   // run some other way: the account's home isn't asked for
-        try { return installedBy(launcher, env, osName, userHome.get()); }
+        try {
+            return installedBy(launcher, env, osName, userHome.get(), InstallRecord.machineRecord(osName,
+                    org.fornax4j.api.internal.AccountHome.systemRoot()));
+        }
         catch (org.fornax4j.api.internal.AccountHome.Unknown e) { return null; }   // unknown, as no record can be read
+    }
+
+    /**
+     * {@link #installedBy(String, Function, String, String)}, then the machine's record at {@code machineRecord}
+     * ({@link InstallRecord#machineRecord}, which a Linux package writes; null for none) when the account's says
+     * nothing for this launcher: in the order {@code SharedServer} reads them to start it (#1462).
+     */
+    static String installedBy(String self, Function<String, String> env, String osName, String userHome,
+                              Path machineRecord) {
+        String by = installedBy(self, env, osName, userHome);
+        if (by != null || machineRecord == null) return by;
+        Path me = launcher(self);
+        if (me == null || !Files.exists(machineRecord, LinkOption.NOFOLLOW_LINKS)) return null;
+        return recordedFor(me, machineRecord, true);
     }
 
     /** {@link #installedBy(Function, String, String)} for the launcher at {@code self}, which may be null. */
@@ -413,9 +433,16 @@ final class Detach {
         // the first record there, as SharedServer reads it to start this launcher
         Path home = InstallRecord.recordHomes(env, osName, userHome).stream()
                 .filter(h -> Files.exists(h.resolve(InstallRecord.FILE), LinkOption.NOFOLLOW_LINKS)).findFirst().orElse(null);
-        if (home == null) return null;
+        return home == null ? null : recordedFor(me, home.resolve(InstallRecord.FILE), false);
+    }
+
+    /**
+     * The installer the record at {@code file} names when it is taken (the account's, or {@code machine}'s
+     * {@link InstallRecord#readMachine}) and names {@code me}, links followed; else null.
+     */
+    private static String recordedFor(Path me, Path file, boolean machine) {
         try {
-            Optional<InstallRecord> r = InstallRecord.read(home.resolve(InstallRecord.FILE));
+            Optional<InstallRecord> r = machine ? InstallRecord.readMachine(file) : InstallRecord.read(file);
             if (r.isEmpty() || r.get().installedBy() == null) return null;
             return Files.isSameFile(me, r.get().launcher()) ? r.get().installedBy() : null;
         } catch (IOException | IllegalArgumentException | UnsupportedOperationException | SecurityException e) {

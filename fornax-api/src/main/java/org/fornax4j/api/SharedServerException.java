@@ -42,11 +42,12 @@ public class SharedServerException extends IllegalStateException {
 
     /**
      * No server is running, and no Fornax4j launcher was found to start one: none named by
-     * {@value SharedServer#SERVER_COMMAND_ENV}, none where the installer puts it (or one there that others could
-     * change, which is refused, saying why), and none named by {@link SharedServer.Options.Builder#serverCommand}.
+     * {@value SharedServer#SERVER_COMMAND_ENV}, none in an install record (the account's, or on Linux the machine's
+     * that a package writes) or where the installer puts it (or one there that others could change, which is refused,
+     * saying why), and none named by {@link SharedServer.Options.Builder#serverCommand}.
      * Or one named by either isn't an executable file, which is said rather than passed over.
      */
-    public static final class NotInstalled extends SharedServerException {
+    public static class NotInstalled extends SharedServerException {
         private static final long serialVersionUID = 1L;
 
         private final String[] searched;   // an array, as a List isn't Serializable
@@ -58,9 +59,33 @@ public class SharedServerException extends IllegalStateException {
 
         /**
          * Where it looked for a launcher, in order, as paths: the install record ({@code install.json}) first, when
-         * one was looked for, then the launchers.
+         * one was looked for, then the launchers, then on Linux the machine's install record.
          */
         public List<String> searched() { return List.of(searched); }
+    }
+
+    /**
+     * A {@link NotInstalled} where the only install found was an app's that has moved or been removed since it was
+     * last opened: its install record names the app's folder ({@code app}), which has gone, or a launcher of the app's
+     * that has. The record isn't followed. Opening the app once, where it now is, writes the record again; so an app
+     * can say that rather than "Fornax4j isn't installed".
+     */
+    public static final class InstallMoved extends NotInstalled {
+        private static final long serialVersionUID = 1L;
+
+        private final String record, app;
+
+        public InstallMoved(String message, List<String> searched, String record, String app) {
+            super(message, searched);
+            this.record = record;
+            this.app = app;
+        }
+
+        /** The install record that names the app, as a path. */
+        public String record() { return record; }
+
+        /** Where the app was when it last wrote the record, as a path. */
+        public String app() { return app; }
     }
 
     /**

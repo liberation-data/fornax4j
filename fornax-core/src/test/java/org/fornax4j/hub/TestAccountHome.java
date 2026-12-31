@@ -21,6 +21,9 @@ public final class TestAccountHome implements AccountHome.Source {
 
     @Override public String home() { return HOME.toString(); }
 
+    /** In place of {@code /} for the machine's install record: a folder in the fake home, with none in it. */
+    @Override public String systemRoot() { return HOME.resolve("no-system-install").toString(); }
+
     /**
      * {@link FornaxHome#sets()}, where every app keeps fine-tune sets (#1261), checked to be in this stand-in's home:
      * a test that keeps sets there removes them after ({@link #clearSets}), as the folder is the JVM's, not the test's.

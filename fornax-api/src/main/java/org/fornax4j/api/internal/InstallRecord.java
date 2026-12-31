@@ -39,11 +39,33 @@ import java.util.regex.Pattern;
  * {@code CompatibilityLine.of(version)}, so the rule lives in one place rather than in install.sh as well. A
  * {@code line} an older record has is ignored, as any field this code doesn't know is.
  *
+ * <p>{@code app} (#1457), optional, is the full path of the folder the launcher depends on, for an app that can be moved
+ * (Fornax4j Studio's {@code .app} on macOS, or its folder elsewhere): Studio writes the record on each launch, naming a
+ * launcher of its own under its settings that it renders with the app's current paths. When the app has moved or been
+ * removed since, that folder is gone, and the record is passed over rather than followed ({@code SharedServer}'s
+ * {@code InstallMoved}). One that names an app by anything but a full path isn't taken.
+ *
  * <p>Internal: it is public only so Fornax's own modules can share it, and may change in any release.
  */
-public record InstallRecord(Path launcher, String version, String installedBy) {
+public record InstallRecord(Path launcher, String version, String installedBy, Path app) {
     public InstallRecord {
         Objects.requireNonNull(launcher, "launcher");
+    }
+
+    /** A record with no {@code app}: an installer's whose launcher stays where it put it. */
+    public InstallRecord(Path launcher, String version, String installedBy) { this(launcher, version, installedBy, null); }
+
+    /**
+     * The machine's record on {@code osName}, which a package installed for all users writes: on Linux
+     * {@code /usr/share/fornax4j/install.json}, under {@code root} in place of {@code /} when it isn't null (a test's
+     * stand-in, {@link AccountHome#systemRoot}); null elsewhere, where an app can be moved and writes the account's
+     * record instead ({@link #app}). Read with {@link #readMachine}; {@code SharedServer} and the server's
+     * {@code installed} both look here.
+     */
+    public static Path machineRecord(String osName, String root) {
+        if (osName == null || !osName.startsWith("Linux")) return null;
+        Path base = root == null ? Path.of("/") : Path.of(root);
+        return base.resolve("usr/share/fornax4j").resolve(FILE);
     }
 
     /** The record's name in {@link #recordHome}. */
@@ -60,6 +82,9 @@ public record InstallRecord(Path launcher, String version, String installedBy) {
 
     /** How a record is checked before it is read: as a file of this account's ({@link TrustedFile#account}). */
     private static final TrustedFile CHECK = TrustedFile.account(RECORD_FILE, "name a launcher of theirs in it");
+
+    /** How the machine's record ({@link #readMachine}) is checked: as a file of the machine's ({@link TrustedFile#machine}). */
+    private static final TrustedFile MACHINE = TrustedFile.machine(RECORD_FILE, "name a launcher of theirs in it");
 
     /**
      * The install home on {@code osName}, where install.sh puts the versions (the record is in {@link #recordHome}), as
@@ -168,8 +193,16 @@ public record InstallRecord(Path launcher, String version, String installedBy) {
      *                                  code doesn't read; why, as a phrase after its name ("as it ...")
      * @throws IOException              when it couldn't be read
      */
-    public static Optional<InstallRecord> read(Path file) throws IOException {
-        Path at = CHECK.check(file);
+    public static Optional<InstallRecord> read(Path file) throws IOException { return read(file, CHECK); }
+
+    /**
+     * {@link #read}, for the machine's record that a package writes for all users ({@code SharedServer}'s system
+     * record): on POSIX checked as {@link #read} checks the account's, root's or this user's and written by no one else.
+     */
+    public static Optional<InstallRecord> readMachine(Path file) throws IOException { return read(file, MACHINE); }
+
+    private static Optional<InstallRecord> read(Path file, TrustedFile check) throws IOException {
+        Path at = check.check(file);
         if (at == null) return Optional.empty();
         var before = Files.readAttributes(at, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
         byte[] content;
@@ -208,7 +241,10 @@ public record InstallRecord(Path launcher, String version, String installedBy) {
         if (launcher == null) throw new IllegalArgumentException("names no launcher by its full path");
         String by = string(m, "installedBy");
         if (!installer(by)) by = null;
-        return new InstallRecord(launcher, string(m, "version"), by);
+        String appText = string(m, "app");
+        Path app = absolute(appText);
+        if (appText != null && app == null) throw new IllegalArgumentException("names an app that isn't a full path");
+        return new InstallRecord(launcher, string(m, "version"), by, app);
     }
 
     /**
