@@ -1402,6 +1402,63 @@ class SharedServerTest {
         assertEquals(List.of(), told);
     }
 
+    /** A machine with only {@code vars}, as {@link #env(Map)}, and launchers installed for all users at {@code system}. */
+    Environment env(Map<String, String> vars, List<Path> system) {
+        Map<String, String> all = new HashMap<>(Map.of("PATH", "/usr/bin:/bin"));
+        all.putAll(vars);
+        return new Environment(all, System.getProperty("os.name"), () -> home().toString(), this::machineConfig,
+                system);
+    }
+
+    /**
+     * A launcher a package installed for all users (#1457: Fornax4j Studio's rpm and deb put one at /usr/bin/fornax,
+     * its Install fornax command on macOS at /usr/local/bin/fornax, with no install record) is found when the account
+     * has none of its own, before the app's own; the account's own comes first; and NotInstalled lists where.
+     */
+    @Test void aLauncherInstalledForAllUsersIsFound() throws Exception {
+        Path local = tmp.resolve("usr/local/bin/fornax"), usr = launcher(tmp.resolve("usr/bin/fornax"), serves(0));
+        List<Path> system = List.of(local, usr);
+        Path app = launcher(tmp.resolve("app/fornax"), serves(0));
+        assertEquals(usr, SharedServer.launcher(null, env(Map.of(), system)));
+        assertEquals(usr, SharedServer.launcher(app, env(Map.of(), system)), "before the app's own");
+        assertEquals(new SharedServer.Found(usr, true, null), SharedServer.found(null, env(Map.of(), system)));
+
+        launcher(local, serves(0));
+        assertEquals(local, SharedServer.launcher(null, env(Map.of(), system)), "in the order given");
+
+        Path mine = launcher(home().resolve(".local/bin/fornax"), serves(0));
+        assertEquals(mine, SharedServer.launcher(null, env(Map.of(), system)), "the account's own first");
+
+        Files.delete(mine);
+        Files.delete(local);
+        Files.delete(usr);
+        var e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env(Map.of(), system)));
+        assertTrue(e.searched().containsAll(List.of(local.toString(), usr.toString())), e.searched().toString());
+        assertTrue(e.getMessage().contains(local + " and " + usr + " (not on PATH)"), e.getMessage());
+    }
+
+    /** One installed for all users is run only when no one else could change it, as the account's are. */
+    @DisabledOnOs(OS.WINDOWS)
+    @Test void aLauncherForAllUsersOthersCouldChangeIsRefused() throws Exception {
+        Path usr = launcher(tmp.resolve("usr/bin/fornax"), serves(0));
+        Path bin = usr.getParent();
+        Files.setPosixFilePermissions(bin, PosixFilePermissions.fromString("rwxrwxrwx"));
+        var e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env(Map.of(), List.of(usr))));
+        assertTrue(e.getMessage().contains("refused " + usr + " as it has a directory on its path, "
+                + bin.toRealPath()), e.getMessage());
+        Path app = launcher(tmp.resolve("app/fornax"), serves(0));
+        assertEquals(app, SharedServer.launcher(app, env(Map.of(), List.of(usr))), "the app's own in its place");
+        Files.setPosixFilePermissions(bin, PosixFilePermissions.fromString("rwxr-xr-x"));
+    }
+
+    /** Where the packages put the launcher: the same on Linux and macOS, and none on Windows yet. */
+    @Test void theLaunchersForAllUsersAreThePackagesPlaces() {
+        List<Path> posix = List.of(Path.of("/usr/local/bin/fornax"), Path.of("/usr/bin/fornax"));
+        assertEquals(posix, SharedServer.systemLaunchers("Linux"));
+        assertEquals(posix, SharedServer.systemLaunchers("Mac OS X"));
+        assertEquals(List.of(), SharedServer.systemLaunchers("Windows 11"));
+    }
+
     /** Windows has no installer yet, so no record is looked for there. */
     @Test void noRecordIsLookedForOnWindows() throws Exception {
         record(installed("0.4.7"), "0.4.7");

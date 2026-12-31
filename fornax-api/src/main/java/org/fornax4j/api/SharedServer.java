@@ -243,12 +243,20 @@ public final class SharedServer {
         private final String osName;
         private final Supplier<String> home;
         private final Supplier<Path> machineConfig;
+        private final List<Path> systemLaunchers;
 
-        Environment(Map<String, String> variables, String osName, Supplier<String> home, Supplier<Path> machineConfig) {
+        Environment(Map<String, String> variables, String osName, Supplier<String> home, Supplier<Path> machineConfig,
+                    List<Path> systemLaunchers) {
             this.variables = Map.copyOf(variables);
             this.osName = osName;
             this.home = once(home);
             this.machineConfig = once(machineConfig);
+            this.systemLaunchers = List.copyOf(systemLaunchers);
+        }
+
+        /** A machine with no launcher installed for all users ({@link #systemLaunchers}). */
+        Environment(Map<String, String> variables, String osName, Supplier<String> home, Supplier<Path> machineConfig) {
+            this(variables, osName, home, machineConfig, List.of());
         }
 
         Environment(Map<String, String> variables, String osName, String home, Path machineConfig) {
@@ -274,6 +282,9 @@ public final class SharedServer {
         String home() { return home.get(); }
 
         Path machineConfig() { return machineConfig.get(); }
+
+        /** Where a launcher installed for all users is looked for ({@link SharedServer#systemLaunchers}). */
+        List<Path> systemLaunchers() { return systemLaunchers; }
 
         /** The shared server's locations on this machine, for this account ({@link SharedLocations#resolve}). */
         SharedLocations locations() {
@@ -596,6 +607,9 @@ public final class SharedServer {
         paths.add(bin.resolve("fornax"));
         return List.copyOf(paths);
     }
+
+    /** STUB for the red test of #1457. */
+    static List<Path> systemLaunchers(String osName) { return List.of(); }
 
     // ---- starting one ----
 
