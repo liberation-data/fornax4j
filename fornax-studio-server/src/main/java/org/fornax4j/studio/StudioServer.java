@@ -1566,14 +1566,14 @@ public final class StudioServer {
      * @throws IllegalStateException for a caption the model left empty or one too long to draw, which is the
      *                               stream's error: the model's answer, not the request, was at fault
      */
-    @SuppressWarnings("try")   // the budget is held for the block, not used in it
     private String upsampled(Sse sse, Catalog.Model m, Map<String, Path> files, String prompt, List<BufferedImage> refs) {
         PromptUpsampler.Loader loader = studio.upsamplers();
         long bytes = PromptUpsampler.bytes(files, loader);
         sse.send("status", Json.obj("state", "upsampling", "model", m.id(), "sizeBytes", bytes, "ranOn", Placement.THIS_COMPUTER));
         // held before the image model's lease, against ModelPool.hold's order: the upsampler runs and is freed first
         try (var held = studio.upsampling(m.id() + " upsampling its prompt", bytes, sse::open)) {
-            return PromptUpsampler.drawable(PromptUpsampler.upsample(files, prompt, refs, loader));
+            // the hold counts against the floor until the upsampler has loaded, its memory taken then (#1428)
+            return PromptUpsampler.drawable(PromptUpsampler.upsample(files, prompt, refs, loader.allocating(held)));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

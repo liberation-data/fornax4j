@@ -292,8 +292,8 @@ costs about 15 µs a call and a microsecond a streamed token. See [Isolation](ht
 
 `ModelPool` keeps models resident between uses, the way ComfyUI does: it unloads idle models least recently used
 first to stay within a memory budget, optionally unloads after an idle timeout, and gives each model one user at a
-time (or as many as its slots). Pinned models stay loaded, every load keeps a free-memory floor, idle models unloaded
-for it too, and a load that doesn't fit goes over the budget only while the floor holds; otherwise it is refused,
+time (or as many as its slots). Pinned models stay loaded, every load keeps a free-memory floor (on a Mac, only one over
+the budget), idle models unloaded for it too, and a load that doesn't fit goes over the budget only while the floor holds; otherwise it is refused,
 saying which models hold the memory.
 
 For servers, `Dispatch` serves many models from a few worker processes: it routes each request to the worker that

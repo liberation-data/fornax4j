@@ -49,7 +49,9 @@ import java.util.function.Supplier;
  *       the budget, least recently used first. If what is left still doesn't fit in the budget, the load may go over it
  *       while the floor holds. Otherwise, and past the budget where free memory can't be read, {@code acquire} throws
  *       {@link NoRoomException}, naming the models that hold the budget. Where free memory can't be read, the budget
- *       alone decides. The budget alone is an estimate, from file sizes; the floor is what keeps the machine usable. A
+ *       alone decides. On a Mac, where what reads as free may read low while a model's file is mapped
+ *       ({@link Memory.Trust#MAY_READ_LOW}), the floor holds only a load over the budget: one within it is let in, with
+ *       a warning in the log where the reading says it would break the floor (#1440). The budget alone is an estimate, from file sizes; the floor is what keeps the machine usable. A
  *       budget over the machine's memory less the floor is allowed, with a warning in the log: the floor, not the
  *       budget, then refuses loads first.</li>
  *   <li>An explicit load and a pin make room as a request's load does, a pin within the pin cap besides ({@link #pin}):
@@ -97,7 +99,7 @@ public final class ModelPool implements AutoCloseable {
          * A load, whoever asks for it (a request, an explicit load, a pin): idle unpinned models are unloaded, least
          * recently used first, to fit it in the budget and keep the machine's free-memory floor, and if it still
          * doesn't fit in the budget, it goes over it only while the floor holds; a load that can't keep the floor is
-         * refused ({@link NoRoomException}).
+         * refused ({@link NoRoomException}), though on a reading that may be low (a Mac's) only over the budget.
          */
         ON_DEMAND,
         /** Only a model already loaded is lent; one that isn't throws {@link NotLoadedException}, and nothing loads. */
@@ -316,6 +318,11 @@ public final class ModelPool implements AutoCloseable {
     /** What requests hold of their own while they run ({@link #hold}): their input and output, apart from any model. */
     private long working;
     /**
+     * What of {@link #working} the requests haven't taken yet ({@link Hold#allocated}): the floor is held against it, as
+     * against loads under way, since the machine's free memory doesn't show it yet. Under budgetLock.
+     */
+    private long unallocated;
+    /**
      * Making room and reserving it are one step: two loads at once can't both take the same free space. Held only
      * around the accounting and the unloading of idle models (which other loads wait for), never while a loader runs,
      * and nothing blocks under it: makeRoom only tries other models' locks.
@@ -428,7 +435,8 @@ public final class ModelPool implements AutoCloseable {
      * Borrows the model under {@code key}, loading it with {@code loader} if it isn't loaded
      * ({@link Admission#ON_DEMAND}).
      * @throws NoRoomException if, even once idle unpinned models are unloaded, it would break the free-memory floor
-     *                         (within the budget or over it), or go over the budget where free memory can't be read
+     *                         (within the budget or over it; on a Mac, only over it), or go over the budget where
+     *                         free memory can't be read
      */
     public <M extends AutoCloseable> Lease<M> acquire(String key, long sizeBytes, Supplier<M> loader) {
         return acquire(key, sizeBytes, 1, loader);
@@ -842,6 +850,9 @@ public final class ModelPool implements AutoCloseable {
      * as a request's load is ({@link Admission#ON_DEMAND}): idle unpinned models are unloaded to make room and keep the
      * machine's floor, and past the budget only while the floor holds. Taken once the request's model is leased, so
      * that its own model, in use, isn't unloaded for it. Closing the hold gives it back; closing it again does nothing.
+     * Until its request has taken its memory ({@link Hold#allocated}), or the hold is closed, it counts against the
+     * machine's floor too, as a load under way does (#1428): else a load let in meanwhile could leave the machine under
+     * its floor once both have their memory.
      *
      * @param what  what holds it, for the refusal to name ("STEMS:htdemucs separating 180 s of audio"); the pool's key
      *              of the model first, so that a refusal tells it by the model's id as a load's does
@@ -854,7 +865,8 @@ public final class ModelPool implements AutoCloseable {
     /**
      * {@link #hold(String, long)}, admitted as {@code admission} says: {@link Admission#ON_DEMAND} as a load is, or, for
      * a host whose requests load nothing ({@link Admission#EXISTING}), unloading nothing: it must fit in the budget and
-     * keep the floor as things are. Unloading the models such a host loaded, for one request's memory, would leave its
+     * keep the floor as things are (on a reading that may be low, a Mac's, fitting in the budget is enough, with a
+     * warning where the reading says it would break the floor: #1440). Unloading the models such a host loaded, for one request's memory, would leave its
      * other requests refused, as not loaded.
      */
     public Hold hold(String what, long bytes, Admission admission) {
@@ -863,16 +875,51 @@ public final class ModelPool implements AutoCloseable {
             if (admission == Admission.ON_DEMAND) makeRoomOrRefuse(what, bytes, null);
             else admitAsThingsAre(what, bytes, "a request's own memory where models load only when told to");
             working += bytes;
+            unallocated += bytes;
         }
-        var given = new java.util.concurrent.atomic.AtomicBoolean();
-        return () -> {
-            if (given.compareAndSet(false, true)) synchronized (budgetLock) { working -= bytes; }
-        };
+        return new Held(bytes);
     }
 
-    /** A request's hold on the budget ({@link #hold}): closing it gives it back, and throws nothing. */
+    /**
+     * A request's hold on the budget ({@link #hold}): closing it gives it back, and throws nothing. Until
+     * {@link #allocated} is called, or it is closed, it counts against the machine's free-memory floor too.
+     */
     public interface Hold extends AutoCloseable {
         @Override void close();
+
+        /**
+         * Says the request has taken the memory held for it, as the machine's free memory now shows: from now on the
+         * hold counts in the budget only, not against the floor a second time. Call it once the memory is allocated, as
+         * once a model the request loads beside its own has loaded; a hold whose memory grows until the request ends
+         * needn't call it. Calling it again, or once the hold is closed, does nothing. By default, nothing: a hold of
+         * nothing counts against nothing.
+         */
+        default void allocated() {}
+    }
+
+    /** {@link #hold}'s hold of {@code bytes}. */
+    private final class Held implements Hold {
+        private final long bytes;
+        private boolean closed, allocated;   // under budgetLock
+
+        Held(long bytes) { this.bytes = bytes; }
+
+        @Override public void allocated() {
+            synchronized (budgetLock) {
+                if (closed || allocated) return;
+                allocated = true;
+                unallocated -= bytes;
+            }
+        }
+
+        @Override public void close() {
+            synchronized (budgetLock) {
+                if (closed) return;
+                closed = true;
+                working -= bytes;
+                if (!allocated) unallocated -= bytes;
+            }
+        }
     }
 
     /** Bytes requests hold now of their own ({@link #hold}), a snapshot. */
@@ -910,7 +957,9 @@ public final class ModelPool implements AutoCloseable {
      * Logs a warning when the budget is over the machine's memory (a container's limit, in one:
      * {@link MemoryReader#allowed}, which the default budget is worked out from) less the pool's floor (the scaled
      * default unless the owner chose one, so the default budget on a 32 GiB machine isn't warned of). Every load keeps
-     * the floor, so with such a budget the floor refuses loads before the budget is full. Not refused: the budget is
+     * the floor, so with such a budget the floor refuses loads before the budget is full; on a reading that may be low
+     * (a Mac's), where the floor refuses only a load over the budget (#1440), the warning says that a load within it may
+     * leave the machine less than the floor free instead. Not refused: the budget is
      * the owner's choice, sizes are estimates, and a machine that runs nothing else may be given all of it. Where the machine's memory can't be read, nothing is said. Said once per
      * process for a budget and floor ({@link #warned}): {@code Fornax.open()} makes a pool each time, and the same
      * settings would otherwise warn on every open.
@@ -919,9 +968,12 @@ public final class ModelPool implements AutoCloseable {
         OptionalLong allowed = memory.allowed();
         if (allowed.isEmpty() || budget <= allowed.getAsLong() - floor) return;
         if (!warned.add(List.of(budget, floor))) return;
+        boolean mayReadLow = memory.room(false).map(Memory.Room::trust).orElse(Memory.Trust.FIRM)
+                == Memory.Trust.MAY_READ_LOW;
         System.getLogger(ModelPool.class.getName()).log(System.Logger.Level.WARNING, "the " + NoRoomException.gb(budget)
-                + " budget is over " + Budget.memory(memory) + " less the "
-                + NoRoomException.gb(floor) + " floor: the floor refuses loads before the budget is full");
+                + " budget is over " + Budget.memory(memory) + " less the " + NoRoomException.gb(floor) + " floor: "
+                + (mayReadLow ? "on macOS the floor refuses only a load over the budget, so a load within it may leave"
+                        + " the machine less than the floor free" : "the floor refuses loads before the budget is full"));
     }
 
     /** Bytes of failed models whose close hasn't returned yet. For tests. */
@@ -1043,17 +1095,41 @@ public final class ModelPool implements AutoCloseable {
      * budget where it can and to keep the floor. Decided before anything is unloaded, on what unloading every idle model
      * would free, so that models aren't unloaded for a load that is then refused; and checked again once they are, on
      * the memory then free. Where free memory can't be read, the budget alone decides: within it a load is let in, past
-     * it refused. Holds budgetLock.
+     * it refused. Where the reading may be low (a Mac's), the floor binds only over the budget (#1440): within it the
+     * load is let in, with a warning ({@link #warnIfTheReadingMayBeLow}), and nothing is unloaded for the floor. Holds
+     * budgetLock.
      *
      * @return the models unloaded for it, in the order unloaded: none where there was room
      */
     private List<Unloaded> makeRoomOrRefuse(String key, long needed, Slot requester) {
-        if (roomMade(needed)) return List.of();
+        Verdict now = admission(needed, 0);
+        if (roomMade(now)) {
+            warnIfTheReadingMayBeLow(key, needed, now);
+            return List.of();
+        }
         long idle = idleBytes(requester);
         admitOrRefuse(key, needed, idle, requester, true);   // as if every idle model were gone, before any is
         List<Unloaded> unloaded = makeRoom(needed, requester);
-        admitOrRefuse(key, needed, 0, requester, true);   // on the memory free once they are: an unload may give less back
+        // on the memory free once they are: an unload may give less back
+        warnIfTheReadingMayBeLow(key, needed, admitOrRefuse(key, needed, 0, requester, true));
         return unloaded;
+    }
+
+    /**
+     * Warns of a load let in within the budget on a reading that may be low ({@link Memory.Trust#MAY_READ_LOW}, a
+     * Mac's), which would leave less than the floor free if it were right (#1440): one warning per load, naming it, the
+     * free memory read and the floor, by the reading it was let in on ({@code admitted}, {@link #admission}'s with
+     * nothing unloadable), not one taken after it. Holds budgetLock.
+     */
+    private void warnIfTheReadingMayBeLow(String key, long needed, Verdict admitted) {
+        Left left = admitted.left();
+        if (admitted.over() || left.trust() != Memory.Trust.MAY_READ_LOW || left.bytes().isEmpty()
+                || left.bytes().getAsLong() >= floor) return;
+        System.getLogger(ModelPool.class.getName()).log(System.Logger.Level.WARNING, key + " ("
+                + NoRoomException.gb(needed) + ") is let in: it fits in the budget, though the "
+                + NoRoomException.gb(left.read()) + " of free memory read would leave less than the "
+                + NoRoomException.gb(floor) + " floor. What is free may read low on macOS while a model's file is mapped,"
+                + " so more may be free than it says");
     }
 
     /** Why the rule ({@link #admission}) refuses a load: failed models' kept memory, or the floor. */
@@ -1068,8 +1144,9 @@ public final class ModelPool implements AutoCloseable {
     /**
      * The one rule every load is let in by (#733): a request's, an explicit one, a pin, and a request's own memory, as
      * {@link #room} weighs them too. With {@code unloadable} bytes of idle models counted as gone, a load of
-     * {@code needed} bytes keeps the machine's free-memory floor (where free memory can be read), and goes over the
-     * budget only where free memory can be read and no failed model keeps memory. Nothing else weighs a load against
+     * {@code needed} bytes keeps the machine's free-memory floor (where free memory can be read, and, on a reading that
+     * may be low, only over the budget: {@link Left#keeps}), and goes over the budget only where free memory can be read
+     * and no failed model keeps memory. Nothing else weighs a load against
      * memory: the pin cap ({@link #checkPinCap}) and a lost device ({@link #refuse}) are checks of their own. Holds
      * budgetLock.
      */
@@ -1077,7 +1154,7 @@ public final class ModelPool implements AutoCloseable {
         Left left = leftAfter(needed, unloadable);
         boolean over = heldBytes() - unloadable + needed > budget;
         Refusal no = over && stranded.bytes() > 0 ? Refusal.KEPT
-                : over && left.bytes().isEmpty() || !left.keeps(floor) ? Refusal.FLOOR : null;
+                : over && left.bytes().isEmpty() || !left.keeps(floor, over) ? Refusal.FLOOR : null;
         return new Verdict(no, over, left);
     }
 
@@ -1085,25 +1162,30 @@ public final class ModelPool implements AutoCloseable {
      * Throws {@link #admission}'s refusal, if it refuses.
      *
      * @param idleFree whether idle models count as free, for the refusal to say: they do for a load that unloads them
+     * @return the verdict, where it lets the load in
      */
-    private void admitOrRefuse(String key, long needed, long unloadable, Slot requester, boolean idleFree) {
+    private Verdict admitOrRefuse(String key, long needed, long unloadable, Slot requester, boolean idleFree) {
         Verdict v = admission(needed, unloadable);
         if (v.refusal() == Refusal.KEPT) throw noRoom(key);
         if (v.refusal() == Refusal.FLOOR) throw floorRefusal(key, needed, v, unloadable, requester, idleFree);
+        return v;
     }
 
     /**
      * Whether a load of {@code needed} bytes needs nothing unloaded: it fits in the budget and keeps the floor as things
-     * are. What making room unloads for, and stops at. Holds budgetLock.
+     * are (on a reading that may be low, fitting in the budget is enough: {@link Left#keeps}). What making room unloads
+     * for, and stops at. Holds budgetLock.
      */
-    private boolean roomMade(long needed) {
-        return heldBytes() + needed <= budget && leftAfter(needed, 0).keeps(floor);
-    }
+    private boolean roomMade(long needed) { return roomMade(admission(needed, 0)); }
+
+    /** {@link #roomMade(long)}, by {@link #admission}'s verdict with nothing unloadable: let in, within the budget. */
+    private static boolean roomMade(Verdict now) { return now.refusal() == null && !now.over(); }
 
     /**
      * What a load or a pin of {@code neededBytes} would find now, as the load's own check finds it, without loading or
      * unloading anything: the budget free for it, counting the idle unpinned models it would unload as free, and whether
-     * it would be let in (within that or over the budget, keeping the machine's floor either way); and for a pin, the
+     * it would be let in (within that or over the budget, keeping the machine's floor either way, though on a reading
+     * that may be low, a Mac's, only over the budget: #1440); and for a pin, the
      * pin cap and whether it would be let in within that too, as {@link #pin}'s own check finds it. The model under {@code key}, if it
      * is loaded, counts as unloaded, its size free, and if it is pinned, its pin as unpinned, as a refusal of its pin
      * counts only the other pinned models: what a client weighing another size for it (an estimate) needs, as it would
@@ -1112,7 +1194,7 @@ public final class ModelPool implements AutoCloseable {
      * @param budgetBytes the pool's whole budget
      * @param freeBytes   the budget free for it, the idle unpinned models counted as unloaded, never negative
      * @param fits        whether it would be let in: leaving the machine its floor, within {@code freeBytes} or over
-     *                    the budget
+     *                    the budget (within it, on a reading that may be low, without the floor: {@link #admission})
      * @param pinCapBytes the most the pinned models may take together
      * @param pinnedBytes what the other pinned models hold of the pin cap
      * @param inPinCap    whether a pin of it would be within the pin cap, beside {@code pinnedBytes}
@@ -1164,7 +1246,7 @@ public final class ModelPool implements AutoCloseable {
         if (needed > free)
             throw noRoomFor(what, needed, free, ". Nothing is unloaded to make room for " + forWhat + ":"
                     + " unload or unpin a model first, or raise the budget", null);
-        admitOrRefuse(what, needed, 0, null, false);
+        warnIfTheReadingMayBeLow(what, needed, admitOrRefuse(what, needed, 0, null, false));
     }
 
     /**
@@ -1206,7 +1288,7 @@ public final class ModelPool implements AutoCloseable {
     /**
      * The refusal of a load that would leave the machine under its floor, or go over the budget where free memory can't
      * be read: {@link #admission}'s, with {@code unloadable} bytes of idle models counted as gone. Where the reading may
-     * be low (a Mac's), the load is refused all the same, and the refusal says so.
+     * be low (a Mac's), only a load over the budget is refused for the floor, and the refusal says so.
      */
     private NoRoomException floorRefusal(String key, long needed, Verdict v, long unloadable, Slot requester,
                                          boolean idleFree) {
@@ -1274,21 +1356,30 @@ public final class ModelPool implements AutoCloseable {
      * The machine's memory left free once the model has loaded, which the floor is held against; empty where free memory
      * can't be read. It is what is free for this process (within its container's limit, if any), read now, as an unload
      * frees what the system says it did and no more; plus what unloading {@code freed} bytes of idle models would give
-     * back; less the model, and less the loads under way, which haven't taken all of theirs yet.
+     * back; less the model, and less the loads under way and the holds whose requests haven't taken their memory yet
+     * ({@link Hold#allocated}), which the reading doesn't show yet. Holds budgetLock.
      */
     private Left leftAfter(long needed, long freed) {
         var room = memory.room(false);
-        return room.isEmpty() ? new Left(OptionalLong.empty(), Memory.Trust.FIRM)
-                : new Left(OptionalLong.of(room.get().free() + freed - reservedBytes() - needed), room.get().trust());
+        return room.isEmpty() ? new Left(OptionalLong.empty(), Memory.Trust.FIRM, 0)
+                : new Left(OptionalLong.of(room.get().free() + freed - reservedBytes() - unallocated - needed),
+                        room.get().trust(), room.get().free());
     }
 
     /**
-     * The machine's memory left free once a model has loaded ({@link #leftAfter}), empty where it can't be read, and
-     * how far the reading it came from can be trusted ({@link Memory.Trust#MAY_READ_LOW} on a Mac).
+     * The machine's memory left free once a model has loaded ({@link #leftAfter}), empty where it can't be read, how far
+     * the reading it came from can be trusted ({@link Memory.Trust#MAY_READ_LOW} on a Mac), and the free memory that
+     * reading said ({@code read}, 0 where it can't be read).
      */
-    private record Left(OptionalLong bytes, Memory.Trust trust) {
-        /** Whether it keeps the floor: free memory that can't be read can't be held to it. */
-        boolean keeps(long floor) { return bytes.isEmpty() || bytes.getAsLong() >= floor; }
+    private record Left(OptionalLong bytes, Memory.Trust trust, long read) {
+        /**
+         * Whether it keeps the floor, for a load that goes {@code over} the budget or doesn't: free memory that can't be
+         * read can't be held to it, and a reading that may be low holds only a load over the budget to it (#1440), as
+         * within the budget it would refuse loads the machine has room for.
+         */
+        boolean keeps(long floor, boolean over) {
+            return bytes.isEmpty() || !over && trust == Memory.Trust.MAY_READ_LOW || bytes.getAsLong() >= floor;
+        }
     }
 
     /**

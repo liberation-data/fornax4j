@@ -1109,12 +1109,15 @@ An alias in any case (`QWEN3-4B`) is the same model as its catalogue id (`qwen3-
 A model is loaded on first use (unless [`--load explicit`](#loading-only-when-told-to---load-explicit)) and kept loaded in a [`ModelPool`](/docs/guides/model-pool/): within `--budget-gb` (models' file sizes, plus a llama.cpp chat model's KV cache for its context and slots), the least recently used are
 unloaded to make room, and a model unused for `--idle-minutes` is unloaded. Every load keeps a free-memory floor (an
 eighth of the machine's memory, or of a container's limit in one, and at least 16 GiB, but at most a quarter), within
-the budget too: idle models are unloaded to keep it as they are to fit the budget. If the models in use still leave too
+the budget too (on a Mac, where what reads as free may read low while a model's file is mapped, only over it: a load
+within the budget that would break the floor is let in, with a warning in the log): idle models are unloaded to keep it
+as they are to fit the budget. If the models in use still leave too
 little of the budget, a model goes over it while the floor holds; otherwise the request gets a `409` with code `insufficient_memory`, whose
 message says what the model needs, what is free and which models hold the rest, and whose `x-should-retry: false`
 header keeps OpenAI's clients from sending it again by themselves: it goes through only once memory is freed. A `--budget-gb` over the machine's
 memory less that floor (120 on a 121 GB machine, whose floor is 16 GB) is allowed, but the server logs a warning at
-start: the floor refuses loads before the budget is full. A model answers one
+start: the floor refuses loads before the budget is full (on a Mac: a load within the budget may leave the machine
+less than the floor free). A model answers one
 request at a time; others wait for it, unless it has slots (below).
 
 ### What `GET /v1/models` lists
@@ -1914,7 +1917,7 @@ fornax-api's `ServerDiscoveryTest`.
   "url": "http://127.0.0.1:54154",
   "port": 54154,
   "pid": 41237,
-  "version": "0.4.11",
+  "version": "0.4.12",
   "token": "kM3v...43 characters, base64url, no padding",
   "started": "2026-12-18T05:12:09Z",
   "pidStarted": "2026-12-18T05:12:07.412Z"
@@ -2024,11 +2027,11 @@ token, a client asks the server itself, sending the token (or a key) as every ro
 it:
 
 ```json
-{"version": "0.4.11", "line": "0.4", "plugins": [{"name": "echo", "version": "1.2.3"}], "installed": "unknown"}
+{"version": "0.4.12", "line": "0.4", "plugins": [{"name": "echo", "version": "1.2.3"}], "installed": "unknown"}
 ```
 
 `version` is the server's own, as `server.json` says it (`dev` for a build run from source outside its jar). `line` is
-the versions it can be mixed with: `0.y` before 1.0, as a minor release may break what the one before did (`0.4.11` is
+the versions it can be mixed with: `0.y` before 1.0, as a minor release may break what the one before did (`0.4.12` is
 on `0.4`, `0.10.0` on `0.10`), the major version from 1.0 (`1.2.3` is on `1`); a `-SNAPSHOT` or other suffix doesn't
 change it, and it is `null` for `dev`. In Java, fornax-api's `CompatibilityLine.of(version)` gives it by the same rule.
 `plugins` is each [plugin](/docs/guides/server-plugins/)'s `name` and `version` (`null` where its jar doesn't say), `[]`

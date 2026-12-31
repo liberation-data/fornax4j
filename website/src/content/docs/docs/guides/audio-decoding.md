@@ -39,7 +39,7 @@ val ffmpeg = when {
 }
 
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.4.11"))
+    implementation(platform("org.fornax4j:fornax-bom:0.4.12"))
     implementation("org.fornax4j:fornax-av")
     runtimeOnly("org.fornax4j:fornax-ffmpeg-$ffmpeg")
 }

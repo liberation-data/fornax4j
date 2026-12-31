@@ -188,6 +188,41 @@ class PromptUpsamplerTest {
                 "pup-mmproj", Files.writeString(dir.resolve("mmproj.gguf"), "123456")), loader), "its files' bytes, by default");
     }
 
+    /**
+     * A loader {@link PromptUpsampler.Loader#allocating} a hold tells it the memory is taken once the model has loaded,
+     * and not before, nor when the load fails (#1428): the hold counts against the pool's floor until then. Its size is
+     * the loader's.
+     */
+    @Test void allocatingTellsTheHoldOnceTheModelHasLoaded() {
+        List<String> said = new ArrayList<>();
+        boolean[] fail = {false};
+        PromptUpsampler.Loader loader = new PromptUpsampler.Loader() {
+            @Override public PromptUpsampler.Model load(Path gguf, Path mmproj) {
+                said.add("load");
+                if (fail[0]) throw new IllegalStateException("no memory");
+                return new PromptUpsampler.Model() {
+                    @Override public String chatJson(String requestJson, List<BufferedImage> images) { return "{}"; }
+
+                    @Override public void close() {}
+                };
+            }
+
+            @Override public long bytes(Path gguf, Path mmproj) { return 42; }
+        };
+        org.fornax4j.ModelPool.Hold held = new org.fornax4j.ModelPool.Hold() {
+            @Override public void allocated() { said.add("allocated"); }
+
+            @Override public void close() {}
+        };
+        var allocating = loader.allocating(held);
+        allocating.load(Path.of("a.gguf"), Path.of("b.gguf"), org.fornax4j.Worker.Options.DEFAULT).close();
+        assertEquals(List.of("load", "allocated"), said);
+        assertEquals(42, allocating.bytes(Path.of("a.gguf"), Path.of("b.gguf")));
+        fail[0] = true;
+        assertThrows(IllegalStateException.class, () -> allocating.load(Path.of("a.gguf"), Path.of("b.gguf")));
+        assertEquals(List.of("load", "allocated", "load"), said);
+    }
+
     /** The set an upsampler is found by, by name: flux3-klein's id or alias, and no other set; and how to pull it. */
     @Test void theSetWithAnUpsamplerIsFoundByName() {
         var klein = PromptUpsampler.set("image:flux3-klein").orElseThrow();

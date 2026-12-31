@@ -1,5 +1,133 @@
 # Changelog
 
+## 0.4.12 (2026-12-31)
+
+Making room for a model now works the same way for every load: an explicit load and a pin unload idle models as a
+request's load does, and every load keeps the machine's free-memory floor, within the budget too (on macOS, only a
+load over it), with a request's own memory counted until it has it
+([#733](https://github.com/liberation-data/fornax4j/issues/733),
+[#1428](https://github.com/liberation-data/fornax4j/issues/1428),
+[#1440](https://github.com/liberation-data/fornax4j/issues/1440)). A request that loads its model is told what was
+unloaded for it and about how long the load will take. Gemma 4 E4B no longer thinks with thinking off
+([#1392](https://github.com/liberation-data/fornax4j/issues/1392)), IBM's Granite 4.2 8B is in the catalogue, an app
+can put a model file it ships into the cache, and Fornax4j Studio's backend can save to folders the person chooses.
+
+### Behaviour changes
+
+- **Breaking:** `ModelPool.Admission.STRICT` is removed, with no deprecation release first: an explicit load and a pin
+  now make room the way a request's load does. `POST /v1/models/{id}/load` and `/pin`, fornax-api's `Fornax.load` and
+  `Fornax.pin` (in-process and on a Fornax4j Server), and Studio's Load and Pin, on this computer and with a server
+  alike, unload idle models that aren't pinned, least recently used first, never one in use; a pin stays within the pin
+  cap, in which no unload makes room. Where it still doesn't fit, it goes over the budget only while the machine keeps
+  its free-memory floor, as a request's load does, and is refused otherwise. Before, an explicit load or a pin unloaded nothing and was refused unless it fit as things stood. With
+  `--load explicit`, a model unloaded so is refused to requests (`model_not_loaded`) until it is loaded again: pin the
+  models clients need. The server logs each model a load or pin unloads ("unloaded qwen3-4b to make room for
+  flux2-klein"), as its load report names them: only those its caller may know of. Code that passed `STRICT` to
+  `ModelPool.acquire` or `hold` passes `ON_DEMAND`, or `EXISTING` for a model loaded already (a hold with `EXISTING`
+  unloads nothing, as a strict hold did). `ModelPool.room` and the estimate (`Fornax.estimate`,
+  `GET /v1/models/{id}/estimate`) weigh a load the same way: `available_bytes` counts the idle unpinned models as free,
+  and `fits` says whether the load would be let in, over the budget with the floor kept included
+  ([#733](https://github.com/liberation-data/fornax4j/issues/733)).
+- **Every load keeps the free-memory floor, within the budget too:** a request's load, an explicit load, a pin and a
+  request's own memory (`ModelPool.hold`). Idle unpinned models are unloaded to keep it, least recently used first,
+  as they are to fit the budget, never one in use or pinned; a load that still can't keep it is refused
+  (`insufficient_memory`, "It fits in the budget, but would leave 3.9 GB of the machine's memory free, under the
+  4 GB kept for the rest of it"). Before, a request's load within the budget wasn't held to the floor, and could leave
+  the machine less than that free; a load may still go over the budget while the floor holds. Where free memory can't
+  be read, the budget alone decides, as before. On macOS, where what reads as free may read low while a model's file is
+  mapped, the floor refuses only a load over the budget, and the refusal says the reading may be low; a load within
+  the budget that the reading says would break the floor is let in, unloading nothing for the floor, and the pool logs
+  a warning naming the model, the free memory read and the floor
+  ([#1440](https://github.com/liberation-data/fornax4j/issues/1440)). The estimate's `fits` says the same. A budget
+  over the machine's memory less the floor still logs a warning, which now says the floor refuses loads before the
+  budget is full (on macOS, that a load within the budget may leave the machine less than the floor free)
+  ([#733](https://github.com/liberation-data/fornax4j/issues/733)).
+- **A request's own memory counts against the free-memory floor until the request has taken it:** a hold
+  (`ModelPool.hold`), which counted in the budget, didn't count against the floor, which reads the machine's free
+  memory, before its request had allocated: a load let in meanwhile could leave the machine under its floor once both
+  had their memory (with 600 free and a floor of 500, a hold of 80 and then a load of 80 left 440). A hold now counts
+  against the floor too, as a load under way does, until it is closed or `ModelPool.Hold.allocated()` says its request
+  has its memory, once the machine's free memory shows it. Fornax4j's prompt upsampler says so once its model has loaded,
+  in-process and in Studio; stem separation and transcription, whose memory grows until they end, count until they
+  end ([#1428](https://github.com/liberation-data/fornax4j/issues/1428)).
+- `ListenOptions` has two new last components, `progressEvery` and `onProgress`: a record pattern on it names seven
+  components now, and a call to its canonical constructor gives seven; the accessors and the five-argument constructor
+  are kept and unchanged. Its equality now takes in the progress listener
+  ([#1181](https://github.com/liberation-data/fornax4j/issues/1181)).
+
+### Memory and loading
+
+- A request that loads its model is told what was unloaded to make room for it and about how long the load will take:
+  fornax-api's `LoadReport`, on a streamed chat's `LOADING` delta (`ChatDelta.loadReport()`) and on a clip's `LOADING`
+  progress (`VideoProgress.loadReport()`), in-process and from a Fornax4j Server alike. Its `unloaded` lists each model
+  unloaded, least recently used first, with the bytes it held and how long it took to load last; `expectedLoad` is the
+  median of the model's own last loads, else an estimate from its size. A server puts it in a video job's `loading`
+  while the job loads, and in a streamed call's `: fornax load-report {...}` comment just before `: fornax loading`,
+  which other clients skip; it names only the models its caller may know of. `Unloaded.expected` is always null for
+  now: a model unloaded loads again on its next use
+  ([#733](https://github.com/liberation-data/fornax4j/issues/733)).
+- `ModelPool` times and counts each model's loads, and counts its unloads by why: `Entry.churn()` gives its loads,
+  reloads, unloads to make room, for being idle and asked for, and its last load times, kept while the pool lasts.
+  Counts and times only: nothing of any request is kept. `acquire` and `pin` take a listener told, as a load begins,
+  which models were unloaded for it and about how long it will take (`ModelPool.Loading`)
+  ([#733](https://github.com/liberation-data/fornax4j/issues/733)).
+
+### Models
+
+- Gemma 4 E4B no longer thinks when a request sends `enable_thinking: false`, as it did with a `json_schema` response
+  format in about one call in three or more, with or without a system message. With thinking off, a Gemma 4 model's
+  reasoning budget is 0, as llama-server's `--reasoning-budget 0` sets it, so a thought the model opens is closed at
+  once; and Gemma 4's grammar allows no thought before a schema's answer (patch 0035, ggml-org/llama.cpp PR #36258).
+  Other models do with thinking off what they did before. The natives jars are published again, at 0.4.12
+  ([#1392](https://github.com/liberation-data/fornax4j/issues/1392)).
+- IBM's Granite 4.2 8B is in the catalogue as `granite-4.2-8b` (`LlamaModel.Weights.GRANITE_4_2_8B`): a dense 8B
+  model, text only, with a 128K-token context, Q4_K_M at about 5.3 GB, for 16 GB machines. Apache-2.0. It reasons in a
+  `<think>` block before it answers, which `withThinking(false)` (`"enable_thinking": false`) skips and a low
+  `reasoningEffort` shortens, and it calls tools in its template's own format
+  ([#1402](https://github.com/liberation-data/fornax4j/issues/1402)).
+
+### Transcription
+
+- A live transcription says how far behind the audio it is, so an app can tell slow listening from silence when the
+  model is starved of its GPU or CPU: `TranscriptionStream.backlog()` gives the audio fed but not yet heard, counted in
+  the audio's own time, and `ListenOptions.withProgress(every, listener)` tells a `ListenProgress` with it, on the
+  events' thread, even while the model is stuck in a long read and no event comes. Near zero on a stream that keeps
+  up; a stream that can't tell gives none ([#1181](https://github.com/liberation-data/fornax4j/issues/1181)).
+
+### The server
+
+- A model file an app ships can be put into the Hugging Face cache, so it isn't downloaded again: `POST
+  /v1/models/{id}/import` with `{"path": "<absolute path>", "pin": false}` on any Fornax4j Server, `Fornax.importModel`
+  in fornax-api, and `fornax models import <model> <file> [--pin]`. The model is a catalogue id or a pinned reference to
+  one of its files, and the file is placed only as the bytes Fornax4j's catalogue pins for it: written beside the blob
+  and hashed as it goes, and moved into place only when its sha256 matches; else nothing is left of it. It is cloned
+  where the file system can (a reflink on Btrfs or XFS, `clonefile` on APFS), else copied, never hard-linked. The reply
+  says what was found (`written`, `present`, `wrong` or `other`); an entry that isn't the catalogue's bytes is left as it
+  is. A cancel of the model's download stops an import under way (a `409`, `import_cancelled`). The route is behind the server's key and off with `--no-download-route`, and an access policy decides it as a
+  download before the path is looked at. F4J-001 has the rule an app follows
+  ([Rule 6.4](https://fornax4j.org/docs/sharing/#rule-6-4))
+  ([#1415](https://github.com/liberation-data/fornax4j/issues/1415)).
+
+### Fornax4j Studio
+
+- Fornax4j Studio's backend can save what it makes to folders the person chooses. `GET /api/settings/files` lists the
+  places (folders added by full path, each with an id) and, for each kind of output, where it goes now and the
+  person's own folder it will default to (Pictures, Videos or Movies, Music and Documents, each with a `Fornax4j`
+  folder; on Linux as `user-dirs.dirs` names them). `POST /api/settings/files` adds a place, checked to be a full path
+  to a folder this account can write in, chooses one for a kind, or removes one. Image, song, video and stems requests
+  take `saveTo`, a place's id; a place that is gone or can't be written refuses the request before any work starts,
+  saying how to fix it, and so does a place chosen for a video when there is no ffmpeg. A file already in a folder is
+  never written over. New outputs still go to `<home>/outputs` unless a place is chosen; with `FORNAX_STUDIO_HOME` set,
+  they always do. The outputs folder Studio makes is private to the account (0700), and the outputs it writes there
+  0600 (a failed video's frames and sound, kept there to look at, take the usual permissions inside it).
+  `FORNAX_STUDIO_STATE` names a folder for the backend's settings and notes apart from its outputs
+  ([fornax-studio#321](https://github.com/liberation-data/fornax-studio/issues/321)).
+
+### The skills plugin
+
+- The skills plugin (0.2.26) runs Fornax4j 0.4.11 through JBang when there's no `fornax` 0.3.14 or newer on your `PATH`
+  ([#1431](https://github.com/liberation-data/fornax4j/issues/1431)).
+
 ## 0.4.11 (2026-12-30)
 
 An app can now ask a server before offering a model whether this computer can run it, even a catalogue model not yet
