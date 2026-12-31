@@ -699,7 +699,7 @@ class GateTest {
     /** A download under way is cancelled with the Hub out of reach, decided on as what its download was decided on. */
     @Test void aDownloadIsCancelledOffline() throws Exception {
         fake.add(REPO, FILE, 1 << 20, true);
-        fake.pauseMillis = 50;
+        fake.hold = new java.util.concurrent.CountDownLatch(1);   // under way until cancelled: it can't fail or end first (#1447)
         List<Resolved> on = new CopyOnWriteArrayList<>();
         List<Gate.Kind> kinds = new CopyOnWriteArrayList<>();
         gate((model, kind) -> {
@@ -707,11 +707,29 @@ class GateTest {
             kinds.add(kind);
         });
         var d = runtime.download(REF);
+        assertTrue(fake.held.await(10, java.util.concurrent.TimeUnit.SECONDS), "the download reached the CDN");
         fake.stopHub();
         assertSame(d, runtime.cancel(d.set().id(), true).orElseThrow());
-        assertThrows(java.util.concurrent.CancellationException.class, () -> d.result().join());
+        assertThrows(java.util.concurrent.CancellationException.class, () -> d.result().get(30, java.util.concurrent.TimeUnit.SECONDS));   // held: bounded
         assertEquals(List.of(Gate.Kind.DOWNLOAD, Gate.Kind.CANCEL), kinds);
         assertSame(on.get(0), on.get(1), "decided on what the download was decided on");
+    }
+
+    /**
+     * A download that failed before its cancel, the Hub stopping before its first request, keeps its failure: the cancel
+     * forgets it and returns it ({@link Downloads#cancel}), as one of a download that has stopped (#1447).
+     */
+    @Test void aDownloadThatFailedBeforeItsCancelKeepsItsFailure() throws Exception {
+        fake.add(REPO, FILE, 1 << 20, true);
+        gate((model, kind) -> {});
+        runtime.downloads().listing = fake::stopHub;   // planned, listed, its thread not yet started
+        var d = runtime.download(REF);
+        var e = assertThrows(java.util.concurrent.CompletionException.class, () -> d.result().join());
+        assertInstanceOf(org.fornax4j.hub.HubException.class, e.getCause(), e.toString());
+        assertSame(d, runtime.cancel(d.set().id(), true).orElseThrow());
+        assertInstanceOf(org.fornax4j.hub.HubException.class,
+                assertThrows(java.util.concurrent.CompletionException.class, () -> d.result().join()).getCause());
+        assertTrue(runtime.downloads().status(d.set().id()).isEmpty(), "its failure forgotten");
     }
 
     /**
