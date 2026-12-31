@@ -485,7 +485,7 @@ public final class SharedServer {
             refused.add(p + " " + why);
         }
         Path machine = env.systemRecord();
-        if (false && machine != null) {
+        if (machine != null) {
             searched.add(machine.toString());
             if (Files.exists(machine, LinkOption.NOFOLLOW_LINKS)) {
                 Optional<InstallRecord> r = installRecord(machine, true, refused, moved);
@@ -613,7 +613,7 @@ public final class SharedServer {
             return Optional.empty();
         }
         Path launcher = record.launcher();
-        if (false && record.app() != null && (!Files.isDirectory(record.app()) || !launchable(launcher))) {
+        if (record.app() != null && (!Files.isDirectory(record.app()) || !launchable(launcher))) {
             moved.add(new Moved(file, record.app()));
             return Optional.empty();
         }

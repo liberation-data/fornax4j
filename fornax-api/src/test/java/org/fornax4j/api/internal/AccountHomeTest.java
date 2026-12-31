@@ -95,7 +95,7 @@ class AccountHomeTest {
 
     /**
      * No published jar declares a Source. These tests' JVM has one, {@link TestSystemRoot}, which gives no home, so the
-     * real lookup is the OS's; it gives only a folder in place of {@code /} for the launchers installed for all users.
+     * real lookup is the OS's; it gives only a folder in place of {@code /} for the machine's install record.
      */
     @Test void thisModulesTestsLeaveTheHomeToTheOs() {
         for (AccountHome.Source s : java.util.ServiceLoader.load(AccountHome.Source.class)) {

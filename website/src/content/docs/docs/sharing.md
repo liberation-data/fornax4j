@@ -202,9 +202,10 @@ It doesn't search `PATH`: a `fornax` there may be another program of that name. 
 3. `current/bin/fornax` in `$FORNAX_HOME` when that is set; else in `~/.local/share/fornax`, then in
    `$XDG_DATA_HOME/fornax`. This finds an install from before the record.
 4. `fornax` in `$FORNAX_BIN_DIR`, by default `~/.local/bin/fornax`.
-5. A launcher installed for all users: `/usr/local/bin/fornax`, then `/usr/bin/fornax`. Fornax4j Studio's rpm and deb
-   put one at `/usr/bin/fornax`, and its Install fornax command on macOS at `/usr/local/bin/fornax`; neither writes an
-   install record. Not on Windows.
+5. On Linux, the launcher the machine's install record names: `/usr/share/fornax4j/install.json`, in the same format,
+   which a package installed for all users writes (Fornax4j Studio's rpm and deb name `/usr/bin/fornax`). It is taken
+   only as the account's record is. Not on macOS or Windows, where an app can be moved: there the app writes the
+   account's record (below).
 6. The app's own launcher, `serverCommand(path)`, for a machine where Fornax4j isn't installed.
 
 `~` is the account's home as the OS records it, never `HOME`. `FORNAX_HOME`, `FORNAX_BIN_DIR` and `XDG_DATA_HOME` are
@@ -221,6 +222,14 @@ example (the path, version and time are made up):
 {"format": 1, "launcher": "/home/jo/.local/share/fornax/fornax-cli-0.4.12/bin/fornax", "version": "0.4.12",
  "installedBy": "install.sh", "installedAt": "2026-12-25T01:02:03Z"}
 ```
+
+An app that can be moved, as Fornax4j Studio can on macOS, adds `app`: the full path of the folder its launcher depends
+on (the `.app` bundle, or its install folder). It writes the record on each launch, as the user, naming a launcher of
+its own in its settings folder, which stays put when the app moves. It writes the record only where there is none or
+where the one there is its own (the same `installedBy`), so an install made by an installer is left alone. A record whose
+`app` folder is gone, or whose launcher is, is passed over: the app has moved or been removed since it last ran. When
+nothing else is found, `connect()` fails with `InstallMoved`, a `NotInstalled` that names the record and the app's old
+place, so an app can say "open Fornax4j Studio once to fix this" rather than that Fornax4j isn't installed.
 
 <a id="rule-3-1" href="#rule-3-1">**Rule 3.1**</a> `installedBy` says which installer or package manager owns the
 install. The server reports it as `installed` in

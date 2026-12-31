@@ -59,7 +59,7 @@ public class SharedServerException extends IllegalStateException {
 
         /**
          * Where it looked for a launcher, in order, as paths: the install record ({@code install.json}) first, when
-         * one was looked for, then the launchers.
+         * one was looked for, then the launchers, then on Linux the machine's install record.
          */
         public List<String> searched() { return List.of(searched); }
     }

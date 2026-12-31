@@ -230,7 +230,7 @@ public record InstallRecord(Path launcher, String version, String installedBy, P
         if (!installer(by)) by = null;
         String appText = string(m, "app");
         Path app = absolute(appText);
-        if (false && appText != null && app == null) throw new IllegalArgumentException("names an app that isn't a full path");
+        if (appText != null && app == null) throw new IllegalArgumentException("names an app that isn't a full path");
         return new InstallRecord(launcher, string(m, "version"), by, app);
     }
 

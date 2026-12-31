@@ -21,7 +21,7 @@ public final class TestAccountHome implements AccountHome.Source {
 
     @Override public String home() { return HOME.toString(); }
 
-    /** In place of {@code /} for the launchers installed for all users: a folder in the fake home, with none in it. */
+    /** In place of {@code /} for the machine's install record: a folder in the fake home, with none in it. */
     @Override public String systemRoot() { return HOME.resolve("no-system-install").toString(); }
 
     /**

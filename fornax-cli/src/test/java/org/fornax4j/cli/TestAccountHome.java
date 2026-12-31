@@ -36,7 +36,7 @@ public final class TestAccountHome implements AccountHome.Source {
     }
 
     /**
-     * In place of {@code /} for the launchers installed for all users: an empty folder beside the fake account's home,
+     * In place of {@code /} for the machine's install record: an empty folder beside the fake account's home,
      * so that a child JVM never runs the machine's own {@code /usr/bin/fornax}; none where there is no fake account.
      */
     @Override
