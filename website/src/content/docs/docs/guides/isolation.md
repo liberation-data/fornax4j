@@ -47,7 +47,8 @@ try (var worker = new Worker("chat-models", Worker.Options.DEFAULT)) {
 }
 ```
 
-Isolation covers `LlamaModel` and `fornax-onnx`'s `OnnxModel` today ([ONNX models](/docs/guides/onnx/#in-process-or-in-a-worker)).
+Isolation covers `LlamaModel`, `fornax-onnx`'s `OnnxModel` ([ONNX models](/docs/guides/onnx/#in-process-or-in-a-worker))
+and `fornax-jitllm`'s `JitLlmModel` ([jitllm](/docs/guides/jitllm/)) today.
 The worker itself is generic: other engines need a `WorkerService` each, as `fornax-llama`'s `LlamaService` is.
 Within `LlamaModel` it covers every mode: chat and vision (`Mode.CHAT`), embeddings (`Mode.EMBED`) and reranking
 (`Mode.RERANK`). Pass the mode as the constructor takes it: `LlamaModel.isolated(Weights.QWEN3_EMBEDDING_0_6B,
@@ -71,6 +72,19 @@ crash costs a restart anyway. For files you trust, pin them to a commit
 
 What isolation can't fix: a GPU driver hang or reset, which sits below both processes. And a worker runs as your user,
 with your files and network: it contains a crash, and it isn't a sandbox.
+
+## Running in production
+
+In-process is the fast default, for development and tests. In production, a model can run in one of three places:
+
+| | What a crash takes down | Overhead | When to use it |
+|---|---|---|---|
+| **In-process**, the default | Your JVM, and everything in it | None: a call is a native function call | Development, tests, desktop apps, CLIs and single-user tools, where a crash costs a restart anyway |
+| **An isolated worker**: `LlamaModel.isolated(...)`, or `-Dfornax.isolation=process` | The worker: its calls in flight fail with a `WorkerCrashedException`, and the next call starts a new worker and loads the model again | About 15 µs a call and 1 µs a streamed token, one more JVM per worker (about 60 MB), and a reload after a crash ([below](#what-it-costs)) | A long-running app that calls `LlamaModel` (chat, embeddings, reranking), `OnnxModel` or `JitLlmModel` itself, and models you didn't pick. Other engines (images, speech, songs) run in-process |
+| **A [Fornax4j Server](/docs/guides/openai-server/)**: set `fornax.server`, and your [fornax-api](/docs/guides/fornax-api/) code is unchanged | The server: its calls in flight fail in your app with a `ServerUnreachableException` ("lost the connection to ..."), and your app goes on. Once the server is back, a model loads again on its first use | An HTTP round trip a call, with the request and the reply sent over the connection | Production, for every kind of model the server runs, and for several apps sharing one GPU machine |
+
+The two combine: run the server with `FORNAX_ISOLATION=process`, and a crash in one of its language or ONNX models
+takes down only that model's worker, while the server goes on serving the rest.
 
 ## What it costs
 
