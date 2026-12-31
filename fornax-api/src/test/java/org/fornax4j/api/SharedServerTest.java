@@ -1520,10 +1520,13 @@ class SharedServerTest {
         assertEquals(port, SharedServer.connect(options().build(), windows).port());
     }
 
-    /** Fornax.shared(): a Fornax whose every model is on the shared server, sent its token. */
+    /**
+     * Fornax.shared(): a Fornax whose every model is on the shared server, sent its token. Join only: it has the real
+     * machine's places, so one that found no server must never start the user's launcher or /usr/bin/fornax (#1457).
+     */
     @Test void fornaxSharedIsOnTheServerWithItsToken() throws Exception {
         running();
-        try (Fornax fornax = Fornax.shared(options().build())) {
+        try (Fornax fornax = Fornax.shared(options().start(false).build())) {
             assertEquals(List.of(), fornax.models());
             assertFalse(fornax.toString().contains(TOKEN), fornax.toString());
         }
@@ -1570,7 +1573,7 @@ class SharedServerTest {
 
     /**
      * Fornax.shared()'s client talks to the shared server directly: the JVM's proxy selector is never asked, as the
-     * shared server is always on this machine.
+     * shared server is always on this machine. Join only, as {@link #fornaxSharedIsOnTheServerWithItsToken}.
      */
     @Test void fornaxSharedNeverAsksTheProxySelector() throws Exception {
         running();
@@ -1578,7 +1581,9 @@ class SharedServerTest {
         var before = ProxySelector.getDefault();
         try {
             ProxySelector.setDefault(selector);
-            try (Fornax fornax = Fornax.shared(options().build())) { assertEquals(List.of(), fornax.models()); }
+            try (Fornax fornax = Fornax.shared(options().start(false).build())) {
+                assertEquals(List.of(), fornax.models());
+            }
         } finally {
             ProxySelector.setDefault(before);
         }
