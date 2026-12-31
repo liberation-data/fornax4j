@@ -1480,11 +1480,16 @@ class SharedServerTest {
         assertFalse(ran(real));
     }
 
-    /** With no test's stand-in for {@code /} (none in fornax-api's tests, nor in any published jar), the real places. */
-    @Test void anAppLooksInTheRealPlacesForAllUsers() {
-        assertNull(AccountHome.systemRoot());
-        assertEquals(SharedServer.systemLaunchers(System.getProperty("os.name")),
-                Environment.current().systemLaunchers());
+    /**
+     * An app's environment looks for the launchers for all users under the stand-in for {@code /} when a source gives
+     * one (these tests' {@code TestSystemRoot}, so no test runs the machine's own), and at the real places when none
+     * does, as in every published jar ({@link #theLaunchersForAllUsersAreThePackagesPlaces}).
+     */
+    @Test void anAppLooksForAllUsersLaunchersUnderTheTestsRoot() {
+        String os = System.getProperty("os.name"), root = AccountHome.systemRoot();
+        assertNotNull(root);
+        assertEquals(SharedServer.systemLaunchers(os, root), Environment.current().systemLaunchers());
+        for (Path p : Environment.current().systemLaunchers()) assertTrue(p.startsWith(root), p.toString());
     }
 
     /** Where the packages put the launcher: the same on Linux and macOS, and none on Windows yet. */

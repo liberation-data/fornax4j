@@ -93,9 +93,16 @@ class AccountHomeTest {
         assertEquals("C:\\Users\\t", AccountHome.find("Windows 11", List.<AccountHome.Source>of(() -> "C:\\Users\\t"), calls));
     }
 
-    /** No published jar declares a Source, and these tests' JVM has none: the real lookup is the OS's. */
-    @Test void thisModulesTestsDeclareNoSource() {
-        assertFalse(java.util.ServiceLoader.load(AccountHome.Source.class).iterator().hasNext());
+    /**
+     * No published jar declares a Source. These tests' JVM has one, {@link TestSystemRoot}, which gives no home, so the
+     * real lookup is the OS's; it gives only a folder in place of {@code /} for the launchers installed for all users.
+     */
+    @Test void thisModulesTestsLeaveTheHomeToTheOs() {
+        for (AccountHome.Source s : java.util.ServiceLoader.load(AccountHome.Source.class)) {
+            assertInstanceOf(TestSystemRoot.class, s);
+            assertNull(s.home());
+        }
+        assertEquals(TestSystemRoot.ROOT.toString(), AccountHome.systemRoot());
     }
 
     /** A GUID as Windows lays it out in memory: Data1, Data2 and Data3 little-endian, then Data4's bytes. */
