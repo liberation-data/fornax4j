@@ -659,11 +659,7 @@ public final class SharedServer {
      * run by Fornax4j's tests). Null elsewhere: on macOS and Windows an app can be moved, so it writes the account's
      * record on each launch instead ({@link InstallRecord#app}).
      */
-    static Path systemRecord(String osName, String root) {
-        if (osName == null || !osName.startsWith("Linux")) return null;
-        Path base = root == null ? Path.of("/") : Path.of(root);
-        return base.resolve("usr/share/fornax4j").resolve(InstallRecord.FILE);
-    }
+    static Path systemRecord(String osName, String root) { return InstallRecord.machineRecord(osName, root); }
 
     // ---- starting one ----
 

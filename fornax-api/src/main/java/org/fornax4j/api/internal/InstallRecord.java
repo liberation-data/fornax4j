@@ -55,6 +55,19 @@ public record InstallRecord(Path launcher, String version, String installedBy, P
     /** A record with no {@code app}: an installer's whose launcher stays where it put it. */
     public InstallRecord(Path launcher, String version, String installedBy) { this(launcher, version, installedBy, null); }
 
+    /**
+     * The machine's record on {@code osName}, which a package installed for all users writes: on Linux
+     * {@code /usr/share/fornax4j/install.json}, under {@code root} in place of {@code /} when it isn't null (a test's
+     * stand-in, {@link AccountHome#systemRoot}); null elsewhere, where an app can be moved and writes the account's
+     * record instead ({@link #app}). Read with {@link #readMachine}; {@code SharedServer} and the server's
+     * {@code installed} both look here.
+     */
+    public static Path machineRecord(String osName, String root) {
+        if (osName == null || !osName.startsWith("Linux")) return null;
+        Path base = root == null ? Path.of("/") : Path.of(root);
+        return base.resolve("usr/share/fornax4j").resolve(FILE);
+    }
+
     /** The record's name in {@link #recordHome}. */
     public static final String FILE = "install.json";
 
