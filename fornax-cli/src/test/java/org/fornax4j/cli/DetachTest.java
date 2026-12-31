@@ -925,4 +925,37 @@ class DetachTest {
         Files.setPosixFilePermissions(machine, PosixFilePermissions.fromString("rw-rw-rw-"));
         assertNull(Detach.installedBy(self.toString(), noVars, os, home.toString(), machine), "others could change it");
     }
+
+    /**
+     * What {@code Server} asks ({@link Detach#installedBy(java.util.function.Function, String,
+     * java.util.function.Supplier)}): the launcher this JVM was started through, and on Linux the machine's record
+     * under the tests' stand-in for {@code /} ({@link org.fornax4j.api.internal.AccountHome#systemRoot}), never the
+     * real one; none on macOS or Windows, where an app writes the account's record instead (#1462).
+     */
+    @Test
+    void theServerReadsTheMachinesRecordUnderTheStandInForRoot() throws Exception {
+        Path self = Files.createDirectories(tmp.resolve("usr/bin")).resolve("fornax");
+        Files.writeString(self, "#!/bin/sh\n");
+        Files.setPosixFilePermissions(self, PosixFilePermissions.fromString("rwxr-xr-x"));
+        Path home = Files.createDirectories(tmp.resolve("home"));
+        java.util.function.Function<String, String> noVars = name -> null;
+        Path machine = org.fornax4j.api.internal.InstallRecord.machineRecord("Linux",
+                org.fornax4j.api.internal.AccountHome.systemRoot());
+        assertNotNull(org.fornax4j.api.internal.AccountHome.systemRoot(), "the tests' stand-in for /");
+        assertFalse(Files.exists(machine), machine.toString());
+        Files.createDirectories(machine.getParent());
+        System.setProperty(Detach.LAUNCHER_PROPERTY, self.toString());
+        try {
+            Detach.init();
+            Files.writeString(machine, "{\"format\": 1, \"launcher\": \"" + self + "\", \"installedBy\": \"dnf\"}");
+            Files.setPosixFilePermissions(machine, PosixFilePermissions.fromString("rw-r--r--"));
+            assertEquals("dnf", Detach.installedBy(noVars, "Linux", home::toString));
+            assertNull(Detach.installedBy(noVars, "Mac OS X", home::toString), "no machine's record on macOS");
+            assertNull(Detach.installedBy(noVars, "Windows 11", home::toString), "nor on Windows");
+        } finally {
+            Files.deleteIfExists(machine);
+            System.clearProperty(Detach.LAUNCHER_PROPERTY);
+            Detach.init();
+        }
+    }
 }

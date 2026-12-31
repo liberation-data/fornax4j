@@ -396,7 +396,10 @@ final class Detach {
      * How this {@code fornax} was installed, for the server's {@code GET /v1/info}: the install record's
      * {@code installedBy} ({@code install.sh}) when the record ({@link InstallRecord#recordHomes}, from
      * {@code env} and the account's home, asked of the OS only for a launcher of this run) is taken ({@link InstallRecord#read}) and names this launcher ({@link #LAUNCHER_PROPERTY}, the
-     * same file, links followed); else null, said as {@code unknown}. A server run some other way (an app's own
+     * same file, links followed); else, on Linux, the machine's record ({@link InstallRecord#machineRecord}, under
+     * {@link org.fornax4j.api.internal.AccountHome#systemRoot}'s stand-in for {@code /} in Fornax4j's tests), its
+     * {@code dnf} or {@code apt}, taken ({@link InstallRecord#readMachine}) and naming this launcher alike (#1462); else
+     * null, said as {@code unknown}. A server run some other way (an app's own
      * launcher, a build from source, an app that runs a server itself) is no more the install's for its jars being
      * alike, and a record that names another launcher says nothing about this one.
      */

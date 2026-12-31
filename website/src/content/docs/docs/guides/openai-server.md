@@ -2037,7 +2037,10 @@ change it, and it is `null` for `dev`. In Java, fornax-api's `CompatibilityLine.
 `plugins` is each [plugin](/docs/guides/server-plugins/)'s `name` and `version` (`null` where its jar doesn't say), `[]`
 for none. `installed` is how the server was installed: `install.sh` for a `fornax server` run by the launcher that
 install.sh's install record names ([#1189](https://github.com/liberation-data/fornax4j/issues/1189), `install.json`
-in the account's `~/.local/share/fornax`), else `unknown`, rather than a guess from where its jars are. Installers to
+in the account's `~/.local/share/fornax`), the package manager (`dnf` or `apt`) for one run by the launcher the
+machine's record names (`/usr/share/fornax4j/install.json`, on Linux, which a package installed for all users writes;
+[#1462](https://github.com/liberation-data/fornax4j/issues/1462)), else `unknown`, rather than a guess from where its
+jars are. Installers to
 come will add other values, so read one you don't know as `unknown`. The answer has no key, token or path in it. Like `/health`
 it takes `GET` and `HEAD`; another method is a `405`.
 

@@ -385,7 +385,7 @@ or that the model can't use, and, where ONNX Runtime's library isn't
 here, a 400 `onnxruntime_unavailable`, as `/health`'s `detection` says), `GET /health` (with
 `devices`, the devices models run on, as `Devices.list()` last gave them, listed in the background, never on the
 request's time, `memory_checked_at`, when that was, and `plugins`, each `{name, version, url}`) and
-`GET /v1/info` (`version`, `line`, `plugins`, each `{name, version}`, and `installed`: `install.sh` for a server run by the launcher install.sh recorded, else `unknown`). See [OpenAI-compatible server](/docs/guides/openai-server/).
+`GET /v1/info` (`version`, `line`, `plugins`, each `{name, version}`, and `installed`: `install.sh` for a server run by the launcher install.sh recorded, `dnf` or `apt` for one run by the launcher a Linux package recorded in `/usr/share/fornax4j/install.json`, else `unknown`). See [OpenAI-compatible server](/docs/guides/openai-server/).
 
 | Type | |
 |---|---|
