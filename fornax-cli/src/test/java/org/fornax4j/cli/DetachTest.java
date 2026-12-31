@@ -889,4 +889,40 @@ class DetachTest {
         Files.writeString(record, "{\"format\": 1, \"launcher\": \"" + self + "\"}");
         assertNull(Detach.installedBy(self.toString(), noVars, os, home.toString()), "it names no installer");
     }
+
+    /**
+     * A server started from the machine's install record (#1457, #1462), which a Linux package writes for all users,
+     * says the package manager it names, as one from the account's record says its installer; the account's record
+     * comes first, as SharedServer reads them; and one that others could change, or that names another launcher, says
+     * nothing.
+     */
+    @Test
+    void installedIsTheMachinesRecordsWhenItNamesThisLauncher() throws Exception {
+        Path home = Files.createDirectories(tmp.resolve("home"));
+        Path self = Files.createDirectories(tmp.resolve("root/usr/bin")).resolve("fornax");
+        Files.writeString(self, "#!/bin/sh\n");
+        Files.setPosixFilePermissions(self, PosixFilePermissions.fromString("rwxr-xr-x"));
+        java.util.function.Function<String, String> noVars = name -> null;
+        String os = "Linux";
+        Path machine = Files.createDirectories(tmp.resolve("root/usr/share/fornax4j")).resolve("install.json");
+        assertNull(Detach.installedBy(self.toString(), noVars, os, home.toString(), machine), "no record");
+
+        Files.writeString(machine, "{\"format\": 1, \"launcher\": \"" + self + "\", \"version\": \"0.4.14\", "
+                + "\"installedBy\": \"dnf\"}");
+        Files.setPosixFilePermissions(machine, PosixFilePermissions.fromString("rw-r--r--"));
+        assertEquals("dnf", Detach.installedBy(self.toString(), noVars, os, home.toString(), machine));
+        assertNull(Detach.installedBy(self.toString(), noVars, os, home.toString(), null), "none looked at");
+
+        Path mine = Files.createDirectories(home.resolve(".local/share/fornax/fornax-cli-0.4.14/bin")).resolve("fornax");
+        Files.copy(self, mine, java.nio.file.StandardCopyOption.COPY_ATTRIBUTES);
+        Path record = home.resolve(".local/share/fornax/install.json");
+        Files.writeString(record, "{\"format\": 1, \"launcher\": \"" + mine + "\", \"installedBy\": \"install.sh\"}");
+        Files.setPosixFilePermissions(record, PosixFilePermissions.fromString("rw-r--r--"));
+        assertEquals("install.sh", Detach.installedBy(mine.toString(), noVars, os, home.toString(), machine));
+        assertEquals("dnf", Detach.installedBy(self.toString(), noVars, os, home.toString(), machine),
+                "the account's names another launcher, so the machine's is the one for this");
+
+        Files.setPosixFilePermissions(machine, PosixFilePermissions.fromString("rw-rw-rw-"));
+        assertNull(Detach.installedBy(self.toString(), noVars, os, home.toString(), machine), "others could change it");
+    }
 }

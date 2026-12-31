@@ -406,6 +406,12 @@ final class Detach {
         catch (org.fornax4j.api.internal.AccountHome.Unknown e) { return null; }   // unknown, as no record can be read
     }
 
+    /** STUB for the red test of #1462. */
+    static String installedBy(String self, Function<String, String> env, String osName, String userHome,
+                              Path machineRecord) {
+        return installedBy(self, env, osName, userHome);
+    }
+
     /** {@link #installedBy(Function, String, String)} for the launcher at {@code self}, which may be null. */
     static String installedBy(String self, Function<String, String> env, String osName, String userHome) {
         Path me = launcher(self);
