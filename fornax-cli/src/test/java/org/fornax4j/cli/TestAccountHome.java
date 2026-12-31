@@ -35,6 +35,16 @@ public final class TestAccountHome implements AccountHome.Source {
         }
     }
 
+    /**
+     * In place of {@code /} for the launchers installed for all users: an empty folder beside the fake account's home,
+     * so that a child JVM never runs the machine's own {@code /usr/bin/fornax}; none where there is no fake account.
+     */
+    @Override
+    public String systemRoot() {
+        String home = home();
+        return home == null ? null : Path.of(home).resolveSibling("no-system-install").toString();
+    }
+
     /** Makes {@code account} the account's home for a JVM whose {@code user.home} is {@code home}. */
     static void point(Path home, Path account) throws IOException {
         Files.createDirectories(home);

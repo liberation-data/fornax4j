@@ -202,11 +202,14 @@ It doesn't search `PATH`: a `fornax` there may be another program of that name. 
 3. `current/bin/fornax` in `$FORNAX_HOME` when that is set; else in `~/.local/share/fornax`, then in
    `$XDG_DATA_HOME/fornax`. This finds an install from before the record.
 4. `fornax` in `$FORNAX_BIN_DIR`, by default `~/.local/bin/fornax`.
-5. The app's own launcher, `serverCommand(path)`, for a machine where Fornax4j isn't installed.
+5. A launcher installed for all users: `/usr/local/bin/fornax`, then `/usr/bin/fornax`. Fornax4j Studio's rpm and deb
+   put one at `/usr/bin/fornax`, and its Install fornax command on macOS at `/usr/local/bin/fornax`; neither writes an
+   install record. Not on Windows.
+6. The app's own launcher, `serverCommand(path)`, for a machine where Fornax4j isn't installed.
 
 `~` is the account's home as the OS records it, never `HOME`. `FORNAX_HOME`, `FORNAX_BIN_DIR` and `XDG_DATA_HOME` are
 read from the calling app's environment, as its own choices; one that isn't a full path counts as unset. A launcher
-from steps 2–4 is passed over when it isn't an executable file, and refused, on Linux and macOS, when someone else
+from steps 2–5 is passed over when it isn't an executable file, and refused, on Linux and macOS, when someone else
 could change it. It runs the launcher as `<launcher> server --detach --wait <seconds> --data-dir <data directory>`
 ([Join the shared server](/docs/guides/fornax-api/#join-the-shared-server)).
 

@@ -590,6 +590,8 @@ How it goes:
      server keeps. One that someone else could change is refused, as sshd's
      StrictModes would: every folder on its path, every link to it and the file itself must be root's or the user's,
      and written by no one else;
+   - one installed for all users, checked the same way: `/usr/local/bin/fornax`, then `/usr/bin/fornax`, where
+     Fornax4j Studio's macOS Install fornax command and its rpm and deb put it (not on Windows);
    - `serverCommand(path)`, the fallback: an app that bundles Fornax4j names its own bundled `fornax` here, so the
      server starts on a machine where Fornax4j isn't installed. An installed one comes first, so that the user's
      install, which they keep up to date, serves every app, rather than whichever app's bundled version started first.

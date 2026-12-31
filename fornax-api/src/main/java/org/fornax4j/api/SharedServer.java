@@ -63,7 +63,8 @@ import java.util.function.Supplier;
  *   <li>If there is none, and {@link Options.Builder#start} allows, a launcher: {@value #SERVER_COMMAND_ENV} (an
  *       override, for tests and operators), else the one Fornax4j's installer recorded in its install record
  *       ({@code install.json} under the account's home), else the one it put in place ({@link #installPaths}), else
- *       {@link Options.Builder#serverCommand}, an app's own bundled one, for a machine where Fornax4j isn't installed.
+ *       one a package installed for all users ({@link #systemLaunchers}: {@code /usr/local/bin/fornax}, then
+ *       {@code /usr/bin/fornax}), else {@link Options.Builder#serverCommand}, an app's own bundled one, for a machine where Fornax4j isn't installed.
  *       Never one found on {@code PATH}: a {@code fornax} there may be another program of that name, which would be
  *       run with the user's environment. An app that bundles a launcher may have an installed one too old for it
  *       passed over for its own ({@link Options.Builder#olderInstall}).
@@ -271,7 +272,8 @@ public final class SharedServer {
         /** This process's: its environment, and the account's home from the OS ({@link AccountHome}), not {@code user.home}. */
         static Environment current() {
             String os = System.getProperty("os.name");
-            return new Environment(System.getenv(), os, AccountHome::home, () -> SharedLocations.machineConfigDir(os));
+            return new Environment(System.getenv(), os, AccountHome::home, () -> SharedLocations.machineConfigDir(os),
+                    SharedServer.systemLaunchers(os, AccountHome.systemRoot()));
         }
 
         Map<String, String> variables() { return variables; }
@@ -439,7 +441,7 @@ public final class SharedServer {
      * The launcher to start the server with, the first of: {@value #SERVER_COMMAND_ENV}, an override for tests and
      * operators; the one the install record names ({@link #installRecord}); the first of {@link #installPaths} that is
      * an executable file reached by a path no one else may change ({@link #untrusted}), for an install from before the
-     * record; and last {@code named} ({@link Options.Builder#serverCommand}), the
+     * record; then the first such of {@link #systemLaunchers}, one a package installed for all users; and last {@code named} ({@link Options.Builder#serverCommand}), the
      * app's own bundled launcher, for a machine where Fornax4j isn't installed. An installed launcher comes before the
      * app's, as every app that bundles one would otherwise start the server of its own bundled version, and the user's
      * install, which they keep up to date, would serve only apps that bundle none. One named, by the variable or the
@@ -452,7 +454,8 @@ public final class SharedServer {
     static Path launcher(Path named, Environment env) { return found(named, env).path(); }
 
     /**
-     * A launcher {@link #launcher} found: {@code installed} for the install record's or one of {@link #installPaths},
+     * A launcher {@link #launcher} found: {@code installed} for the install record's, one of {@link #installPaths} or
+     * one of {@link #systemLaunchers},
      * with the record's {@code version} (null for none), as {@link Options.Builder#olderInstall} may pass one over; not
      * for {@value #SERVER_COMMAND_ENV}'s or the app's own.
      */
@@ -470,7 +473,7 @@ public final class SharedServer {
         List<String> searched = new ArrayList<>(), refused = new ArrayList<>();
         Optional<InstallRecord> recorded = installRecord(env, searched, refused);
         if (recorded.isPresent()) return new Found(recorded.get().launcher(), true, recorded.get().version());
-        for (Path p : installPaths(env)) {
+        for (Path p : installed(env)) {
             searched.add(p.toString());
             if (!launchable(p)) continue;
             String why = untrusted(p);
@@ -587,6 +590,13 @@ public final class SharedServer {
         return Optional.of(record);
     }
 
+    /** The installed launchers looked for after the record: the account's ({@link #installPaths}), then all users'. */
+    private static List<Path> installed(Environment env) {
+        List<Path> all = new ArrayList<>(installPaths(env));
+        all.addAll(env.systemLaunchers());
+        return all;
+    }
+
     /**
      * Where install.sh puts the launcher, in the order looked at: {@code current/bin/fornax} in each of
      * {@link InstallRecord#homes} ({@code $FORNAX_HOME}; else {@code ~/.local/share/fornax}, then
@@ -608,8 +618,24 @@ public final class SharedServer {
         return List.copyOf(paths);
     }
 
-    /** STUB for the red test of #1457. */
-    static List<Path> systemLaunchers(String osName) { return List.of(); }
+    /**
+     * Where a launcher installed for all users is looked for, after the account's own ({@link #installPaths}): the
+     * places Fornax4j Studio's packages put one, which write no install record. Its rpm and deb install
+     * {@code /usr/bin/fornax}; its Install fornax command on macOS writes {@code /usr/local/bin/fornax}, where an admin's
+     * own install would go first on Linux too. Each is run only when it passes {@link #untrusted}, so only one that
+     * root (or this user) owns and no one else could change. None on Windows, which has no installer yet.
+     */
+    static List<Path> systemLaunchers(String osName) { return systemLaunchers(osName, null); }
+
+    /**
+     * {@link #systemLaunchers(String)} under {@code root} in place of {@code /} when it isn't null: a test's stand-in
+     * ({@link AccountHome#systemRoot}), so that a machine's own install is never run by Fornax4j's tests.
+     */
+    static List<Path> systemLaunchers(String osName, String root) {
+        if (osName != null && osName.startsWith("Windows")) return List.of();
+        Path base = root == null ? Path.of("/") : Path.of(root);
+        return List.of(base.resolve("usr/local/bin/fornax"), base.resolve("usr/bin/fornax"));
+    }
 
     // ---- starting one ----
 

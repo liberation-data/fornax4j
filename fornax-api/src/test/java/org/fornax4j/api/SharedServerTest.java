@@ -1457,6 +1457,8 @@ class SharedServerTest {
         assertEquals(posix, SharedServer.systemLaunchers("Linux"));
         assertEquals(posix, SharedServer.systemLaunchers("Mac OS X"));
         assertEquals(List.of(), SharedServer.systemLaunchers("Windows 11"));
+        assertEquals(List.of(Path.of("/t/usr/local/bin/fornax"), Path.of("/t/usr/bin/fornax")),
+                SharedServer.systemLaunchers("Linux", "/t"), "a test's stand-in for /");
     }
 
     /** Windows has no installer yet, so no record is looked for there. */
