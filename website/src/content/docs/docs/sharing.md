@@ -227,10 +227,14 @@ example (the path, version and time are made up):
 An app that can be moved, as Fornax4j Studio can on macOS, adds `app`: the full path of the folder its launcher depends
 on (the `.app` bundle, or its install folder). It writes the record on each launch, as the user, naming a launcher of
 its own in its settings folder, which stays put when the app moves. It writes the record only where there is none or
-where the one there is its own (the same `installedBy`), so an install made by an installer is left alone. A record whose
-`app` folder is gone, or whose launcher is, is passed over: the app has moved or been removed since it last ran. When
-nothing else is found, `connect()` fails with `InstallMoved`, a `NotInstalled` that names the record and the app's old
-place, so an app can say "open Fornax4j Studio once to fix this" rather than that Fornax4j isn't installed.
+where the one there is its own (the same `installedBy`), so an install made by an installer is left alone. Any record
+that names an `app`, the account's or the machine's and whatever its `installedBy`, is passed over when `app`, links
+followed, isn't a folder (it is missing, a file, or a link to nothing), or when its launcher, links followed, isn't an
+executable file: the app has moved or been removed since it last ran. A record whose `app` isn't a full path is
+refused. The `app` check only says whether the app is there; it vouches for nothing, and the launcher is checked as any
+record's is. When nothing else is found, `connect()` fails with `InstallMoved`, a `NotInstalled` that names the record
+and the app's old place, so an app can say "open Fornax4j Studio once to fix this" rather than that Fornax4j isn't
+installed.
 
 <a id="rule-3-1" href="#rule-3-1">**Rule 3.1**</a> `installedBy` says which installer or package manager owns the
 install. The server reports it as `installed` in
