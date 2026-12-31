@@ -798,7 +798,8 @@ for the server it finds to prove itself and say its version. `start(false)`, to 
 - `NotRunning`: none runs, and `start(false)` said not to start one; `dataDir()` says where it looked.
 - `NotInstalled`: none runs, and no launcher was found (an install record or an installed launcher others could change
   is refused, and the message says why), or the one named isn't an executable file; `searched()` lists where it
-  looked, the install record first.
+  looked, the install record first. `InstallMoved`, a `NotInstalled`, is one where the only install found was an
+  app's that has moved or been removed since it last ran: `record()` names its install record, `app()` where it was.
 - `IncompatibleServer`: the server's version isn't in the range; `found()`, `wanted()`, `url()` and `pid()`.
 - `ServerStartFailed`: the launcher didn't start one. `exitCode()` is 1 for a server that exited before serving, 2
   for a usage mistake (a launcher from before `--detach`, likely), or any other code it exited with (-1 where it

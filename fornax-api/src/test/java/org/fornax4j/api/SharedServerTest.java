@@ -1489,6 +1489,89 @@ class SharedServerTest {
         assertEquals(bundle.toString(), e.app());
     }
 
+    /** An app named by a link to its folder is there; a file where its folder was isn't. */
+    @DisabledOnOs(OS.WINDOWS)
+    @Test void anAppIsThereOnlyAsAFolder() throws Exception {
+        Path bundle = Files.createDirectories(tmp.resolve("Applications/Fornax Studio.app"));
+        Path link = Files.createSymbolicLink(tmp.resolve("Studio.app"), bundle);
+        Path studio = launcher(home().resolve("Library/Application Support/Fornax Studio/shared-server/fornax"),
+                serves(0));
+        record("{\"format\": 1, \"launcher\": \"" + studio + "\", \"app\": \"" + link + "\"}");
+        assertEquals(studio, SharedServer.launcher(null, env()), "a link to the app's folder");
+
+        Files.delete(bundle);
+        Files.writeString(bundle, "not an app");
+        var e = assertThrows(SharedServerException.InstallMoved.class, () -> SharedServer.launcher(null, env()));
+        assertEquals(link.toString(), e.app());
+    }
+
+    /** The machine's record's launcher is checked as an installed one is: one others could change isn't run. */
+    @DisabledOnOs(OS.WINDOWS)
+    @Test void aMachinesLauncherOthersCouldChangeIsRefused() throws Exception {
+        Path usr = launcher(tmp.resolve("root/usr/bin/fornax"), serves(0));
+        Path system = systemRecord(usr, "0.4.14");
+        Files.setPosixFilePermissions(usr.getParent(), PosixFilePermissions.fromString("rwxrwxrwx"));
+        var e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env(Map.of(), system)));
+        assertTrue(e.getMessage().contains("the launcher the install record " + system + " names, " + usr
+                + ", as it has a directory on its path"), e.getMessage());
+        assertFalse(e instanceof SharedServerException.InstallMoved);
+        Path option = launcher(tmp.resolve("app/fornax"), serves(0));
+        assertEquals(option, SharedServer.launcher(option, env(Map.of(), system)), "the app's own in its place");
+        assertFalse(ran(usr));
+    }
+
+    /**
+     * The account's record refused, or its app's moved, the machine's is still read; with both moved, or the
+     * machine's refused, the account's moved app is the one said, with the refusal.
+     */
+    @DisabledOnOs(OS.WINDOWS)
+    @Test void theMachinesRecordIsReadPastTheAccountsRefusedOrMovedOne() throws Exception {
+        Path usr = launcher(tmp.resolve("root/usr/bin/fornax"), serves(0));
+        Path system = systemRecord(usr, "0.4.14");
+        Path file = record(installed("0.4.7"), "0.4.7");
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-rw-r--"));
+        assertEquals(usr, SharedServer.launcher(null, env(Map.of(), system)), "the account's refused");
+
+        Path gone = tmp.resolve("Applications/Gone.app");
+        Path studio = launcher(home().resolve("Library/Application Support/Fornax Studio/shared-server/fornax"),
+                serves(0));
+        record("{\"format\": 1, \"launcher\": \"" + studio + "\", \"app\": \"" + gone + "\"}");
+        assertEquals(new SharedServer.Found(usr, true, "0.4.14"), SharedServer.found(null, env(Map.of(), system)),
+                "the account's moved");
+
+        Files.writeString(system, "{\"format\": 1, \"launcher\": \"" + usr + "\", \"app\": \"" + tmp.resolve("Old.app")
+                + "\"}");
+        var e = assertThrows(SharedServerException.InstallMoved.class,
+                () -> SharedServer.launcher(null, env(Map.of(), system)));
+        assertEquals(file.toString(), e.record(), "both moved: the account's first");
+        assertEquals(gone.toString(), e.app());
+
+        systemRecord(usr, "0.4.14");
+        Files.setPosixFilePermissions(system, PosixFilePermissions.fromString("rw-rw-rw-"));
+        e = assertThrows(SharedServerException.InstallMoved.class,
+                () -> SharedServer.launcher(null, env(Map.of(), system)));
+        assertEquals(file.toString(), e.record());
+        assertTrue(e.getMessage().contains("refused the install record " + system), e.getMessage());
+        assertEquals(system.toString(), e.searched().getLast());
+        assertFalse(ran(usr) || ran(studio));
+    }
+
+    /** The machine's record's version is the one olderInstall judges, as the account's is. */
+    @Test void anOlderMachineInstallIsPassedOverForTheAppsOwn() throws Exception {
+        infoVersion = "0.4.9";
+        Path usr = launcher(tmp.resolve("root/usr/bin/fornax"), serves(0));
+        Path system = systemRecord(usr, "0.4.8");
+        Path option = launcher(tmp.resolve("app/fornax"), serves(0));
+        List<SharedServer.OlderInstall> told = new CopyOnWriteArrayList<>();
+        var s = SharedServer.connect(options().clientVersion("0.4.9").serverCommand(option).olderInstall(told::add)
+                .build(), env(Map.of(), system));
+        assertEquals(port, s.port());
+        assertFalse(ran(usr), "passed over before it runs");
+        assertTrue(ran(option));
+        assertEquals(List.of(new SharedServer.OlderInstall(usr, "0.4.8", "it is version 0.4.8, older than "
+                + "[0.4.9,0.5)")), told);
+    }
+
     /**
      * An app's environment looks for the machine's record under the stand-in for {@code /} when a source gives one
      * (these tests' {@code TestSystemRoot}, so no test runs the machine's own install), and at the real place when

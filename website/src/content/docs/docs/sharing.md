@@ -169,6 +169,7 @@ apart, and say them to the person in its own words:
 | State | Java | What the app says |
 |---|---|---|
 | Not installed | `NotInstalled` (`searched()`) | Offer to install it (section 3). |
+| Installed by an app that has since moved or been removed | `InstallMoved`, a `NotInstalled` (`record()`, `app()`) | Open that app once, where it now is, or install Fornax4j (section 3). |
 | Not running, and the app chose not to start it | `NotRunning` | Offer to start it. |
 | Running, wrong version | `IncompatibleServer` (`found()`, `wanted()`) | The version found and the one needed (section 4). |
 | Failed to start | `ServerStartFailed` (`exitCode()`, `output()`) | The reason, from the end of the output. |
