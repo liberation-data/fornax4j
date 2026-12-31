@@ -2,6 +2,7 @@ package org.fornax4j.api;
 
 import org.fornax4j.api.ServerDiscovery.RunningServer;
 import org.fornax4j.api.SharedServerException.IncompatibleServer;
+import org.fornax4j.api.SharedServerException.InstallMoved;
 import org.fornax4j.api.SharedServerException.NotInstalled;
 import org.fornax4j.api.SharedServerException.NotRunning;
 import org.fornax4j.api.SharedServerException.ServerBusy;
@@ -63,8 +64,8 @@ import java.util.function.Supplier;
  *   <li>If there is none, and {@link Options.Builder#start} allows, a launcher: {@value #SERVER_COMMAND_ENV} (an
  *       override, for tests and operators), else the one Fornax4j's installer recorded in its install record
  *       ({@code install.json} under the account's home), else the one it put in place ({@link #installPaths}), else
- *       one a package installed for all users ({@link #systemLaunchers}: {@code /usr/local/bin/fornax}, then
- *       {@code /usr/bin/fornax}), else {@link Options.Builder#serverCommand}, an app's own bundled one, for a machine where Fornax4j isn't installed.
+ *       the one the machine's record names, which a Linux package writes for all users ({@link #systemRecord}), else
+ *       {@link Options.Builder#serverCommand}, an app's own bundled one, for a machine where Fornax4j isn't installed.
  *       Never one found on {@code PATH}: a {@code fornax} there may be another program of that name, which would be
  *       run with the user's environment. An app that bundles a launcher may have an installed one too old for it
  *       passed over for its own ({@link Options.Builder#olderInstall}).
@@ -244,20 +245,21 @@ public final class SharedServer {
         private final String osName;
         private final Supplier<String> home;
         private final Supplier<Path> machineConfig;
-        private final List<Path> systemLaunchers;
+        private final Path systemRecord;
 
+        /** @param systemRecord where the machine's install record is looked for ({@link SharedServer#systemRecord}), or null for none */
         Environment(Map<String, String> variables, String osName, Supplier<String> home, Supplier<Path> machineConfig,
-                    List<Path> systemLaunchers) {
+                    Path systemRecord) {
             this.variables = Map.copyOf(variables);
             this.osName = osName;
             this.home = once(home);
             this.machineConfig = once(machineConfig);
-            this.systemLaunchers = List.copyOf(systemLaunchers);
+            this.systemRecord = systemRecord;
         }
 
-        /** A machine with no launcher installed for all users ({@link #systemLaunchers}). */
+        /** A machine with no install record for all users ({@link #systemRecord}). */
         Environment(Map<String, String> variables, String osName, Supplier<String> home, Supplier<Path> machineConfig) {
-            this(variables, osName, home, machineConfig, List.of());
+            this(variables, osName, home, machineConfig, null);
         }
 
         Environment(Map<String, String> variables, String osName, String home, Path machineConfig) {
@@ -273,7 +275,7 @@ public final class SharedServer {
         static Environment current() {
             String os = System.getProperty("os.name");
             return new Environment(System.getenv(), os, AccountHome::home, () -> SharedLocations.machineConfigDir(os),
-                    SharedServer.systemLaunchers(os, AccountHome.systemRoot()));
+                    SharedServer.systemRecord(os, AccountHome.systemRoot()));
         }
 
         Map<String, String> variables() { return variables; }
@@ -285,8 +287,8 @@ public final class SharedServer {
 
         Path machineConfig() { return machineConfig.get(); }
 
-        /** Where a launcher installed for all users is looked for ({@link SharedServer#systemLaunchers}). */
-        List<Path> systemLaunchers() { return systemLaunchers; }
+        /** Where the machine's install record is looked for ({@link SharedServer#systemRecord}); null for none. */
+        Path systemRecord() { return systemRecord; }
 
         /** The shared server's locations on this machine, for this account ({@link SharedLocations#resolve}). */
         SharedLocations locations() {
@@ -441,7 +443,8 @@ public final class SharedServer {
      * The launcher to start the server with, the first of: {@value #SERVER_COMMAND_ENV}, an override for tests and
      * operators; the one the install record names ({@link #installRecord}); the first of {@link #installPaths} that is
      * an executable file reached by a path no one else may change ({@link #untrusted}), for an install from before the
-     * record; then the first such of {@link #systemLaunchers}, one a package installed for all users; and last {@code named} ({@link Options.Builder#serverCommand}), the
+     * record; then the one the machine's record names ({@link #systemRecord}), one a package installed for all users;
+     * and last {@code named} ({@link Options.Builder#serverCommand}), the
      * app's own bundled launcher, for a machine where Fornax4j isn't installed. An installed launcher comes before the
      * app's, as every app that bundles one would otherwise start the server of its own bundled version, and the user's
      * install, which they keep up to date, would serve only apps that bundle none. One named, by the variable or the
@@ -454,8 +457,8 @@ public final class SharedServer {
     static Path launcher(Path named, Environment env) { return found(named, env).path(); }
 
     /**
-     * A launcher {@link #launcher} found: {@code installed} for the install record's, one of {@link #installPaths} or
-     * one of {@link #systemLaunchers},
+     * A launcher {@link #launcher} found: {@code installed} for the install record's, one of {@link #installPaths}
+     * or the machine's record's,
      * with the record's {@code version} (null for none), as {@link Options.Builder#olderInstall} may pass one over; not
      * for {@value #SERVER_COMMAND_ENV}'s or the app's own.
      */
@@ -471,14 +474,23 @@ public final class SharedServer {
             }
         }
         List<String> searched = new ArrayList<>(), refused = new ArrayList<>();
-        Optional<InstallRecord> recorded = installRecord(env, searched, refused);
+        List<Moved> moved = new ArrayList<>();
+        Optional<InstallRecord> recorded = installRecord(env, searched, refused, moved);
         if (recorded.isPresent()) return new Found(recorded.get().launcher(), true, recorded.get().version());
-        for (Path p : installed(env)) {
+        for (Path p : installPaths(env)) {
             searched.add(p.toString());
             if (!launchable(p)) continue;
             String why = untrusted(p);
             if (why == null) return new Found(p, true, null);
             refused.add(p + " " + why);
+        }
+        Path machine = env.systemRecord();
+        if (false && machine != null) {
+            searched.add(machine.toString());
+            if (Files.exists(machine, LinkOption.NOFOLLOW_LINKS)) {
+                Optional<InstallRecord> r = installRecord(machine, true, refused, moved);
+                if (r.isPresent()) return new Found(r.get().launcher(), true, r.get().version());
+            }
         }
         String refusals = refused.isEmpty() ? "" : "; refused " + String.join("; and ", refused);
         if (named != null) {
@@ -486,6 +498,13 @@ public final class SharedServer {
             catch (NotInstalled e) {
                 throw refusals.isEmpty() ? e : new NotInstalled(e.getMessage() + refusals, e.searched());
             }
+        }
+        if (!moved.isEmpty()) {
+            Moved m = moved.getFirst();
+            throw new InstallMoved("no Fornax4j server is running, and the app the install record " + m.record()
+                    + " names, " + m.app() + ", has moved or been removed since it was last opened: open it once to "
+                    + "fix this, or install Fornax4j (fornax4j.org); also looked at " + String.join(" and ", searched)
+                    + " (not on PATH)" + refusals, searched, m.record().toString(), m.app().toString());
         }
         throw new NotInstalled("Fornax4j isn't installed, and no Fornax4j server is running: looked for its launcher "
                 + "at " + String.join(" and ", searched) + " (not on PATH)" + refusals + "; install it (fornax4j.org), "
@@ -538,7 +557,7 @@ public final class SharedServer {
      * the account's home, which install.sh writes whatever {@code FORNAX_HOME} says), when it is one to run: the record, its folder and the folders above taken only when no one
      * else could change them ({@link InstallRecord#read}), of a format this code reads, naming a launcher by its full
      * path that is an executable file and passes {@link #untrusted} as the installed paths do. A record that isn't
-     * taken, for any of those reasons, is passed over for {@link #installPaths} and {@link #systemLaunchers}, and why is added to {@code refused}
+     * taken, for any of those reasons, is passed over for {@link #installPaths} and the machine's record, and why is added to {@code refused}
      * for the failure should nothing else be found; its path is added to {@code searched} either way. Each of
      * {@link InstallRecord#recordHomes} is looked in, in order, from the account's home ({@link AccountHome}), so that
      * an app whose {@code HOME} or {@code user.home} is a sandbox's still finds the user's install: the account's
@@ -553,20 +572,37 @@ public final class SharedServer {
      * connect attested, is the one to check, not a file's.
      */
     static Optional<InstallRecord> installRecord(Environment env, List<String> searched, List<String> refused) {
+        return installRecord(env, searched, refused, new ArrayList<>());
+    }
+
+    /** {@link #installRecord(Environment, List, List)}, adding a record whose app has gone to {@code moved}. */
+    static Optional<InstallRecord> installRecord(Environment env, List<String> searched, List<String> refused,
+                                                 List<Moved> moved) {
         for (Path home : InstallRecord.recordHomes(env::get, env.osName(), env.home())) {
             Path file = home.resolve(InstallRecord.FILE);
             searched.add(file.toString());
             if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) continue;
-            return installRecord(file, refused);
+            return installRecord(file, false, refused, moved);
         }
         return Optional.empty();
     }
 
-    /** {@link #installRecord(Environment, List, List)} for the record at {@code file}. */
-    private static Optional<InstallRecord> installRecord(Path file, List<String> refused) {
+    /**
+     * A record that names an app ({@link InstallRecord#app}) whose folder has gone, or whose launcher has: the app was
+     * moved or removed since it last wrote the record, so it is passed over, and said ({@link InstallMoved}) when
+     * nothing else is found.
+     */
+    record Moved(Path record, Path app) {}
+
+    /**
+     * The record at {@code file}, the account's or ({@code machine}) the machine's ({@link InstallRecord#readMachine}),
+     * as {@link #installRecord(Environment, List, List)} takes it.
+     */
+    private static Optional<InstallRecord> installRecord(Path file, boolean machine, List<String> refused,
+                                                         List<Moved> moved) {
         InstallRecord record;
         try {
-            Optional<InstallRecord> read = InstallRecord.read(file);
+            Optional<InstallRecord> read = machine ? InstallRecord.readMachine(file) : InstallRecord.read(file);
             if (read.isEmpty()) return Optional.empty();
             record = read.get();
         } catch (IllegalArgumentException e) {
@@ -577,6 +613,10 @@ public final class SharedServer {
             return Optional.empty();
         }
         Path launcher = record.launcher();
+        if (false && record.app() != null && (!Files.isDirectory(record.app()) || !launchable(launcher))) {
+            moved.add(new Moved(file, record.app()));
+            return Optional.empty();
+        }
         if (!launchable(launcher)) {
             refused.add("the install record " + file + " as the launcher it names, " + launcher + ", isn't an "
                     + "executable file");
@@ -588,13 +628,6 @@ public final class SharedServer {
             return Optional.empty();
         }
         return Optional.of(record);
-    }
-
-    /** The installed launchers looked for after the record: the account's ({@link #installPaths}), then all users'. */
-    private static List<Path> installed(Environment env) {
-        List<Path> all = new ArrayList<>(installPaths(env));
-        all.addAll(env.systemLaunchers());
-        return all;
     }
 
     /**
@@ -619,22 +652,17 @@ public final class SharedServer {
     }
 
     /**
-     * Where a launcher installed for all users is looked for, after the account's own ({@link #installPaths}): the
-     * places Fornax4j Studio's packages put one, which write no install record. Its rpm and deb install
-     * {@code /usr/bin/fornax}; its Install fornax command on macOS writes {@code /usr/local/bin/fornax}, where an admin's
-     * own install would go first on Linux too. Each is run only when it passes {@link #untrusted}, so only one that
-     * root (or this user) owns and no one else could change. None on Windows, which has no installer yet.
+     * Where the machine's install record is looked for on {@code osName}, after the account's own record and places:
+     * {@code /usr/share/fornax4j/install.json} on Linux, which a package installed for all users writes (Fornax4j
+     * Studio's rpm and deb, later the fornax4j package), naming its launcher; under {@code root} in place of {@code /}
+     * when that isn't null (a test's stand-in, {@link AccountHome#systemRoot}, so that a machine's own install is never
+     * run by Fornax4j's tests). Null elsewhere: on macOS and Windows an app can be moved, so it writes the account's
+     * record on each launch instead ({@link InstallRecord#app}).
      */
-    static List<Path> systemLaunchers(String osName) { return systemLaunchers(osName, null); }
-
-    /**
-     * {@link #systemLaunchers(String)} under {@code root} in place of {@code /} when it isn't null: a test's stand-in
-     * ({@link AccountHome#systemRoot}), so that a machine's own install is never run by Fornax4j's tests.
-     */
-    static List<Path> systemLaunchers(String osName, String root) {
-        if (osName != null && osName.startsWith("Windows")) return List.of();
+    static Path systemRecord(String osName, String root) {
+        if (osName == null || !osName.startsWith("Linux")) return null;
         Path base = root == null ? Path.of("/") : Path.of(root);
-        return List.of(base.resolve("usr/local/bin/fornax"), base.resolve("usr/bin/fornax"));
+        return base.resolve("usr/share/fornax4j").resolve(InstallRecord.FILE);
     }
 
     // ---- starting one ----

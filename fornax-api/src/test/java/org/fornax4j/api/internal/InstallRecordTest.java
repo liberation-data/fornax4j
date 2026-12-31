@@ -53,6 +53,17 @@ class InstallRecordTest {
     }
 
     /** A format but 1 is no record, whatever else it says: its fields may mean something else. */
+    /** A movable app's record names its folder (#1457): by a full path, else the record isn't taken. */
+    @Test void anAppIsNamedByItsFullPath() {
+        var r = InstallRecord.parse("{\"format\": 1, \"launcher\": \"/u/s/fornax\", \"installedBy\": "
+                + "\"fornax-studio\", \"app\": \"/Applications/Fornax Studio.app\"}");
+        assertEquals(Path.of("/Applications/Fornax Studio.app"), r.app());
+        assertNull(InstallRecord.parse("{\"format\": 1, \"launcher\": \"/f\"}").app(), "none for an installer's");
+        var e = assertThrows(IllegalArgumentException.class, () -> InstallRecord.parse(
+                "{\"format\": 1, \"launcher\": \"/f\", \"app\": \"Fornax Studio.app\"}"));
+        assertEquals("names an app that isn't a full path", e.getMessage());
+    }
+
     @Test void anotherFormatIsRefused() {
         for (String f : new String[] {"2", "0", "1.0", "\"1\"", "null"}) {
             var e = assertThrows(IllegalArgumentException.class,

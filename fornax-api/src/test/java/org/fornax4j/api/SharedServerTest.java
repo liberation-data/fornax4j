@@ -1402,104 +1402,112 @@ class SharedServerTest {
         assertEquals(List.of(), told);
     }
 
-    /** A machine with only {@code vars}, as {@link #env(Map)}, and launchers installed for all users at {@code system}. */
-    Environment env(Map<String, String> vars, List<Path> system) {
+    /** A machine with only {@code vars}, as {@link #env(Map)}, and its install record for all users at {@code system}. */
+    Environment env(Map<String, String> vars, Path system) {
         Map<String, String> all = new HashMap<>(Map.of("PATH", "/usr/bin:/bin"));
         all.putAll(vars);
         return new Environment(all, System.getProperty("os.name"), () -> home().toString(), this::machineConfig,
                 system);
     }
 
-    /**
-     * A launcher a package installed for all users (#1457: Fornax4j Studio's rpm and deb put one at /usr/bin/fornax,
-     * its Install fornax command on macOS at /usr/local/bin/fornax, with no install record) is found when the account
-     * has none of its own, before the app's own; the account's own comes first; and NotInstalled lists where.
-     */
-    @Test void aLauncherInstalledForAllUsersIsFound() throws Exception {
-        Path local = tmp.resolve("usr/local/bin/fornax"), usr = launcher(tmp.resolve("usr/bin/fornax"), serves(0));
-        List<Path> system = List.of(local, usr);
-        Path app = launcher(tmp.resolve("app/fornax"), serves(0));
-        assertEquals(usr, SharedServer.launcher(null, env(Map.of(), system)));
-        assertEquals(usr, SharedServer.launcher(app, env(Map.of(), system)), "before the app's own");
-        assertEquals(new SharedServer.Found(usr, true, null), SharedServer.found(null, env(Map.of(), system)));
+    /** The machine's record under tmp, as a Linux package writes it: 0644, naming {@code launcher}. */
+    Path systemRecord(Path launcher, String version) throws IOException {
+        Path file = Files.createDirectories(tmp.resolve("root/usr/share/fornax4j")).resolve("install.json");
+        Files.writeString(file, "{\"format\": 1, \"launcher\": \"" + launcher + "\", \"version\": \"" + version
+                + "\", \"installedBy\": \"dnf\"}");
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r--r--"));
+        return file;
+    }
 
-        launcher(local, serves(0));
-        assertEquals(local, SharedServer.launcher(null, env(Map.of(), system)), "in the order given");
+    /**
+     * The machine's record, which Fornax4j Studio's rpm and deb write for all users (#1457), is read when the account
+     * has no install of its own, before the app's own launcher; the account's own comes first; and NotInstalled lists
+     * where it looked, the machine's record last.
+     */
+    @Test void theMachinesRecordIsReadAfterTheAccountsOwn() throws Exception {
+        Path usr = launcher(tmp.resolve("root/usr/bin/fornax"), serves(0));
+        Path system = systemRecord(usr, "0.4.14");
+        Path app = launcher(tmp.resolve("app/fornax"), serves(0));
+        assertEquals(new SharedServer.Found(usr, true, "0.4.14"), SharedServer.found(null, env(Map.of(), system)));
+        assertEquals(usr, SharedServer.launcher(app, env(Map.of(), system)), "before the app's own");
 
         Path mine = launcher(home().resolve(".local/bin/fornax"), serves(0));
         assertEquals(mine, SharedServer.launcher(null, env(Map.of(), system)), "the account's own first");
 
         Files.delete(mine);
-        Files.delete(local);
-        Files.delete(usr);
+        Files.delete(system);
         var e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env(Map.of(), system)));
-        assertTrue(e.searched().containsAll(List.of(local.toString(), usr.toString())), e.searched().toString());
-        assertTrue(e.getMessage().contains(local + " and " + usr + " (not on PATH)"), e.getMessage());
+        assertEquals(system.toString(), e.searched().getLast());
+        assertFalse(e instanceof SharedServerException.InstallMoved);
     }
 
-    /** One installed for all users is run only when no one else could change it, as the account's are. */
+    /** The machine's record is taken only as the account's is: one that others could change names no launcher. */
     @DisabledOnOs(OS.WINDOWS)
-    @Test void aLauncherForAllUsersOthersCouldChangeIsRefused() throws Exception {
-        Path usr = launcher(tmp.resolve("usr/bin/fornax"), serves(0));
-        Path bin = usr.getParent();
-        Files.setPosixFilePermissions(bin, PosixFilePermissions.fromString("rwxrwxrwx"));
-        var e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env(Map.of(), List.of(usr))));
-        assertTrue(e.getMessage().contains("refused " + usr + " as it has a directory on its path, "
-                + bin.toRealPath()), e.getMessage());
-        Path app = launcher(tmp.resolve("app/fornax"), serves(0));
-        assertEquals(app, SharedServer.launcher(app, env(Map.of(), List.of(usr))), "the app's own in its place");
-
-        // a group may write it, as group staff may write /usr/local/bin on some distros
-        Files.setPosixFilePermissions(bin, PosixFilePermissions.fromString("rwxrwxr-x"));
-        e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env(Map.of(), List.of(usr))));
-        assertTrue(e.getMessage().contains("refused " + usr + " as it has a directory on its path, "
-                + bin.toRealPath() + ", that group can write"), e.getMessage());
-        Files.setPosixFilePermissions(bin, PosixFilePermissions.fromString("rwxr-xr-x"));
+    @Test void aMachinesRecordOthersCouldChangeIsRefused() throws Exception {
+        Path usr = launcher(tmp.resolve("root/usr/bin/fornax"), serves(0));
+        Path system = systemRecord(usr, "0.4.14");
+        Files.setPosixFilePermissions(system, PosixFilePermissions.fromString("rw-rw-rw-"));
+        var e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env(Map.of(), system)));
+        assertTrue(e.getMessage().contains("refused the install record " + system), e.getMessage());
+        assertFalse(ran(usr));
     }
 
     /**
-     * One installed for all users may be a link, as an alternatives link into /etc/alternatives and on into /opt is:
-     * it is run by the link's path once every link and folder on the way passes, and refused when a folder it leads
-     * to is one others may write.
+     * A record of an app that can be moved (Fornax4j Studio's, which names its {@code app}) is followed while the app
+     * is there, and passed over once it has moved or been removed: then the other places are tried, and with none an
+     * InstallMoved names the record and where the app was, rather than the launcher being run.
      */
-    @DisabledOnOs(OS.WINDOWS)
-    @Test void aLauncherForAllUsersThatIsALinkIsFollowedAndChecked() throws Exception {
-        Path real = launcher(tmp.resolve("opt/fornax/bin/fornax"), serves(0));
-        Path alternative = Files.createDirectories(tmp.resolve("etc/alternatives")).resolve("fornax");
-        Files.createSymbolicLink(alternative, real);
-        Path usr = Files.createDirectories(tmp.resolve("usr/bin")).resolve("fornax");
-        Files.createSymbolicLink(usr, Path.of("../../etc/alternatives/fornax"));
-        assertEquals(usr, SharedServer.launcher(null, env(Map.of(), List.of(usr))));
+    @Test void aRecordOfAnAppThatHasMovedIsPassedOverAndSaidSo() throws Exception {
+        Path bundle = Files.createDirectories(tmp.resolve("Applications/Fornax Studio.app"));
+        Path studio = launcher(home().resolve("Library/Application Support/Fornax Studio/shared-server/fornax"),
+                serves(0));
+        Path file = record("{\"format\": 1, \"launcher\": \"" + studio + "\", \"version\": \"0.4.14\", "
+                + "\"installedBy\": \"fornax-studio\", \"app\": \"" + bundle + "\"}");
+        assertEquals(new SharedServer.Found(studio, true, "0.4.14"), SharedServer.found(null, env()));
 
-        Path opt = real.getParent();
-        Files.setPosixFilePermissions(opt, PosixFilePermissions.fromString("rwxrwxrwx"));
-        var e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env(Map.of(), List.of(usr))));
-        assertTrue(e.getMessage().contains("refused " + usr + " as it has a directory on its path, "
-                + opt.toRealPath()), e.getMessage());
-        Files.setPosixFilePermissions(opt, PosixFilePermissions.fromString("rwxr-xr-x"));
-        assertFalse(ran(real));
+        Files.delete(bundle);
+        var e = assertThrows(SharedServerException.InstallMoved.class, () -> SharedServer.launcher(null, env()));
+        assertEquals(file.toString(), e.record());
+        assertEquals(bundle.toString(), e.app());
+        assertTrue(e.getMessage().contains("has moved or been removed since it was last opened: open it once"),
+                e.getMessage());
+        assertTrue(e.searched().contains(file.toString()), e.searched().toString());
+
+        Path option = launcher(tmp.resolve("app/fornax"), serves(0));
+        assertEquals(option, SharedServer.launcher(option, env()), "the app's own in its place");
+        Path mine = launcher(home().resolve(".local/bin/fornax"), serves(0));
+        assertEquals(mine, SharedServer.launcher(null, env()), "an install of the account's in its place");
+        assertFalse(ran(studio));
+    }
+
+    /** A record whose app is there but whose launcher has gone is the app's moved one too, not a refusal. */
+    @Test void aRecordOfAnAppWhoseLauncherHasGoneIsMoved() throws Exception {
+        Path bundle = Files.createDirectories(tmp.resolve("Applications/Fornax Studio.app"));
+        Path studio = home().resolve("Library/Application Support/Fornax Studio/shared-server/fornax");
+        record("{\"format\": 1, \"launcher\": \"" + studio + "\", \"app\": \"" + bundle + "\"}");
+        var e = assertThrows(SharedServerException.InstallMoved.class, () -> SharedServer.launcher(null, env()));
+        assertEquals(bundle.toString(), e.app());
     }
 
     /**
-     * An app's environment looks for the launchers for all users under the stand-in for {@code /} when a source gives
-     * one (these tests' {@code TestSystemRoot}, so no test runs the machine's own), and at the real places when none
-     * does, as in every published jar ({@link #theLaunchersForAllUsersAreThePackagesPlaces}).
+     * An app's environment looks for the machine's record under the stand-in for {@code /} when a source gives one
+     * (these tests' {@code TestSystemRoot}, so no test runs the machine's own install), and at the real place when
+     * none does, as in every published jar ({@link #theMachinesRecordIsWhereLinuxPackagesWriteIt}).
      */
-    @Test void anAppLooksForAllUsersLaunchersUnderTheTestsRoot() {
+    @Test void anAppLooksForTheMachinesRecordUnderTheTestsRoot() {
         String os = System.getProperty("os.name"), root = AccountHome.systemRoot();
         assertNotNull(root);
-        assertEquals(SharedServer.systemLaunchers(os, root), Environment.current().systemLaunchers());
-        for (Path p : Environment.current().systemLaunchers()) assertTrue(p.startsWith(root), p.toString());
+        assertEquals(SharedServer.systemRecord(os, root), Environment.current().systemRecord());
+        Path r = Environment.current().systemRecord();
+        if (r != null) assertTrue(r.startsWith(root), r.toString());
     }
 
-    /** Where the packages put the launcher: the same on Linux and macOS, and none on Windows yet. */
-    @Test void theLaunchersForAllUsersAreThePackagesPlaces() {
-        List<Path> posix = List.of(Path.of("/usr/local/bin/fornax"), Path.of("/usr/bin/fornax"));
-        assertEquals(posix, SharedServer.systemLaunchers("Linux"));
-        assertEquals(posix, SharedServer.systemLaunchers("Mac OS X"));
-        assertEquals(List.of(), SharedServer.systemLaunchers("Windows 11"));
-        assertEquals(List.of(Path.of("/t/usr/local/bin/fornax"), Path.of("/t/usr/bin/fornax")),
-                SharedServer.systemLaunchers("Linux", "/t"), "a test's stand-in for /");
+    /** On Linux, where the packages write it; none on macOS or Windows, where an app can be moved. */
+    @Test void theMachinesRecordIsWhereLinuxPackagesWriteIt() {
+        assertEquals(Path.of("/usr/share/fornax4j/install.json"), SharedServer.systemRecord("Linux", null));
+        assertEquals(Path.of("/t/usr/share/fornax4j/install.json"), SharedServer.systemRecord("Linux", "/t"));
+        assertNull(SharedServer.systemRecord("Mac OS X", null));
+        assertNull(SharedServer.systemRecord("Windows 11", null));
     }
 
     /** Windows has no installer yet, so no record is looked for there. */
