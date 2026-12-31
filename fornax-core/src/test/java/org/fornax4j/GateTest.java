@@ -710,7 +710,7 @@ class GateTest {
         assertTrue(fake.held.await(10, java.util.concurrent.TimeUnit.SECONDS), "the download reached the CDN");
         fake.stopHub();
         assertSame(d, runtime.cancel(d.set().id(), true).orElseThrow());
-        assertThrows(java.util.concurrent.CancellationException.class, () -> d.result().join());
+        assertThrows(java.util.concurrent.CancellationException.class, () -> d.result().get(30, java.util.concurrent.TimeUnit.SECONDS));   // held: bounded
         assertEquals(List.of(Gate.Kind.DOWNLOAD, Gate.Kind.CANCEL), kinds);
         assertSame(on.get(0), on.get(1), "decided on what the download was decided on");
     }
