@@ -981,14 +981,28 @@ class WorkerTest {
         svc.invoke("echo", null);
     }
 
+    /**
+     * A worker stopped (SIGSTOP) during a call is killed once it misses the heartbeat timeout, and the call fails
+     * saying so. It is stopped while the call is in flight on it, so the call is the stopped worker's. Stopped first and
+     * called after, as this test was, a slow stop on a loaded machine let the heartbeat restart the worker before the
+     * call went out, and a new worker answered it (#1453); the pause here is that slow stop.
+     */
     @Test
     void aWorkerThatStopsAnsweringIsKilled() throws Exception {
         Worker w = worker(FAST.withHeartbeat(Duration.ofMillis(100), Duration.ofSeconds(1)));
         var svc = w.open(SERVICE, null);
         long pid = pid(svc);
-        assertEquals(0, new ProcessBuilder("kill", "-STOP", Long.toString(pid)).start().waitFor());
-        pause(1500); // #1453: a loaded machine's slow kill, past the 1 s timeout, before the call is sent
-        var e = assertThrows(WorkerCrashedException.class, () -> svc.invoke("echo", str("hello?")));
+        var stopped = new java.util.concurrent.atomic.AtomicInteger(-1);
+        var e = assertThrows(WorkerCrashedException.class, () -> svc.invoke("spin", null, null, started -> {
+            try {
+                stopped.set(new ProcessBuilder("kill", "-STOP", Long.toString(pid)).start().waitFor());
+            } catch (Exception x) {
+                throw new IllegalStateException(x);
+            }
+            pause(1500);
+        }));
+        assertEquals(0, stopped.get(), "kill -STOP " + pid);
+        assertEquals(1, w.starts(), "the call ran on the worker that was stopped");
         assertTrue(e.getMessage().contains("stopped answering"), e.getMessage());
         assertEquals(9, e.signal().orElseThrow());
         assertEquals("ok", new Wire.In(svc.invoke("echo", str("ok"))).string());
