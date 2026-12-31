@@ -538,7 +538,7 @@ public final class SharedServer {
      * the account's home, which install.sh writes whatever {@code FORNAX_HOME} says), when it is one to run: the record, its folder and the folders above taken only when no one
      * else could change them ({@link InstallRecord#read}), of a format this code reads, naming a launcher by its full
      * path that is an executable file and passes {@link #untrusted} as the installed paths do. A record that isn't
-     * taken, for any of those reasons, is passed over for {@link #installPaths}, and why is added to {@code refused}
+     * taken, for any of those reasons, is passed over for {@link #installPaths} and {@link #systemLaunchers}, and why is added to {@code refused}
      * for the failure should nothing else be found; its path is added to {@code searched} either way. Each of
      * {@link InstallRecord#recordHomes} is looked in, in order, from the account's home ({@link AccountHome}), so that
      * an app whose {@code HOME} or {@code user.home} is a sandbox's still finds the user's install: the account's

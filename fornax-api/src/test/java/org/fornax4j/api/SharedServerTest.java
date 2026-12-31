@@ -1448,6 +1448,12 @@ class SharedServerTest {
                 + bin.toRealPath()), e.getMessage());
         Path app = launcher(tmp.resolve("app/fornax"), serves(0));
         assertEquals(app, SharedServer.launcher(app, env(Map.of(), List.of(usr))), "the app's own in its place");
+
+        // a group may write it, as group staff may write /usr/local/bin on some distros
+        Files.setPosixFilePermissions(bin, PosixFilePermissions.fromString("rwxrwxr-x"));
+        e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env(Map.of(), List.of(usr))));
+        assertTrue(e.getMessage().contains("refused " + usr + " as it has a directory on its path, "
+                + bin.toRealPath() + ", that group can write"), e.getMessage());
         Files.setPosixFilePermissions(bin, PosixFilePermissions.fromString("rwxr-xr-x"));
     }
 
@@ -1594,10 +1600,14 @@ class SharedServerTest {
         return selector.askedAbout(port);
     }
 
-    /** The documented path of a config's own, connect and then name the server, talks to it directly too. */
+    /**
+     * The documented path of a config's own, connect and then name the server, talks to it directly too. Join only:
+     * this connect has the real machine's places, so one that found no server must never start the user's launcher
+     * or /usr/bin/fornax (#1457).
+     */
     @Test void aServerJoinedThenConfiguredNeverAsksTheProxySelector() throws Exception {
         running();
-        var s = SharedServer.connect(options().build());
+        var s = SharedServer.connect(options().start(false).build());
         assertFalse(selectorAsked(FornaxConfig.builder().server(s.url(), s.token().reveal()).build(), port));
         assertTrue(requests.contains("/v1/models Bearer " + TOKEN), requests.toString());
     }
