@@ -62,7 +62,7 @@ An example (every value in it is made up):
   "url": "http://127.0.0.1:54154",
   "port": 54154,
   "pid": 41237,
-  "version": "0.4.12",
+  "version": "0.4.13",
   "token": "kM3v...43 characters, base64url, no padding",
   "started": "2026-12-18T05:12:09Z",
   "pidStarted": "2026-12-18T05:12:07.412Z"
@@ -215,7 +215,7 @@ The install record is `~/.local/share/fornax/install.json` under the account's h
 example (the path, version and time are made up):
 
 ```json
-{"format": 1, "launcher": "/home/jo/.local/share/fornax/fornax-cli-0.4.12/bin/fornax", "version": "0.4.12",
+{"format": 1, "launcher": "/home/jo/.local/share/fornax/fornax-cli-0.4.13/bin/fornax", "version": "0.4.13",
  "installedBy": "install.sh", "installedAt": "2026-12-25T01:02:03Z"}
 ```
 
@@ -292,7 +292,7 @@ RWQqPxF2OV9ctlwlyfWy16Pjj6AVjtQtmNb9ywEJl9t8q0cN8GE4h1ZU
 Releases sign in minisign's legacy mode (`minisign -S -l`): each signature is Ed25519 over the file itself, algorithm
 `Ed`, so any Ed25519 library checks it, with no BLAKE2b (Java's own `Signature.getInstance("Ed25519")` does;
 fornax-api's checker is `org.fornax4j.api.internal.Minisign`). The manifest, `SHA256SUMS` and each archive are signed,
-and each trusted comment names the file and the version: `file:manifest.json version:0.4.12`.
+and each trusted comment names the file and the version: `file:manifest.json version:0.4.13`.
 
 Today's archives are the `fornax-cli` zips that install.sh installs, keyed by the platform their names end in
 (`linux-x86_64-vulkan`, `macos-aarch64-metal`); `installedSize` is the zip's unzipped total. Until an older fornax-api
@@ -302,24 +302,24 @@ digests are made up):
 ```json
 {
   "format": 1,
-  "version": "0.4.12",
+  "version": "0.4.13",
   "line": "0.4",
   "released": "2027-01-08T10:00:00Z",
-  "minimumClient": "0.4.12",
+  "minimumClient": "0.4.13",
   "platforms": {
     "linux-x86_64-vulkan": {
-      "url": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.12/fornax-cli-0.4.12-linux-x86_64-vulkan.zip",
+      "url": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.13/fornax-cli-0.4.13-linux-x86_64-vulkan.zip",
       "size": 98500000,
       "installedSize": 214000000,
       "sha256": "9f2c...64 hex digits",
-      "signature": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.12/fornax-cli-0.4.12-linux-x86_64-vulkan.zip.minisig"
+      "signature": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.13/fornax-cli-0.4.13-linux-x86_64-vulkan.zip.minisig"
     },
     "macos-aarch64-metal": {
-      "url": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.12/fornax-cli-0.4.12-macos-aarch64-metal.zip",
+      "url": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.13/fornax-cli-0.4.13-macos-aarch64-metal.zip",
       "size": 83000000,
       "installedSize": 181000000,
       "sha256": "0b7e...64 hex digits",
-      "signature": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.12/fornax-cli-0.4.12-macos-aarch64-metal.zip.minisig"
+      "signature": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.13/fornax-cli-0.4.13-macos-aarch64-metal.zip.minisig"
     }
   }
 }
@@ -366,7 +366,7 @@ Per user, in Fornax4j's own place, never inside an app's folder: `~/.local/share
 Linux and macOS alike. It is a fixed place, so every app finds it without anyone's environment: `HOME` and
 `XDG_DATA_HOME` don't move it.
 
-Each version goes in its own folder there (`fornax-cli-0.4.12/`), a `current` link points at the one in use, and the
+Each version goes in its own folder there (`fornax-cli-0.4.13/`), a `current` link points at the one in use, and the
 install record (`install.json`, above) sits beside them, where `SharedServer` reads it. Earlier versions stay beside
 the new one, and `current` switches by an atomic rename, so an update or a rollback is a switch, not an overwrite. A
 person who installs with install.sh may set `FORNAX_HOME` to put the versions elsewhere, but the record always stays in
@@ -415,12 +415,12 @@ updates, so that a launcher it wrote before isn't left behind with an older one'
 
 ### Compatibility lines
 
-- A server's line is `0.y` before 1.0 (`0.4.12` is on `0.4`) and the major version from 1.0 (`1.2.3` is on `1`).
+- A server's line is `0.y` before 1.0 (`0.4.13` is on `0.4`) and the major version from 1.0 (`1.2.3` is on `1`).
   `GET /v1/info` says it as `line`, and fornax-api's `CompatibilityLine.of(version)` computes it.
 - Within a line, a release never breaks an app that works with an earlier release of that line. A breaking change
   starts a new line.
 - <a id="rule-4-1" href="#rule-4-1">**Rule 4.1**</a> An app MUST declare the range it works with, not only a minimum.
-  fornax-api's default is the app's own line at its version or later (`[0.4.12,0.5)` for an app on 0.4.12);
+  fornax-api's default is the app's own line at its version or later (`[0.4.13,0.5)` for an app on 0.4.13);
   `versions("0.4")` or an interval says another. A bare version is refused, as it could mean "exactly" or "or later".
 - A server outside the range is `IncompatibleServer`, and is left running.
 - There are two checks, one each way. The app's own range, through `SharedServer.Options`' `versions(...)`, says the
@@ -475,7 +475,7 @@ The file, in Fornax4j's install folder:
     {
       "id": "org.example.app",
       "name": "Example App",
-      "versions": "[0.4.12,0.5)",
+      "versions": "[0.4.13,0.5)",
       "appVersion": "2.3.0",
       "registered": "2026-12-27T09:00:00Z",
       "lastSeen": "2026-12-27T09:00:00Z"
