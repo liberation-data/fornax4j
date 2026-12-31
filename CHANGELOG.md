@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.14 (2027-01-01)
+
+Apps find a Fornax4j that a Linux package installed for all users, and tell an install whose app has moved from no
+install at all ([#1457](https://github.com/liberation-data/fornax4j/issues/1457)): Fornax4j Studio's next release
+writes the records these read.
+
+- The skills plugin (0.2.27) runs Fornax4j 0.4.13 through JBang when there's no `fornax` 0.3.14 or newer on your `PATH`
+  ([#1460](https://github.com/liberation-data/fornax4j/issues/1460)).
+- `SharedServer.connect` now finds a Fornax4j that a package installed for all users, or that an app which can be
+  moved put in place. On Linux it reads the machine's install record, `/usr/share/fornax4j/install.json`, after the
+  account's own places and before the app's `serverCommand`: Fornax4j Studio's rpm and deb write it, naming
+  `/usr/bin/fornax`. An install record may now name an `app`, the folder its launcher depends on: Fornax4j Studio writes
+  the account's record on each launch on macOS, and a record whose app has since moved or been removed is passed over,
+  never followed. When nothing else is found, that is `InstallMoved`, a new `NotInstalled` that names the record and
+  where the app was, so an app can say to open Fornax4j Studio once. `NotInstalled` is no longer final
+  ([#1457](https://github.com/liberation-data/fornax4j/issues/1457)).
+- A server started from the machine's install record says how it was installed (`dnf` or `apt`) as `installed` in
+  `GET /v1/info`, rather than `unknown` ([#1462](https://github.com/liberation-data/fornax4j/issues/1462)).
+
 ## 0.4.13 (2026-12-31)
 
 On a machine with no GPU, small embedding models and rerankers now load on the CPU instead of being refused, and a
