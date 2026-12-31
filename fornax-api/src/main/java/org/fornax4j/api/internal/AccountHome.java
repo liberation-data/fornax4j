@@ -39,7 +39,8 @@ import java.util.ServiceLoader;
  * and goes on; one run with {@code --illegal-native-access=deny} refuses them, an {@link Unknown} here that says so.
  *
  * <p>For Fornax4j's own tests, which can't write in the real account's home, a {@link Source} found by
- * {@link ServiceLoader} may give the home in place of the OS. Only the tests' sources declare one (a provider and its
+ * {@link ServiceLoader} may give the home in place of the OS, and a folder in place of {@code /} for the launchers
+ * installed for all users ({@link #systemRoot}), so that no test runs the machine's own. Only the tests' sources declare one (a provider and its
  * {@code META-INF/services} file under {@code src/test}); the build fails a published jar or distribution that holds
  * either (scripts/PublishedJars.java). There is no system property or environment variable for it.
  *

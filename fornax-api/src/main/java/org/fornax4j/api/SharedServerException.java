@@ -42,8 +42,9 @@ public class SharedServerException extends IllegalStateException {
 
     /**
      * No server is running, and no Fornax4j launcher was found to start one: none named by
-     * {@value SharedServer#SERVER_COMMAND_ENV}, none where the installer puts it (or one there that others could
-     * change, which is refused, saying why), and none named by {@link SharedServer.Options.Builder#serverCommand}.
+     * {@value SharedServer#SERVER_COMMAND_ENV}, none where the installer puts it or where a package puts one for all
+     * users ({@code /usr/local/bin/fornax}, {@code /usr/bin/fornax}; or one there that others could change, which is
+     * refused, saying why), and none named by {@link SharedServer.Options.Builder#serverCommand}.
      * Or one named by either isn't an executable file, which is said rather than passed over.
      */
     public static final class NotInstalled extends SharedServerException {

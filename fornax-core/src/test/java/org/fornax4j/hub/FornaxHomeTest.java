@@ -445,4 +445,15 @@ class FornaxHomeTest {
             if (before == null) System.clearProperty(FornaxHome.PROPERTY); else System.setProperty(FornaxHome.PROPERTY, before);
         }
     }
+
+    /**
+     * The tests' stand-in puts an empty folder in place of {@code /} for the launchers installed for all users
+     * (#1457), so that no test on a machine with {@code /usr/bin/fornax} installed runs it: the stand-in's, in the fake
+     * home, for every module whose tests have this one.
+     */
+    @Test void theTestsNeverLookForTheMachinesOwnLauncher() {
+        Path root = TestAccountHome.HOME.resolve("no-system-install");
+        assertEquals(root.toString(), org.fornax4j.api.internal.AccountHome.systemRoot());
+        assertFalse(Files.exists(root.resolve("usr/bin/fornax")) || Files.exists(root.resolve("usr/local/bin/fornax")));
+    }
 }

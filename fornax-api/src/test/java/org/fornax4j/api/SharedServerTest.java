@@ -1451,6 +1451,36 @@ class SharedServerTest {
         Files.setPosixFilePermissions(bin, PosixFilePermissions.fromString("rwxr-xr-x"));
     }
 
+    /**
+     * One installed for all users may be a link, as an alternatives link into /etc/alternatives and on into /opt is:
+     * it is run by the link's path once every link and folder on the way passes, and refused when a folder it leads
+     * to is one others may write.
+     */
+    @DisabledOnOs(OS.WINDOWS)
+    @Test void aLauncherForAllUsersThatIsALinkIsFollowedAndChecked() throws Exception {
+        Path real = launcher(tmp.resolve("opt/fornax/bin/fornax"), serves(0));
+        Path alternative = Files.createDirectories(tmp.resolve("etc/alternatives")).resolve("fornax");
+        Files.createSymbolicLink(alternative, real);
+        Path usr = Files.createDirectories(tmp.resolve("usr/bin")).resolve("fornax");
+        Files.createSymbolicLink(usr, Path.of("../../etc/alternatives/fornax"));
+        assertEquals(usr, SharedServer.launcher(null, env(Map.of(), List.of(usr))));
+
+        Path opt = real.getParent();
+        Files.setPosixFilePermissions(opt, PosixFilePermissions.fromString("rwxrwxrwx"));
+        var e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env(Map.of(), List.of(usr))));
+        assertTrue(e.getMessage().contains("refused " + usr + " as it has a directory on its path, "
+                + opt.toRealPath()), e.getMessage());
+        Files.setPosixFilePermissions(opt, PosixFilePermissions.fromString("rwxr-xr-x"));
+        assertFalse(ran(real));
+    }
+
+    /** With no test's stand-in for {@code /} (none in fornax-api's tests, nor in any published jar), the real places. */
+    @Test void anAppLooksInTheRealPlacesForAllUsers() {
+        assertNull(AccountHome.systemRoot());
+        assertEquals(SharedServer.systemLaunchers(System.getProperty("os.name")),
+                Environment.current().systemLaunchers());
+    }
+
     /** Where the packages put the launcher: the same on Linux and macOS, and none on Windows yet. */
     @Test void theLaunchersForAllUsersAreThePackagesPlaces() {
         List<Path> posix = List.of(Path.of("/usr/local/bin/fornax"), Path.of("/usr/bin/fornax"));
