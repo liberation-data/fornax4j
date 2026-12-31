@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.13 (2026-12-31)
+
+On a machine with no GPU, small embedding models and rerankers now load on the CPU instead of being refused, and a
+server lists where each loaded model runs ([#1436](https://github.com/liberation-data/fornax4j/issues/1436)).
+
+### Behaviour changes
+
+- `ModelInfo` and `ModelPool.Entry` have a new last component each (`runsOn`, `onCpu`): a record pattern on either
+  names one more component, and a call to its canonical constructor gives one more; the former canonical constructors
+  are kept ([#1436](https://github.com/liberation-data/fornax4j/issues/1436)).
+
+### Running without a GPU
+
+- On a machine with no GPU, an embedding model or reranker of at most 1 GB (CPU-light, by its catalogue kind and its
+  files' size) loads on the CPU instead of being refused, and its load logs "<model>: running on the CPU: no GPU
+  found". Every other model is still refused there with the same error, and `fornax.allowCpu` works as before. The GPU
+  runtime's own library (for example `libvulkan.so.1`) must still be installed. `GET /v1/models` lists where a loaded
+  model runs as `runs_on` (`cpu` or `gpu`), `ModelInfo` as `runsOn` and `ModelPool.Entry` as `onCpu`, so an app can
+  show it ([#1436](https://github.com/liberation-data/fornax4j/issues/1436)).
+
 ## 0.4.12 (2026-12-31)
 
 Making room for a model now works the same way for every load: an explicit load and a pin unload idle models as a
