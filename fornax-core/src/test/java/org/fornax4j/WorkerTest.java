@@ -987,6 +987,7 @@ class WorkerTest {
         var svc = w.open(SERVICE, null);
         long pid = pid(svc);
         assertEquals(0, new ProcessBuilder("kill", "-STOP", Long.toString(pid)).start().waitFor());
+        pause(1500); // #1453: a loaded machine's slow kill, past the 1 s timeout, before the call is sent
         var e = assertThrows(WorkerCrashedException.class, () -> svc.invoke("echo", str("hello?")));
         assertTrue(e.getMessage().contains("stopped answering"), e.getMessage());
         assertEquals(9, e.signal().orElseThrow());
