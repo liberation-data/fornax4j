@@ -219,8 +219,8 @@ class FornaxServerTest {
 
     /**
      * {@code installed_version} (#1451): what {@link FornaxServer.Builder#installedVersion} answers, asked at each
-     * request, so it changes when the install does while this server runs on; null when it says none, and when it
-     * throws, which never fails {@code /v1/info}.
+     * request, so it changes when the install does while this server runs on; null when it says none, when it
+     * throws, which never fails {@code /v1/info}, and when it isn't a version, as a record may say anything.
      */
     @Test void infoSaysTheInstalledVersionAskedAtEachRequest() throws Exception {
         var answer = new java.util.concurrent.atomic.AtomicReference<Object>("0.4.16");
@@ -252,6 +252,16 @@ class FornaxServerTest {
 
         answer.set("0.4.18");
         assertEquals("0.4.18", get(json(getPath("/v1/info")), "installed_version"), "and after a failure");
+
+        // the install record's version is repeated only when it reads as one: never a path, or words to show
+        for (String notAVersion : List.of("/home/alex/.local/bin/fornax", "0.4.16 (restart now)", "dev", "")) {
+            answer.set(notAVersion);
+            r = getPath("/v1/info");
+            assertEquals(200, r.statusCode(), r.body());
+            assertNull(get(json(r), "installed_version"), r.body());
+        }
+        answer.set(" 0.4.19-SNAPSHOT\n");
+        assertEquals("0.4.19-SNAPSHOT", get(json(getPath("/v1/info")), "installed_version"), "stripped");
     }
 
     /** {@code installedVersion} takes a supplier, never null: its default answers null. */

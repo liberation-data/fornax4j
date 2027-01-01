@@ -408,8 +408,11 @@ public final class SharedServer {
      * ({@value #SERVER_COMMAND_ENV}, the account's install record, the install paths, the machine's record, then
      * {@link Options.Builder#serverCommand}), and an installed launcher whose record says a version below the range
      * passed over for the app's own as {@link Options.Builder#olderInstall} would have it. So an app joined to a server
-     * that has run since before an update can tell that the install is newer than what runs, and offer a restart:
-     * {@link #stop(Options, Stop)} once idle, then {@link #connect(Options)}.
+     * that has run since before an update can tell that another version is installed, and, when that version is in
+     * its range ({@link Options.Builder#versions}), older or newer, offer a restart: {@link #stop(Options, Stop)} once
+     * idle, then {@link #connect(Options)} (F4J-001 Rule 4.4). One outside the range would only bring back a server
+     * {@code connect} refuses. Compare with this rather than the server's {@code installed_version}, which knows
+     * neither the range nor {@code olderInstall}, and so names an install this app would pass over.
      *
      * <p>Nothing is run, and no server is asked: only files are read, so it is cheap enough to call at each check. A
      * launcher with no record has a null version, rather than being run to ask it; and a launcher that

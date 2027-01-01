@@ -714,11 +714,15 @@ records one: an install from before the record, `FORNAX_SERVER_COMMAND`'s launch
 `source`, `INSTALLED`, `APP` (the app's `serverCommand`) or `OVERRIDE` (`FORNAX_SERVER_COMMAND`). It finds the
 launcher as `connect` does, passing an older install over for the app's own when `olderInstall` asks, and is empty
 when `connect` would start nothing (not installed, the install has moved, or on Windows). It runs nothing and asks
-no server, only reads files, so it is cheap to call at each check. A running server says the same in
-[`GET /v1/info`](/docs/guides/openai-server/#its-version-get-v1info)'s `installed_version`, beside its own `version`.
-When the installed version is set and differs from the running one, say so ("X is installed, Y is running") and offer
-a restart: `SharedServer.stop(options, SharedServer.Stop.whenIdle(deadline))`, then `connect`, which starts the
-installed version ([F4J-001 Rule 4.4](/docs/sharing/#rule-4-4)).
+no server, only reads files, so it is cheap to call at each check. When its version is set, differs from the
+running server's and is in the range your options take (`versions(...)`, by default your line at your version or
+later), say so ("X is installed, Y is running") and offer a restart: `SharedServer.stop(options,
+SharedServer.Stop.whenIdle(deadline))`, then `connect`, which starts the installed version
+([F4J-001 Rule 4.4](/docs/sharing/#rule-4-4)). An older version in the range counts too; one outside it doesn't, as
+the restart would bring back the version running now, or a server `connect` refuses. Compare with `installed`, not
+with a running server's [`GET /v1/info`](/docs/guides/openai-server/#its-version-get-v1info) `installed_version`,
+which is for clients without fornax-api: the server knows neither your range nor your `olderInstall`, so it names an
+install you would pass over.
 
 **When the shared server restarts.** Any app may stop or restart the shared server, and a restarted server has a new
 token, and may have a new port. A `Fornax` from `Fornax.shared()` joins it again, with the same options, when a

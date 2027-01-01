@@ -1650,8 +1650,10 @@ public final class FornaxServer implements AutoCloseable {
      *   <li>{@code installed_version}, the version a fresh start would run now, as {@link Builder#installedVersion}
      *       answers it at each request (#1451): {@code fornax server}'s is the version the install record gives
      *       for the launcher {@code SharedServer.installed} finds. So it changes when the install is updated while this
-     *       server runs on, and a client that sees it differ from {@code version} can offer a restart. Null when
-     *       nothing records one, or it couldn't be read.</li>
+     *       server runs on, and a client that sees it differ from {@code version}, and in its own range, can offer
+     *       a restart (F4J-001 Rule 4.4). It knows no client's range or {@code olderInstall}, so a client on
+     *       fornax-api compares with its own {@code SharedServer.installed} instead. Null when nothing records one,
+     *       what is recorded isn't a version, or it couldn't be read.</li>
      * </ul>
      * Behind the same checks as every route (its keys, the discovery file's token). Nothing in it is secret: no key or
      * token, and no path, which would name the user's home folder.
@@ -1665,13 +1667,17 @@ public final class FornaxServer implements AutoCloseable {
     /**
      * What {@link Builder#installedVersion} answers now, for {@code GET /v1/info}; null when it says none, and when it
      * throws, which never fails the route: a client asks it to decide whether to offer a restart, not to find a fault.
+     * Null too for an answer that isn't a version ({@link CompatibilityLine#of} reads none), as {@code installed} takes
+     * a word alone: the install record it comes from may say anything, and a client shows it.
      */
     private String installedVersion() {
+        String v;
         try {
-            return installedVersion.get();
+            v = installedVersion.get();
         } catch (RuntimeException e) {
             return null;
         }
+        return CompatibilityLine.of(v).isPresent() ? v.strip() : null;
     }
 
     /** The plugins as {@code /health} lists them, each with its {@code name} and {@code version} alone: no URL. */
@@ -3565,9 +3571,9 @@ public final class FornaxServer implements AutoCloseable {
          * The version a fresh start of the shared server would run now, as {@code GET /v1/info}'s
          * {@code installed_version} says it (#1451): asked at each request, so that it changes when the install is
          * updated while this server runs on. {@code fornax server} gives the version the install record says for
-         * the launcher {@code SharedServer.installed} finds, reading files only. Null from it, or anything it throws,
-         * is said as null; the route never fails for it. It should be quick, as it is asked on the request's thread,
-         * and must never give a path. Unset, it answers null.
+         * the launcher {@code SharedServer.installed} finds, reading files only. Null from it, anything it throws,
+         * and an answer that isn't a version ({@code 0.4.16}, {@code 0.4.16-SNAPSHOT}) are said as null; the route
+         * never fails for it. It should be quick, as it is asked on the request's thread. Unset, it answers null.
          */
         public Builder installedVersion(java.util.function.Supplier<String> version) {
             this.installedVersion = Objects.requireNonNull(version, "version");
