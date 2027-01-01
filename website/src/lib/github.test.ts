@@ -202,3 +202,16 @@ test('each Linux system installs from the package repository first, and the file
     assert.equal(by.deb.fileCommand, 'sudo apt install ./fornax-studio.deb');
     assert.deepEqual(installs.map((it) => it.distro), ['Debian / Ubuntu', 'Fedora / RHEL']);
 });
+
+test('each Linux install keeps its release file, link and size for the once-only download, and no release offers none', async () => {
+    const { studioInstalls } = await load();
+    const rpm = 'https://github.com/liberation-data/fornax-studio/releases/download/v0.4.4/fornax-studio-linux-x86_64.rpm';
+    const deb = 'https://github.com/liberation-data/fornax-studio/releases/download/v0.4.4/fornax-studio-linux-amd64.deb';
+    const installs = studioInstalls({ version: '0.4.4', url: 'https://example.test/r', mac: {},
+        linux: [{ label: 'Fedora / RHEL', url: rpm, size: '180 MB' }, { label: 'Debian / Ubuntu', url: deb, size: '232 MB' }] });
+    assert.deepEqual(installs.map((it) => [it.kind, it.distro, it.file, it.url, it.size, it.fileCommand]), [
+        ['rpm', 'Fedora / RHEL', 'fornax-studio-linux-x86_64.rpm', rpm, '180 MB', 'sudo dnf install ./fornax-studio-linux-x86_64.rpm'],
+        ['deb', 'Debian / Ubuntu', 'fornax-studio-linux-amd64.deb', deb, '232 MB', 'sudo apt install ./fornax-studio-linux-amd64.deb'],
+    ]);
+    assert.deepEqual(studioInstalls(undefined), []);
+});
