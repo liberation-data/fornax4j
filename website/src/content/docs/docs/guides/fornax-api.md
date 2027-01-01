@@ -707,6 +707,19 @@ app to offer "Restart now" instead. Should another app cancel the stop meanwhile
 is `COULD_NOT_STOP`, saying so. While it waits, the server's `GET /health` says what it waits for, in `stopping`
 ([stop it once idle](/docs/guides/openai-server/#stop-it-once-idle)).
 
+**After an update.** Updating Fornax4j doesn't always restart the server already running, so the server an app joined
+can be older than the install. `SharedServer.installed(options)` says what a fresh start would run now: an
+`Optional<SharedServer.Installed>` with the `launcher`, the `version` its install record gives (null where nothing
+records one: an install from before the record, `FORNAX_SERVER_COMMAND`'s launcher, or the app's own) and the
+`source`, `INSTALLED`, `APP` (the app's `serverCommand`) or `OVERRIDE` (`FORNAX_SERVER_COMMAND`). It finds the
+launcher as `connect` does, passing an older install over for the app's own when `olderInstall` asks, and is empty
+when `connect` would start nothing (not installed, or the install has moved). It runs nothing and asks no server, only
+reads files, so it is cheap to call at each check. A running server says the same in
+[`GET /v1/info`](/docs/guides/openai-server/#its-version-get-v1info)'s `installed_version`, beside its own `version`.
+When the installed version is set and differs from the running one, say so ("X is installed, Y is running") and offer
+a restart: `SharedServer.stop(options, SharedServer.Stop.whenIdle(deadline))`, then `connect`, which starts the
+installed version ([F4J-001 Rule 4.4](/docs/sharing/#rule-4-4)).
+
 **When the shared server restarts.** Any app may stop or restart the shared server, and a restarted server has a new
 token, and may have a new port. A `Fornax` from `Fornax.shared()` joins it again, with the same options, when a
 request finds it gone, and goes on there: the models opened from it before go on too.

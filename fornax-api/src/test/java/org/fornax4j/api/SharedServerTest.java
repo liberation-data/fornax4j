@@ -1429,7 +1429,8 @@ class SharedServerTest {
         Path usr = launcher(tmp.resolve("root/usr/bin/fornax"), serves(0));
         Path system = systemRecord(usr, "0.4.14");
         Path app = launcher(tmp.resolve("app/fornax"), serves(0));
-        assertEquals(new SharedServer.Found(usr, true, "0.4.14"), SharedServer.found(null, env(Map.of(), system)));
+        assertEquals(new SharedServer.Found(usr, SharedServer.Installed.Source.INSTALLED, "0.4.14"),
+                SharedServer.found(null, env(Map.of(), system)));
         assertEquals(usr, SharedServer.launcher(app, env(Map.of(), system)), "before the app's own");
 
         Path mine = launcher(home().resolve(".local/bin/fornax"), serves(0));
@@ -1464,7 +1465,8 @@ class SharedServerTest {
                 serves(0));
         Path file = record("{\"format\": 1, \"launcher\": \"" + studio + "\", \"version\": \"0.4.14\", "
                 + "\"installedBy\": \"fornax-studio\", \"app\": \"" + bundle + "\"}");
-        assertEquals(new SharedServer.Found(studio, true, "0.4.14"), SharedServer.found(null, env()));
+        assertEquals(new SharedServer.Found(studio, SharedServer.Installed.Source.INSTALLED, "0.4.14"),
+                SharedServer.found(null, env()));
 
         Files.delete(bundle);
         var e = assertThrows(SharedServerException.InstallMoved.class, () -> SharedServer.launcher(null, env()));
@@ -1537,7 +1539,8 @@ class SharedServerTest {
         Path studio = launcher(home().resolve("Library/Application Support/Fornax Studio/shared-server/fornax"),
                 serves(0));
         record("{\"format\": 1, \"launcher\": \"" + studio + "\", \"app\": \"" + gone + "\"}");
-        assertEquals(new SharedServer.Found(usr, true, "0.4.14"), SharedServer.found(null, env(Map.of(), system)),
+        assertEquals(new SharedServer.Found(usr, SharedServer.Installed.Source.INSTALLED, "0.4.14"),
+                SharedServer.found(null, env(Map.of(), system)),
                 "the account's moved");
 
         Files.writeString(system, "{\"format\": 1, \"launcher\": \"" + usr + "\", \"app\": \"" + tmp.resolve("Old.app")

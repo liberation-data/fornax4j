@@ -4,6 +4,7 @@ import org.fornax4j.Budget;
 import org.fornax4j.LocalRuntime;
 import org.fornax4j.api.ServerDiscovery;
 import org.fornax4j.api.SharedLocations;
+import org.fornax4j.api.SharedServer;
 import org.fornax4j.api.internal.AccountHome;
 import org.fornax4j.cli.Args.UsageException;
 import org.fornax4j.hub.FornaxHub;
@@ -366,6 +367,7 @@ final class Server {
                 .shutdownTimeout(Duration.ofSeconds(shutdown))
                 .requireDiscovery(Detach.child())   // its starter waits for server.json; nobody else is told its URL
                 .installed(Detach.installedBy(System::getenv, System.getProperty("os.name"), AccountHome::home))
+                .installedVersion(Server::installedVersion)
                 .pullListener(new PullLine(err, terminal)).log(s -> err.println("[fornax] " + Fmt.name(s)));
         for (String origin : a.all("cors")) b.corsOrigin(origin);
         requirePlugins(a, b);
@@ -454,6 +456,17 @@ final class Server {
                 err.println("[fornax] " + line);
         }
         return Detach.start(a, dataDir, shared, formerDataDir, wait, out, err);
+    }
+
+    /**
+     * {@code GET /v1/info}'s {@code installed_version} (#1451): the version the install record gives for the launcher
+     * a fresh start of the shared server would run now ({@link SharedServer#installed}, with the default options), or
+     * null when nothing records one, none is installed, or it can't be read. Asked at each request, so it follows an
+     * update made while this server runs; only files are read.
+     */
+    static String installedVersion() {
+        return SharedServer.installed(SharedServer.Options.defaults()).map(SharedServer.Installed::version)
+                .orElse(null);
     }
 
     /** The warning for a server other machines can reach that takes no key (neither --api-key nor --keys); else null. */
