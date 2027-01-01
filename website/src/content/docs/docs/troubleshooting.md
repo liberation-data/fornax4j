@@ -35,7 +35,9 @@ anyway, set `-Dfornax.allowCpu=true` (or `FORNAX_ALLOW_CPU=true`).
 An embedding model or reranker of at most 1 GB is not refused: with no GPU, it loads on the CPU, and its load logs
 "`<model>`: running on the CPU: no GPU found". Only those load. Any other model still gets the error above, unless
 `allowCpu` is set. [Installing GPU drivers](/docs/gpu-drivers/#embedding-models-and-rerankers-run-on-the-cpu) has the
-details.
+details. A Fornax4j Server that does this says `"cpu_light": true` in `GET /health`, from 0.4.15, so an app joining a
+server it didn't start checks that before counting on it. One without the key is older: one from 0.4.13 on loads these
+models too, without saying so, and one from before 0.4.13 refuses them.
 
 ## When a model's output looks wrong
 

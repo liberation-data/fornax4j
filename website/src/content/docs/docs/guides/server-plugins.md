@@ -340,11 +340,11 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   `estimate` of its model) and for a request refused for want of memory. It decides whether the caller may see what the
   server is doing now, which tells of its other callers' work. Refused, the request isn't: it is answered as it would
   be, with less in it.
-  - `/health` keeps `status`, `load`, `downloads`, `context_sizes`, `idle_minutes`, `video`, `detection` and each device
-    and plugin, so a liveness check works for every caller. It leaves out `gpu` (what runs and waits, and `last_job`,
-    which names a model), `budget`, each device's `memory_free` and `memory_total`, its `label` then without the
-    memory (fixed or not, beside what an estimate's `fits` says is free they would tell what the models hidden from the
-    caller hold), `memory_checked_at`, and each plugin's `url`: a plugin is `{"name", "version"}`, as in
+  - `/health` keeps `status`, `load`, `downloads`, `context_sizes`, `cpu_light`, `idle_minutes`, `video`, `detection`
+    and each device and plugin, so a liveness check works for every caller. It leaves out `gpu` (what runs and waits,
+    and `last_job`, which names a model), `budget`, each device's `memory_free` and `memory_total`, its `label` then
+    without the memory (fixed or not, beside what an estimate's `fits` says is free they would tell what the models
+    hidden from the caller hold), `memory_checked_at`, and each plugin's `url`: a plugin is `{"name", "version"}`, as in
     `GET /v1/info`.
   - `/health` keeps `stop_when_idle` too, and while a stop waits for idle, `stopping`'s `when` and `deadline`; it
     leaves out `stopping`'s `waiting_for`, which names other callers' models

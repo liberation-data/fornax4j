@@ -3286,8 +3286,8 @@ class AccessTest {
     // ---- observe (#1222) ----
 
     /** /health's fields, in the order the server has always written them. */
-    static final List<String> HEALTH = List.of("status", "load", "downloads", "context_sizes", "stop_when_idle",
-            "idle_minutes", "devices", "memory_checked_at", "video", "detection", "budget", "plugins", "gpu");
+    static final List<String> HEALTH = List.of("status", "load", "downloads", "context_sizes", "cpu_light",
+            "stop_when_idle", "idle_minutes", "devices", "memory_checked_at", "video", "detection", "budget", "plugins", "gpu");
     /** An estimate's fields for each size, in that order, without the reasons a size that doesn't fit adds. */
     static final List<String> ESTIMATE = List.of("context_length", "memory_bytes", "fits", "budget_bytes",
             "available_bytes", "pin_fits", "pin_cap_bytes", "pinned_bytes");
@@ -3627,15 +3627,15 @@ class AccessTest {
     @Test void healthsKeysArePinned() throws Exception {
         withRules();
         var whole = object(sendAs("GET", "/health", null, "alice"));
-        assertEquals(List.of("status", "load", "downloads", "context_sizes", "stop_when_idle", "idle_minutes",
-                "devices", "memory_checked_at", "video", "detection", "budget", "plugins", "gpu"),
+        assertEquals(List.of("status", "load", "downloads", "context_sizes", "cpu_light", "stop_when_idle",
+                "idle_minutes", "devices", "memory_checked_at", "video", "detection", "budget", "plugins", "gpu"),
                 List.copyOf(whole.keySet()));
         assertEquals(List.of("name", "version", "url"), List.copyOf(
                 ((Map<?, ?>) org.fornax4j.api.internal.Json.list(whole.get("plugins")).getFirst()).keySet()));
         decide = (c, a) -> a.kind().equals("observe") ? Decision.refuse("not an operator") : Decision.allow();
         var reduced = object(sendAs("GET", "/health", null, "alice"));
-        assertEquals(List.of("status", "load", "downloads", "context_sizes", "stop_when_idle", "idle_minutes",
-                "devices", "video", "detection", "plugins"), List.copyOf(reduced.keySet()));
+        assertEquals(List.of("status", "load", "downloads", "context_sizes", "cpu_light", "stop_when_idle",
+                "idle_minutes", "devices", "video", "detection", "plugins"), List.copyOf(reduced.keySet()));
         assertEquals(List.of("name", "version"), List.copyOf(
                 ((Map<?, ?>) org.fornax4j.api.internal.Json.list(reduced.get("plugins")).getFirst()).keySet()));
     }

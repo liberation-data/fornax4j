@@ -901,11 +901,13 @@ class ModelRoutesTest {
 
     /**
      * By default a request loads the model it names, and /health says models load on request; it says too that a load
-     * or pin takes a context size, which a server from before sizes doesn't say (fornax-api asks it first).
+     * or pin takes a context size, which a server from before sizes doesn't say (fornax-api asks it first), and that
+     * a CPU-light model loads on the CPU where there's no GPU, which a server before 0.4.13 refused (#1465).
      */
     @Test void onRequestARequestLoadsItsModel() throws Exception {
         assertEquals("on-request", get(json(send("GET", "/health")), "load"));
         assertEquals(true, get(json(send("GET", "/health")), "context_sizes"));
+        assertEquals(true, get(json(send("GET", "/health")), "cpu_light"));
         var r = chat(CHAT, false);
         assertEquals(200, r.statusCode(), r.body());
         assertEquals(List.of("CHAT:" + CHAT), fake.loaded);

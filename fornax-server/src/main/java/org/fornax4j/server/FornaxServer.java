@@ -849,6 +849,9 @@ public final class FornaxServer implements AutoCloseable {
         boolean get = method.equals("GET") || method.equals("HEAD"), post = method.equals("POST");
         // context_sizes: a load or pin takes a context size, and the estimate route answers; a server from before them
         // doesn't say it, and drops a size it is sent, so a client asks here first (fornax-api's takesContextSizes).
+        // cpu_light: on a machine with no GPU, a CPU-light model (an embedding model or reranker of at most 1 GB) loads on
+        // the CPU rather than being refused, as from 0.4.13 (#1436); true whatever this machine has, so a client joining
+        // a server asks this rather than its version (#1465), and reads devices for whether there's a GPU
         // stop_when_idle: POST /v1/shutdown takes "when": "idle" (#1449); a server from before it ignores the body and
         // stops at once, so a client asks here first (fornax-api's SharedServer.stop with Stop.whenIdle). stopping,
         // only once a stop is asked for: how, its deadline, and what it waits for (shutdownRequest)
@@ -1657,7 +1660,7 @@ public final class FornaxServer implements AutoCloseable {
         List<Map<String, Object>> listed = plugins.list();
         DeviceListing.Listed devices = listing.last();
         Map<String, Object> body = Json.obj("status", "ok", "load", loadWord(loading),
-                "downloads", downloadRoute, "context_sizes", true, "stop_when_idle", true,
+                "downloads", downloadRoute, "context_sizes", true, "cpu_light", true, "stop_when_idle", true,
                 "idle_minutes", idleMinutes(idleTimeout),
                 "devices", devices == null ? List.of() : deviceList(devices.devices(), observes));
         // when the devices' free memory was read: null until they are first listed
