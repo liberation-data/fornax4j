@@ -167,11 +167,14 @@ holds the chat models that list `tools`, and its Word times option is offered fo
 `word_times`.
 
 `GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true, "context_sizes": true,
-"idle_minutes": 15, "devices": [...], "memory_checked_at": "2026-12-25T09:14:03.512Z", "video": true,
+"cpu_light": true, "idle_minutes": 15, "devices": [...], "memory_checked_at": "2026-12-25T09:14:03.512Z", "video": true,
 "detection": true, "budget": {...}, "plugins": [...], "gpu": {...}}`: `load` is
 how models load ([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`, `downloads`
 whether a client may [download a model](#downloading-a-model), `context_sizes` that a load or pin takes a
-[context size](#context-size) and the estimate route answers, `idle_minutes` how long a model stays loaded unused
+[context size](#context-size) and the estimate route answers, `cpu_light` that on a machine with no GPU an embedding
+model or reranker of at most 1 GB loads on the CPU rather than being refused
+([CPU-light models](/docs/troubleshooting/#cpu-light-models); `true` whatever this machine has, so read `devices` for
+that, and missing from a server before 0.4.13, which refuses them), `idle_minutes` how long a model stays loaded unused
 before it is unloaded (`--idle-minutes`; `null` for `--idle-minutes 0`, which never unloads one for being idle), and
 `video` whether it makes [video](#video) (fornax-sd's engine is in it and ffmpeg is installed), and `detection` whether
 it runs [detections](#detections) (ONNX Runtime's library was found and loaded).
