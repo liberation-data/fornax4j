@@ -2062,7 +2062,7 @@ range would only bring back a server the client refuses, or, for a client that p
 launcher of its own, the version running now. The server knows neither the client's range nor whether it passes
 installs over, so a client on fornax-api compares with its own `SharedServer.installed(options)` instead. It is
 `null` when nothing records a version (an install from before the record, or `FORNAX_SERVER_COMMAND`), when nothing
-is installed, for a server embedded in an app (`FornaxServer.Builder.installedVersion` sets it), when what the record
+is installed, on Windows (where `connect` starts none yet), for a server embedded in an app (`FornaxServer.Builder.installedVersion` sets it), when what the record
 says isn't a version, or when it couldn't be read, which never fails the request. A server from before it leaves the field out: read that as `null`.
 
 The answer has no key, token or path in it. Like `/health` it takes `GET` and `HEAD`; another method is a `405`.

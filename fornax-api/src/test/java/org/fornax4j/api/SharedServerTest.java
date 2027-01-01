@@ -1882,6 +1882,20 @@ class SharedServerTest {
         assertFalse(ran(recorded) || ran(option));
     }
 
+    /**
+     * An older install passed over for an app's own launcher that isn't there: connect would start nothing (it says
+     * NotInstalled), so none, rather than the install it passes over or a launcher that can't run.
+     */
+    @Test void installedIsEmptyWhenTheOlderInstallsReplacementIsMissing() throws Exception {
+        Path recorded = installed("0.4.8");
+        record(recorded, "0.4.8");
+        Path missing = tmp.resolve("app/fornax");
+        var o = options().clientVersion("0.4.9").serverCommand(missing).olderInstall(older -> {}).build();
+        assertThrows(SharedServerException.NotInstalled.class, () -> SharedServer.connect(o, env()));
+        assertEquals(Optional.empty(), SharedServer.installed(o, env()));
+        assertFalse(ran(recorded));
+    }
+
     /** Nothing installed and no launcher of the app's: nothing would be started. */
     @Test void installedIsEmptyWhenNotInstalled() {
         assertEquals(Optional.empty(), SharedServer.installed(options().build(), env()));
