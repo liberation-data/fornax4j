@@ -40,6 +40,10 @@ class SharedServerStopTest {
     HttpServer stub;
     /** Each stop request the stand-in was sent: its method and Authorization header. */
     final List<String> asked = new CopyOnWriteArrayList<>();
+    /** Each stop request's body, as sent. */
+    final List<String> bodies = new CopyOnWriteArrayList<>();
+    /** What the stand-in's {@code /health} answers, or null for no body (as a server from before #1449 says nothing). */
+    volatile String health;
 
     @BeforeEach void dirs() throws IOException {
         Files.createDirectories(ServerDiscovery.hostDir(data()),
@@ -76,7 +80,10 @@ class SharedServerStopTest {
         stub.createContext("/", ex -> {
             String path = ex.getRequestURI().getPath();
             boolean stop = path.equals("/v1/shutdown");
-            if (stop) asked.add(ex.getRequestMethod() + " " + ex.getRequestHeaders().getFirst("Authorization"));
+            if (stop) {
+                asked.add(ex.getRequestMethod() + " " + ex.getRequestHeaders().getFirst("Authorization"));
+                bodies.add(new String(ex.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+            }
             if (stop && how == Shutdown.DROPS) {   // out of the handler unanswered: the connection is closed
                 ex.close();
                 throw new IOException("dropped");
@@ -88,7 +95,12 @@ class SharedServerStopTest {
                 case REFUSES -> 403;
                 case DROPS -> throw new AssertionError();
             };
-            ex.sendResponseHeaders(status, -1);
+            String said = health;
+            if (!stop && said != null) {
+                byte[] b = said.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                ex.sendResponseHeaders(status, b.length);
+                ex.getResponseBody().write(b);
+            } else ex.sendResponseHeaders(status, -1);
             ex.close();
             if (stop && how == Shutdown.STOPS)
                 Thread.ofVirtual().start(() -> {
@@ -118,6 +130,11 @@ class SharedServerStopTest {
     StopResult stop(Duration timeout) {
         var env = new Environment(Map.of(), "Linux", tmp.resolve("home").toString(), tmp.resolve("etc"));
         return SharedServerStop.stop(Options.builder().dataDir(data()).timeout(timeout).build(), env);
+    }
+
+    StopResult stop(Duration timeout, SharedServer.Stop how) {
+        var env = new Environment(Map.of(), "Linux", tmp.resolve("home").toString(), tmp.resolve("etc"));
+        return SharedServerStop.stop(Options.builder().dataDir(data()).timeout(timeout).build(), how, env);
     }
 
     String who(int port) {
@@ -159,8 +176,9 @@ class SharedServerStopTest {
     @Test void aServerAskedToStopIsWaitedForAndStopped() throws Exception {
         int port = serve(Shutdown.STOPS);
         StopResult r = stop(Duration.ofSeconds(10));
-        assertEquals(new StopResult(Outcome.STOPPED, ProcessHandle.current().pid(), "stopped " + who(port)), r);
+        assertEquals(new StopResult(Outcome.STOPPED, ProcessHandle.current().pid(), "stopped " + who(port), "0.4.5"), r);
         assertEquals(List.of("POST Bearer " + ServerDiscoveryTest.TOKEN), asked, "the token, once, by POST");
+        assertEquals(List.of(""), bodies, "no body: stop at once, as every server takes it");
         assertFalse(Files.exists(file()));
     }
 
@@ -170,7 +188,7 @@ class SharedServerStopTest {
         long pid = ProcessHandle.current().pid();
         StopResult r = stop(Duration.ofSeconds(10));
         assertEquals(new StopResult(Outcome.COULD_NOT_STOP, pid, "this server (version 0.4.5, pid " + pid
-                + ") predates stop: stop it with kill " + pid + ", or update Fornax4j"), r);
+                + ") predates stop: stop it with kill " + pid + ", or update Fornax4j", "0.4.5"), r);
         assertFalse(r.gone());
         assertTrue(Files.exists(file()));
     }
@@ -214,6 +232,65 @@ class SharedServerStopTest {
         assertTrue(r.reason().endsWith("; try again"), r.reason());
         assertEquals(1, asked.size(), "asked once, never again");
         assertTrue(Files.exists(file()));
+    }
+
+    // ---- stopping when idle (#1449) ----
+
+    @Test void nowIsAsStopWithoutIt() throws Exception {
+        int port = serve(Shutdown.STOPS);
+        StopResult r = stop(Duration.ofSeconds(10), SharedServer.Stop.now());
+        assertEquals(new StopResult(Outcome.STOPPED, ProcessHandle.current().pid(), "stopped " + who(port), "0.4.5"), r);
+        assertEquals(List.of(""), bodies);
+    }
+
+    /** A server that says it can: asked with the deadline, then waited for until it has gone. */
+    @Test void whenIdleAsksAServerThatSaysItCanAndWaitsForIt() throws Exception {
+        health = "{\"status\": \"ok\", \"context_sizes\": true, \"stop_when_idle\": true}";
+        int port = serve(Shutdown.STOPS);
+        var t0 = java.time.Instant.now();
+        StopResult r = stop(Duration.ofSeconds(10), SharedServer.Stop.whenIdle(Duration.ofMinutes(5)));
+        assertEquals(new StopResult(Outcome.STOPPED, ProcessHandle.current().pid(), "stopped " + who(port), "0.4.5"), r);
+        assertEquals(1, bodies.size());
+        var body = org.fornax4j.api.internal.Json.map(org.fornax4j.api.internal.Json.parse(bodies.getFirst()));
+        assertEquals("idle", body.get("when"));
+        var deadline = java.time.Instant.parse((String) body.get("deadline"));
+        assertFalse(deadline.isBefore(t0.plus(Duration.ofMinutes(5))), deadline + " is 5 minutes on");
+        assertTrue(deadline.isBefore(java.time.Instant.now().plus(Duration.ofMinutes(5)).plusSeconds(1)), deadline.toString());
+    }
+
+    /** A server from before it, which would stop at once: not asked, and said so with its version. */
+    @Test void whenIdleDoesntStopAServerFromBeforeIt() throws Exception {
+        health = "{\"status\": \"ok\", \"context_sizes\": true}";
+        int port = serve(Shutdown.STOPS);
+        long pid = ProcessHandle.current().pid();
+        StopResult r = stop(Duration.ofSeconds(10), SharedServer.Stop.whenIdle(Duration.ofMinutes(5)));
+        assertEquals(Outcome.CANNOT_STOP_WHEN_IDLE, r.outcome(), r.reason());
+        assertEquals("0.4.5", r.version());
+        assertEquals(pid, r.pid());
+        assertTrue(r.reason().startsWith(who(port) + " (version 0.4.5) can't wait until it is idle"), r.reason());
+        assertFalse(r.gone());
+        assertEquals(List.of(), asked, "never asked to stop");
+        assertTrue(Files.exists(file()), "and it runs on");
+    }
+
+    /** One that agreed, then took work again (DELETE /v1/shutdown, from another app): said, not waited out. */
+    @Test void aStopCancelledMeanwhileIsSaid() throws Exception {
+        health = "{\"status\": \"ok\", \"stop_when_idle\": true}";
+        int port = serve(Shutdown.STAYS);
+        long t0 = System.nanoTime();
+        StopResult r = stop(Duration.ofSeconds(10), SharedServer.Stop.whenIdle(Duration.ofMinutes(5)));
+        assertEquals(Outcome.COULD_NOT_STOP, r.outcome(), r.reason());
+        assertEquals(who(port) + " agreed to stop when idle, but its stop was cancelled (DELETE /v1/shutdown), and it "
+                + "runs on", r.reason());
+        assertTrue(System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(5), "said at once");
+    }
+
+    @Test void whenIdleTakesADeadlineAfterNow() {
+        assertThrows(NullPointerException.class, () -> SharedServer.Stop.whenIdle(null));
+        assertThrows(IllegalArgumentException.class, () -> SharedServer.Stop.whenIdle(Duration.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> SharedServer.Stop.whenIdle(Duration.ofSeconds(-1)));
+        assertNull(SharedServer.Stop.now().deadline());
+        assertEquals(Duration.ofMinutes(5), SharedServer.Stop.whenIdle(Duration.ofMinutes(5)).deadline());
     }
 
     java.nio.channels.FileChannel holdLock() throws IOException {

@@ -3627,14 +3627,14 @@ class AccessTest {
     @Test void healthsKeysArePinned() throws Exception {
         withRules();
         var whole = object(sendAs("GET", "/health", null, "alice"));
-        assertEquals(List.of("status", "load", "downloads", "context_sizes", "idle_minutes", "devices",
+        assertEquals(List.of("status", "load", "downloads", "context_sizes", "stop_when_idle", "idle_minutes", "devices",
                 "memory_checked_at", "video", "detection", "budget", "plugins", "gpu"), List.copyOf(whole.keySet()));
         assertEquals(List.of("name", "version", "url"), List.copyOf(
                 ((Map<?, ?>) org.fornax4j.api.internal.Json.list(whole.get("plugins")).getFirst()).keySet()));
         decide = (c, a) -> a.kind().equals("observe") ? Decision.refuse("not an operator") : Decision.allow();
         var reduced = object(sendAs("GET", "/health", null, "alice"));
-        assertEquals(List.of("status", "load", "downloads", "context_sizes", "idle_minutes", "devices", "video",
-                "detection", "plugins"), List.copyOf(reduced.keySet()));
+        assertEquals(List.of("status", "load", "downloads", "context_sizes", "stop_when_idle", "idle_minutes", "devices",
+                "video", "detection", "plugins"), List.copyOf(reduced.keySet()));
         assertEquals(List.of("name", "version"), List.copyOf(
                 ((Map<?, ?>) org.fornax4j.api.internal.Json.list(reduced.get("plugins")).getFirst()).keySet()));
     }

@@ -106,8 +106,26 @@ class StubEngines implements Engines {
     /** Counted down as each read starts. */
     volatile CountDownLatch readStarted = new CountDownLatch(1);
 
+    /**
+     * When set, each chat, once its work has started, counts down {@link #chatRunning} and waits for this to be counted
+     * down: a call under way, for as long as a test needs one (a stop that waits for idle, #1449).
+     */
+    volatile CountDownLatch holdChats;
+    /** Counted down as a chat held by {@link #holdChats} starts waiting. */
+    final CountDownLatch chatRunning = new CountDownLatch(1);
+    /** The work under way outside any request, as {@link Engines#underway} says it: a download, a plugin's call. */
+    volatile List<Engines.Underway> underway = List.of();
+
+    @Override public List<Engines.Underway> underway() { return underway; }
+
     @Override public String chat(String model, String requestJson, boolean images, boolean tools, Consumer<String> onContent,
             Stopper stop, LoadListener loads) {
+        CountDownLatch hold = holdChats;
+        if (hold != null) {
+            chatRunning.countDown();
+            try { hold.await(); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        }
         try {
             if (coldLoad == null) started(java.time.Duration.ZERO);   // a cold load starts its work once loaded
             if (readSlices > 0) {

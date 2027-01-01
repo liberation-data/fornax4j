@@ -33,6 +33,10 @@ final class SharedServerStop {
     /** How long the stop request may take to be answered: the server answers it at once, before it closes. */
     static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
 
+    static StopResult stop(SharedServer.Options o, SharedServer.Stop how, Environment env) {
+        throw new UnsupportedOperationException("not yet");
+    }
+
     static StopResult stop(SharedServer.Options o, Environment env) {
         long deadline = System.nanoTime() + o.timeout().toNanos();
         Path data;

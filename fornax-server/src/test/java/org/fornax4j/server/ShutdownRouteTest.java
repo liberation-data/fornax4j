@@ -159,8 +159,8 @@ class ShutdownRouteTest {
         assertEquals(403, shutdown(s, "Authorization", bearer(t), "Origin", "https://other.example").statusCode());
         var get = send(s, "GET", "Authorization", bearer(t));
         assertEquals(405, get.statusCode());
-        assertEquals("POST", get.headers().firstValue("Allow").orElseThrow());
-        assertEquals(405, send(s, "DELETE", "Authorization", bearer(t)).statusCode());
+        assertEquals("POST, DELETE", get.headers().firstValue("Allow").orElseThrow());
+        assertEquals(405, send(s, "PUT", "Authorization", bearer(t)).statusCode());
         stillServing(s);
     }
 
@@ -218,6 +218,228 @@ class ShutdownRouteTest {
             Thread.sleep(20);
         assertTrue(logged.stream().anyMatch(l -> l.startsWith("error stopping, as asked (POST /v1/shutdown): ")
                 && l.contains("the engines wouldn't close")), logged.toString());
+    }
+
+    // ---- stopping when idle (#1449) ----
+
+    /** {@code POST /v1/shutdown} with the token and {@code body}. */
+    HttpResponse<String> stopWith(FornaxServer s, String body) throws Exception {
+        return http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + s.port() + FornaxServer.SHUTDOWN_PATH))
+                .header("Authorization", bearer(token())).POST(HttpRequest.BodyPublishers.ofString(body)).build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** {@code method path} with {@code body} (none for null), on a server without keys. */
+    HttpResponse<String> call(FornaxServer s, String method, String path, String body) throws Exception {
+        return http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + s.port() + path))
+                .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                        : HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    static final String CHAT = "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}";
+
+    /** A chat started on another thread, held by the engines until {@code engines.holdChats} is counted down. */
+    java.util.concurrent.CompletableFuture<HttpResponse<String>> heldChat(FornaxServer s, StubEngines engines)
+            throws Exception {
+        var reply = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+            try { return call(s, "POST", "/v1/chat/completions", CHAT); }
+            catch (Exception e) { throw new IllegalStateException(e); }
+        });
+        assertTrue(engines.chatRunning.await(30, java.util.concurrent.TimeUnit.SECONDS), "the chat is under way");
+        return reply;
+    }
+
+    Map<String, Object> json(HttpResponse<String> r) { return org.fornax4j.api.internal.Json.map(org.fornax4j.Json.parse(r.body())); }
+
+    Map<String, Object> health(FornaxServer s) throws Exception { return json(call(s, "GET", "/health", null)); }
+
+    /** That {@code s} hasn't closed within {@code millis}: it is still waiting. */
+    void stillWaiting(FornaxServer s, long millis) throws Exception {
+        Thread.sleep(millis);
+        assertTrue(Files.exists(ServerDiscovery.file(data)), "its server.json is still there");
+        assertEquals(200, call(s, "GET", "/health", null).statusCode());
+    }
+
+    @Test void healthSaysItStopsWhenIdle() throws Exception {
+        var s = start(builder());
+        var h = health(s);
+        assertEquals(true, h.get("stop_when_idle"));
+        assertFalse(h.containsKey("stopping"), "not stopping: " + h);
+    }
+
+    @Test void idleWithNothingUnderWayStopsAtOnce() throws Exception {
+        var s = start(builder());
+        var r = stopWith(s, "{\"when\": \"idle\"}");
+        assertEquals(202, r.statusCode(), r.body());
+        var body = json(r);
+        assertEquals("stopping", body.get("status"));
+        assertEquals("idle", body.get("when"));
+        assertNull(body.get("deadline"));
+        assertEquals(List.of(), body.get("waiting_for"));
+        closes(s);
+    }
+
+    @Test void idleWaitsForACallThenStops() throws Exception {
+        var engines = new StubEngines();
+        engines.holdChats = new java.util.concurrent.CountDownLatch(1);
+        var s = start(builder().engines(engines));
+        var chat = heldChat(s, engines);
+        var r = stopWith(s, "{\"when\": \"idle\"}");
+        assertEquals(202, r.statusCode(), r.body());
+        var waiting = org.fornax4j.api.internal.Json.list(json(r).get("waiting_for"));
+        assertEquals(1, waiting.size(), r.body());
+        var entry = org.fornax4j.api.internal.Json.map(waiting.getFirst());
+        assertEquals("chat", entry.get("kind"));
+        assertEquals("qwen3-4b", entry.get("model"));
+        java.time.Instant.parse((String) entry.get("started"));
+        stillWaiting(s, 300);
+        assertTrue(Files.exists(ServerDiscovery.file(data)));
+        engines.holdChats.countDown();
+        assertEquals(200, chat.get(30, java.util.concurrent.TimeUnit.SECONDS).statusCode(), "the call ends as it would");
+        closes(s);
+        assertTrue(logged.stream().anyMatch(l -> l.contains("once idle")), logged.toString());
+    }
+
+    @Test void newWorkIsRefusedWhileItWaitsAndReadsStillAnswer() throws Exception {
+        var engines = new StubEngines();
+        engines.holdChats = new java.util.concurrent.CountDownLatch(1);
+        var s = start(builder().engines(engines));
+        try {
+            heldChat(s, engines);
+            assertEquals(202, stopWith(s, "{\"when\": \"idle\"}").statusCode());
+            for (String[] work : List.of(new String[]{"/v1/chat/completions", CHAT},
+                    new String[]{"/v1/embeddings", "{\"input\": \"hi\"}"},
+                    new String[]{"/v1/models/qwen3-4b/load", null}, new String[]{"/v1/models/qwen3-4b/pin", null},
+                    new String[]{"/v1/models/other/download", null})) {
+                var r = call(s, "POST", work[0], work[1]);
+                assertEquals(503, r.statusCode(), work[0] + ": " + r.body());
+                assertTrue(r.body().contains("\"server_stopping\""), r.body());
+            }
+            assertEquals(List.of(), engines.managed, "nothing loaded");
+            assertEquals(List.of(), engines.downloads, "nothing downloaded");
+            for (String read : List.of("/health", "/v1/info", "/v1/models", "/v1/models/qwen3-4b"))
+                assertEquals(200, call(s, "GET", read, null).statusCode(), read);
+            var stopping = org.fornax4j.api.internal.Json.map(health(s).get("stopping"));
+            assertEquals("idle", stopping.get("when"));
+            assertNull(stopping.get("deadline"));
+            assertEquals("chat", org.fornax4j.api.internal.Json.map(
+                    org.fornax4j.api.internal.Json.list(stopping.get("waiting_for")).getFirst()).get("kind"));
+        } finally { engines.holdChats.countDown(); }
+        closes(s);
+    }
+
+    /** Work under way in the engines, with no request waiting on it (a download), is waited for too. */
+    @Test void idleWaitsForTheEnginesWorkToo() throws Exception {
+        var engines = new StubEngines();
+        engines.underway = List.of(new Engines.Underway("download", "org/repo/model.gguf"));
+        var s = start(builder().engines(engines));
+        var r = stopWith(s, "{\"when\": \"idle\"}");
+        assertEquals(202, r.statusCode(), r.body());
+        var entry = org.fornax4j.api.internal.Json.map(org.fornax4j.api.internal.Json.list(json(r).get("waiting_for"))
+                .getFirst());
+        assertEquals("download", entry.get("kind"));
+        assertEquals("org/repo/model.gguf", entry.get("model"));
+        stillWaiting(s, 300);
+        engines.underway = List.of();
+        closes(s);
+    }
+
+    @Test void theDeadlineForcesTheStop() throws Exception {
+        var engines = new StubEngines();
+        engines.holdChats = new java.util.concurrent.CountDownLatch(1);
+        var s = start(builder().engines(engines).shutdownTimeout(Duration.ofSeconds(1)));
+        try {
+            heldChat(s, engines);
+            String deadline = java.time.Instant.now().plusSeconds(1).toString();
+            var r = stopWith(s, "{\"when\": \"idle\", \"deadline\": \"" + deadline + "\"}");
+            assertEquals(202, r.statusCode(), r.body());
+            assertEquals(java.time.Instant.parse(deadline).toString(), json(r).get("deadline"));
+            closes(s);
+            assertTrue(logged.stream().anyMatch(l -> l.contains("deadline")), logged.toString());
+        } finally { engines.holdChats.countDown(); }
+    }
+
+    @Test void nowHurriesIt() throws Exception {
+        var engines = new StubEngines();
+        engines.holdChats = new java.util.concurrent.CountDownLatch(1);
+        var s = start(builder().engines(engines).shutdownTimeout(Duration.ofSeconds(1)));
+        try {
+            heldChat(s, engines);
+            assertEquals(202, stopWith(s, "{\"when\": \"idle\"}").statusCode());
+            stillWaiting(s, 200);
+            var r = stopWith(s, "{\"when\": \"now\"}");
+            assertEquals(202, r.statusCode(), r.body());
+            assertEquals(Map.of("status", "stopping"), json(r));
+            closes(s);
+        } finally { engines.holdChats.countDown(); }
+    }
+
+    @Test void deleteCancelsTheWaitAndWorkIsTakenAgain() throws Exception {
+        var engines = new StubEngines();
+        engines.holdChats = new java.util.concurrent.CountDownLatch(1);
+        var s = start(builder().engines(engines));
+        var chat = heldChat(s, engines);
+        assertEquals(202, stopWith(s, "{\"when\": \"idle\"}").statusCode());
+        assertEquals(503, call(s, "POST", "/v1/embeddings", "{\"input\": \"hi\"}").statusCode());
+        var r = send(s, "DELETE", "Authorization", bearer(token()));
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(Map.of("status", "ok"), json(r));
+        assertFalse(health(s).containsKey("stopping"));
+        engines.holdChats.countDown();
+        assertEquals(200, chat.get(30, java.util.concurrent.TimeUnit.SECONDS).statusCode());
+        stillWaiting(s, 500);
+        assertEquals(200, call(s, "POST", "/v1/embeddings", "{\"input\": \"hi\"}").statusCode(), "work again");
+        stillServing(s);
+        // and it can be asked again
+        assertEquals(202, stopWith(s, "{\"when\": \"idle\"}").statusCode());
+        closes(s);
+    }
+
+    @Test void badBodiesAreA400AndStopNothing() throws Exception {
+        var s = start(builder());
+        String past = java.time.Instant.now().minusSeconds(60).toString();
+        String future = java.time.Instant.now().plusSeconds(3600).toString();
+        for (String body : List.of("{", "[]", "\"idle\"", "{\"when\": \"later\"}", "{\"when\": 1}",
+                "{\"when\": \"idle\", \"deadline\": \"tomorrow\"}", "{\"when\": \"idle\", \"deadline\": 5}",
+                "{\"when\": \"idle\", \"deadline\": \"" + past + "\"}",
+                "{\"when\": \"now\", \"deadline\": \"" + future + "\"}",
+                "{\"when\": \"idle\", \"client\": \"x\"}", "{\"when\": \"idle\", \"pad\": \""
+                        + "x".repeat(8192) + "\"}")) {
+            var r = stopWith(s, body);
+            assertEquals(400, r.statusCode(), body + ": " + r.body());
+        }
+        assertFalse(health(s).containsKey("stopping"));
+        stillServing(s);
+        assertEquals(200, call(s, "POST", "/v1/embeddings", "{\"input\": \"hi\"}").statusCode());
+    }
+
+    /** DELETE takes the token alone, as POST does: every other credential, and a web page, is refused. */
+    @Test void deleteTakesTheTokenAlone() throws Exception {
+        var engines = new StubEngines();
+        engines.holdChats = new java.util.concurrent.CountDownLatch(1);
+        var s = start(builder().engines(engines).apiKey("sk-chosen").corsOrigin("https://app.example"));
+        try {
+            var chat = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                try {
+                    return http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + s.port()
+                            + "/v1/chat/completions")).header("Authorization", bearer("sk-chosen"))
+                            .POST(HttpRequest.BodyPublishers.ofString(CHAT)).build(), HttpResponse.BodyHandlers.ofString());
+                } catch (Exception e) { throw new IllegalStateException(e); }
+            });
+            assertTrue(engines.chatRunning.await(30, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(202, stopWith(s, "{\"when\": \"idle\"}").statusCode());
+            assertEquals(401, send(s, "DELETE").statusCode(), "none");
+            assertEquals(403, send(s, "DELETE", "Authorization", bearer("sk-chosen")).statusCode(), "the API key");
+            assertEquals(403, send(s, "DELETE", "Authorization", bearer(token() + "x")).statusCode(), "nearly");
+            assertEquals(403, send(s, "DELETE", "Authorization", bearer(token()), "Origin", "https://app.example")
+                    .statusCode(), "a web page");
+            assertNotNull(json(http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + s.port() + "/health"))
+                    .header("Authorization", bearer("sk-chosen")).build(), HttpResponse.BodyHandlers.ofString()))
+                    .get("stopping"), "still stopping");
+            engines.holdChats.countDown();
+            assertEquals(200, chat.get(30, java.util.concurrent.TimeUnit.SECONDS).statusCode());
+        } finally { engines.holdChats.countDown(); }
+        closes(s);
     }
 
     /** A plugin whose identifier takes every caller as one, and whose policy answers {@code decision}, counting asks. */

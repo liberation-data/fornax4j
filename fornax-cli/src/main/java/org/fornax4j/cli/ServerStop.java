@@ -8,7 +8,7 @@ import java.io.PrintStream;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Set;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 
 /**
  * {@code fornax server stop}: stops the running server of a data directory, the shared server's by default, through
@@ -18,7 +18,11 @@ import java.util.function.Function;
 final class ServerStop {
     private ServerStop() {}
 
-    static final Set<String> OPTIONS = Set.of("data-dir", Detach.WAIT_OPTION);
+    static final Set<String> OPTIONS = Set.of("data-dir", Detach.WAIT_OPTION, "deadline");
+
+    static final Set<String> FLAGS = Set.of("when-idle");
+
+    static final Duration IDLE_DEADLINE = Duration.ZERO;
 
     /** How long it waits for the server to stop unless {@code --wait} says: {@link SharedServer#DEFAULT_TIMEOUT}. */
     static final Duration WAIT = SharedServer.DEFAULT_TIMEOUT;
@@ -46,7 +50,7 @@ final class ServerStop {
     static int run(Args a, PrintStream out) { return run(a, SharedServer::stop, out); }
 
     /** {@link #run(Args, PrintStream)} with what stops the server given: a test's stand-in. */
-    static int run(Args a, Function<SharedServer.Options, StopResult> stop, PrintStream out) {
+    static int run(Args a, BiFunction<SharedServer.Options, SharedServer.Stop, StopResult> stop, PrintStream out) {
         if (!a.positional().isEmpty()) throw new UsageException("takes no arguments, not " + a.positional());
         var options = SharedServer.Options.builder().timeout(waitOption(a));
         String dir = a.option("data-dir", null);
@@ -54,7 +58,7 @@ final class ServerStop {
             if (dir.isBlank()) throw new UsageException("--data-dir needs a directory");
             options.dataDir(Path.of(dir));
         }
-        StopResult r = stop.apply(options.build());
+        StopResult r = stop.apply(options.build(), SharedServer.Stop.now());
         if (r.outcome() == StopResult.Outcome.COULD_NOT_STOP) throw new Main.Failure(r.reason(), 1);
         out.println(r.reason());
         return 0;

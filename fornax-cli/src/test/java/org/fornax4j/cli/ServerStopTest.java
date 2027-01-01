@@ -12,7 +12,6 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -24,6 +23,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class ServerStopTest {
     /** The options each stop was given. */
     final List<SharedServer.Options> asked = new ArrayList<>();
+    /** How each was asked to stop. */
+    final List<SharedServer.Stop> how = new ArrayList<>();
 
     record Ran(int code, String out, String err) {}
 
@@ -33,8 +34,9 @@ class ServerStopTest {
         var err = new ByteArrayOutputStream();
         int code;
         try {
-            code = ServerStop.run(Args.parse(List.of(args), ServerStop.OPTIONS, Set.of()), o -> {
+            code = ServerStop.run(Args.parse(List.of(args), ServerStop.OPTIONS, ServerStop.FLAGS), (o, h) -> {
                 asked.add(o);
+                how.add(h);
                 return r;
             }, new PrintStream(out, true, StandardCharsets.UTF_8));
         } catch (Main.Failure f) {
@@ -66,6 +68,37 @@ class ServerStopTest {
         run(new StopResult(Outcome.NOT_RUNNING, 0, "none"), "--data-dir", "/srv/fornax", "--wait", "90");
         assertEquals(Path.of("/srv/fornax"), asked.get(0).dataDir());
         assertEquals(Duration.ofSeconds(90), asked.get(0).timeout());
+    }
+
+    @Test void withoutWhenIdleItStopsNow() {
+        run(new StopResult(Outcome.NOT_RUNNING, 0, "none"));
+        assertNull(how.get(0).deadline(), "now");
+    }
+
+    @Test void whenIdleWaitsAnHourByDefault() {
+        run(new StopResult(Outcome.STOPPED, 42, "stopped it"), "--when-idle");
+        assertEquals(ServerStop.IDLE_DEADLINE, how.get(0).deadline());
+        assertEquals(Duration.ofMinutes(60), ServerStop.IDLE_DEADLINE);
+    }
+
+    @Test void whenIdleTakesADeadlineInMinutes() {
+        run(new StopResult(Outcome.STOPPED, 42, "stopped it"), "--when-idle", "--deadline", "15");
+        assertEquals(Duration.ofMinutes(15), how.get(0).deadline());
+    }
+
+    /** A server from before it is exit 1, saying so; it isn't stopped. */
+    @Test void aServerThatCantWaitForIdleIsExit1() {
+        Ran r = run(new StopResult(Outcome.CANNOT_STOP_WHEN_IDLE, 42, "it can't wait until it is idle", "0.4.13"),
+                "--when-idle");
+        assertEquals(new Ran(1, "", "it can't wait until it is idle"), r);
+    }
+
+    @Test void deadlineMistakesAreRefused() {
+        var none = new StopResult(Outcome.NOT_RUNNING, 0, "none");
+        for (String[] args : List.of(new String[]{"--deadline", "5"}, new String[]{"--when-idle", "--deadline", "0"},
+                new String[]{"--when-idle", "--deadline", "soon"}, new String[]{"--when-idle", "--deadline", "10081"}))
+            assertThrows(Args.UsageException.class, () -> run(none, args), String.join(" ", args));
+        assertEquals(List.of(), asked);
     }
 
     @Test void mistakesAreRefusedBeforeAnythingIsStopped() {

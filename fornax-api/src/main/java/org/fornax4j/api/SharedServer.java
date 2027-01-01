@@ -178,18 +178,47 @@ public final class SharedServer {
     }
 
     /**
+     * {@link #stop(Options)}, stopping as {@code how} says: {@link Stop#now()} as {@code stop(options)} does, or
+     * {@link Stop#whenIdle(Duration)}.
+     */
+    public static StopResult stop(Options options, Stop how) {
+        throw new UnsupportedOperationException("not yet");
+    }
+
+    /** How {@link #stop(Options, Stop)} stops the server. */
+    public static final class Stop {
+        private final Duration deadline;
+
+        private Stop(Duration deadline) { this.deadline = deadline; }
+
+        /** At once, as {@link #stop(Options)} does. */
+        public static Stop now() { return new Stop(null); }
+
+        /** Once nothing is under way, or at {@code deadline} from now, whichever comes first. */
+        public static Stop whenIdle(Duration deadline) { return new Stop(deadline); }
+
+        /** The deadline of a stop when idle; null for {@link #now()}. */
+        public Duration deadline() { return deadline; }
+    }
+
+    /**
      * What {@link #stop} did.
      *
      * @param outcome stopped, not running, or couldn't stop it
      * @param pid     the server's process id, as its {@code server.json} names it, once the server proved itself; 0 when
      *                none proved itself
      * @param reason  what was done, or why not, in words for a person: never null, and never the token
+     * @param version the server's version, as its {@code server.json} says it, once the server proved itself; null when
+     *                none proved itself
      */
-    public record StopResult(Outcome outcome, long pid, String reason) {
+    public record StopResult(Outcome outcome, long pid, String reason, String version) {
         public StopResult {
             Objects.requireNonNull(outcome, "outcome");
             Objects.requireNonNull(reason, "reason");
         }
+
+        /** A result with no version: as before {@link #version} was added. */
+        public StopResult(Outcome outcome, long pid, String reason) { this(outcome, pid, reason, null); }
 
         /** What {@link SharedServer#stop} did. */
         public enum Outcome {
@@ -198,7 +227,12 @@ public final class SharedServer {
             /** None was running for the data directory, so nothing was done. */
             NOT_RUNNING,
             /** It wasn't stopped, or hadn't ended by the end of the wait; {@link StopResult#reason()} says why. */
-            COULD_NOT_STOP
+            COULD_NOT_STOP,
+            /**
+             * Asked to stop when idle ({@link Stop#whenIdle}), the server is one from before that, which would stop
+             * at once: it wasn't asked, and runs on. {@link StopResult#version()} says its version.
+             */
+            CANNOT_STOP_WHEN_IDLE
         }
 
         /** Whether no server runs now that {@link SharedServer#stop} has returned: stopped, or none running. */
