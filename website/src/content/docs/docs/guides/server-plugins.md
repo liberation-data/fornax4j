@@ -346,6 +346,9 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
     without the memory (fixed or not, beside what an estimate's `fits` says is free they would tell what the models
     hidden from the caller hold), `memory_checked_at`, and each plugin's `url`: a plugin is `{"name", "version"}`, as in
     `GET /v1/info`.
+  - `/health` keeps `stop_when_idle` too, and while a stop waits for idle, `stopping`'s `when` and `deadline`; it
+    leaves out `stopping`'s `waiting_for`, which names other callers' models
+    ([stop it once idle](/docs/guides/openai-server/#stop-it-once-idle)).
   - An estimate keeps, for each size, `context_length`, `memory_bytes`, `fits` and `pin_fits`, with `reason` and
     `pin_reason` where one doesn't fit, and leaves out the server-wide totals: `budget_bytes`, `available_bytes`,
     `pin_cap_bytes` and `pinned_bytes`.

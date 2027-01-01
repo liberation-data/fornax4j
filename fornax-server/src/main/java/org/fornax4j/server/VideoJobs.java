@@ -371,6 +371,16 @@ final class VideoJobs implements AutoCloseable {
                 + "after it was done (GET /v1/videos lists them)", null, "video_not_found");
     }
 
+    /**
+     * The clips queued or being made, whoever asked for them, oldest first: work a stop waiting for idle waits for
+     * (#1449), each as {@code waiting_for} lists it.
+     */
+    synchronized List<Underway.Work> underway() {
+        return jobs.values().stream().filter(j -> j.status == Status.QUEUED || j.status == Status.IN_PROGRESS)
+                .sorted(Comparator.comparingLong((Job j) -> j.order))
+                .map(j -> new Underway.Work("video", j.model, j.created)).toList();
+    }
+
     /** Every job the caller may see ({@link #sees}), newest first. */
     List<Job> list() {
         sweep();

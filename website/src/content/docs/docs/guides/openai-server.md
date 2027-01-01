@@ -71,7 +71,7 @@ its `close()` does nothing, and the server's `close` ends it.
 | `POST /v1/audio/songs` | a song from a style and lyrics, by ACE-Step or YuE2, as a base64 WAV ([below](#songs)) |
 | `POST /v1/videos`, `GET /v1/videos`, `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content`, `DELETE /v1/videos/{id}` | a clip with sound by LTX-2.5, as a job: asked for, polled, its mp4 fetched, deleted ([below](#video)) |
 | `POST /v1/detections` | boxes round the things in a PNG or JPEG: what labels name, by Grounding DINO, or with no labels what Florence-2 finds and names ([below](#detections)) |
-| `POST /v1/shutdown` | stops the server, for the token in its `server.json` alone ([below](#stop-it-post-v1shutdown)) |
+| `POST /v1/shutdown`, `DELETE /v1/shutdown` | stops the server, at once or [once idle](#stop-it-once-idle), or cancels a stop waiting for idle, for the token in its `server.json` alone ([below](#stop-it-post-v1shutdown)) |
 
 Each model in `GET /v1/models` has a `title` to show people: a language, embedding or reranking model's own name, as
 its GGUF's header gives it (`general.name`, "BGE M3"), read with the rest of the header below and kept until the file
@@ -167,18 +167,19 @@ holds the chat models that list `tools`, and its Word times option is offered fo
 `word_times`.
 
 `GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true, "context_sizes": true,
-"cpu_light": true, "idle_minutes": 15, "devices": [...], "memory_checked_at": "2026-12-25T09:14:03.512Z", "video": true,
-"detection": true, "budget": {...}, "plugins": [...], "gpu": {...}}`: `load` is
+"cpu_light": true, "stop_when_idle": true, "idle_minutes": 15, "devices": [...], "memory_checked_at":
+"2026-12-25T09:14:03.512Z", "video": true, "detection": true, "budget": {...}, "plugins": [...], "gpu": {...}}`: `load` is
 how models load ([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`, `downloads`
 whether a client may [download a model](#downloading-a-model), `context_sizes` that a load or pin takes a
 [context size](#context-size) and the estimate route answers, `cpu_light` that on a machine with no GPU an embedding
 model or reranker of at most 1 GB loads on the CPU rather than being refused
 ([CPU-light models](/docs/troubleshooting/#cpu-light-models); `true` whatever this machine has, so read `devices` for
 that; missing from a server before 0.4.15: one from 0.4.13 on loads them too, one from before 0.4.13 refuses them),
-`idle_minutes` how long a model stays loaded unused before it is unloaded (`--idle-minutes`; `null` for
-`--idle-minutes 0`, which never unloads one for being idle), and `video` whether it makes [video](#video) (fornax-sd's
-engine is in it and ffmpeg is installed), and `detection` whether it runs [detections](#detections) (ONNX Runtime's
-library was found and loaded).
+`stop_when_idle` that it can [stop once idle](#stop-it-once-idle) (a server from before that doesn't say it; while a
+stop waits, `stopping` says what for), `idle_minutes` how long a model stays loaded unused before it is unloaded
+(`--idle-minutes`; `null` for `--idle-minutes 0`, which never unloads one for being idle), and `video` whether it makes
+[video](#video) (fornax-sd's engine is in it and ffmpeg is installed), and `detection` whether it runs
+[detections](#detections) (ONNX Runtime's library was found and loaded).
 `budget` is the [model budget](/docs/guides/model-pool/#the-default-budget) and where it came from: `bytes`, `source`
 (`set` by `--budget-gb`, `machine` when worked out from this machine, or `default`, 24 GB, where its memory can't be
 read) and `reason`, the figures it came from, as the server's first lines say it too:
@@ -1811,7 +1812,9 @@ until the server's `server.json` no longer names it and it no longer answers, an
 the server stopped or none was running, 1 when it wasn't stopped (one too busy to prove itself, one from before this
 command, which answers 404 and is named with its version and pid to stop with `kill`, a refusal, or one still there
 when the wait ended), saying why, and 2 for a usage mistake. Apps from fornax-api do the same with
-`SharedServer.stop()`.
+`SharedServer.stop()`. With `--when-idle`, it asks the server to [stop once idle](#stop-it-once-idle), by
+`--deadline M` minutes from now (60 by default), and waits for that and then `--wait`; a server from before that isn't
+asked, and the command exits 1 saying so.
 
 On those two routes it is started through the same `fornax` launcher, from the same working directory, with the same
 options, so it picks its java, jars and JVM options (`FORNAX_JAVA`, `FORNAX_CLI_LIB`, `JAVA_OPTS`, `FORNAX_OPTS`) from
@@ -2071,11 +2074,56 @@ anyone else in:
   none, `403` with another;
 - a server started with `--no-discovery` has no token, and refuses every request, `403`;
 - a request from a web page (one with an `Origin`, an allowed one's too) is refused, `403`, and the Host check is the
-  same as every route's. Another method than `POST` is a `405`.
+  same as every route's. Another method than `POST` or `DELETE` ([below](#stop-it-once-idle)) is a `405`.
 
 Its challenge is answered as on every route ([checking it's your server](#checking-its-your-server)). `fornax server
 stop` and fornax-api's `SharedServer.stop()` send it for you. A server from before this route answers `404`: stop that
 one with `kill PID`.
+
+#### Stop it once idle
+
+To restart the server without cutting anyone off, ask it to stop once nothing is under way, with a body:
+
+```sh
+curl -X POST -H "Authorization: Bearer $(jq -r .token server.json)" \
+  -d '{"when": "idle", "deadline": "2027-01-02T03:00:00Z"}' http://127.0.0.1:54154/v1/shutdown
+```
+
+`when` is `now` (as with no body) or `idle`; `deadline`, for `idle` alone and optional, is an ISO-8601 time with its
+offset, after now. It answers `202` with what it waits for:
+
+```json
+{"status": "stopping", "when": "idle", "deadline": "2027-01-02T03:00:00Z",
+ "waiting_for": [{"kind": "chat", "model": "qwen3-4b", "started": "2027-01-02T02:41:07.118Z"}]}
+```
+
+From then on it takes no new work: a request that would start a call, a load or a pin, a download, an import or a
+clip is refused, `503` with the code `server_stopping` (and `x-should-retry: false`). Reads go on answering: `/health`,
+`/v1/info`, `/v1/models`, a clip's status, and so do unloads, unpins and cancels, which end work. It stops as `now`
+does as soon as nothing is under way, or at the deadline, whatever is still running. Each entry of `waiting_for` has
+the work's `kind` (`chat`, `embed`, `rerank`, `decide`, `image`, `image_edit`, `speech`, `transcription`, `stems`,
+`song`, `detection`, `video`, `load`, `download`, `import`; read one you don't know as other work), its `model` (null
+until the request has said it) and when it `started`. Work with no request waiting on it counts too: a download
+running on, a clip queued or being made, a model loading at start, a [plugin](/docs/guides/server-plugins/)'s call,
+the last timed from when the stop first saw it.
+
+While it waits:
+
+- `GET /health` carries `"stopping": {"when": "idle", "deadline": ..., "waiting_for": [...]}` (`when` is `now` once
+  the stop has begun; `waiting_for` only for a caller that may observe the server, as it names other callers'
+  models). It has no `stopping` when no stop has been asked for.
+- A second `POST` with `{"when": "now"}`, or no body, hurries it: it stops at once. Another `{"when": "idle"}` keeps
+  the earlier deadline.
+- `DELETE /v1/shutdown` cancels the wait: it answers `200 {"status": "ok"}` and takes work again (`200` too when
+  nothing was waiting; `409` with `server_stopping` once the stop has begun).
+
+`DELETE` takes the same token as `POST`, and is refused in the same cases. A body that isn't JSON, has another field,
+another `when`, or a deadline that doesn't parse or has passed is a `400`, and stops nothing. A server from before
+this ignores the body and stops at once, so a client asks `GET /health` first and sends `"when": "idle"` only to one
+that says `"stop_when_idle": true`: fornax-api's
+[`SharedServer.stop(options, Stop.whenIdle(deadline))`](/docs/guides/fornax-api/#join-the-shared-server) and
+`fornax server stop --when-idle` do. The token-holder alone stops the server, so this is for the apps of the user it
+runs for: another machine's client, with an API key, can't ask it.
 
 ## Limits
 

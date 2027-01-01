@@ -439,6 +439,18 @@ interface Engines extends AutoCloseable {
     String defaultModel(Capability use);
 
     /**
+     * Work under way in the engines that no request of the server's is waiting on, or may be: a model loading, a call on
+     * a loaded model (a plugin's, through {@link #providers}), a download running in the background. For a stop that
+     * waits for idle ({@code POST /v1/shutdown} with {@code "when": "idle"}, #1449), which stops once the server's
+     * requests and these have all ended. {@code kind} is what {@code waiting_for} calls it ({@code load},
+     * {@code download}, or a call's: {@code chat}, {@code embed}, ...), {@code model} the model's id.
+     */
+    record Underway(String kind, String model) {}
+
+    /** The work under way in the engines ({@link Underway}); none for engines with no pool and no downloads. */
+    default List<Underway> underway() { return List.of(); }
+
+    /**
      * The in-process providers the routes run on, over one model pool, in the order made: what a plugin's
      * {@code Fornax} runs on ({@code PluginContext.fornax()}), so that it shares the loaded models and the memory
      * budget. Empty for a stand-in with none.

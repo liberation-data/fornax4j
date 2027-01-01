@@ -71,8 +71,11 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
@@ -155,7 +158,8 @@ import java.util.function.Function;
  *       detection set, each a label, a score and a box in the image's pixels: what labels name, best first (Grounding
  *       DINO), or with no labels what the model finds and names itself, unscored (Florence-2) ({@link #detections})</li>
  *   <li>{@code POST /v1/shutdown}: stops the server, for the discovery token in its {@code server.json} alone: a 202,
- *       then closed as at Ctrl-C ({@link #shutdownRequest})</li>
+ *       then closed as at Ctrl-C, at once or once its work under way has ended; {@code DELETE} cancels a stop still
+ *       waiting for that ({@link #shutdownRequest})</li>
  * </ul>
  *
  * A request may name the models given to {@link Builder#model}, which are downloaded and loaded at {@link #start}
@@ -321,6 +325,8 @@ public final class FornaxServer implements AutoCloseable {
     private final java.util.concurrent.Semaphore detecting = new java.util.concurrent.Semaphore(1);
     /** The video jobs, made one at a time in the order asked, their clips kept for an hour ({@link #createVideo}). */
     private final VideoJobs videos;
+    /** The requests of work under way, and a stop asked for that waits for them ({@link #shutdownRequest}, #1449). */
+    private final Underway underway;
     /** The chat generations running, which {@link #close} stops. */
     private final Set<Stopper> generating = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Object stopped = new Object();
@@ -338,6 +344,7 @@ public final class FornaxServer implements AutoCloseable {
         this.discoveryRequired = b.requireDiscovery;
         this.installed = b.installed;
         this.clock = b.clock;
+        this.underway = new Underway(b.clock);
         this.pluginAudio = new PluginAudio(log);
         // a test's own ProviderEngines (TestEngines): its runtime's settings, not the builder's, as /health says them
         LocalRuntime.Settings own = b.engines instanceof ProviderEngines provided ? provided.runtime().settings() : null;
@@ -727,6 +734,7 @@ public final class FornaxServer implements AutoCloseable {
 
     private boolean stopOnce(Duration timeout) {
         long t0 = System.nanoTime();
+        underway.now();   // no more work is taken, and a wait for idle ends
         if (discovery != null) discovery.withdraw(log);   // first: no client is sent to a server on its way out
         listing.close();   // no listing starts from now on; one under way, perhaps stuck in a driver, isn't waited for
         if (pins != null) pins.close();   // first: nothing is saved of what the engines refuse as they close
@@ -844,6 +852,9 @@ public final class FornaxServer implements AutoCloseable {
         // cpu_light: on a machine with no GPU, a CPU-light model (an embedding model or reranker of at most 1 GB) loads on
         // the CPU rather than being refused, as from 0.4.13 (#1436); true whatever this machine has, so a client joining
         // a server asks this rather than its version (#1465), and reads devices for whether there's a GPU
+        // stop_when_idle: POST /v1/shutdown takes "when": "idle" (#1449); a server from before it ignores the body and
+        // stops at once, so a client asks here first (fornax-api's SharedServer.stop with Stop.whenIdle). stopping,
+        // only once a stop is asked for: how, its deadline, and what it waits for (shutdownRequest)
         // idle_minutes: how long a model stays loaded unused, null for never (fornax-api's idleTimeout)
         // devices: what models run on (deviceList), as last listed, and memory_checked_at: when that was
         // video: whether a clip can be made here, which takes ffmpeg as well as the route (POST /v1/videos)
@@ -915,7 +926,7 @@ public final class FornaxServer implements AutoCloseable {
             // before the keys, the identifier, the access policy and the app's routes: none of them grants it
             if (path.equals(SHUTDOWN_PATH)) {
                 status[0] = shutdownRequest(ex, method);
-                if (status[0] == 202) key = Discovery.KEY_NAME;
+                if (status[0] == 202 || status[0] == 200) key = Discovery.KEY_NAME;
                 return;
             }
             boolean preflight = method.equals("OPTIONS") && h.containsKey("Origin") && h.containsKey("Access-Control-Request-Method");
@@ -949,6 +960,12 @@ public final class FornaxServer implements AutoCloseable {
                 status[0] = error(ex, new ApiError(405, "invalid_request_error", method + " isn't allowed on " + path, null, "method_not_allowed"));
                 return;
             }
+            // work, once a stop has been asked for, is refused; reads go on (#1449). Before who it is for is asked: no
+            // policy can let work in that the server won't wait for
+            String kind = workKind(method, path);
+            if (kind != null && !underway.admit(ex, kind, modelInPath(path)))
+                throw new ApiError(503, "server_error", "the server is stopping: it takes no new work", null,
+                        SERVER_STOPPING);
             Priority classAsked = asked = requestedPriority(h);
             // who it is for: after the Host and Origin, before the body is read; bound where its work runs, for the gate
             if (access.active()) {
@@ -997,6 +1014,7 @@ public final class FornaxServer implements AutoCloseable {
             status[0] = error(ex, access.toldTo(call, CallScope.call(bound[0], () -> ApiError.server(e))));
         } finally {
             release(ex);
+            underway.end(ex);   // a stop waiting for idle may go on now
             // ended first, recorded or not: work it left running (a client that went) decides no more on it
             if (call != null) call.end();
             // a request that decided on no model and wasn't refused (/health, a model listing of none) isn't a record;
@@ -1032,6 +1050,14 @@ public final class FornaxServer implements AutoCloseable {
      * close: the discovery file deleted, the models unloaded. {@link #await} then returns, which is how {@code fornax server} ends, exiting 0;
      * an app that embeds the server finds it closed.
      *
+     * <p>Its body (#1449), optional, says when: {@code {"when": "now"}}, as with none, or
+     * {@code {"when": "idle", "deadline": "2027-01-02T03:00:00Z"}} (the deadline optional, ISO-8601 with its offset,
+     * and after now), which takes no new work from then on ({@code 503 server_stopping}; reads go on) and closes the
+     * server once its work under way has ended ({@link #waitingFor}), or at the deadline, as {@code now} does. It
+     * answers 202 with what it waits for. A second {@code POST}, {@code now}, hurries it; another {@code idle} keeps
+     * the earlier deadline. {@code DELETE}, with the same token and checks, cancels the wait: 200, and the server takes
+     * work again; a 409 once the close has begun. A body that isn't one of these is a 400, and stops nothing.
+     *
      * @return the status answered
      */
     private int shutdownRequest(HttpExchange ex, String method) throws IOException {
@@ -1045,8 +1071,9 @@ public final class FornaxServer implements AutoCloseable {
         if (h.containsKey("Origin"))
             return error(ex, new ApiError(403, "permission_error", "a web page can't stop this server", null,
                     "forbidden"));
-        if (!method.equals("POST")) {
-            ex.getResponseHeaders().set("Allow", "POST");
+        boolean delete = method.equals("DELETE");
+        if (!method.equals("POST") && !delete) {
+            ex.getResponseHeaders().set("Allow", "POST, DELETE");
             return error(ex, new ApiError(405, "invalid_request_error", method + " isn't allowed on " + SHUTDOWN_PATH,
                     null, "method_not_allowed"));
         }
@@ -1064,19 +1091,247 @@ public final class FornaxServer implements AutoCloseable {
             return error(ex, new ApiError(403, "permission_error", "only the token in this server's server.json "
                     + "stops it", null, "forbidden"));
         }
-        json(ex, 202, Json.obj("status", "stopping"));
+        if (delete) return cancelStop(ex);
+        Instant deadline;
+        boolean idle;
+        try {
+            Map<String, Object> asked = stopAsked(ex);
+            idle = IDLE.equals(asked.get("when"));
+            deadline = (Instant) asked.get("deadline");
+        } catch (ApiError e) { return error(ex, e); }
+        if (idle) return stopWhenIdle(ex, deadline);
+        Underway.Stopping before = underway.now();
+        // on a thread of its own, once this reply is on its way, or has failed (a client gone): no work is taken from
+        // now on, so the close goes ahead whatever. It waits a moment for requests in flight, this one among them
+        try { json(ex, 202, Json.obj("status", "stopping")); }
+        finally { if (before == null) stopThread(this::stopAsAsked).start(); }
+        if (before != null) {   // the wait's own thread closes it; a close begun goes on
+            if (before.idle()) log.accept("stopping now, no longer waiting for idle, as asked with the discovery token "
+                    + "(POST " + SHUTDOWN_PATH + ")");
+            return 202;
+        }
         log.accept("stopping, as asked with the discovery token (POST " + SHUTDOWN_PATH + ")");
-        // on a thread of its own, once this reply is on its way: the close waits a moment for requests in flight,
-        // this one among them. Not a daemon, so an app that embeds the server doesn't exit halfway through the close
-        Thread t = new Thread(() -> {
-            try { stop(shutdownTimeout); }
-            catch (RuntimeException | Error e) {   // the close has ended all the same: await() returns
-                log.accept("error stopping, as asked (POST " + SHUTDOWN_PATH + "): " + e);
-            }
-        }, "fornax-server-shutdown-request");
-        t.setDaemon(false);
-        t.start();
         return 202;
+    }
+
+    /** The code of the 503 for work asked of a server that is stopping ({@link #shutdownRequest}). */
+    static final String SERVER_STOPPING = "server_stopping";
+
+    private static final String IDLE = Underway.IDLE, NOW = Underway.NOW;
+
+    /** The most of a stop request's body read: it has two short fields. */
+    static final int MAX_STOP_BODY = 4096;
+
+    /** How often a stop waiting for idle looks again, besides when a request ends. */
+    private static final long IDLE_POLL_MILLIS = 100;
+
+    /**
+     * A stop request's body, checked: {@code when} ({@code now} or {@code idle}, {@code now} where the body or the
+     * field is left out) and {@code deadline} (an {@link Instant} after now, for {@code idle} alone, or null). A 400
+     * for anything else: a body that isn't a JSON object, or longer than {@link #MAX_STOP_BODY}, another field (a
+     * client newer than this server, whose field this server would drop), another {@code when}, a deadline that isn't
+     * an ISO-8601 time with its offset, or is past.
+     */
+    private Map<String, Object> stopAsked(HttpExchange ex) throws IOException {
+        byte[] bytes = ex.getRequestBody().readNBytes(MAX_STOP_BODY + 1);
+        if (bytes.length > MAX_STOP_BODY)
+            throw ApiError.badRequest("a stop request's body is at most " + MAX_STOP_BODY + " bytes", null);
+        String text = new String(bytes, StandardCharsets.UTF_8);
+        Map<String, Object> out = new HashMap<>();
+        out.put("when", NOW);
+        if (text.isBlank()) return out;
+        Map<String, Object> body = Json.object(text);
+        for (String k : body.keySet())
+            if (!k.equals("when") && !k.equals("deadline"))
+                throw ApiError.badRequest("a stop request takes when and deadline, not " + k, k);
+        Object when = body.getOrDefault("when", NOW);
+        if (!NOW.equals(when) && !IDLE.equals(when))
+            throw ApiError.badRequest("when must be \"now\" or \"idle\"", "when");
+        out.put("when", when);
+        if (body.containsKey("deadline")) {
+            if (!IDLE.equals(when))
+                throw ApiError.badRequest("a deadline is for \"when\": \"idle\" alone", "deadline");
+            if (!(body.get("deadline") instanceof String d))
+                throw ApiError.badRequest("deadline must be an ISO-8601 time, such as 2027-01-02T03:00:00Z",
+                        "deadline");
+            Instant t;
+            try { t = java.time.OffsetDateTime.parse(d).toInstant(); }
+            catch (java.time.format.DateTimeParseException e) {
+                throw ApiError.badRequest("deadline must be an ISO-8601 time with its offset, such as "
+                        + "2027-01-02T03:00:00Z, not " + d, "deadline");
+            }
+            if (!t.isAfter(clock.instant()))
+                throw ApiError.badRequest("deadline " + d + " has passed", "deadline");
+            out.put("deadline", t);
+        }
+        return out;
+    }
+
+    /**
+     * {@code "when": "idle"}: from now on no work is taken, and once nothing is under way, or at the deadline, the
+     * server closes as {@code now} closes it, on a thread of its own that waits for that. Answered 202 with what it
+     * waits for.
+     */
+    private int stopWhenIdle(HttpExchange ex, Instant deadline) throws IOException {
+        Underway.Idle asked = underway.idle(deadline);
+        Underway.Stopping now = asked.stopping();
+        if (!now.idle()) {   // the close has begun
+            json(ex, 202, Json.obj("status", "stopping"));
+            return 202;
+        }
+        List<Map<String, Object>> waiting;
+        // one wait: a second POST only sets its deadline. Started once the reply is on its way, or has failed (a client
+        // gone): no work is taken from now on, so the wait must go on whatever
+        try {
+            waiting = waitingJson();
+            json(ex, 202, Json.obj("status", "stopping", "when", IDLE, "deadline", instant(now.deadline()),
+                    "waiting_for", waiting));
+        } finally { if (asked.began()) stopThread(this::stopOnceIdle).start(); }
+        log.accept("stopping once idle" + (now.deadline() == null ? "" : ", or at " + now.deadline()) + ", as asked "
+                + "with the discovery token (POST " + SHUTDOWN_PATH + "): " + waiting.size() + " under way");
+        return 202;
+    }
+
+    /** {@code DELETE /v1/shutdown}: cancels a stop waiting for idle (200), or says the close has begun (409). */
+    private int cancelStop(HttpExchange ex) throws IOException {
+        Underway.Cancel c = underway.cancel();
+        if (c == Underway.Cancel.TOO_LATE)
+            return error(ex, new ApiError(409, "invalid_request_error", "the server is already stopping, and can't be "
+                    + "kept", null, SERVER_STOPPING));
+        if (c == Underway.Cancel.CANCELLED)
+            log.accept("the stop when idle was cancelled, as asked with the discovery token (DELETE " + SHUTDOWN_PATH
+                    + "): taking work again");
+        json(ex, 200, Json.obj("status", "ok"));
+        return 200;
+    }
+
+    /**
+     * A thread for a close a stop request starts: not a daemon, so an app that embeds the server doesn't exit
+     * halfway through the close.
+     */
+    private static Thread stopThread(Runnable r) {
+        Thread t = new Thread(r, "fornax-server-shutdown-request");
+        t.setDaemon(false);
+        return t;
+    }
+
+    /**
+     * The close a stop request asked for, logging a failure: it has ended all the same, and {@link #await} returns. An
+     * interrupt of this thread (nothing here does, but an app that embeds the server can) is held off it and kept for
+     * after: it would cut the close's waits short, and the discovery file's release with them.
+     */
+    private void stopAsAsked() {
+        boolean interrupted = Thread.interrupted();
+        try { stop(shutdownTimeout); }
+        catch (RuntimeException | Error e) {
+            log.accept("error stopping, as asked (POST " + SHUTDOWN_PATH + "): " + e);
+        } finally { if (interrupted) Thread.currentThread().interrupt(); }
+    }
+
+    /**
+     * A stop's wait for idle: until nothing is under way, the deadline passes, or it is hurried ({@code now}), then the
+     * close; until it is cancelled, then nothing. A look that throws closes it at once.
+     */
+    private void stopOnceIdle() {
+        try {
+            while (true) {
+                Underway.Stopping st = underway.stopping();
+                if (st == null) return;   // cancelled
+                if (!st.idle()) break;    // hurried, or closed meanwhile (the close is then a no-op)
+                if (st.deadline() != null && !clock.instant().isBefore(st.deadline())) {
+                    if (!underway.begin()) return;
+                    log.accept("the stop's deadline, " + st.deadline() + ", has passed with " + waitingFor().size()
+                            + " still under way: stopping now");
+                    break;
+                }
+                if (waitingFor().isEmpty()) {
+                    if (!underway.begin()) return;
+                    log.accept("idle: stopping, as asked (POST " + SHUTDOWN_PATH + ")");
+                    break;
+                }
+                underway.await(IDLE_POLL_MILLIS);
+            }
+        } catch (InterruptedException | RuntimeException | Error e) {
+            // a look, or its log, that failed, or this thread interrupted (nothing here does, but an app that embeds the
+            // server can): the server takes no work, and a now leaves the close to this thread, so it closes now rather
+            // than leave the server refusing work with no one to close it; unless cancelled. The interrupt is kept for
+            // after the close, whose waits it would cut short
+            try {
+                if (!underway.begin()) return;
+                try { log.accept("error waiting for idle (POST " + SHUTDOWN_PATH + "): " + e + ": stopping now"); }
+                finally { stopAsAsked(); }
+            } finally { if (e instanceof InterruptedException) Thread.currentThread().interrupt(); }
+            return;
+        }
+        stopAsAsked();
+    }
+
+    /**
+     * The work under way, for a stop waiting for idle: the server's requests of work ({@link #workKind}), the clips
+     * queued or being made, and the engines' own work ({@link Engines#underway}: a load, a plugin's call, a download),
+     * but for the models a request or a clip already names, whose loads and calls those are.
+     */
+    List<Underway.Work> waitingFor() {
+        List<Underway.Work> requests = underway.requests();
+        List<Underway.Work> others = new ArrayList<>(videos.underway());
+        Set<String> named = new HashSet<>();
+        for (Underway.Work w : requests) if (w.model() != null) named.add(canonical(w.model()));
+        for (Underway.Work w : others) named.add(canonical(w.model()));
+        List<Engines.Underway> engineWork;
+        try { engineWork = engines.underway(); }
+        catch (RuntimeException e) { engineWork = List.of(); }   // engines closing: their close waits for their work
+        for (Engines.Underway u : engineWork)
+            if (!named.contains(canonical(u.model()))) others.add(new Underway.Work(u.kind(), u.model(), null));
+        return underway.all(requests, others);   // the requests as first looked at, before the others (Underway#all)
+    }
+
+    private List<Map<String, Object>> waitingJson() {
+        return waitingFor().stream().map(Underway.Work::json).toList();
+    }
+
+    /** The model's id, as the engines give it, or the name where they can't say. */
+    private String canonical(String model) {
+        try { return engines.canonical(model); }
+        catch (RuntimeException e) { return model; }
+    }
+
+    private static String instant(Instant t) { return t == null ? null : t.toString(); }
+
+    /**
+     * What {@code waiting_for} calls the work a request starts ({@code POST} to a route that runs a model, loads or
+     * pins one, downloads or imports one, or makes a clip), which a server stopping refuses; null for the rest: reads,
+     * and what ends work (an unload, an unpin, a download's cancel, a clip's delete), which it goes on taking.
+     */
+    static String workKind(String method, String path) {
+        if (!method.equals("POST")) return null;
+        if (path.startsWith("/v1/models/")) {
+            if (path.endsWith("/load") || path.endsWith("/pin")) return "load";
+            if (path.endsWith("/download")) return "download";
+            return path.endsWith("/import") ? "import" : null;
+        }
+        return switch (path) {
+            case "/v1/chat/completions" -> "chat";
+            case "/v1/embeddings" -> "embed";
+            case "/v1/rerank" -> "rerank";
+            case "/v1/decide" -> "decide";
+            case "/v1/images/generations" -> "image";
+            case "/v1/images/edits" -> "image_edit";
+            case "/v1/audio/speech" -> "speech";
+            case "/v1/audio/transcriptions" -> "transcription";
+            case "/v1/audio/stems" -> "stems";
+            case "/v1/audio/songs" -> "song";
+            case "/v1/detections" -> "detection";
+            case "/v1/videos" -> "video";
+            default -> null;
+        };
+    }
+
+    /** The model a model route names ({@code /v1/models/{id}/load}), else null: a body names the rest's. */
+    static String modelInPath(String path) {
+        if (!path.startsWith("/v1/models/")) return null;
+        String rest = path.substring("/v1/models/".length());
+        int slash = rest.lastIndexOf('/');
+        return slash > 0 ? rest.substring(0, slash) : null;
     }
 
     /** The request's head, for an identifier: its method, path, headers and client address, and nothing of its body. */
@@ -1182,6 +1437,7 @@ public final class FornaxServer implements AutoCloseable {
     private void chat(HttpExchange ex, ChatLog line) throws IOException {
         ChatRequest req = ChatRequest.of(Json.object(body(ex)), engines.defaultModel(Capability.CHAT));
         line.model(req.model());
+        underway.model(ex, req.model());
         String id = "chatcmpl-" + HexFormat.of().formatHex(randomBytes(12));
         long created = System.currentTimeMillis() / 1000;
         if (req.stream()) { stream(ex, req, id, created, line); return; }
@@ -1421,7 +1677,8 @@ public final class FornaxServer implements AutoCloseable {
         List<Map<String, Object>> listed = plugins.list();
         DeviceListing.Listed devices = listing.last();
         Map<String, Object> body = Json.obj("status", "ok", "load", loadWord(loading),
-                "downloads", downloadRoute, "context_sizes", true, "cpu_light", true, "idle_minutes", idleMinutes(idleTimeout),
+                "downloads", downloadRoute, "context_sizes", true, "cpu_light", true, "stop_when_idle", true,
+                "idle_minutes", idleMinutes(idleTimeout),
                 "devices", devices == null ? List.of() : deviceList(devices.devices(), observes));
         // when the devices' free memory was read: null until they are first listed
         if (observes) body.put("memory_checked_at", devices == null ? null : devices.at().toString());
@@ -1431,6 +1688,14 @@ public final class FornaxServer implements AutoCloseable {
         if (observes) body.put("budget", budget.json());
         body.put("plugins", observes ? listed : named(listed));
         if (observes) body.put("gpu", gpuGates());
+        // a stop asked for: how, its deadline, and to a caller that may observe the server, what it waits for, which
+        // names other callers' models
+        Underway.Stopping stopping = underway.stopping();
+        if (stopping != null) {
+            Map<String, Object> said = Json.obj("when", stopping.when(), "deadline", instant(stopping.deadline()));
+            if (observes) said.put("waiting_for", stopping.idle() ? waitingJson() : List.of());
+            body.put("stopping", said);
+        }
         json(ex, 200, body);
     }
 
@@ -1770,6 +2035,7 @@ public final class FornaxServer implements AutoCloseable {
     private void embeddings(HttpExchange ex) throws IOException {
         Map<String, Object> body = Json.object(body(ex));
         String model = ChatRequest.model(body, engines.defaultModel(Capability.EMBEDDING));
+        underway.model(ex, model);
         Object input = body.get("input");
         // as OpenAI: at most MAX_EMBEDDING_INPUTS, else a body of short strings is a vector each, gigabytes of them
         List<String> texts = Texts.of(input instanceof String s ? List.of(s) : input, "input", MAX_EMBEDDING_INPUTS,
@@ -1828,6 +2094,7 @@ public final class FornaxServer implements AutoCloseable {
     private void rerank(HttpExchange ex) throws IOException {
         Map<String, Object> body = Json.object(body(ex));
         String model = ChatRequest.model(body, engines.defaultModel(Capability.RERANK));
+        underway.model(ex, model);
         Object q = body.get("query");
         // as fornax-api's clients and in-process rerankers check it
         String query = ProviderEngines.checkedField("query", () -> Requests.rerankQuery(q instanceof String t ? t : null));
@@ -1864,6 +2131,7 @@ public final class FornaxServer implements AutoCloseable {
     private void detections(HttpExchange ex) throws IOException {
         Map<String, Object> body = Json.object(body(ex));
         String model = ChatRequest.model(body, engines.defaultModel(Capability.DETECTION));
+        underway.model(ex, model);
         DetectRequest request = detectRequest(body);
         body = null;   // its base64 isn't held while the image is decoded, only the image's bytes
         engines.checkDetect(model, request);   // refused before it waits for another detection, or its set downloads
@@ -1990,6 +2258,7 @@ public final class FornaxServer implements AutoCloseable {
     private void decide(HttpExchange ex) throws IOException {
         Map<String, Object> body = Json.object(body(ex));
         String model = ChatRequest.model(body, engines.defaultModel(Capability.CHAT));
+        underway.model(ex, model);
         Object i = body.get("instruction");
         String instruction = ProviderEngines.checkedField("instruction",
                 () -> Requests.decideInstruction(i instanceof String t ? t : null));
@@ -2078,6 +2347,7 @@ public final class FornaxServer implements AutoCloseable {
         ImageJob job = imageJob(body);
         boolean stream = streamed(body.get("stream"));
         String model = ChatRequest.model(body, engines.defaultModel(Capability.IMAGE));
+        underway.model(ex, model);
         if (stream) streamImages(ex, job, "image_generation", (progress, stop) -> engines.images(model, job, progress, stop));
         else sendImages(ex, engines.images(model, job), job);
     }
@@ -2278,6 +2548,7 @@ public final class FornaxServer implements AutoCloseable {
         var parts = Multipart.all(ex.getRequestHeaders().getFirst("Content-Type"), bytes(ex));
         EditJob job = editJob(parts);
         String model = Multipart.model(Multipart.byName(parts), engines.defaultModel(Capability.IMAGE_EDIT));
+        underway.model(ex, model);
         boolean stream = formStreamed(Multipart.byName(parts).get("stream"));
         engines.checkEdit(model, job);   // refused before it waits for another edit, or its set downloads
         if (stream) {
@@ -2353,6 +2624,7 @@ public final class FornaxServer implements AutoCloseable {
         Object text = body.get("input");
         String input = ProviderEngines.checkedField("input", () -> Requests.speechText(text instanceof String s ? s : null, "input"));
         String model = ChatRequest.model(body, engines.defaultModel(Capability.SPEECH));
+        underway.model(ex, model);
         Object stream = body.get("stream_format");
         if (stream != null && !"sse".equals(stream) && !"audio".equals(stream))
             throw ApiError.badRequest("stream_format must be sse or audio", "stream_format");
@@ -2446,6 +2718,7 @@ public final class FornaxServer implements AutoCloseable {
         var form = AudioForm.parse(ex.getRequestHeaders().getFirst("Content-Type"), bytes(ex),
                 engines.defaultModel(Capability.TRANSCRIPTION));
         String model = form.model();
+        underway.model(ex, model);
         String format = form.field("response_format", "json");
         if (!Set.of("json", "text", "verbose_json", "srt", "vtt").contains(format))
             throw ApiError.badRequest("response_format must be json, text, verbose_json, srt or vtt", "response_format");
@@ -2586,6 +2859,7 @@ public final class FornaxServer implements AutoCloseable {
     private void stems(HttpExchange ex) throws IOException {
         var form = AudioForm.parse(ex.getRequestHeaders().getFirst("Content-Type"), bytes(ex), engines.defaultModel(Capability.STEMS));
         String model = form.model();
+        underway.model(ex, model);
         if (!"wav".equals(form.field("response_format", "wav")))
             throw ApiError.badRequest("response_format must be wav (no other format is encoded yet)", "response_format");
         enter(separating);
@@ -2634,6 +2908,7 @@ public final class FornaxServer implements AutoCloseable {
         Map<String, Object> body = Json.object(body(ex));
         Songs.Request request = songRequest(body);
         String model = ChatRequest.model(body, engines.defaultModel(Capability.SONG));
+        underway.model(ex, model);
         engines.checkSong(model, request);   // refused before it waits for another song, or its set downloads
         enter(singing);
         try {
@@ -2687,6 +2962,7 @@ public final class FornaxServer implements AutoCloseable {
         Map<String, Object> body = Json.object(body(ex));
         VideoRequest request = videoRequest(body);
         String model = ChatRequest.model(body, engines.defaultModel(Capability.VIDEO));
+        underway.model(ex, model);
         json(ex, 200, videos.submit(engines.checkVideo(model, request)).json());
     }
 
@@ -2919,6 +3195,8 @@ public final class FornaxServer implements AutoCloseable {
             if (ex.getResponseCode() == -1) {
                 if (!drained(ex)) ex.getResponseHeaders().set("Connection", "close");
                 if ("model_failed".equals(e.code)) ex.getResponseHeaders().set("x-should-retry", "false");   // it may fail the next one too
+                // a server on its way out takes no more: a client joins the next one, as it does a server gone
+                else if (SERVER_STOPPING.equals(e.code)) ex.getResponseHeaders().set("x-should-retry", "false");
                 // OpenAI's SDKs send a 409 again by themselves; these wait for someone to free memory or load the
                 // model, not a second
                 else if ("insufficient_memory".equals(e.code) || "model_not_loaded".equals(e.code))

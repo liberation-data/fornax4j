@@ -158,7 +158,7 @@ public final class Main {
         if (help == null) { err.println("fornax: unknown command " + cmd + "\n\n" + usage()); return 2; }
         try {
             Args a = keys ? Args.parse(rest, Keys.OPTIONS, Set.of())
-                    : stop ? Args.parse(rest, ServerStop.OPTIONS, Set.of())
+                    : stop ? Args.parse(rest, ServerStop.OPTIONS, ServerStop.FLAGS)
                     : Args.parse(rest, valueOptions(cmd), flags(cmd), shortNames(cmd));
             if (a.has("help")) { out.println(help); return 0; }
             if (keys) return Keys.run(a, System.getenv(Keys.ENV), out, err);

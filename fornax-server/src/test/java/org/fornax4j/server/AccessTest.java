@@ -3286,8 +3286,8 @@ class AccessTest {
     // ---- observe (#1222) ----
 
     /** /health's fields, in the order the server has always written them. */
-    static final List<String> HEALTH = List.of("status", "load", "downloads", "context_sizes", "cpu_light", "idle_minutes", "devices",
-            "memory_checked_at", "video", "detection", "budget", "plugins", "gpu");
+    static final List<String> HEALTH = List.of("status", "load", "downloads", "context_sizes", "cpu_light",
+            "stop_when_idle", "idle_minutes", "devices", "memory_checked_at", "video", "detection", "budget", "plugins", "gpu");
     /** An estimate's fields for each size, in that order, without the reasons a size that doesn't fit adds. */
     static final List<String> ESTIMATE = List.of("context_length", "memory_bytes", "fits", "budget_bytes",
             "available_bytes", "pin_fits", "pin_cap_bytes", "pinned_bytes");
@@ -3627,16 +3627,63 @@ class AccessTest {
     @Test void healthsKeysArePinned() throws Exception {
         withRules();
         var whole = object(sendAs("GET", "/health", null, "alice"));
-        assertEquals(List.of("status", "load", "downloads", "context_sizes", "cpu_light", "idle_minutes", "devices",
-                "memory_checked_at", "video", "detection", "budget", "plugins", "gpu"), List.copyOf(whole.keySet()));
+        assertEquals(List.of("status", "load", "downloads", "context_sizes", "cpu_light", "stop_when_idle",
+                "idle_minutes", "devices", "memory_checked_at", "video", "detection", "budget", "plugins", "gpu"),
+                List.copyOf(whole.keySet()));
         assertEquals(List.of("name", "version", "url"), List.copyOf(
                 ((Map<?, ?>) org.fornax4j.api.internal.Json.list(whole.get("plugins")).getFirst()).keySet()));
         decide = (c, a) -> a.kind().equals("observe") ? Decision.refuse("not an operator") : Decision.allow();
         var reduced = object(sendAs("GET", "/health", null, "alice"));
-        assertEquals(List.of("status", "load", "downloads", "context_sizes", "cpu_light", "idle_minutes", "devices", "video",
-                "detection", "plugins"), List.copyOf(reduced.keySet()));
+        assertEquals(List.of("status", "load", "downloads", "context_sizes", "cpu_light", "stop_when_idle",
+                "idle_minutes", "devices", "video", "detection", "plugins"), List.copyOf(reduced.keySet()));
         assertEquals(List.of("name", "version"), List.copyOf(
                 ((Map<?, ?>) org.fornax4j.api.internal.Json.list(reduced.get("plugins")).getFirst()).keySet()));
+    }
+
+    /**
+     * A stop waiting for idle (#1449) is told to every caller in {@code /health}'s {@code stopping}; what it waits for,
+     * which names other callers' models, only to one that may observe the server.
+     */
+    @Test void aStopsWaitingForIsToldOnlyToAnObserver() throws Exception {
+        var inCall = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        decide = (c, a) -> {
+            if (a.kind().equals("observe"))
+                return c.name().equals("alice") ? Decision.allow() : Decision.refuse("not an operator");
+            if (a.kind().equals("run")) {   // bob's chat, held under way
+                inCall.countDown();
+                try { release.await(10, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+            return Decision.allow();
+        };
+        Path data = dir.resolve("server");
+        start(List.of(), b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").decisionFrom("rules").recordFrom("rules").dataDir(data).discovery(true));
+        var chat = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+            try { return chatAs(CHAT, "bob"); }
+            catch (Exception e) { throw new IllegalStateException(e); }
+        });
+        try {
+            assertTrue(inCall.await(10, TimeUnit.SECONDS), "bob's chat under way");
+            String token = org.fornax4j.api.ServerDiscovery.read(org.fornax4j.api.ServerDiscovery.file(data))
+                    .orElseThrow().token().reveal();
+            var stop = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port()
+                    + FornaxServer.SHUTDOWN_PATH)).header("Authorization", "Bearer " + token)
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"when\": \"idle\"}")).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(202, stop.statusCode(), stop.body());
+            var seen = org.fornax4j.api.internal.Json.map(object(sendAs("GET", "/health", null, "alice"))
+                    .get("stopping"));
+            assertEquals(List.of("when", "deadline", "waiting_for"), List.copyOf(seen.keySet()));
+            assertEquals("chat", org.fornax4j.api.internal.Json.map(
+                    org.fornax4j.api.internal.Json.list(seen.get("waiting_for")).getFirst()).get("kind"));
+            var unseen = org.fornax4j.api.internal.Json.map(object(sendAs("GET", "/health", null, "carol"))
+                    .get("stopping"));
+            assertEquals(List.of("when", "deadline"), List.copyOf(unseen.keySet()), "nothing of what it waits for");
+            assertEquals("idle", unseen.get("when"));
+        } finally { release.countDown(); }
+        assertEquals(200, chat.get(30, TimeUnit.SECONDS).statusCode(), "bob's chat ends as it would");
     }
 
     /** The keys of each device entry in {@code /health}, whole and reduced, with a driver and without. */

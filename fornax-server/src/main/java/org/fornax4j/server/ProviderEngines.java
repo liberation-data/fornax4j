@@ -1288,6 +1288,38 @@ final class ProviderEngines implements Engines {
         return null;
     }
 
+    /**
+     * The pool's models loading ({@code load}) or in use (the use's kind, {@link #kind}), and the downloads running
+     * ({@code download}), by their models' ids: what a stop waiting for idle waits for besides the server's requests.
+     */
+    @Override public List<Underway> underway() {
+        List<Underway> out = new ArrayList<>();
+        for (ModelPool.Entry e : pool.entries()) {
+            if (!e.loading() && !e.inUse()) continue;
+            String key = e.key();
+            int colon = key.indexOf(':');
+            String use = colon < 0 ? "" : key.substring(0, colon), id = key.substring(colon + 1);
+            out.add(new Underway(e.loading() ? "load" : kind(use), id));
+        }
+        for (Downloads.Status d : runtime.downloads().statuses())
+            if (!d.failed()) out.add(new Underway("download", d.id()));
+        return out;
+    }
+
+    /** What {@code waiting_for} calls a call on a model pooled for {@code use} (a {@link Capability}'s name). */
+    static String kind(String use) {
+        return switch (use) {
+            case "EMBEDDING" -> "embed";
+            case "IMAGE" -> "image";
+            case "IMAGE_EDIT" -> "image_edit";
+            case "TRANSCRIPTION" -> "transcription";
+            case "SONG" -> "song";
+            case "DETECTION" -> "detection";
+            case "DECIDE" -> "decide";
+            default -> use.toLowerCase(Locale.ROOT);   // chat, rerank, speech, stems, video
+        };
+    }
+
     /** The pool's models by key: one that isn't there is not loaded. */
     private Map<String, ModelPool.Entry> pooled() {
         Map<String, ModelPool.Entry> out = new java.util.HashMap<>();
