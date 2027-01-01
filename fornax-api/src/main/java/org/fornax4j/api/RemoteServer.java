@@ -2,6 +2,7 @@ package org.fornax4j.api;
 
 import org.fornax4j.api.ServerDiscovery.RunningServer;
 import org.fornax4j.api.internal.ChatAssembly;
+import org.fornax4j.api.internal.Clients;
 import org.fornax4j.api.internal.ContentTokens;
 import org.fornax4j.api.internal.Decisions;
 import org.fornax4j.api.internal.DirectHere;
@@ -320,16 +321,23 @@ final class RemoteServer {
      * ({@link #adopt}), which must never start a server the user stopped; what the discovery file names now
      * ({@code listed}: {@link SharedServer#listed}, unchecked, asking no server), for a follow-up that got no reply
      * ({@link #gone}); and whom it tells of each server it joins again ({@code told}:
-     * {@link SharedServer.Options.Builder#onRejoin}).
+     * {@link SharedServer.Options.Builder#onRejoin}); and the app it names on every request ({@code client}, the
+     * registered id of {@link SharedServer.Options.Builder#client}), null for none.
      */
     record Rejoin(RunningServer first, Supplier<RunningServer> join, Supplier<RunningServer> find,
-                  Supplier<Optional<RunningServer>> listed, Consumer<RunningServer> told) {
+                  Supplier<Optional<RunningServer>> listed, Consumer<RunningServer> told, String client) {
         Rejoin {
             Objects.requireNonNull(first, "first");
             Objects.requireNonNull(join, "join");
             Objects.requireNonNull(find, "find");
             Objects.requireNonNull(listed, "listed");
             Objects.requireNonNull(told, "told");
+        }
+
+        /** Naming no app. */
+        Rejoin(RunningServer first, Supplier<RunningServer> join, Supplier<RunningServer> find,
+               Supplier<Optional<RunningServer>> listed, Consumer<RunningServer> told) {
+            this(first, join, find, listed, told, null);
         }
 
         /**
@@ -980,11 +988,14 @@ final class RemoteServer {
      * ({@link FornaxConfig#requestTimeout}) unless the call bounds itself: every request is built here, so every route
      * is bounded alike. A key no header can carry is refused with a message of our own: the JDK's repeats the header's
      * value. The class asked for ({@link Priority#where}) goes as {@value Priority#HEADER}, for the server to run the
-     * request's work at, as an in-process call would; a server older than the header ignores it.
+     * request's work at, as an in-process call would; a server older than the header ignores it. On a shared server
+     * joined for an app ({@link SharedServer.Options.Builder#client}), its id goes as {@value Clients#HEADER}
+     * (#1450): a label, which a server that hasn't it registered, or is from before registration, ignores.
      */
     private HttpRequest build(Call call, Endpoint at) {
         var b = HttpRequest.newBuilder(call.where().apply(at)).timeout(timeouts.request());
         if (call.priority() != null) b.header(Priority.HEADER, call.priority().wire());
+        if (rejoin != null && rejoin.client() != null) b.header(Clients.HEADER, rejoin.client());
         if (at.key() != null) {
             try { b.header("Authorization", "Bearer " + at.key().reveal()); }
             catch (IllegalArgumentException e) {   // not as the cause, which would print it too

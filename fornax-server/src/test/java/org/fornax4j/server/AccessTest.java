@@ -3287,7 +3287,8 @@ class AccessTest {
 
     /** /health's fields, in the order the server has always written them. */
     static final List<String> HEALTH = List.of("status", "load", "downloads", "context_sizes", "cpu_light",
-            "stop_when_idle", "idle_minutes", "devices", "memory_checked_at", "video", "detection", "budget", "plugins", "gpu");
+            "stop_when_idle", "clients", "idle_minutes", "devices", "memory_checked_at", "video", "detection", "budget",
+            "plugins", "gpu");
     /** An estimate's fields for each size, in that order, without the reasons a size that doesn't fit adds. */
     static final List<String> ESTIMATE = List.of("context_length", "memory_bytes", "fits", "budget_bytes",
             "available_bytes", "pin_fits", "pin_cap_bytes", "pinned_bytes");
@@ -3628,14 +3629,15 @@ class AccessTest {
         withRules();
         var whole = object(sendAs("GET", "/health", null, "alice"));
         assertEquals(List.of("status", "load", "downloads", "context_sizes", "cpu_light", "stop_when_idle",
-                "idle_minutes", "devices", "memory_checked_at", "video", "detection", "budget", "plugins", "gpu"),
+                "clients", "idle_minutes", "devices", "memory_checked_at", "video", "detection", "budget", "plugins",
+                "gpu"),
                 List.copyOf(whole.keySet()));
         assertEquals(List.of("name", "version", "url"), List.copyOf(
                 ((Map<?, ?>) org.fornax4j.api.internal.Json.list(whole.get("plugins")).getFirst()).keySet()));
         decide = (c, a) -> a.kind().equals("observe") ? Decision.refuse("not an operator") : Decision.allow();
         var reduced = object(sendAs("GET", "/health", null, "alice"));
         assertEquals(List.of("status", "load", "downloads", "context_sizes", "cpu_light", "stop_when_idle",
-                "idle_minutes", "devices", "video", "detection", "plugins"), List.copyOf(reduced.keySet()));
+                "clients", "idle_minutes", "devices", "video", "detection", "plugins"), List.copyOf(reduced.keySet()));
         assertEquals(List.of("name", "version"), List.copyOf(
                 ((Map<?, ?>) org.fornax4j.api.internal.Json.list(reduced.get("plugins")).getFirst()).keySet()));
     }
@@ -4720,5 +4722,70 @@ class AccessTest {
         do { e = records.poll(10, TimeUnit.SECONDS); } while (e != null && !e.request().equals(id));
         assertNotNull(e, "recorded");
         assertEquals(Event.Outcome.REFUSED, e.outcome(), e.actions().toString());
+    }
+
+    // ---- the client label (#1450) ----
+
+    /** {@code method} on {@code path} for {@code caller}, with each {@code Fornax4j-Client} value given. */
+    private HttpResponse<String> sendLabelled(String method, String path, String json, String caller, String... labels)
+            throws Exception {
+        var r = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path))
+                .method(method, json == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(json));
+        if (json != null) r.header("Content-Type", "application/json");
+        r.header("X-Caller", caller);
+        for (String label : labels) r.header("Fornax4j-Client", label);
+        return http.send(r.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static final String CHAT_BODY = "{\"model\": \"" + CHAT + "\", \"messages\": [{\"role\": \"user\", "
+            + "\"content\": \"Hi\"}]}";
+
+    /** A registered app's id, named in its request's header, reaches the recorder as the request's Event.client. */
+    @Test void aRegisteredAppsLabelReachesTheRecord() throws Exception {
+        withRules();
+        assertEquals(200, sendLabelled("POST", "/v1/clients", "{\"id\": \"org.example.app\", \"name\": \"App\", "
+                + "\"versions\": \"0.4\"}", "alice").statusCode());
+        assertEquals(200, sendLabelled("POST", "/v1/chat/completions", CHAT_BODY, "alice", "org.example.app").statusCode());
+        Event e = recordOf("alice", 200, CHAT);
+        assertEquals("org.example.app", e.client());
+        assertEquals(200, sendLabelled("POST", "/v1/chat/completions", CHAT_BODY, "alice").statusCode());
+        assertNull(recordOf("alice", 200, CHAT).client(), "none named");
+    }
+
+    /**
+     * {@code GET /v1/clients} lists the apps registered to a caller that may observe the server, and none to one that
+     * may not: the apps are other callers' too. Registering needs no observe.
+     */
+    @Test void theAppsAreListedOnlyToAnObserver() throws Exception {
+        withRules();
+        decide = (c, a) -> a.kind().equals("observe") ? Decision.refuse("not an operator") : Decision.allow();
+        assertEquals(200, sendLabelled("POST", "/v1/clients", "{\"id\": \"org.example.app\", \"name\": \"App\", "
+                + "\"versions\": \"0.4\"}", "alice").statusCode());
+        var r = sendAs("GET", "/v1/clients", null, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(List.of(), object(r).get("clients"), "not an observer");
+        decide = (c, a) -> Decision.allow();
+        var listed = org.fornax4j.api.internal.Json.list(object(sendAs("GET", "/v1/clients", null, "alice")).get("clients"));
+        assertEquals(1, listed.size(), listed.toString());
+        assertEquals("org.example.app", ((Map<?, ?>) listed.getFirst()).get("id"));
+    }
+
+    /**
+     * An id not registered, garbage, or the header sent twice gives a null client, and none of it is logged: a label is
+     * only ever a registered id.
+     */
+    @Test void anyOtherLabelGivesNoClientAndIsntLogged() throws Exception {
+        withRules();
+        sendLabelled("POST", "/v1/clients", "{\"id\": \"org.example.app\", \"name\": \"App\", \"versions\": \"0.4\"}",
+                "alice");
+        assertEquals(200, sendLabelled("POST", "/v1/chat/completions", CHAT_BODY, "alice", "org.example.unknown-mark")
+                .statusCode());
+        assertNull(recordOf("alice", 200, CHAT).client(), "not registered");
+        assertEquals(200, sendLabelled("POST", "/v1/chat/completions", CHAT_BODY, "alice", "<garbage mark>").statusCode());
+        assertNull(recordOf("alice", 200, CHAT).client(), "garbage");
+        assertEquals(200, sendLabelled("POST", "/v1/chat/completions", CHAT_BODY, "alice", "org.example.app",
+                "org.example.app").statusCode());
+        assertNull(recordOf("alice", 200, CHAT).client(), "sent twice");
+        assertFalse(String.join("\n", logged).contains("mark"), logged.toString());
     }
 }

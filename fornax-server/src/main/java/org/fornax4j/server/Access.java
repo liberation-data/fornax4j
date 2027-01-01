@@ -303,6 +303,11 @@ final class Access implements AutoCloseable {
         /** The actions the allowed-models file refused, each entered in what it decided on once ({@link #enter}). */
         private final Set<Action> notListed = ConcurrentHashMap.newKeySet();
         volatile boolean refused;
+        /**
+         * The registered app its request named ({@link Event#client}, #1450): set once its request is let in, before
+         * its route runs; null for none, and for every call not a request's own.
+         */
+        volatile String client;
         /** Whether its reply failed once its status had gone out (a stream's error event): not answered in full. */
         volatile boolean failedMidReply;
 
@@ -974,7 +979,7 @@ final class Access implements AutoCloseable {
         if (recorder == null) return;
         List<Decided> decided = List.copyOf(c.actions);
         Event event = new Event(c.caller, decided.stream().map(d -> d.action).toList(), outcome, status, c.started,
-                clock.instant(), c.request, decided.stream().map(d -> d.handOver.began()).toList(), c.id);
+                clock.instant(), c.request, decided.stream().map(d -> d.handOver.began()).toList(), c.id, c.client);
         try {
             records.execute(() -> {
                 try { recorderReady.await(); }

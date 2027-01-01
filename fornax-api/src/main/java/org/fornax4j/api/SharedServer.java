@@ -9,6 +9,7 @@ import org.fornax4j.api.SharedServerException.ServerBusy;
 import org.fornax4j.api.SharedServerException.ServerStartFailed;
 import org.fornax4j.api.SharedServerException.StartTimedOut;
 import org.fornax4j.api.internal.AccountHome;
+import org.fornax4j.api.internal.Clients;
 import org.fornax4j.api.internal.InstallRecord;
 import org.fornax4j.api.internal.Json;
 import org.fornax4j.api.internal.ServerLock;
@@ -285,7 +286,9 @@ public final class SharedServer {
     public static RunningServer connect() { return connect(Options.defaults()); }
 
     /**
-     * The shared server, found or started as above, and checked to be of a version {@code options} takes.
+     * The shared server, found or started as above, and checked to be of a version {@code options} takes. Where the
+     * options name the app ({@link Options.Builder#client}), it is then registered with the server
+     * ({@code POST /v1/clients}, F4J-001 Rule 5.1), best effort: a failure is logged, and never fails the connect.
      *
      * @throws SharedServerException.NotRunning         when none runs and {@code start(false)} says not to start one
      * @throws SharedServerException.NotInstalled       when none runs and no launcher is found, saying where it looked
@@ -489,6 +492,13 @@ public final class SharedServer {
     /** {@link #connect(Options)} on the machine {@code env} says. */
     static RunningServer connect(Options o, Environment env) {
         long deadline = System.nanoTime() + o.timeout().toNanos();
+        RunningServer s = join(o, env, deadline);
+        register(s, o, deadline);
+        return s;
+    }
+
+    /** {@link #connect(Options, Environment)} but for the registration: the server found or started, and checked. */
+    private static RunningServer join(Options o, Environment env, long deadline) {
         VersionRange wanted = o.range();
         Path data = dataDir(o, env);
         Optional<RunningServer> found = find(data, o.timeout(), deadline);
@@ -1051,6 +1061,64 @@ public final class SharedServer {
     // ---- the version ----
 
     /**
+     * Registers the app {@code o} names ({@link Options.Builder#client}) with {@code s}, a server attested already, as
+     * F4J-001 Rule 5.1 has it: {@code POST /v1/clients} with its id, name and the range connect checks
+     * ({@link Options#range}), and the server's token, waited for as the version is ({@link #infoWait}). Best effort:
+     * a server from before registration (a 404) is passed over quietly, and any other failure is logged and passed
+     * over, so it never fails the connect. Nothing for options with no client.
+     */
+    static void register(RunningServer s, Options o, long deadline) {
+        if (o.clientId() == null) return;
+        System.Logger logger = System.getLogger(SharedServer.class.getName());
+        Duration t = infoWait(deadline);
+        String body = Json.write(Json.obj("id", o.clientId(),
+                "name", o.clientName(), "versions", o.range().toString()));
+        try (HttpClient http = HttpClient.newBuilder().connectTimeout(t).proxy(HttpClient.Builder.NO_PROXY).build()) {
+            var request = HttpRequest.newBuilder(URI.create(s.url() + "/v1/clients")).timeout(t)
+                    .header("Authorization", "Bearer " + s.token().reveal())
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8)).build();
+            var reply = http.sendAsync(request, HttpResponse.BodyHandlers.discarding());
+            int status;
+            try {
+                status = reply.get(t.toNanos(), TimeUnit.NANOSECONDS).statusCode();
+            } catch (TimeoutException | ExecutionException e) {
+                reply.cancel(true);
+                Throwable cause = e instanceof ExecutionException ? e.getCause() : e;
+                logger.log(System.Logger.Level.WARNING, "couldn't register " + o.clientId() + " with the Fornax4j "
+                        + "server at " + s.url() + ", POST /v1/clients: " + (cause.getMessage() != null
+                        ? cause.getMessage() : cause.getClass().getSimpleName()) + "; going on without it");
+                return;
+            } catch (InterruptedException e) {
+                reply.cancel(true);
+                Thread.currentThread().interrupt();
+                logger.log(System.Logger.Level.WARNING, "interrupted registering " + o.clientId() + " with the "
+                        + "Fornax4j server at " + s.url() + "; going on without it");
+                return;
+            }
+            if (status == 404)   // a server from before registration (#1450)
+                logger.log(System.Logger.Level.DEBUG, "the Fornax4j server at " + s.url() + " takes no registration "
+                        + "(POST /v1/clients answered 404): it is from before it");
+            else if (status != 200)
+                logger.log(System.Logger.Level.WARNING, "the Fornax4j server at " + s.url() + " didn't register "
+                        + o.clientId() + ": POST /v1/clients answered " + status + "; going on without it");
+        } catch (RuntimeException e) {   // a URL or header the client refuses: never the connect's failure
+            logger.log(System.Logger.Level.WARNING, "couldn't register " + o.clientId() + " with the Fornax4j server "
+                    + "at " + s.url() + ": " + e.getClass().getSimpleName() + "; going on without it");
+        }
+    }
+
+    /**
+     * How long a call made as connect ends (the version, the registration) waits: {@link #INFO_TIMEOUT} at most, what
+     * is left before {@code deadline} where that is less, and at least a second, should the deadline be close.
+     */
+    private static Duration infoWait(long deadline) {
+        Duration left = Duration.ofNanos(Math.max(0, deadline - System.nanoTime()));
+        return left.compareTo(INFO_TIMEOUT) > 0 ? INFO_TIMEOUT
+                : left.compareTo(Duration.ofSeconds(1)) < 0 ? Duration.ofSeconds(1) : left;
+    }
+
+    /**
      * {@code s}, once its version is in {@code wanted}: the version it says in {@code GET /v1/info}, sent its token as
      * every route takes it, or for a server from before that route (a 404), the version in its {@code server.json}.
      * Not asked when {@code wanted} checks nothing.
@@ -1068,9 +1136,7 @@ public final class SharedServer {
      * JVM's default selector may name for loopback too, as {@link ServerDiscovery} has it.
      */
     static String version(RunningServer s, long deadline) {
-        Duration left = Duration.ofNanos(Math.max(0, deadline - System.nanoTime()));
-        Duration t = left.compareTo(INFO_TIMEOUT) > 0 ? INFO_TIMEOUT
-                : left.compareTo(Duration.ofSeconds(1)) < 0 ? Duration.ofSeconds(1) : left;
+        Duration t = infoWait(deadline);
         URI info = URI.create(s.url() + "/v1/info");
         try (HttpClient http = HttpClient.newBuilder().connectTimeout(t).proxy(HttpClient.Builder.NO_PROXY).build()) {
             var request = HttpRequest.newBuilder(info).timeout(t)
@@ -1123,6 +1189,7 @@ public final class SharedServer {
         private final Duration grace;
         private final java.util.function.Consumer<OlderInstall> olderInstall;
         private final Consumer<RunningServer> onRejoin;
+        private final String clientId, clientName;
 
         private Options(Builder b) {
             this.versions = b.versions;
@@ -1135,6 +1202,8 @@ public final class SharedServer {
             this.grace = b.grace;
             this.olderInstall = b.olderInstall;
             this.onRejoin = b.onRejoin;
+            this.clientId = b.clientId;
+            this.clientName = b.clientName;
         }
 
         /** {@code o} as it is, but for {@link #start}. */
@@ -1148,6 +1217,8 @@ public final class SharedServer {
             this.grace = o.grace;
             this.olderInstall = o.olderInstall;
             this.onRejoin = o.onRejoin;
+            this.clientId = o.clientId;
+            this.clientName = o.clientName;
         }
 
         /**
@@ -1179,6 +1250,12 @@ public final class SharedServer {
         /** What {@link Fornax#shared} tells of each server it joins again ({@link Builder#onRejoin}); never null. */
         public Consumer<RunningServer> onRejoin() { return onRejoin; }
 
+        /** The app's id, as it registers with the server ({@link Builder#client}); null for none. */
+        public String clientId() { return clientId; }
+
+        /** The app's name, as it registers with the server ({@link Builder#client}); null for none. */
+        public String clientName() { return clientName; }
+
         /**
          * The range of versions {@link SharedServer#connect} takes with these options: {@link #versions} read, or this
          * client's default ({@link Builder#versions}); never null. An app checks an installed version against it
@@ -1196,7 +1273,8 @@ public final class SharedServer {
         /** The options, the range as connect checks it: the one given, or the default for this client. */
         @Override public String toString() {
             return "SharedServer.Options[versions=" + range + ", timeout=" + timeout + ", dataDir=" + dataDir
-                    + ", serverCommand=" + serverCommand + ", start=" + start + "]";
+                    + ", serverCommand=" + serverCommand + ", start=" + start
+                    + (clientId != null ? ", client=" + clientId : "") + "]";
         }
 
         /**
@@ -1217,6 +1295,7 @@ public final class SharedServer {
             private Duration grace = EXIT_GRACE;
             private java.util.function.Consumer<OlderInstall> olderInstall;
             private Consumer<RunningServer> onRejoin = s -> {};
+            private String clientId, clientName;
 
             private Builder() {}
 
@@ -1326,6 +1405,32 @@ public final class SharedServer {
             public Builder clientVersion(String version) {
                 this.clientVersion = version;
                 this.clientVersionSet = true;
+                return this;
+            }
+
+            /**
+             * The app, as it registers with the shared server (F4J-001 Rule 5.1, #1450): {@link SharedServer#connect}
+             * registers it with its {@code id}, {@code name} and {@link #versions} range once it has joined the
+             * server, and each request its connection ({@link Fornax#shared(Options)}) sends names it in the
+             * {@code Fornax4j-Client} header. An update prompt then names the apps an update affects, and a plugin that
+             * records usage sees which app made each request. Registering is best effort: a server that refuses it, or
+             * one from before registration, is still joined, and the failure logged. The name is a label the app gives,
+             * not proof: every app on the shared server holds the same token. Both null for none, the default.
+             *
+             * @param id   the app's id, reverse-DNS ({@code org.example.app}), at most 200 characters
+             * @param name its name as the person sees it, 1 to 100 characters, with no control characters
+             * @throws IllegalArgumentException for an id or name that isn't one of these, or one of the two null
+             */
+            public Builder client(String id, String name) {
+                if (id == null && name == null) {
+                    this.clientId = this.clientName = null;
+                    return this;
+                }
+                String problem = id == null || name == null ? "a client takes both an id and a name, or neither"
+                        : Clients.idProblem(id) != null ? Clients.idProblem(id) : Clients.nameProblem(name);
+                if (problem != null) throw new IllegalArgumentException(problem);
+                this.clientId = id;
+                this.clientName = name;
                 return this;
             }
 

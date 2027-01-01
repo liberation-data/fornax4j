@@ -498,11 +498,27 @@ against its own range.
 
 <a id="rule-5-1" href="#rule-5-1">**Rule 5.1**</a> Each app registers its name and the range of
 Fornax4j versions it works with, so that update prompts can name the apps an update affects. Fornax4j owns the file and
-writes it. An app MUST NOT write the file itself, nor any other app's entry. How an app registers (a server route, or a
-`fornax` command for when no server runs) is discussed on
+writes it. An app MUST NOT write the file itself, nor any other app's entry. An app registers through the server
+([Rule 5.2](#rule-5-2)); a `fornax` command for when no server runs is discussed on
 [#1023](https://github.com/liberation-data/fornax4j/issues/1023).
 
-The file, in Fornax4j's install folder:
+<a id="rule-5-2" href="#rule-5-2">**Rule 5.2**</a> An app registers through the shared server, once it has joined it:
+`POST /v1/clients` with its `id`, `name`, `versions` and, optionally, `appVersion`
+([registered apps](/docs/guides/openai-server/#registered-apps-v1clients); fornax-api's
+`SharedServer.Options.Builder.client(id, name)` does it in `connect`). Registering again updates the app's own entry.
+A registration that fails MUST NOT stop the app using the server. An app MAY name itself on each request with the
+header `Fornax4j-Client: <id>`; the server counts it only when it is a registered id, marking the app seen and telling
+plugins that record usage, and ignores any other value. It is a label the app gives, not proof of which app sent the
+request: every app holds the same token, so a plugin or app MUST NOT rely on it to grant or refuse anything. `GET /v1/clients` lists
+the apps registered, with when each was last seen, and no work or usage.
+
+The file is the server's to write, in the account's Fornax4j folder beside the install record
+(`~/.local/share/fornax/clients.json`, on Linux and macOS), or in the server's data folder where there is no such
+folder (Windows, for now); readable by the account alone, and written whole, so a reader finds the old file or the new.
+Every server on the account may write it: each merges its changes into the file as it is, under `clients.json.lock`
+beside it, so none writes over another's registrations; it waits for the lock a few seconds at most, and keeps
+its changes in memory for its next save when another holds it longer. `lastSeen` moves on at most once a minute for each app. A server that can't read the file, or finds another format,
+starts with no apps registered, and never writes over a format it doesn't know:
 
 ```json
 {
@@ -767,6 +783,7 @@ here, its MUSTs always and its SHOULDs as RFC 2119 says.
 **Sharing**
 
 - [Rule 5.1](#rule-5-1): the client registry
+- [Rule 5.2](#rule-5-2): registering through the server, and the `Fornax4j-Client` label
 - [Rule 6.1](#rule-6-1): one model cache
 - [Rule 6.2](#rule-6-2): asking before a model download
 - [Rule 6.3](#rule-6-3): pinning

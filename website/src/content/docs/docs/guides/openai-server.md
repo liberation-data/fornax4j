@@ -71,6 +71,7 @@ its `close()` does nothing, and the server's `close` ends it.
 | `POST /v1/audio/songs` | a song from a style and lyrics, by ACE-Step or YuE2, as a base64 WAV ([below](#songs)) |
 | `POST /v1/videos`, `GET /v1/videos`, `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content`, `DELETE /v1/videos/{id}` | a clip with sound by LTX-2.5, as a job: asked for, polled, its mp4 fetched, deleted ([below](#video)) |
 | `POST /v1/detections` | boxes round the things in a PNG or JPEG: what labels name, by Grounding DINO, or with no labels what Florence-2 finds and names ([below](#detections)) |
+| `POST /v1/clients`, `GET /v1/clients` | registers an app with its name and the Fornax4j versions it works with, or lists those registered ([below](#registered-apps-v1clients)) |
 | `POST /v1/shutdown`, `DELETE /v1/shutdown` | stops the server, at once or [once idle](#stop-it-once-idle), or cancels a stop waiting for idle, for the token in its `server.json` alone ([below](#stop-it-post-v1shutdown)) |
 
 Each model in `GET /v1/models` has a `title` to show people: a language, embedding or reranking model's own name, as
@@ -167,7 +168,7 @@ holds the chat models that list `tools`, and its Word times option is offered fo
 `word_times`.
 
 `GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true, "context_sizes": true,
-"cpu_light": true, "stop_when_idle": true, "idle_minutes": 15, "devices": [...], "memory_checked_at":
+"cpu_light": true, "stop_when_idle": true, "clients": true, "idle_minutes": 15, "devices": [...], "memory_checked_at":
 "2026-12-25T09:14:03.512Z", "video": true, "detection": true, "budget": {...}, "plugins": [...], "gpu": {...}}`: `load` is
 how models load ([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`, `downloads`
 whether a client may [download a model](#downloading-a-model), `context_sizes` that a load or pin takes a
@@ -176,7 +177,8 @@ model or reranker of at most 1 GB loads on the CPU rather than being refused
 ([CPU-light models](/docs/troubleshooting/#cpu-light-models); `true` whatever this machine has, so read `devices` for
 that; missing from a server before 0.4.15: one from 0.4.13 on loads them too, one from before 0.4.13 refuses them),
 `stop_when_idle` that it can [stop once idle](#stop-it-once-idle) (a server from before that doesn't say it; while a
-stop waits, `stopping` says what for), `idle_minutes` how long a model stays loaded unused before it is unloaded
+stop waits, `stopping` says what for), `clients` that it takes [registered apps](#registered-apps-v1clients) (a
+server from before that doesn't say it, and answers the route 404), `idle_minutes` how long a model stays loaded unused before it is unloaded
 (`--idle-minutes`; `null` for `--idle-minutes 0`, which never unloads one for being idle), and `video` whether it makes
 [video](#video) (fornax-sd's engine is in it and ffmpeg is installed), and `detection` whether it runs
 [detections](#detections) (ONNX Runtime's library was found and loaded).
@@ -2066,6 +2068,64 @@ is installed, on Windows (where `connect` starts none yet), for a server embedde
 says isn't a version, or when it couldn't be read, which never fails the request. A server from before it leaves the field out: read that as `null`.
 
 The answer has no key, token or path in it. Like `/health` it takes `GET` and `HEAD`; another method is a `405`.
+
+### Registered apps: `/v1/clients`
+
+An app on the shared server registers its name and the range of Fornax4j versions it works with, so that an update
+prompt can name the apps an update affects ([F4J-001 Rule 5.1](/docs/sharing/#rule-5-1);
+[#1450](https://github.com/liberation-data/fornax4j/issues/1450)). An app on fornax-api does it by naming itself in its
+options, `SharedServer.Options.builder().client(id, name)` ([fornax-api](/docs/guides/fornax-api/)); any other sends:
+
+```http
+POST /v1/clients
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{"id": "org.example.app", "name": "Example App", "versions": "[0.4.14,0.5)", "appVersion": "2.3.0"}
+```
+
+| Field | What it takes |
+|---|---|
+| `id` | the app's id, reverse-DNS (`org.example.app`): dot-separated ASCII letters, digits, `-` and `_`, at most 200 characters |
+| `name` | its name as the person sees it, 1 to 100 characters, with no control characters |
+| `versions` | the Fornax4j versions it works with, as fornax-api's `versions(...)` takes them: `*`, a line such as `0.4`, or an interval such as `[0.4.14,0.5)` |
+| `appVersion` | optional: its own version, at most 64 characters |
+
+It answers `200` with the entry, as the listing below has it. Registering again updates the app's own entry, and keeps
+`registered` from the first time. A field that fails its check is a `400` naming it (`param`), and a new app once 256
+are registered is a `409` (`too_many_clients`). Other fields are dropped.
+
+`GET /v1/clients` lists the apps registered, in the order they first registered:
+
+```json
+{"clients": [{"id": "org.example.app", "name": "Example App", "versions": "[0.4.14,0.5)", "appVersion": "2.3.0",
+  "registered": "2027-01-02T09:00:00Z", "lastSeen": "2027-01-02T09:41:00Z", "connected": true}]}
+```
+
+`appVersion` is `null` for an app that gave none. `lastSeen` is when the server last saw the app, within a minute: at its
+registration, and at each request that names it. `connected` is whether that was in the last 5 minutes, by the
+server's clock. The list has no work and no usage in it. Where an [access policy](/docs/guides/server-plugins/) doesn't
+let the caller observe the server, the list is empty.
+
+A request names its app in a header, `Fornax4j-Client: org.example.app`, which fornax-api's connection sends on every
+request. It counts only when it is one registered id: the app is marked seen, and a plugin that records usage gets the
+id as its record's `Event.client`. Any other value (an id not registered, anything else, the header sent twice) is
+ignored, and never logged. The header is a label the app gives, not proof of which app sent the request: every app on
+the shared server holds the same token.
+
+The server keeps the registry in `clients.json`, format 1 as [F4J-001 §5](/docs/sharing/#5-the-client-registry) gives
+it, in the account's Fornax4j folder beside the install record (`~/.local/share/fornax/clients.json`, on Linux and
+macOS), or in its data directory where there is no such folder (Windows, for now). It writes the file whole, readable
+by the account alone, at each registration, and saves `lastSeen` lazily, at most once a minute. Every server on the
+account may share the file (a second one beside Studio's, say), so each save reads it again under `clients.json.lock`
+and merges in what this server changed: no server writes over another's registrations. It waits for that lock 5 s at
+most, so a wedged server holds up neither a registration nor a stop; the changes then wait in memory for the next
+save. A file it can't read,
+or one of a format it doesn't know, is logged, and the server starts with no apps registered; one of another format
+(a newer Fornax4j's) is never written over. A server embedded in an app keeps the registry in memory unless
+`FornaxServer.Builder.clientsFile` names a file.
+
+Both routes take the key as every route does; `GET` takes `HEAD` too, and another method is a `405`.
 
 ### Stop it: `POST /v1/shutdown`
 

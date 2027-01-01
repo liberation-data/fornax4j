@@ -30,9 +30,14 @@ import java.util.Objects;
  *                ids kept across a restart don't repeat. For a request's own call it is {@code request}; a call recorded
  *                on its own under a request (a video's clip, a saved pin decided as {@code (server)}) has an id of its
  *                own, and its request's as {@code request}
+ * @param client  the registered app its request named in its {@code Fornax4j-Client} header (#1450): the app's id as
+ *                registered with {@code POST /v1/clients}; null where the request named none, named one not
+ *                registered, sent the header more than once, or for a call not a request's own (the server's work, a
+ *                video's clip, a saved pin). A label the app gives, not proof of which app sent it: every app on the
+ *                shared server holds the same token
  */
 public record Event(Caller caller, List<Action> actions, Outcome outcome, int status, Instant started, Instant ended,
-                    String request, List<Boolean> asked, String call) {
+                    String request, List<Boolean> asked, String call, String client) {
 
     /** How its call ended. */
     public enum Outcome {
@@ -63,6 +68,12 @@ public record Event(Caller caller, List<Action> actions, Outcome outcome, int st
             if (asked.size() != actions.size())
                 throw new IllegalArgumentException(asked.size() + " asked for " + actions.size() + " actions");
         }
+    }
+
+    /** An event that names no registered app ({@code client} null), as events were before it. */
+    public Event(Caller caller, List<Action> actions, Outcome outcome, int status, Instant started, Instant ended,
+                 String request, List<Boolean> asked, String call) {
+        this(caller, actions, outcome, status, started, ended, request, asked, call, null);
     }
 
     /** An event of its request's own call ({@code call} is {@code request}). */

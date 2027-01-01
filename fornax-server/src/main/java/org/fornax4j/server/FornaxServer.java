@@ -28,6 +28,7 @@ import org.fornax4j.api.SpeedMethod;
 import org.fornax4j.api.VideoRequest;
 import org.fornax4j.api.Voice;
 import org.fornax4j.api.internal.ChatAssembly;
+import org.fornax4j.api.internal.Clients;
 import org.fornax4j.api.internal.LoadReports;
 import org.fornax4j.api.internal.ContentTokens;
 import org.fornax4j.api.internal.Decisions;
@@ -329,6 +330,8 @@ public final class FornaxServer implements AutoCloseable {
     private final VideoJobs videos;
     /** The requests of work under way, and a stop asked for that waits for them ({@link #shutdownRequest}, #1449). */
     private final Underway underway;
+    /** The apps registered with {@code POST /v1/clients} (#1450), in {@link Builder#clientsFile} or in memory. */
+    private final ClientRegistry clients;
     /** The chat generations running, which {@link #close} stops. */
     private final Set<Stopper> generating = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Object stopped = new Object();
@@ -348,6 +351,7 @@ public final class FornaxServer implements AutoCloseable {
         this.installedVersion = b.installedVersion;
         this.clock = b.clock;
         this.underway = new Underway(b.clock);
+        this.clients = new ClientRegistry(b.clientsFile, b.clock, log);
         this.pluginAudio = new PluginAudio(log);
         // a test's own ProviderEngines (TestEngines): its runtime's settings, not the builder's, as /health says them
         LocalRuntime.Settings own = b.engines instanceof ProviderEngines provided ? provided.runtime().settings() : null;
@@ -741,6 +745,7 @@ public final class FornaxServer implements AutoCloseable {
         if (discovery != null) discovery.withdraw(log);   // first: no client is sent to a server on its way out
         listing.close();   // no listing starts from now on; one under way, perhaps stuck in a driver, isn't waited for
         if (pins != null) pins.close();   // first: nothing is saved of what the engines refuse as they close
+        clients.close();   // the apps' lastSeen kept in memory since the last save
         // the listening socket is only released by the server's dispatcher, so one never started (a model that
         // wouldn't load) is started to be stopped, or its port stays taken
         synchronized (stopped) { if (!started) { started = true; http.start(); } }
@@ -858,6 +863,8 @@ public final class FornaxServer implements AutoCloseable {
         // stop_when_idle: POST /v1/shutdown takes "when": "idle" (#1449); a server from before it ignores the body and
         // stops at once, so a client asks here first (fornax-api's SharedServer.stop with Stop.whenIdle). stopping,
         // only once a stop is asked for: how, its deadline, and what it waits for (shutdownRequest)
+        // clients: the client registry's routes, GET and POST /v1/clients, and the Fornax4j-Client label (#1450); a
+        // server from before them answers the route 404, as fornax-api's connect takes it
         // idle_minutes: how long a model stays loaded unused, null for never (fornax-api's idleTimeout)
         // devices: what models run on (deviceList), as last listed, and memory_checked_at: when that was
         // video: whether a clip can be made here, which takes ffmpeg as well as the route (POST /v1/videos)
@@ -871,6 +878,7 @@ public final class FornaxServer implements AutoCloseable {
         if (path.equals("/v1/info"))
             return get ? ex -> json(ex, 200, info(version(), plugins.list(), installed, installedVersion())) : null;
         if (path.equals("/v1/models")) return get ? this::models : null;
+        if (path.equals(CLIENTS_PATH)) return get ? this::listClients : post ? this::registerClient : null;
         if (path.startsWith("/v1/models/")) {
             String rest = path.substring("/v1/models/".length());
             if (rest.endsWith("/download") && rest.length() > "/download".length()) {
@@ -978,6 +986,10 @@ public final class FornaxServer implements AutoCloseable {
                     throw e;
                 }
             }
+            // the app it names (#1450), read once, for a request let in: a registered id, marked seen, or nothing. Any
+            // other value goes nowhere, the log included
+            String client = clients.label(h.get(Clients.HEADER));
+            if (call != null) call.client = client;
             IOException[] failed = {null};
             // who its work is for (CallScope): with API keys, its key's caller (Guard.Verdict.caller), with the access
             // rules' call, named after the key's name, as its context; else the rules' caller, the one a plugin
@@ -1034,6 +1046,40 @@ public final class FornaxServer implements AutoCloseable {
                     + gpuWords(tally, asked) + (key != null ? " key=" + key : ""));
         }
         if (cut != null) throw cut;   // out of the handler: the JDK's server closes the connection
+    }
+
+    // ---- /v1/clients ----
+
+    /** The client registry's route (#1450). */
+    static final String CLIENTS_PATH = "/v1/clients";
+
+    /** The most of a registration's body read: an id, a name, a range and a version take a few hundred bytes. */
+    static final int MAX_CLIENT_BODY = 64 << 10;
+
+    /**
+     * {@code POST /v1/clients} (F4J-001 Rule 5.1, #1450): registers an app ({@code id}, {@code name}, {@code versions},
+     * optional {@code appVersion}), or updates its own entry, keeping when it first registered; a 200 with the entry as
+     * {@link #listClients} lists it. A 400 for a body that isn't a JSON object of at most {@link #MAX_CLIENT_BODY}
+     * bytes, or a field that fails its check ({@link ClientRegistry#register}); a 409 for a new app past
+     * {@value ClientRegistry#MAX_CLIENTS}. Behind the same checks as every route: any caller the keys and the access
+     * policy let in may register.
+     */
+    private void registerClient(HttpExchange ex) throws IOException {
+        byte[] bytes = ex.getRequestBody().readNBytes(MAX_CLIENT_BODY + 1);
+        if (bytes.length > MAX_CLIENT_BODY)
+            throw ApiError.badRequest("a registration's body is at most " + MAX_CLIENT_BODY + " bytes", null);
+        json(ex, 200, clients.register(Json.object(new String(bytes, StandardCharsets.UTF_8))));
+    }
+
+    /**
+     * {@code GET /v1/clients} (#1450): {@code {"clients": [...]}}, each app registered with its {@code id},
+     * {@code name}, {@code versions}, {@code appVersion} (null for none), {@code registered}, {@code lastSeen} and
+     * {@code connected}, seen in the last 5 minutes by this server's clock. No work, no usage. Where an access policy
+     * doesn't let the caller observe the server ({@link Access#observes}), the list is empty: the apps on it are other
+     * callers' too.
+     */
+    private void listClients(HttpExchange ex) throws IOException {
+        json(ex, 200, Json.obj("clients", access.observes() ? clients.list() : List.of()));
     }
 
     /** The route that stops the server ({@link #shutdownRequest}). */
@@ -1411,7 +1457,7 @@ public final class FornaxServer implements AutoCloseable {
             if (path.endsWith("/load") || path.endsWith("/unload") || path.endsWith("/import")) return "GET, HEAD, POST";
             if (path.endsWith("/pin") || path.endsWith("/download")) return "GET, HEAD, POST, DELETE";
         }
-        if (path.equals("/v1/videos")) return "GET, HEAD, POST";
+        if (path.equals("/v1/videos") || path.equals(CLIENTS_PATH)) return "GET, HEAD, POST";
         if (path.startsWith("/v1/videos/")) return path.endsWith("/content") ? "GET, HEAD" : "GET, HEAD, DELETE";
         return path.equals("/health") || path.equals("/v1/info") || path.startsWith("/v1/models") ? "GET, HEAD" : "POST";
     }
@@ -1706,7 +1752,7 @@ public final class FornaxServer implements AutoCloseable {
         DeviceListing.Listed devices = listing.last();
         Map<String, Object> body = Json.obj("status", "ok", "load", loadWord(loading),
                 "downloads", downloadRoute, "context_sizes", true, "cpu_light", true, "stop_when_idle", true,
-                "idle_minutes", idleMinutes(idleTimeout),
+                "clients", true, "idle_minutes", idleMinutes(idleTimeout),
                 "devices", devices == null ? List.of() : deviceList(devices.devices(), observes));
         // when the devices' free memory was read: null until they are first listed
         if (observes) body.put("memory_checked_at", devices == null ? null : devices.at().toString());
@@ -3398,6 +3444,8 @@ public final class FornaxServer implements AutoCloseable {
         private Secret apiKey;
         private java.nio.file.Path keysFile;
         private java.nio.file.Path dataDir;
+        /** {@link #clientsFile}'s; null to keep the registry in memory alone. */
+        private java.nio.file.Path clientsFile;
         private final Set<String> cors = new LinkedHashSet<>();
         /** Null until set, or until {@link #build} works it out from the machine ({@link Budget#ofThisMachine}). */
         private Budget budget;
@@ -3504,6 +3552,16 @@ public final class FornaxServer implements AutoCloseable {
          * directory, which on some systems is in memory (tmpfs), so give one where clips are made for real.
          */
         public Builder dataDir(java.nio.file.Path dir) { this.dataDir = dir; return this; }
+
+        /**
+         * The client registry's file (F4J-001 Rule 5.1, #1450): where the apps that register with
+         * {@code POST /v1/clients} are kept, {@code clients.json}, format 1, written whole and at once, readable by the
+         * account alone ({@link ClientRegistry}). {@code fornax server} gives the account's Fornax4j folder, beside the
+         * install record ({@code ~/.local/share/fornax/clients.json}), or its data folder where there is none (Windows,
+         * for now). An unreadable file, or one of another format, is logged, and the server starts with no apps
+         * registered. Null (the default) keeps the registry in memory alone, until the server stops.
+         */
+        public Builder clientsFile(java.nio.file.Path file) { this.clientsFile = file; return this; }
 
         /**
          * Whether clients on this machine may find the server through the discovery file in this machine's folder of
