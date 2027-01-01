@@ -1620,6 +1620,17 @@ class SharedServerTest {
         assertEquals(port, SharedServer.connect(options().build(), windows).port());
     }
 
+    /** On Windows connect starts none yet, so a fresh start would run nothing: none, whatever launcher is named. */
+    @Test void installedIsEmptyOnWindows() throws Exception {
+        Path l = launcher(serves(0));
+        Path variable = launcher(tmp.resolve("var/fornax"), serves(0));
+        assertEquals(Optional.empty(), SharedServer.installed(options().serverCommand(l).build(),
+                new Environment(Map.of(), "Windows 11", home().toString(), null)));
+        assertEquals(Optional.empty(), SharedServer.installed(options().build(), new Environment(
+                Map.of(SharedServer.SERVER_COMMAND_ENV, variable.toString()), "Windows 11", home().toString(), null)));
+        assertFalse(ran(l) || ran(variable));
+    }
+
     /**
      * Fornax.shared(): a Fornax whose every model is on the shared server, sent its token. Join only: it has the real
      * machine's places, so one that found no server must never start the user's launcher or /usr/bin/fornax (#1457).

@@ -418,8 +418,9 @@ public final class SharedServer {
      * directory, timeout and {@code start} aren't read.
      *
      * @return the launcher, its version and where it was found; empty when nothing would be started, as Fornax4j isn't
-     *         installed and the app names no launcher of its own ({@link SharedServerException.NotInstalled}), or the
-     *         only install is an app's that has moved ({@link SharedServerException.InstallMoved})
+     *         installed and the app names no launcher of its own ({@link SharedServerException.NotInstalled}), the
+     *         only install is an app's that has moved ({@link SharedServerException.InstallMoved}), or on Windows,
+     *         where starting one isn't available yet
      * @throws IllegalStateException when the OS can't give the account's home, where the install is looked for
      */
     public static Optional<Installed> installed(Options options) {
@@ -428,6 +429,7 @@ public final class SharedServer {
 
     /** {@link #installed(Options)} on the machine {@code env} says. */
     static Optional<Installed> installed(Options o, Environment env) {
+        if (windows(env)) return Optional.empty();   // connect starts none there yet
         try {
             Found l = found(o.serverCommand(), env);
             if (tooOld(l, o) != null)
@@ -467,6 +469,11 @@ public final class SharedServer {
         }
     }
 
+    /** Whether {@code env} is Windows', where starting the shared server isn't available yet. */
+    private static boolean windows(Environment env) {
+        return env.osName() != null && env.osName().toLowerCase(Locale.ROOT).startsWith("windows");
+    }
+
     /** {@link #connect(Options)} on the machine {@code env} says. */
     static RunningServer connect(Options o, Environment env) {
         long deadline = System.nanoTime() + o.timeout().toNanos();
@@ -475,7 +482,7 @@ public final class SharedServer {
         Optional<RunningServer> found = find(data, o.timeout(), deadline);
         if (found.isPresent()) return checked(found.get(), wanted, deadline);
         if (!o.start()) throw new NotRunning(data.toString());
-        if (env.osName() != null && env.osName().toLowerCase(Locale.ROOT).startsWith("windows"))
+        if (windows(env))
             throw new UnsupportedOperationException("starting the shared Fornax4j server isn't available on Windows "
                     + "yet, and none is running for " + data + ": start one with fornax server, then connect joins it");
         return checked(start(found(o.serverCommand(), env), o, env, data, deadline), wanted, deadline);

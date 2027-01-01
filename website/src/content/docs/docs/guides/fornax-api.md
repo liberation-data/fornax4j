@@ -713,8 +713,8 @@ can be older than the install. `SharedServer.installed(options)` says what a fre
 records one: an install from before the record, `FORNAX_SERVER_COMMAND`'s launcher, or the app's own) and the
 `source`, `INSTALLED`, `APP` (the app's `serverCommand`) or `OVERRIDE` (`FORNAX_SERVER_COMMAND`). It finds the
 launcher as `connect` does, passing an older install over for the app's own when `olderInstall` asks, and is empty
-when `connect` would start nothing (not installed, or the install has moved). It runs nothing and asks no server, only
-reads files, so it is cheap to call at each check. A running server says the same in
+when `connect` would start nothing (not installed, the install has moved, or on Windows). It runs nothing and asks
+no server, only reads files, so it is cheap to call at each check. A running server says the same in
 [`GET /v1/info`](/docs/guides/openai-server/#its-version-get-v1info)'s `installed_version`, beside its own `version`.
 When the installed version is set and differs from the running one, say so ("X is installed, Y is running") and offer
 a restart: `SharedServer.stop(options, SharedServer.Stop.whenIdle(deadline))`, then `connect`, which starts the
