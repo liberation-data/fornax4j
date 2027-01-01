@@ -519,6 +519,26 @@ class ShutdownRouteTest {
         } finally { engines.holdChats.countDown(); }
     }
 
+    /**
+     * The wait's thread interrupted, which nothing in the server does but any code in an app that embeds it can
+     * (finding it by {@link Thread#getAllStackTraces}), doesn't leave the server refusing work with no one to close
+     * it: it closes at once.
+     */
+    @Test void anInterruptedWaitStillStops() throws Exception {
+        var engines = new StubEngines();
+        engines.holdChats = new java.util.concurrent.CountDownLatch(1);
+        var s = start(builder().engines(engines).shutdownTimeout(Duration.ofSeconds(1)));
+        try {
+            heldChat(s, engines);
+            assertEquals(202, stopWith(s, "{\"when\": \"idle\"}").statusCode());
+            var waits = Thread.getAllStackTraces().keySet().stream()
+                    .filter(t -> t.getName().equals("fornax-server-shutdown-request")).toList();
+            assertEquals(1, waits.size(), "the wait's thread: " + waits);
+            waits.getFirst().interrupt();
+            closes(s);
+        } finally { engines.holdChats.countDown(); }
+    }
+
     @Test void badBodiesAreA400AndStopNothing() throws Exception {
         var s = start(builder());
         String past = java.time.Instant.now().minusSeconds(60).toString();

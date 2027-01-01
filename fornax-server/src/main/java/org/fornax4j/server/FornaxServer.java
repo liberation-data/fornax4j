@@ -1246,15 +1246,16 @@ public final class FornaxServer implements AutoCloseable {
                 }
                 underway.await(IDLE_POLL_MILLIS);
             }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return;
-        } catch (RuntimeException | Error e) {
-            // a look, or its log, that failed: the server takes no work, and a now leaves the close to this thread, so
-            // it closes now rather than leave the server refusing work with no one to close it; unless cancelled
-            if (!underway.begin()) return;
-            try { log.accept("error waiting for idle (POST " + SHUTDOWN_PATH + "): " + e + ": stopping now"); }
-            finally { stopAsAsked(); }
+        } catch (InterruptedException | RuntimeException | Error e) {
+            // a look, or its log, that failed, or this thread interrupted (nothing here does, but an app that embeds the
+            // server can): the server takes no work, and a now leaves the close to this thread, so it closes now rather
+            // than leave the server refusing work with no one to close it; unless cancelled. The interrupt is kept for
+            // after the close, whose waits it would cut short
+            try {
+                if (!underway.begin()) return;
+                try { log.accept("error waiting for idle (POST " + SHUTDOWN_PATH + "): " + e + ": stopping now"); }
+                finally { stopAsAsked(); }
+            } finally { if (e instanceof InterruptedException) Thread.currentThread().interrupt(); }
             return;
         }
         stopAsAsked();
