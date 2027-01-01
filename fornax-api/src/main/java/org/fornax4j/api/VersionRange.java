@@ -25,11 +25,11 @@ import java.util.regex.Pattern;
  * pre-releases too, so {@code [0.4,0.5)} never takes a {@code 0.5.0-SNAPSHOT}, which is on the next line. A version
  * that can't be read ({@code dev}, a server built from source) is in {@code *} alone.
  */
-final class VersionRange {
+public final class VersionRange {
     /** The range that takes any version, unchecked. */
     static final String ANY_TEXT = "*";
 
-    static final VersionRange ANY = new VersionRange(ANY_TEXT, null, null, false, null, false);
+    public static final VersionRange ANY = new VersionRange(ANY_TEXT, null, null, false, null, false);
 
     /**
      * A version: major, then optional minor and patch, each without a leading zero, as {@link CompatibilityLine}
@@ -61,7 +61,7 @@ final class VersionRange {
      * @throws IllegalArgumentException for anything else, saying what it takes
      * @throws NullPointerException     for null
      */
-    static VersionRange parse(String text) {
+    public static VersionRange parse(String text) {
         String t = Objects.requireNonNull(text, "versions").strip();
         if (t.equals(ANY_TEXT)) return ANY;
         if (LINE.matcher(t).matches()) return new VersionRange(t, t, null, false, null, false);
@@ -113,7 +113,7 @@ final class VersionRange {
     boolean checks() { return this != ANY; }
 
     /** Whether {@code version} is in the range; one that can't be read is in {@link #ANY} alone. */
-    boolean contains(String version) {
+    public boolean contains(String version) {
         if (!checks()) return true;
         if (version == null) return false;
         String v = version.strip();
@@ -141,7 +141,7 @@ final class VersionRange {
      * installed launcher's recorded version, to pass over an install too old for the app ({@link
      * SharedServer.Options.Builder#olderInstall}) and never one that is newer.
      */
-    boolean below(String version) {
+    public boolean below(String version) {
         if (!checks() || version == null || contains(version)) return false;
         Optional<Version> parsed = Version.of(version.strip());
         if (parsed.isEmpty()) return false;

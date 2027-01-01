@@ -267,7 +267,14 @@ public final class SharedServer {
              * Asked to stop when idle ({@link Stop#whenIdle}), the server is one from before that, which would stop
              * at once: it wasn't asked, and runs on. {@link StopResult#version()} says its version.
              */
-            CANNOT_STOP_WHEN_IDLE
+            CANNOT_STOP_WHEN_IDLE,
+            /**
+             * The server predates stopping ({@code POST /v1/shutdown} answered 404): it wasn't stopped, and runs on.
+             * {@link StopResult#pid()} and {@link StopResult#version()} name it, for the person to stop it by its
+             * pid ({@code kill}), or to update Fornax4j. Before 0.4.15 this was {@link #COULD_NOT_STOP}, told by its
+             * {@link StopResult#reason()} alone.
+             */
+            PREDATES_STOP
         }
 
         /** Whether no server runs now that {@link SharedServer#stop} has returned: stopped, or none running. */
@@ -1173,7 +1180,7 @@ public final class SharedServer {
         public Consumer<RunningServer> onRejoin() { return onRejoin; }
 
         /** The range checked: {@link #versions}, or the default for this client. */
-        VersionRange range() { return range; }
+        public VersionRange range() { return range; }
 
         /** How long past the timeout the launcher is given to exit ({@link SharedServer#EXIT_GRACE}). */
         Duration grace() { return grace; }

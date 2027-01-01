@@ -669,6 +669,13 @@ class SharedPlacementTest {
         assertFalse(p.stopped());
         assertFalse(call(server, "GET", "/api/placement").containsKey("stopped"));
         assertEquals("qwen3-0.6b", p.served().getFirst().id());
+        // one too old to stop (#1452) runs on too
+        server.stopShared = () -> new SharedServer.StopResult(SharedServer.StopResult.Outcome.PREDATES_STOP, 7,
+                "this server (version 0.4.10, pid 7) predates stop", "0.4.10");
+        r = call(server, "POST", "/api/server/stop");
+        assertEquals("predates_stop", r.get("outcome"));
+        assertFalse(p.stopped());
+        assertFalse(call(server, "GET", "/api/placement").containsKey("stopped"));
         // and one that throws, likewise
         server.stopShared = () -> { throw new IllegalStateException("no"); };
         assertThrows(IllegalStateException.class, server::stopServer);
