@@ -586,6 +586,223 @@ class ShutdownRouteTest {
         closes(s);
     }
 
+    // ---- the invariant, under races (#1449) ----
+
+    /** The stress test's rounds, and the base seed each round's seed comes from: the same interleavings each run. */
+    static final int ROUNDS = 60;
+    static final long BASE_SEED = 1449L;
+
+    /**
+     * Whenever a stop is asked for, exactly one thread ends it: it closes the server, or sees a cancel, after which
+     * work is taken again. Never is the server left half-stopped, refusing work with no one to close it. Each round, on
+     * a fresh server, races chats under way ending at random times, new work, a {@code POST idle} (with a near deadline
+     * or none), and sometimes a {@code POST now}, a {@code DELETE} and a stop whose client resets its socket unread,
+     * each after a small random delay; then the server must have closed once, or be serving as if never asked. A
+     * failure names the round's seed: {@link #round(long)} with it tries the same interleaving again.
+     */
+    @Test void theStopIsEndedExactlyOnceHoweverItRaces() throws Exception {
+        var seeds = new java.util.Random(BASE_SEED);
+        for (int i = 0; i < ROUNDS; i++) round(seeds.nextLong());
+    }
+
+    /** The threads a stop request starts: its close, or its wait for idle. */
+    static List<Thread> stopThreads() {
+        return Thread.getAllStackTraces().keySet().stream()
+                .filter(t -> t.getName().equals("fornax-server-shutdown-request")).toList();
+    }
+
+    /** That every stop thread has ended within {@code millis}. */
+    static void stopThreadsEnd(long millis, String seed) throws InterruptedException {
+        long until = System.nanoTime() + millis * 1_000_000;
+        for (Thread t : stopThreads())
+            assertTrue(t.join(Duration.ofNanos(Math.max(1, until - System.nanoTime()))),
+                    seed + ": a stop thread still alive: " + t + " " + java.util.Arrays.toString(t.getStackTrace()));
+    }
+
+    /** That nothing is under way within {@code millis}: every request of work has ended. */
+    static void nothingUnderWay(FornaxServer s, long millis, String seed) throws InterruptedException {
+        long until = System.nanoTime() + millis * 1_000_000;
+        while (!s.waitingFor().isEmpty() && System.nanoTime() < until) Thread.sleep(10);
+        assertEquals(List.of(), s.waitingFor(), seed + ": requests still held");
+    }
+
+    /** Whether the server at {@code base} says a stop is asked for; true once it no longer answers, as it closes. */
+    boolean stopping(URI base) throws InterruptedException {
+        try {
+            return json(http.send(HttpRequest.newBuilder(base.resolve("/health")).build(),
+                    HttpResponse.BodyHandlers.ofString())).containsKey("stopping");
+        } catch (java.io.IOException e) { return true; }
+    }
+
+    void round(long seed) throws Exception {
+        String at = "seed " + seed;
+        var rnd = new java.util.Random(seed);
+        Path dir = Files.createDirectories(data.resolve(Long.toHexString(seed)));
+        var releaseAll = new java.util.concurrent.CountDownLatch(1);
+        var holds = new java.util.concurrent.Semaphore(0);
+        var holdFor = new java.util.Random(rnd.nextLong());   // each chat's hold, drawn as the chats arrive
+        // in some rounds the engines are slow to say what's under way: a stop's reply waits on it, so a client that
+        // resets meanwhile finds the reply unsent
+        int slowLooks = rnd.nextBoolean() ? 30 : 0;
+        var engines = new StubEngines() {
+            @Override public String chat(String model, String requestJson, boolean images, boolean tools,
+                    java.util.function.Consumer<String> onContent, org.fornax4j.internal.Stopper stop,
+                    org.fornax4j.internal.LoadListener loads) {
+                long ms;
+                synchronized (holdFor) { ms = holdFor.nextInt(400); }
+                holds.release();
+                try { releaseAll.await(ms, java.util.concurrent.TimeUnit.MILLISECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                return super.chat(model, requestJson, images, tools, onContent, stop, loads);
+            }
+
+            @Override public List<Engines.Underway> underway() {
+                if (slowLooks > 0) {
+                    long ms;
+                    synchronized (holdFor) { ms = holdFor.nextInt(slowLooks); }
+                    try { Thread.sleep(ms); }
+                    catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                }
+                return super.underway();
+            }
+        };
+        engines.closeEvents = new CopyOnWriteArrayList<>();
+        List<String> lines = new CopyOnWriteArrayList<>();
+        var s = FornaxServer.builder().port(0).engines(engines).log(lines::add).dataDir(dir).discovery(true)
+                .shutdownTimeout(Duration.ZERO).build().start();
+        servers.add(s);
+        String token = ServerDiscovery.read(ServerDiscovery.file(dir)).orElseThrow().token().reveal();
+        URI base = URI.create("http://127.0.0.1:" + s.port());
+        List<Integer> workCodes = new CopyOnWriteArrayList<>(), stopCodes = new CopyOnWriteArrayList<>();
+        var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+        try {
+            // chats under way before the stop is asked for
+            int held = rnd.nextInt(4);
+            for (int i = 0; i < held; i++)
+                pool.submit(() -> workCodes.add(http.send(HttpRequest.newBuilder(base.resolve("/v1/chat/completions"))
+                        .POST(HttpRequest.BodyPublishers.ofString(CHAT)).build(),
+                        HttpResponse.BodyHandlers.ofString()).statusCode()));
+            assertTrue(holds.tryAcquire(held, 30, java.util.concurrent.TimeUnit.SECONDS), at + ": chats under way");
+            // then the race, each after its own small delay: the stop's first, so that its cancel and its hurry
+            // mostly come after it, as they race what ends the wait
+            List<Map.Entry<Integer, java.util.concurrent.Callable<Object>>> race = new ArrayList<>();
+            int work = 1 + rnd.nextInt(4);
+            for (int i = 0; i < work; i++) {
+                boolean chat = rnd.nextBoolean();
+                race.add(Map.entry(rnd.nextInt(100), () -> workCodes.add(http.send(HttpRequest.newBuilder(
+                        base.resolve(chat ? "/v1/chat/completions" : "/v1/embeddings")).POST(HttpRequest.BodyPublishers
+                        .ofString(chat ? CHAT : "{\"input\": \"hi\"}")).build(), HttpResponse.BodyHandlers.ofString())
+                        .statusCode())));
+            }
+            long deadlineMs = rnd.nextBoolean() ? 150 + rnd.nextInt(400) : -1;
+            String idle = deadlineMs < 0 ? "{\"when\": \"idle\"}" : null;
+            int stops = 1;
+            race.add(Map.entry(rnd.nextInt(30), () -> {
+                String body = idle != null ? idle : "{\"when\": \"idle\", \"deadline\": \""
+                        + java.time.Instant.now().plusMillis(deadlineMs) + "\"}";
+                return stopCodes.add(http.send(HttpRequest.newBuilder(base.resolve(FornaxServer.SHUTDOWN_PATH))
+                        .header("Authorization", bearer(token)).POST(HttpRequest.BodyPublishers.ofString(body))
+                        .build(), HttpResponse.BodyHandlers.ofString()).statusCode());
+            }));
+            if (rnd.nextInt(4) == 0) {
+                stops++;
+                race.add(Map.entry(20 + rnd.nextInt(150), () -> stopCodes.add(http.send(HttpRequest.newBuilder(
+                        base.resolve(FornaxServer.SHUTDOWN_PATH)).header("Authorization", bearer(token))
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"when\": \"now\"}")).build(),
+                        HttpResponse.BodyHandlers.ofString()).statusCode())));
+            }
+            int deletes = rnd.nextInt(3);
+            stops += deletes;
+            for (int i = 0; i < deletes; i++)
+                race.add(Map.entry(10 + rnd.nextInt(120), () -> stopCodes.add(http.send(HttpRequest.newBuilder(
+                        base.resolve(FornaxServer.SHUTDOWN_PATH)).header("Authorization", bearer(token)).DELETE()
+                        .build(), HttpResponse.BodyHandlers.ofString()).statusCode())));
+            if (rnd.nextInt(2) == 0) {
+                stops++;
+                String body = rnd.nextBoolean() ? "{\"when\": \"idle\"}" : "{\"when\": \"now\"}";
+                int resetAfter = rnd.nextInt(10);
+                // a stop whose reply can't be sent: its client resets the socket unread
+                race.add(Map.entry(rnd.nextInt(30), () -> {
+                    byte[] b = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    try (var socket = new java.net.Socket(InetAddress.getLoopbackAddress(), s.port())) {
+                        var out = socket.getOutputStream();
+                        out.write(("POST " + FornaxServer.SHUTDOWN_PATH + " HTTP/1.1\r\nHost: 127.0.0.1:" + s.port()
+                                + "\r\nAuthorization: " + bearer(token) + "\r\nContent-Type: application/json\r\n"
+                                + "Content-Length: " + b.length + "\r\n\r\n")
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        out.write(b);
+                        out.flush();
+                        Thread.sleep(resetAfter);
+                        socket.setSoLinger(true, 0);
+                    }
+                    return null;
+                }));
+            }
+            List<java.util.concurrent.Future<Object>> raced = new ArrayList<>();
+            for (var action : race) {
+                raced.add(pool.submit(() -> {
+                    Thread.sleep(action.getKey());
+                    try { return action.getValue().call(); }
+                    catch (java.io.IOException e) { return e; }   // a server closed meanwhile refuses the connection
+                }));
+            }
+            for (var f : raced) f.get(30, java.util.concurrent.TimeUnit.SECONDS);
+
+            // the outcome: closed, or settled serving: every stop request handled (the reset one's may never be),
+            // none asked for, no stop thread left, so nothing can close it. Within a few seconds past the deadline and
+            // the chats' holds: a server left half-stopped waits it out, then fails below
+            Thread waiter = Thread.ofVirtual().start(() -> {
+                try { s.await(); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            });
+            long until = System.nanoTime() + (3000 + Math.max(0, deadlineMs)) * 1_000_000L;
+            int asked = stops;
+            while (waiter.isAlive() && System.nanoTime() < until
+                    && (lines.stream().filter(l -> l.matches("(POST|DELETE) /v1/shutdown \\d+ .*")).count() < asked
+                    || stopping(base)
+                    || stopThreads().stream().anyMatch(Thread::isAlive)))
+                Thread.sleep(20);
+            boolean closed = waiter.join(Duration.ofMillis(100));
+            releaseAll.countDown();
+            if (closed) {
+                assertEquals(List.of("engines closed"), engines.closeEvents, at + ": closed once");
+                nothingUnderWay(s, 10_000, at);
+                stopThreadsEnd(10_000, at);
+                assertFalse(Files.exists(ServerDiscovery.file(dir)), at + ": its server.json deleted");
+            } else {
+                assertEquals(List.of(), engines.closeEvents, at + ": not closed");
+                assertTrue(Files.exists(ServerDiscovery.file(dir)), at + ": its server.json is there");
+                var health = http.send(HttpRequest.newBuilder(base.resolve("/health")).build(),
+                        HttpResponse.BodyHandlers.ofString());
+                assertEquals(200, health.statusCode(), at);
+                assertFalse(json(health).containsKey("stopping"), at + ": half-stopped: " + health.body());
+                var more = http.send(HttpRequest.newBuilder(base.resolve("/v1/embeddings"))
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"input\": \"hi\"}")).build(),
+                        HttpResponse.BodyHandlers.ofString());
+                assertEquals(200, more.statusCode(), at + ": work is taken again: " + more.body());
+                nothingUnderWay(s, 10_000, at);
+                stopThreadsEnd(2_000, at);
+                pool.shutdown();
+                assertTrue(pool.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS), at);
+                for (int code : workCodes) assertTrue(code == 200 || code == 503, at + ": work answered " + code);
+                for (int code : stopCodes)
+                    assertTrue(code == 202 || code == 200 || code == 409, at + ": a stop answered " + code);
+            }
+        } finally {
+            releaseAll.countDown();
+            pool.shutdownNow();
+            s.close();
+            assertTrue(pool.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS), at + ": the round's calls end");
+            var waiter = Thread.ofVirtual().start(() -> {
+                try { s.await(); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            });
+            assertTrue(waiter.join(Duration.ofSeconds(30)), at + ": closed before the next round");
+            assertEquals(List.of("engines closed"), engines.closeEvents, at + ": closed once, in all");
+            servers.remove(s);
+        }
+    }
+
     /** A plugin whose identifier takes every caller as one, and whose policy answers {@code decision}, counting asks. */
     static final class Rules implements ServerPlugin {
         final AtomicInteger asked;
