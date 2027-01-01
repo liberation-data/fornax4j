@@ -109,6 +109,26 @@ final class DataFiles {
         Files.createDirectories(dir);
         Path tmp = dir.resolve(file.getFileName() + ".tmp");
         Files.deleteIfExists(tmp);
+        writeOwnerOnly(file, json, tmp, DataFiles::moveOver);
+    }
+
+    /**
+     * {@link #writeOwnerOnly(Path, Object)}, for a file more than one process may write (the client registry, which
+     * every server on the account may): its temporary file beside it has a name of its own,
+     * {@code .<name>.<random>.tmp},
+     * so that two writers never take each other's, and the last rename wins whole. Renamed over the file by
+     * {@code mover} ({@link #moveOver}, or a test's stand-in for a crash before the rename).
+     */
+    static void writeOwnerOnlyOwnTemp(Path file, Object json, Mover mover) throws IOException {
+        Path dir = file.toAbsolutePath().getParent();
+        Files.createDirectories(dir);
+        writeOwnerOnly(file, json, dir.resolve("." + file.getFileName() + "." + java.util.UUID.randomUUID() + ".tmp"),
+                mover);
+    }
+
+    /** Writes {@code json} to {@code tmp}, owner-only from the start; {@code mover} then puts it over {@code file}. */
+    private static void writeOwnerOnly(Path file, Object json, Path tmp, Mover mover) throws IOException {
+        Path dir = file.toAbsolutePath().getParent();
         boolean posix = Files.getFileStore(dir).supportsFileAttributeView(PosixFileAttributeView.class);
         FileAttribute<?>[] mode = posix
                 ? new FileAttribute<?>[]{PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))}
@@ -119,7 +139,8 @@ final class DataFiles {
                 if (!posix) ownerOnlyAcl(tmp);
                 put(ch, json);
             }
-            replace(tmp, file, dir);
+            moveRetrying(tmp, file, mover, Thread::sleep);
+            ApiKeys.syncDirectory(dir);
         } finally {
             Files.deleteIfExists(tmp);
         }
@@ -187,7 +208,7 @@ final class DataFiles {
     }
 
     /** {@code from} renamed over {@code to}: atomically where the platform can, else a plain replace. */
-    private static void moveOver(Path from, Path to) throws IOException {
+    static void moveOver(Path from, Path to) throws IOException {
         try {
             Files.move(from, to, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (AtomicMoveNotSupportedException e) {

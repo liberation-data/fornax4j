@@ -151,7 +151,7 @@ public final class Fornax implements AutoCloseable {
         Objects.requireNonNull(options, "options");
         SharedServer.Options found = options.notStarting();
         return shared(() -> SharedServer.connect(options), () -> SharedServer.connect(found),
-                () -> SharedServer.listed(options), options.onRejoin());
+                () -> SharedServer.listed(options), options.onRejoin(), options.clientId());
     }
 
     /**
@@ -172,9 +172,17 @@ public final class Fornax implements AutoCloseable {
     static Fornax shared(Supplier<ServerDiscovery.RunningServer> join, Supplier<ServerDiscovery.RunningServer> find,
                          Supplier<Optional<ServerDiscovery.RunningServer>> listed,
                          Consumer<ServerDiscovery.RunningServer> told) {
+        return shared(join, find, listed, told, null);
+    }
+
+    /** {@link #shared(Supplier, Supplier, Supplier, Consumer)}, naming the app {@code client} on every request. */
+    static Fornax shared(Supplier<ServerDiscovery.RunningServer> join, Supplier<ServerDiscovery.RunningServer> find,
+                         Supplier<Optional<ServerDiscovery.RunningServer>> listed,
+                         Consumer<ServerDiscovery.RunningServer> told, String client) {
         ServerDiscovery.RunningServer s = join.get();
         return new Fornax(FornaxConfig.builder().serverWithToken(s.url(), s.token()).build(),
-                Thread.currentThread().getContextClassLoader(), new RemoteServer.Rejoin(s, join, find, listed, told));
+                Thread.currentThread().getContextClassLoader(),
+                new RemoteServer.Rejoin(s, join, find, listed, told, client));
     }
 
     /**

@@ -6,6 +6,7 @@ import org.fornax4j.api.ServerDiscovery;
 import org.fornax4j.api.SharedLocations;
 import org.fornax4j.api.SharedServer;
 import org.fornax4j.api.internal.AccountHome;
+import org.fornax4j.api.internal.InstallRecord;
 import org.fornax4j.cli.Args.UsageException;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
@@ -368,6 +369,7 @@ final class Server {
                 .requireDiscovery(Detach.child())   // its starter waits for server.json; nobody else is told its URL
                 .installed(Detach.installedBy(System::getenv, System.getProperty("os.name"), AccountHome::home))
                 .installedVersion(Server::installedVersion)
+                .clientsFile(clientsFile(dataDir))
                 .pullListener(new PullLine(err, terminal)).log(s -> err.println("[fornax] " + Fmt.name(s)));
         for (String origin : a.all("cors")) b.corsOrigin(origin);
         requirePlugins(a, b);
@@ -469,11 +471,29 @@ final class Server {
                 .orElse(null);
     }
 
-    /** The client registry's file (#1450). Stub. */
-    static Path clientsFile(String osName, java.util.function.Supplier<String> home, Path dataDir) { return null; }
+    /**
+     * Where the client registry is kept (F4J-001 Rule 5.1, #1450): {@code clients.json} in the account's Fornax4j
+     * folder, beside the install record ({@link InstallRecord#recordHome}: {@code ~/.local/share/fornax} under the
+     * account's home {@code home}, from the OS's record of it, never {@code HOME}); in the server's data folder
+     * {@code dataDir} where there is no such folder, on Windows, for now, or where the OS can't give the home.
+     */
+    static Path clientsFile(String osName, java.util.function.Supplier<String> home, Path dataDir) {
+        if (osName != null && osName.toLowerCase(java.util.Locale.ROOT).startsWith("windows"))
+            return dataDir.resolve(CLIENTS_FILE);
+        String h;
+        try { h = home.get(); }
+        catch (AccountHome.Unknown e) { return dataDir.resolve(CLIENTS_FILE); }
+        return InstallRecord.recordHome(osName, h).map(f -> f.resolve(CLIENTS_FILE))
+                .orElseGet(() -> dataDir.resolve(CLIENTS_FILE));
+    }
 
-    /** {@link #clientsFile(String, java.util.function.Supplier, Path)} for this machine and account. Stub. */
-    static Path clientsFile(Path dataDir) { return null; }
+    /** {@link #clientsFile(String, java.util.function.Supplier, Path)} for this machine and account. */
+    static Path clientsFile(Path dataDir) {
+        return clientsFile(System.getProperty("os.name"), AccountHome::home, dataDir);
+    }
+
+    /** The client registry's file name. */
+    static final String CLIENTS_FILE = "clients.json";
 
     /** The warning for a server other machines can reach that takes no key (neither --api-key nor --keys); else null. */
     static String openWarning(String host, boolean loopback, String key, String keys) {

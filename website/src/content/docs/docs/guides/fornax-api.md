@@ -537,6 +537,7 @@ var options = SharedServer.Options.builder()
         .serverCommand(Path.of("/opt/my-app/fornax/bin/fornax"))   // the app's bundled one, if none is installed
         .timeout(Duration.ofSeconds(60))                           // to start one (30 s by default)
         .onRejoin(s -> System.out.println("joined it again, pid " + s.pid()))   // after a restart
+        .client("org.example.my-app", "My App")                  // registered, and named on each request
         .build();
 try (Fornax fornax = Fornax.shared(options)) {                     // found, or started and waited for
     System.out.println(fornax.models().size() + " models");
@@ -618,6 +619,16 @@ How it goes:
    `JDK_JAVA_OPTIONS`, `FORNAX_API_KEY` and `FORNAX_KEYS_FILE`. Once the launcher says it serves, the server is found again
    in the data directory, rather than taken from what the launcher printed, and its version is checked as in 1. When
    another app started one at the same moment, its server wins and this app joins it.
+4. **It registers the app**, when the options name one with `client(id, name)`: `POST /v1/clients` with the id, the
+   name and the range `connect` checks (`options.range()`), so that an update prompt can name the apps an update
+   affects ([F4J-001 Rule 5.1](/docs/sharing/#rule-5-1)). It is best effort: a server that refuses it, fails, or is
+   from before the route (a 404) is joined all the same, the failure logged (`System.Logger`, as
+   `org.fornax4j.api.SharedServer`). The `Fornax` from `Fornax.shared(options)` then names the app on every request it
+   sends, `Fornax4j-Client: <id>`, which the server counts only for a registered id: a plugin that records usage sees it
+   as `Event.client`. It is a label, not proof: every app on the shared server holds the same token. The id is
+   reverse-DNS (`org.example.my-app`, at most 200 characters) and the name 1 to 100 characters with no control
+   characters; the builder refuses anything else, as the server would
+   ([registered apps](/docs/guides/openai-server/#registered-apps-v1clients)). There is no unregistering yet.
 
 ### Where the shared server keeps its data and models
 

@@ -34,7 +34,10 @@ class ClientRegistryTest {
 
     Path file() { return dir.resolve("fornax/clients.json"); }
 
-    ClientRegistry registry() { return new ClientRegistry(file(), clock, logged::add); }
+    /** The registry in {@link #file()}, its saves for an app seen made on the thread that saw it. */
+    ClientRegistry registry() {
+        return new ClientRegistry(file(), clock, logged::add, Runnable::run, DataFiles::moveOver);
+    }
 
     static Map<String, Object> app(String id, String name, String versions, String appVersion) {
         Map<String, Object> m = new LinkedHashMap<>();
