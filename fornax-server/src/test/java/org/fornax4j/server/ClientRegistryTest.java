@@ -250,7 +250,8 @@ class ClientRegistryTest {
         assertEquals("org.example.other", entry.get("id"), "held in memory");
         assertEquals(before, Files.readString(file()), "the old file, whole");
         try (var files = Files.list(file().getParent())) {
-            assertEquals(List.of(file()), files.toList(), "no temporary file left");
+            assertEquals(List.of(), files.filter(f -> f.getFileName().toString().endsWith(".tmp")).toList(),
+                    "no temporary file left");
         }
         assertTrue(logged.stream().anyMatch(l -> l.contains("couldn't save")), logged.toString());
         assertEquals(2, r.list().size());
@@ -302,6 +303,46 @@ class ClientRegistryTest {
                 "not saved within a minute of the last save");
         r.close();
         assertEquals("2027-01-02T09:01:21Z", clientsOnDisk().get(1).get("lastSeen"), "saved on close");
+    }
+
+    /**
+     * Two servers on the account share the file (Studio's and a second one, or an old one stopping as a new one starts),
+     * each with the registry it read at its start: neither writes over the other's registrations, nor an app's newer
+     * entry with its own older one when it saves a {@code lastSeen}.
+     */
+    @Test void serversSharingTheFileKeepEachOthersRegistrations() throws Exception {
+        var a = registry();
+        var b = registry();
+        a.register(app("org.example.a"));
+        b.register(app("org.example.b"));
+        assertEquals(List.of("org.example.a", "org.example.b"), clientsOnDisk().stream().map(c -> c.get("id")).toList(),
+                "b's save kept a's registration");
+
+        later(Duration.ofSeconds(10));
+        b.register(app("org.example.a", "Renamed", "0.5", null));   // a's app, registering again through b
+        later(Duration.ofMinutes(2));
+        assertEquals("org.example.a", a.label(List.of("org.example.a")));   // a saves the app's lastSeen
+        a.close();
+        b.close();
+        var onDisk = clientsOnDisk();
+        assertEquals(List.of("org.example.a", "org.example.b"), onDisk.stream().map(c -> c.get("id")).toList());
+        assertEquals("Renamed", onDisk.getFirst().get("name"), "b's newer registration, not a's older one");
+        assertEquals("0.5", onDisk.getFirst().get("versions"));
+        assertEquals("2027-01-02T09:00:00Z", onDisk.getFirst().get("registered"), "kept from the first time");
+        assertEquals("2027-01-02T09:02:10Z", onDisk.getFirst().get("lastSeen"), "a's later sighting");
+    }
+
+    /** A newer Fornax4j's server that writes its format while this one runs: this one leaves the file from then on. */
+    @Test void aFileOfAnUnknownFormatWrittenSinceTheStartIsLeftAsItIs() throws Exception {
+        var r = registry();
+        r.register(app("org.example.app"));
+        String newer = "{\"format\": 2, \"clients\": []}";
+        Files.writeString(file(), newer);
+        assertEquals("org.example.other", r.register(app("org.example.other")).get("id"), "registered, in memory");
+        r.close();
+        assertEquals(newer, Files.readString(file()));
+        assertEquals(1, logged.size(), logged.toString());
+        assertEquals(2, r.list().size());
     }
 
     @Test void connectedIsSeenInTheLastFiveMinutes() {

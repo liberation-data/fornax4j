@@ -3,18 +3,29 @@ package org.fornax4j.server;
 import org.fornax4j.api.internal.Clients;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
+import java.nio.file.OpenOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 
 /**
@@ -31,7 +42,11 @@ import java.util.function.Consumer;
  * dropped logged, never what it said.
  *
  * <p>Written whole and at once, readable and writable by the account alone ({@link DataFiles#writeOwnerOnlyOwnTemp}),
- * so a crash mid-write leaves the old file. A registration saves at once; {@code lastSeen} is kept in memory, moved on
+ * so a crash mid-write leaves the old file. Every server on the account may share the file (Studio's and a second one,
+ * or one stopping as the next starts), each holding what it read at its start, so a save merges rather than writes
+ * memory over the file: under {@code clients.json.lock}, it reads the file again, puts in the entries this server
+ * registered since its last save, and for the rest only moves {@code lastSeen} on, and writes that. So no server loses
+ * another's registration, nor writes an app's older entry over its newer one. A registration saves at once; {@code lastSeen} is kept in memory, moved on
  * at most once a minute per app ({@link #SEEN_EVERY}), and saved lazily: with the next registration, by the first
  * request a minute or more after the last save (on a thread of its own, never the request's), and on close. A save that
  * fails is logged once until one works again, and what it held stays in memory.
@@ -81,15 +96,23 @@ final class ClientRegistry implements AutoCloseable {
     private final DataFiles.Mover mover;
     /** The apps, in the order first registered. Under this object's lock. */
     private final Map<String, Entry> entries = new LinkedHashMap<>();
-    /** Held by a save from its snapshot to its rename, so a later state is always written after an earlier one. */
-    private final Object writing = new Object();
-    /** Whether the file may be written: false for one of a format this server doesn't know. Fixed at start. */
-    private final boolean writable;
-    /** Under this object's lock: whether memory holds what the file doesn't; when the last save began; one running. */
+    /**
+     * Held by a save from its read to its rename: this JVM's registries one at a time (two servers of one JVM may share
+     * a file, and on POSIX closing any channel to the lock file lets go of this process's lock on it), before the file
+     * lock that keeps other processes out.
+     */
+    private static final ReentrantLock WRITING = new ReentrantLock();
+    /**
+     * Under this object's lock: whether the file may be written, false for one of a format this server doesn't know
+     * (at start, or written since by a newer server); the ids registered since the last save, whose entries a save puts
+     * in whole; whether memory holds what the file doesn't; when the last save began; one running.
+     */
+    private boolean writable;
+    private final Set<String> registeredSince = new HashSet<>();
     private boolean dirty;
     private Instant lastSave;
     private boolean flushing;
-    /** Whether the last save failed, so that a run of failures is logged once. Under {@link #writing}. */
+    /** Whether the last save failed, so that a run of failures is logged once. Under {@link #WRITING}. */
     private boolean saveFailing;
 
     /** The registry in {@code file} (in memory alone for null), read now; saved for an app seen on a thread apart. */
@@ -107,56 +130,66 @@ final class ClientRegistry implements AutoCloseable {
         this.log = log;
         this.flusher = flusher;
         this.mover = mover;
-        this.writable = file == null || load();
+        Loaded loaded = file == null ? null : read(true);
+        if (loaded != null) entries.putAll(loaded.entries());
+        this.writable = loaded == null || loaded.writable();
     }
+
+    /** What the file holds: its entries, checked, and whether it may be written (false for another format). */
+    private record Loaded(Map<String, Entry> entries, boolean writable) {}
 
     /** Now, to the second, as the file keeps times. */
     private Instant now() { return clock.instant().truncatedTo(ChronoUnit.SECONDS); }
 
     /**
-     * Reads the file into {@link #entries}, logging once what it couldn't take.
-     *
-     * @return whether the file may be written: false for one of another format
+     * Reads the file: as the server starts ({@code starting}), logging once what it couldn't take; and before each save,
+     * quietly, to merge into. A file that is missing, can't be read, or isn't a registry holds no entries and may be
+     * written; one of another format may not.
      */
-    private boolean load() {
+    private Loaded read(boolean starting) {
+        Map<String, Entry> got = new LinkedHashMap<>();
         Object json;
         try {
             json = DataFiles.read(file, "a client registry");
         } catch (NoSuchFileException e) {
-            return true;   // no app registered yet
+            return new Loaded(got, true);   // no app registered yet
         } catch (IOException | RuntimeException e) {
-            log.accept("can't read the client registry in " + file + " (" + DataFiles.reason(e) + "): starting with no "
-                    + "apps registered; the next registration replaces it");
-            return true;
+            if (starting)
+                log.accept("can't read the client registry in " + file + " (" + DataFiles.reason(e) + "): starting "
+                        + "with no apps registered; the next registration replaces it");
+            return new Loaded(got, true);
         }
         if (!(json instanceof Map<?, ?> m) || !m.containsKey("format")) {
-            log.accept("the client registry in " + file + " isn't one ({\"format\": " + FORMAT
-                    + ", \"clients\": [...]}): starting with no apps registered; the next registration replaces it");
-            return true;
+            if (starting)
+                log.accept("the client registry in " + file + " isn't one ({\"format\": " + FORMAT + ", \"clients\": "
+                        + "[...]}): starting with no apps registered; the next registration replaces it");
+            return new Loaded(got, true);
         }
         Object format = m.get("format");
         if (!(format instanceof Number n) || n.doubleValue() != FORMAT) {
-            log.accept("the client registry in " + file + " is format " + Json.write(format) + ", which this "
-                    + "server doesn't know (a newer Fornax4j's?): starting with no apps registered, and leaving the "
-                    + "file as it is; apps that register now are kept until the server stops");
-            return false;
+            if (starting)
+                log.accept("the client registry in " + file + " is format " + Json.write(format) + ", which this "
+                        + "server doesn't know (a newer Fornax4j's?): starting with no apps registered, and leaving the "
+                        + "file as it is; apps that register now are kept until the server stops");
+            return new Loaded(got, false);
         }
         if (!(m.get("clients") instanceof List<?> list)) {
-            log.accept("the client registry in " + file + " has no list of clients: starting with no apps registered; "
-                    + "the next registration replaces it");
-            return true;
+            if (starting)
+                log.accept("the client registry in " + file + " has no list of clients: starting with no apps "
+                        + "registered; the next registration replaces it");
+            return new Loaded(got, true);
         }
         int dropped = 0;
         for (Object o : list) {
             Entry e = entry(o);
-            if (e == null || entries.containsKey(e.id()) || entries.size() >= MAX_CLIENTS) dropped++;
-            else entries.put(e.id(), e);
+            if (e == null || got.containsKey(e.id()) || got.size() >= MAX_CLIENTS) dropped++;
+            else got.put(e.id(), e);
         }
-        if (dropped > 0)
+        if (starting && dropped > 0)
             log.accept("dropped " + dropped + " of the " + list.size() + " entries in the client registry " + file
                     + ": each failed the checks a registration is held to, repeated an id, or was past the "
                     + MAX_CLIENTS + " apps kept; the next save leaves them out");
-        return true;
+        return new Loaded(got, true);
     }
 
     /** The entry a file's {@code o} is, held to a registration's checks; null for one that fails them. */
@@ -206,6 +239,7 @@ final class ClientRegistry implements AutoCloseable {
             Entry e = new Entry((String) id, (String) name, ((String) versions).strip(), (String) appVersion,
                     old != null ? old.registered() : t, t);
             entries.put(e.id(), e);
+            registeredSince.add(e.id());
             dirty = true;
             listed = e.listed(t);
         }
@@ -258,32 +292,93 @@ final class ClientRegistry implements AutoCloseable {
         return id;
     }
 
-    /** Saves what memory holds that the file doesn't, if anything, where there is a file that may be written. */
+    /**
+     * Saves what memory holds that the file doesn't, if anything, where there is a file that may be written: merged
+     * into the file as it is now ({@link #merge}), under its lock.
+     */
     private void save() {
-        if (file == null || !writable) return;
-        synchronized (writing) {
-            Map<String, Object> doc;
-            synchronized (this) {
-                if (!dirty) return;
-                List<Map<String, Object>> clients = new ArrayList<>(entries.size());
-                for (Entry e : entries.values()) clients.add(e.file());
-                doc = Json.obj("format", FORMAT, "clients", clients);
-                dirty = false;
-                lastSave = now();
-            }
-            try {
+        if (file == null) return;
+        Set<String> mine = Set.of();
+        WRITING.lock();   // first: a save under way is waited for, as close must
+        try {
+            synchronized (this) { if (!writable || !dirty) return; }
+            Path dir = file.toAbsolutePath().getParent();
+            Files.createDirectories(dir);
+            try (FileChannel lock = FileChannel.open(dir.resolve(file.getFileName() + ".lock"), Set.<OpenOption>of(
+                    StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS), ownerOnly(dir))) {
+                lock.lock();   // released as the channel closes
+                Loaded onDisk = read(false);
+                Map<String, Object> doc;
+                synchronized (this) {
+                    if (!dirty || !writable) return;
+                    if (!onDisk.writable()) {   // a newer Fornax4j's server wrote it since this one started
+                        writable = false;
+                        log.accept("the client registry in " + file + " is now of a format this server doesn't know "
+                                + "(a newer Fornax4j's?): leaving it as it is; apps that register now are kept until "
+                                + "the server stops");
+                        return;
+                    }
+                    mine = Set.copyOf(registeredSince);
+                    List<Map<String, Object>> clients = new ArrayList<>();
+                    for (Entry e : merge(onDisk.entries(), entries, mine).values()) clients.add(e.file());
+                    doc = Json.obj("format", FORMAT, "clients", clients);
+                    registeredSince.clear();
+                    dirty = false;
+                    lastSave = now();
+                }
                 DataFiles.writeOwnerOnlyOwnTemp(file, doc, mover);
-                if (saveFailing) log.accept("the client registry in " + file + " is saved again");
-                saveFailing = false;
-            } catch (IOException | RuntimeException e) {
-                synchronized (this) { dirty = true; }
-                if (!saveFailing)
-                    log.accept("warning: couldn't save the client registry in " + file + " (" + DataFiles.reason(e)
-                            + "): the apps registered are kept until the server stops, and the next registration "
-                            + "saves them again");
-                saveFailing = true;
+            }
+            if (saveFailing) log.accept("the client registry in " + file + " is saved again");
+            saveFailing = false;
+        } catch (IOException | RuntimeException e) {
+            synchronized (this) {
+                dirty = true;
+                registeredSince.addAll(mine);
+            }
+            if (!saveFailing)
+                log.accept("warning: couldn't save the client registry in " + file + " (" + DataFiles.reason(e)
+                        + "): the apps registered are kept until the server stops, and the next registration "
+                        + "saves them again");
+            saveFailing = true;
+        } finally {
+            WRITING.unlock();
+        }
+    }
+
+    /** Owner-only from the start, where {@code dir}'s file system has POSIX modes; as the folder gives elsewhere. */
+    private static FileAttribute<?>[] ownerOnly(Path dir) throws IOException {
+        return Files.getFileStore(dir).supportsFileAttributeView(PosixFileAttributeView.class)
+                ? new FileAttribute<?>[]{PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))}
+                : new FileAttribute<?>[0];
+    }
+
+    /**
+     * The file's entries as read now ({@code onDisk}), with this server's ({@code ours}) put in, in the order first
+     * registered: one it registered since its last save ({@code mine}) whole, keeping the earlier {@code registered}
+     * and the later {@code lastSeen}; any other only its {@code lastSeen} moved on, so another server's newer
+     * registration of the app stands; and one the file hasn't, added while there is room for it, else kept in memory
+     * for a later save.
+     */
+    private static Map<String, Entry> merge(Map<String, Entry> onDisk, Map<String, Entry> ours, Set<String> mine) {
+        Map<String, Entry> merged = new LinkedHashMap<>(onDisk);
+        for (Entry e : ours.values()) {
+            Entry there = merged.get(e.id());
+            if (there == null) {
+                if (merged.size() < MAX_CLIENTS) merged.put(e.id(), e);
+            } else if (mine.contains(e.id())) {
+                merged.put(e.id(), new Entry(e.id(), e.name(), e.versions(), e.appVersion(),
+                        there.registered().isBefore(e.registered()) ? there.registered() : e.registered(),
+                        later(there.lastSeen(), e.lastSeen())));
+            } else {
+                merged.put(e.id(), there.seen(later(there.lastSeen(), e.lastSeen())));
             }
         }
+        return merged;
+    }
+
+    /** The later of two times, either perhaps null for none. */
+    private static Instant later(Instant a, Instant b) {
+        return a == null ? b : b == null || a.isAfter(b) ? a : b;
     }
 
     /** Saves what hasn't been saved yet ({@code lastSeen}s), waiting for a save under way. */

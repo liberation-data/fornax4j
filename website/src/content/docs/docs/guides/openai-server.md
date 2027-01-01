@@ -2116,7 +2116,9 @@ the shared server holds the same token.
 The server keeps the registry in `clients.json`, format 1 as [F4J-001 §5](/docs/sharing/#5-the-client-registry) gives
 it, in the account's Fornax4j folder beside the install record (`~/.local/share/fornax/clients.json`, on Linux and
 macOS), or in its data directory where there is no such folder (Windows, for now). It writes the file whole, readable
-by the account alone, at each registration, and saves `lastSeen` lazily, at most once a minute. A file it can't read,
+by the account alone, at each registration, and saves `lastSeen` lazily, at most once a minute. Every server on the
+account may share the file (a second one beside Studio's, say), so each save reads it again under `clients.json.lock`
+and merges in what this server changed: no server writes over another's registrations. A file it can't read,
 or one of a format it doesn't know, is logged, and the server starts with no apps registered; one of another format
 (a newer Fornax4j's) is never written over. A server embedded in an app keeps the registry in memory unless
 `FornaxServer.Builder.clientsFile` names a file.

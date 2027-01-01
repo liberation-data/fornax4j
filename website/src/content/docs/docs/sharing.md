@@ -498,8 +498,8 @@ against its own range.
 
 <a id="rule-5-1" href="#rule-5-1">**Rule 5.1**</a> Each app registers its name and the range of
 Fornax4j versions it works with, so that update prompts can name the apps an update affects. Fornax4j owns the file and
-writes it. An app MUST NOT write the file itself, nor any other app's entry. How an app registers (a server route, or a
-`fornax` command for when no server runs) is discussed on
+writes it. An app MUST NOT write the file itself, nor any other app's entry. An app registers through the server
+([Rule 5.2](#rule-5-2)); a `fornax` command for when no server runs is discussed on
 [#1023](https://github.com/liberation-data/fornax4j/issues/1023).
 
 <a id="rule-5-2" href="#rule-5-2">**Rule 5.2**</a> An app registers through the shared server, once it has joined it:
@@ -515,7 +515,8 @@ the apps registered, with when each was last seen, and no work or usage.
 The file is the server's to write, in the account's Fornax4j folder beside the install record
 (`~/.local/share/fornax/clients.json`, on Linux and macOS), or in the server's data folder where there is no such
 folder (Windows, for now); readable by the account alone, and written whole, so a reader finds the old file or the new.
-`lastSeen` moves on at most once a minute for each app. A server that can't read the file, or finds another format,
+Every server on the account may write it: each merges its changes into the file as it is, under `clients.json.lock`
+beside it, so none writes over another's registrations. `lastSeen` moves on at most once a minute for each app. A server that can't read the file, or finds another format,
 starts with no apps registered, and never writes over a format it doesn't know:
 
 ```json
