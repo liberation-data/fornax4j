@@ -347,6 +347,34 @@ class ShutdownRouteTest {
         closes(s);
     }
 
+    /**
+     * A request that ends while the work under way is looked at, leaving work of its own running on (a download, a
+     * clip queued), is counted from the one look at the requests, taken before the engines' and the clips': were the
+     * requests looked at again after those, the request would be gone from both, and a stop would see nothing under way
+     * with a download running.
+     */
+    @Test void aRequestEndingMidLookIsStillCounted() throws Exception {
+        var ended = new java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CompletableFuture<HttpResponse<String>>>();
+        var engines = new StubEngines() {
+            @Override public List<Engines.Underway> underway() {
+                var chat = ended.getAndSet(null);
+                if (chat != null) {   // the engines looked at, the request ends: its work would go on as a download
+                    holdChats.countDown();
+                    try {
+                        chat.get(30, java.util.concurrent.TimeUnit.SECONDS);
+                        Thread.sleep(300);   // its handler's end, after the reply
+                    } catch (Exception e) { throw new IllegalStateException(e); }
+                }
+                return List.of();
+            }
+        };
+        engines.holdChats = new java.util.concurrent.CountDownLatch(1);
+        var s = start(builder().engines(engines));
+        ended.set(heldChat(s, engines));
+        assertEquals(List.of("chat"), s.waitingFor().stream().map(Underway.Work::kind).toList(),
+                "the request, as it was when the requests were looked at");
+    }
+
     @Test void theDeadlineForcesTheStop() throws Exception {
         var engines = new StubEngines();
         engines.holdChats = new java.util.concurrent.CountDownLatch(1);

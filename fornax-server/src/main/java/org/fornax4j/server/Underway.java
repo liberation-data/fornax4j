@@ -132,11 +132,14 @@ final class Underway {
     }
 
     /**
-     * The work under way: the requests', then {@code others} (the engines' and the clips'), each timed from when it was
-     * first seen here where it has no start of its own. What is no longer seen is forgotten.
+     * The work under way: {@code requests}, as {@link #requests} gave them before {@code others} (the engines' and the
+     * clips') were looked at, then those, each timed from when it was first seen here where it has no start of its own.
+     * What is no longer seen is forgotten. The requests aren't looked at again: one that ended since, leaving work of
+     * its own running on (a download, a clip queued) that the look at the others came too early to see, would be in
+     * neither.
      */
-    synchronized List<Work> all(List<Work> others) {
-        List<Work> out = new ArrayList<>(requests.values());
+    synchronized List<Work> all(List<Work> requests, List<Work> others) {
+        List<Work> out = new ArrayList<>(requests);
         Map<String, Instant> still = new HashMap<>();
         for (Work w : others) {
             Instant started = w.started();

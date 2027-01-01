@@ -1262,7 +1262,7 @@ public final class FornaxServer implements AutoCloseable {
         catch (RuntimeException e) { engineWork = List.of(); }   // engines closing: their close waits for their work
         for (Engines.Underway u : engineWork)
             if (!named.contains(canonical(u.model()))) others.add(new Underway.Work(u.kind(), u.model(), null));
-        return underway.all(others);
+        return underway.all(requests, others);   // the requests as first looked at, before the others (Underway#all)
     }
 
     private List<Map<String, Object>> waitingJson() {
