@@ -172,8 +172,9 @@ class FornaxServerTest {
     /**
      * {@code GET /v1/info} (#1187): the version as server.json says it, its line by {@code CompatibilityLine} (null for
      * {@code dev}, a build run outside its jar), the plugins (none here) and {@code installed}, {@code unknown} until an
-     * install records it; those fields alone, in that order. HEAD answers as GET does, without the body; another method
-     * is a 405 saying GET and HEAD.
+     * install records it, and {@code installed_version}, null with no {@link FornaxServer.Builder#installedVersion};
+     * those fields alone, in that order. HEAD answers as GET does, without the body; another method is a 405 saying GET
+     * and HEAD.
      */
     @Test void infoSaysTheVersionLinePluginsAndHowItWasInstalled() throws Exception {
         var r = getPath("/v1/info");
@@ -181,11 +182,13 @@ class FornaxServerTest {
         assertTrue(r.headers().firstValue("Content-Type").orElse("").startsWith("application/json"), r.headers().toString());
         @SuppressWarnings("unchecked")
         var body = (Map<String, Object>) json(r);
-        assertEquals(List.of("version", "line", "plugins", "installed"), List.copyOf(body.keySet()), r.body());
+        assertEquals(List.of("version", "line", "plugins", "installed", "installed_version"),
+                List.copyOf(body.keySet()), r.body());
         assertEquals(FornaxServer.version(), body.get("version"));
         assertEquals(org.fornax4j.api.CompatibilityLine.of(FornaxServer.version()).orElse(null), body.get("line"));
         assertEquals(List.of(), body.get("plugins"));
         assertEquals("unknown", body.get("installed"));
+        assertTrue(body.containsKey("installed_version") && body.get("installed_version") == null, r.body());
 
         var head = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/info"))
                 .method("HEAD", HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
@@ -201,16 +204,61 @@ class FornaxServerTest {
     @Test void infoForAVersionAndPlugins() {
         var plugins = List.of(Json.obj("name", "echo", "version", "1.2.3", "url", "http://127.0.0.1:5000"),
                 Json.obj("name", "quiet", "version", null, "url", null));
-        var released = FornaxServer.info("0.4.7", plugins, "unknown");
+        var released = FornaxServer.info("0.4.7", plugins, "unknown", null);
         assertEquals("0.4.7", released.get("version"));
         assertEquals("0.4", released.get("line"));
         assertEquals(List.of(Json.obj("name", "echo", "version", "1.2.3"), Json.obj("name", "quiet", "version", null)),
                 released.get("plugins"), "without the listener's URL; a version a jar doesn't say is null");
-        assertEquals("0.4", FornaxServer.info("0.4.8-SNAPSHOT", List.of(), "unknown").get("line"));
-        var dev = FornaxServer.info("dev", List.of(), "unknown");
+        assertEquals("0.4", FornaxServer.info("0.4.8-SNAPSHOT", List.of(), "unknown", null).get("line"));
+        var dev = FornaxServer.info("dev", List.of(), "unknown", null);
         assertTrue(dev.containsKey("line") && dev.get("line") == null, "said absent, not left out: " + dev);
         assertEquals("unknown", dev.get("installed"));
-        assertEquals("install.sh", FornaxServer.info("0.4.7", List.of(), "install.sh").get("installed"));
+        assertEquals("install.sh", FornaxServer.info("0.4.7", List.of(), "install.sh", null).get("installed"));
+        assertEquals("0.4.16", FornaxServer.info("0.4.15", List.of(), "install.sh", "0.4.16").get("installed_version"));
+    }
+
+    /**
+     * {@code installed_version} (#1451): what {@link FornaxServer.Builder#installedVersion} answers, asked at each
+     * request, so it changes when the install does while this server runs on; null when it says none, and when it
+     * throws, which never fails {@code /v1/info}.
+     */
+    @Test void infoSaysTheInstalledVersionAskedAtEachRequest() throws Exception {
+        var answer = new java.util.concurrent.atomic.AtomicReference<Object>("0.4.16");
+        server.close();
+        server = FornaxServer.builder().port(0).engines(engines).log(logged::add).installedVersion(() -> {
+            Object a = answer.get();
+            if (a instanceof RuntimeException e) throw e;
+            return (String) a;
+        }).build().start();
+        var r = getPath("/v1/info");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals("0.4.16", get(json(r), "installed_version"), r.body());
+
+        answer.set("0.4.17");
+        r = getPath("/v1/info");
+        assertEquals("0.4.17", get(json(r), "installed_version"), "read again: " + r.body());
+
+        answer.set(null);
+        r = getPath("/v1/info");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(((Map<?, ?>) json(r)).containsKey("installed_version"), r.body());
+        assertNull(get(json(r), "installed_version"), r.body());
+
+        answer.set(new IllegalStateException("no account home"));
+        r = getPath("/v1/info");
+        assertEquals(200, r.statusCode(), r.body());
+        assertNull(get(json(r), "installed_version"), r.body());
+        assertFalse(r.body().contains("no account home"), r.body());
+
+        answer.set("0.4.18");
+        assertEquals("0.4.18", get(json(getPath("/v1/info")), "installed_version"), "and after a failure");
+    }
+
+    /** {@code installedVersion} takes a supplier, never null: its default answers null. */
+    @Test void installedVersionIsASupplier() {
+        var b = FornaxServer.builder();
+        assertSame(b, b.installedVersion(() -> "0.4.16"));
+        assertThrows(NullPointerException.class, () -> FornaxServer.builder().installedVersion(null));
     }
 
     /**

@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 
@@ -1763,5 +1764,106 @@ class SharedServerTest {
         assertThrows(IllegalArgumentException.class, () -> Options.builder().timeout(Duration.ofDays(2)));
         assertThrows(IllegalArgumentException.class, () -> Options.builder().versions("0.4.7"));
         assertEquals("[0.4.7,0.5)", Options.builder().versions(" [0.4.7,0.5) ").build().versions());
+    }
+
+    // ---- what a fresh start would run (#1451) ----
+
+    static Optional<SharedServer.Installed> installedAs(Path launcher, String version,
+                                                        SharedServer.Installed.Source source) {
+        return Optional.of(new SharedServer.Installed(launcher, version, source));
+    }
+
+    /**
+     * The account's install record: its launcher and the version it records, ahead of install.sh's plain paths and
+     * the app's own; nothing is run to find it.
+     */
+    @Test void installedIsTheRecordsLauncherAndVersion() throws Exception {
+        Path recorded = installed("0.4.7");
+        record(recorded, "0.4.7");
+        Path link = launcher(home().resolve(".local/bin/fornax"), serves(0));
+        Path option = launcher(tmp.resolve("app/fornax"), serves(0));
+        assertEquals(installedAs(recorded, "0.4.7", SharedServer.Installed.Source.INSTALLED),
+                SharedServer.installed(options().serverCommand(option).build(), env()));
+        assertFalse(ran(recorded) || ran(link) || ran(option), "nothing is run");
+    }
+
+    /** An install from before the record, at one of install.sh's paths: installed, with no version to say. */
+    @Test void installedAtAnInstallPathHasNoVersion() throws Exception {
+        Path link = launcher(home().resolve(".local/bin/fornax"), serves(0));
+        assertEquals(installedAs(link, null, SharedServer.Installed.Source.INSTALLED),
+                SharedServer.installed(options().build(), env()));
+        assertFalse(ran(link));
+    }
+
+    /** The machine's record, which a Linux package writes for all users: its launcher and version. */
+    @Test void installedIsTheMachinesRecord() throws Exception {
+        Path usr = launcher(tmp.resolve("root/usr/bin/fornax"), serves(0));
+        Path system = systemRecord(usr, "0.4.14");
+        Path option = launcher(tmp.resolve("app/fornax"), serves(0));
+        assertEquals(installedAs(usr, "0.4.14", SharedServer.Installed.Source.INSTALLED),
+                SharedServer.installed(options().serverCommand(option).build(), env(Map.of(), system)));
+        assertFalse(ran(usr));
+    }
+
+    /**
+     * FORNAX_SERVER_COMMAND's launcher comes before any install, and records no version; one that isn't an
+     * executable file starts nothing, so there is none.
+     */
+    @Test void installedIsTheOverride() throws Exception {
+        Path recorded = installed("0.4.7");
+        record(recorded, "0.4.7");
+        Path variable = launcher(tmp.resolve("var/fornax"), serves(0));
+        assertEquals(installedAs(variable, null, SharedServer.Installed.Source.OVERRIDE), SharedServer.installed(
+                options().build(), env(Map.of(SharedServer.SERVER_COMMAND_ENV, variable.toString()))));
+        assertEquals(Optional.empty(), SharedServer.installed(options().build(),
+                env(Map.of(SharedServer.SERVER_COMMAND_ENV, tmp.resolve("none/fornax").toString()))));
+        assertFalse(ran(variable) || ran(recorded));
+    }
+
+    /** With no install, the app's own serverCommand, which records no version. */
+    @Test void installedIsTheAppsOwnWhenNoneIsInstalled() throws Exception {
+        Path option = launcher(tmp.resolve("app/fornax"), serves(0));
+        assertEquals(installedAs(option, null, SharedServer.Installed.Source.APP),
+                SharedServer.installed(options().serverCommand(option).build(), env()));
+        assertFalse(ran(option));
+    }
+
+    /**
+     * An install whose record says a version below the range is passed over for the app's own, as connect would,
+     * when the app asks for that (olderInstall); the app isn't told, as nothing was passed over yet. Without the ask,
+     * or with an install in the range, the install.
+     */
+    @Test void installedPassesOverAnOlderInstallAsConnectWould() throws Exception {
+        Path recorded = installed("0.4.8");
+        record(recorded, "0.4.8");
+        Path option = launcher(tmp.resolve("app/fornax"), serves(0));
+        List<SharedServer.OlderInstall> told = new CopyOnWriteArrayList<>();
+        var older = options().clientVersion("0.4.9").serverCommand(option);
+        assertEquals(installedAs(option, null, SharedServer.Installed.Source.APP),
+                SharedServer.installed(older.olderInstall(told::add).build(), env()));
+        assertEquals(List.of(), told, "nothing is passed over until a start");
+        assertEquals(installedAs(recorded, "0.4.8", SharedServer.Installed.Source.INSTALLED),
+                SharedServer.installed(options().clientVersion("0.4.9").serverCommand(option).build(), env()),
+                "without olderInstall");
+        assertEquals(installedAs(recorded, "0.4.8", SharedServer.Installed.Source.INSTALLED),
+                SharedServer.installed(options().clientVersion("0.4.8").serverCommand(option)
+                        .olderInstall(told::add).build(), env()), "in the range");
+        assertFalse(ran(recorded) || ran(option));
+    }
+
+    /** Nothing installed and no launcher of the app's: nothing would be started. */
+    @Test void installedIsEmptyWhenNotInstalled() {
+        assertEquals(Optional.empty(), SharedServer.installed(options().build(), env()));
+    }
+
+    /** The only install an app's that has moved: nothing would be started, so none, rather than an InstallMoved. */
+    @Test void installedIsEmptyWhenTheInstallHasMoved() throws Exception {
+        Path gone = tmp.resolve("Applications/Gone.app");
+        Path studio = launcher(home().resolve("Library/Application Support/Fornax Studio/shared-server/fornax"),
+                serves(0));
+        record("{\"format\": 1, \"launcher\": \"" + studio + "\", \"app\": \"" + gone + "\"}");
+        assertThrows(SharedServerException.InstallMoved.class, () -> SharedServer.launcher(null, env()));
+        assertEquals(Optional.empty(), SharedServer.installed(options().build(), env()));
+        assertFalse(ran(studio));
     }
 }

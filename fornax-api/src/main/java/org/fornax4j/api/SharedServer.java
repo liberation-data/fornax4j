@@ -402,6 +402,18 @@ public final class SharedServer {
         return ServerDiscovery.read(ServerDiscovery.file(dataDir(o, Environment.current())));
     }
 
+    /** Red stub for #1451. */
+    public static Optional<Installed> installed(Options options) { return Optional.empty(); }
+
+    /** Red stub for #1451. */
+    static Optional<Installed> installed(Options o, Environment env) { return Optional.empty(); }
+
+    /** Red stub for #1451. */
+    public record Installed(Path launcher, String version, Source source) {
+        /** Red stub for #1451. */
+        public enum Source { INSTALLED, APP, OVERRIDE }
+    }
+
     /** {@link #connect(Options)} on the machine {@code env} says. */
     static RunningServer connect(Options o, Environment env) {
         long deadline = System.nanoTime() + o.timeout().toNanos();

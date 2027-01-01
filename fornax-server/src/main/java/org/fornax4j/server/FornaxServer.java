@@ -1648,6 +1648,12 @@ public final class FornaxServer implements AutoCloseable {
      * Behind the same checks as every route (its keys, the discovery file's token). Nothing in it is secret: no key or
      * token, and no path, which would name the user's home folder.
      */
+    /** Red stub for #1451. */
+    static Map<String, Object> info(String version, List<Map<String, Object>> plugins, String installed,
+                                    String installedVersion) {
+        return info(version, plugins, installed);
+    }
+
     static Map<String, Object> info(String version, List<Map<String, Object>> plugins, String installed) {
         return Json.obj("version", version, "line", CompatibilityLine.of(version).orElse(null), "plugins",
                 named(plugins), "installed", installed);
@@ -3538,6 +3544,9 @@ public final class FornaxServer implements AutoCloseable {
             this.installed = how == null ? UNKNOWN_INSTALL : how;
             return this;
         }
+
+        /** Red stub for #1451. */
+        public Builder installedVersion(java.util.function.Supplier<String> version) { return this; }
 
         /** How long {@link #build} waits for the server holding the lock to write its file ({@link #discovery}): tests. */
         Builder discoveryWait(Duration wait) { this.discoveryWait = Objects.requireNonNull(wait, "wait"); return this; }
