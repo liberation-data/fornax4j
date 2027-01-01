@@ -103,13 +103,14 @@ class MemoryReaderTest {
      */
     @Test void aMacsPressureLevel() throws IOException {
         var said = new java.util.HashMap<Long, Optional<Memory.Pressure>>();
-        for (long level : new long[] {1, 2, 4, 0, 3}) {
+        for (long level : new long[] {1, 2, 4, 0, 3, (1L << 32) + 2}) {
             var sysctl = new java.util.HashMap<>(MOON);
             sysctl.put("kern.memorystatus_vm_pressure_level", level);
             said.put(level, new MemoryReader(new MacMemory(sysctl::get), GpuReader.UNIFIED).pressure());
         }
         assertEquals(Map.of(1L, Optional.of(Memory.Pressure.NORMAL), 2L, Optional.of(Memory.Pressure.WARNING),
-                4L, Optional.of(Memory.Pressure.CRITICAL), 0L, Optional.empty(), 3L, Optional.empty()), said);
+                4L, Optional.of(Memory.Pressure.CRITICAL), 0L, Optional.empty(), 3L, Optional.empty(),
+                (1L << 32) + 2, Optional.empty()), said);   // not 2 cut to an int
         assertEquals(Optional.empty(), new MemoryReader(new MacMemory(MOON::get), GpuReader.UNIFIED).pressure());
         assertTrue(Memory.Pressure.WARNING.refuses() && Memory.Pressure.CRITICAL.refuses());
         assertFalse(Memory.Pressure.NORMAL.refuses());

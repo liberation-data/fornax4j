@@ -60,7 +60,7 @@ record MacMemory(Function<String, Long> sysctl) implements SystemReader {
      */
     @Override public Optional<Memory.Pressure> pressure() {
         Long level = sysctl.apply("kern.memorystatus_vm_pressure_level");
-        if (level == null) return Optional.empty();
+        if (level == null || level != level.intValue()) return Optional.empty();
         return switch (level.intValue()) {
             case 1 -> Optional.of(Memory.Pressure.NORMAL);
             case 2 -> Optional.of(Memory.Pressure.WARNING);

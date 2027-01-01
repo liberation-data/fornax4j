@@ -1117,7 +1117,8 @@ A model is loaded on first use (unless [`--load explicit`](#loading-only-when-to
 unloaded to make room, and a model unused for `--idle-minutes` is unloaded. Every load keeps a free-memory floor (an
 eighth of the machine's memory, or of a container's limit in one, and at least 16 GiB, but at most a quarter), within
 the budget too (on a Mac, where what reads as free may read low while a model's file is mapped, only over it: a load
-within the budget that would break the floor is let in, with a warning in the log): idle models are unloaded to keep it
+within the budget that would break the floor is let in, with a warning in the log; but while macOS says its memory is
+under pressure, at warning or critical, every load is refused): idle models are unloaded to keep it
 as they are to fit the budget. If the models in use still leave too
 little of the budget, a model goes over it while the floor holds; otherwise the request gets a `409` with code `insufficient_memory`, whose
 message says what the model needs, what is free and which models hold the rest, and whose `x-should-retry: false`

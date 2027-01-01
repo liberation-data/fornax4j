@@ -8,7 +8,7 @@ import java.util.Locale;
 /**
  * {@link ModelPool} won't load a model: making room would mean unloading a model it may not unload (one in use, or
  * pinned), as loading it would leave the machine less free memory than the pool's floor, within the budget or over it (on a Mac, only over it),
- * or go over the budget where it may not. Or, for a pin, the pinned models would be over the pool's pin cap. Nothing
+ * or go over the budget where it may not, or at all while macOS says its memory is under pressure. Or, for a pin, the pinned models would be over the pool's pin cap. Nothing
  * was unloaded for it, unless unloading idle models gave the machine back less memory than the pool counted on, which
  * it checks once they are gone.
  * <p>
