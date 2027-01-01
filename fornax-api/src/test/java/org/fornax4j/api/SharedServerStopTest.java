@@ -46,6 +46,8 @@ class SharedServerStopTest {
     volatile String health;
     /** What {@code /health} answers once a stop has been asked for: 200, or an error the server may give meanwhile. */
     volatile int healthOnceAsked = 200;
+    /** How often {@code /health} was asked after the stop request. */
+    final java.util.concurrent.atomic.AtomicInteger healthAfter = new java.util.concurrent.atomic.AtomicInteger();
 
     @BeforeEach void dirs() throws IOException {
         Files.createDirectories(ServerDiscovery.hostDir(data()),
@@ -86,6 +88,7 @@ class SharedServerStopTest {
                 asked.add(ex.getRequestMethod() + " " + ex.getRequestHeaders().getFirst("Authorization"));
                 bodies.add(new String(ex.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
             }
+            if (!stop && path.equals("/health") && !asked.isEmpty()) healthAfter.incrementAndGet();
             if (stop && how == Shutdown.DROPS) {   // out of the handler unanswered: the connection is closed
                 ex.close();
                 throw new IOException("dropped");
@@ -306,6 +309,37 @@ class SharedServerStopTest {
         });
         StopResult r = stop(Duration.ofSeconds(10), SharedServer.Stop.whenIdle(Duration.ofMinutes(5)));
         assertEquals(new StopResult(Outcome.STOPPED, ProcessHandle.current().pid(), "stopped " + who(port), "0.4.5"), r);
+    }
+
+    /**
+     * The wait for idle may last its deadline, an hour or more, and each look at {@code /health} is a line in the
+     * server's log: it looks quickly at first, then at most every {@link SharedServerStop#IDLE_POLL_MAX}, not every
+     * {@link SharedServer#POLL}.
+     */
+    @Test void aStopWhenIdleLooksLessOftenAsItWaits() throws Exception {
+        health = "{\"status\": \"ok\", \"stop_when_idle\": true, \"stopping\": {\"when\": \"idle\"}}";
+        int port = serve(Shutdown.STAYS);
+        HttpServer self = stub;
+        Thread.ofVirtual().start(() -> {   // idle 4 s on: it stops
+            try {
+                while (asked.isEmpty()) Thread.sleep(10);
+                Thread.sleep(4000);
+                Files.deleteIfExists(file());
+                self.stop(0);
+            } catch (Exception e) { throw new IllegalStateException(e); }
+        });
+        StopResult r = stop(Duration.ofSeconds(10), SharedServer.Stop.whenIdle(Duration.ofMinutes(5)));
+        assertEquals(new StopResult(Outcome.STOPPED, ProcessHandle.current().pid(), "stopped " + who(port), "0.4.5"), r);
+        // 0.1, 0.2, 0.4, 0.8, 1.6, 2 s ...: some 6 looks in 4 s, where every 100 ms would be 40
+        assertTrue(healthAfter.get() <= 9, healthAfter.get() + " looks at /health in 4 s");
+    }
+
+    @Test void theIdlePollDoublesUpToItsMost() {
+        assertEquals(Duration.ofMillis(200), SharedServerStop.nextIdlePoll(SharedServer.POLL));
+        Duration d = SharedServer.POLL;
+        for (int i = 0; i < 20; i++) d = SharedServerStop.nextIdlePoll(d);
+        assertEquals(SharedServerStop.IDLE_POLL_MAX, d);
+        assertEquals(Duration.ofSeconds(2), SharedServerStop.IDLE_POLL_MAX);
     }
 
     @Test void whenIdleTakesADeadlineAfterNow() {

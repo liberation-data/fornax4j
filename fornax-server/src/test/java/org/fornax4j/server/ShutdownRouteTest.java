@@ -314,6 +314,9 @@ class ShutdownRouteTest {
                 var r = call(s, "POST", work[0], work[1]);
                 assertEquals(503, r.statusCode(), work[0] + ": " + r.body());
                 assertTrue(r.body().contains("\"server_stopping\""), r.body());
+                // as the docs say: not to be sent again here, as a 503's Retry-After: 1 would have it
+                assertEquals(java.util.Optional.of("false"), r.headers().firstValue("x-should-retry"), work[0]);
+                assertEquals(java.util.Optional.empty(), r.headers().firstValue("Retry-After"), work[0]);
             }
             assertEquals(List.of(), engines.managed, "nothing loaded");
             assertEquals(List.of(), engines.downloads, "nothing downloaded");

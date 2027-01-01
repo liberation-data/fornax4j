@@ -36,6 +36,21 @@ final class SharedServerStop {
     /** How long the stop request may take to be answered: the server answers it at once, before it closes. */
     static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
 
+    /**
+     * The longest a stop when idle waits between its looks at the server's {@code /health}: each is a line in the
+     * server's log, and the wait may last its deadline, an hour or more (#1449).
+     */
+    static final Duration IDLE_POLL_MAX = Duration.ofSeconds(2);
+
+    /**
+     * How long a stop when idle waits before its next look, having waited {@code last}: twice that, up to
+     * {@link #IDLE_POLL_MAX}. From {@link SharedServer#POLL}, so a server that is idle already is seen gone at once.
+     */
+    static Duration nextIdlePoll(Duration last) {
+        Duration next = last.multipliedBy(2);
+        return next.compareTo(IDLE_POLL_MAX) > 0 ? IDLE_POLL_MAX : next;
+    }
+
     static StopResult stop(SharedServer.Options o, Environment env) { return stop(o, SharedServer.Stop.now(), env); }
 
     /**
@@ -123,6 +138,7 @@ final class SharedServerStop {
         long waitStart = System.nanoTime(), close = Math.max(deadline - waitStart, MIN_WAIT.toNanos());
         long wait = close + (idleFor == null ? 0 : idleFor.toNanos());
         Path file = ServerDiscovery.file(data);
+        Duration pause = SharedServer.POLL;
         while (true) {
             boolean there;
             if (idleFor == null) there = names(file, s) || answers(s);
@@ -143,11 +159,12 @@ final class SharedServerStop {
                         + " after its deadline: it may still be finishing a model's load or call (its "
                         + "--shutdown-seconds bounds that), so look again soon");
             try {
-                Thread.sleep(SharedServer.POLL);
+                Thread.sleep(pause);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return couldnt(s, who + " agreed to stop; the wait for it to go was interrupted");
             }
+            if (idleFor != null) pause = nextIdlePoll(pause);
         }
         return new StopResult(Outcome.STOPPED, s.pid(), "stopped " + who, s.version());
     }
