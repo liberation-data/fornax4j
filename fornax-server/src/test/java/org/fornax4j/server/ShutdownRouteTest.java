@@ -731,7 +731,8 @@ class ShutdownRouteTest {
                         .ofString(chat ? CHAT : "{\"input\": \"hi\"}")).build(), HttpResponse.BodyHandlers.ofString())
                         .statusCode())));
             }
-            long deadlineMs = rnd.nextBoolean() ? 150 + rnd.nextInt(400) : -1;
+            // at least 400 ms ahead: the client counts it before sending, so a slow runner must not make it past on arrival
+            long deadlineMs = rnd.nextBoolean() ? 400 + rnd.nextInt(300) : -1;
             String idle = deadlineMs < 0 ? "{\"when\": \"idle\"}" : null;
             int stops = 1;
             race.add(Map.entry(rnd.nextInt(30), () -> {
