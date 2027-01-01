@@ -1101,16 +1101,16 @@ public final class FornaxServer implements AutoCloseable {
         } catch (ApiError e) { return error(ex, e); }
         if (idle) return stopWhenIdle(ex, deadline);
         Underway.Stopping before = underway.now();
-        json(ex, 202, Json.obj("status", "stopping"));
+        // on a thread of its own, once this reply is on its way, or has failed (a client gone): no work is taken from
+        // now on, so the close goes ahead whatever. It waits a moment for requests in flight, this one among them
+        try { json(ex, 202, Json.obj("status", "stopping")); }
+        finally { if (before == null) stopThread(this::stopAsAsked).start(); }
         if (before != null) {   // the wait's own thread closes it; a close begun goes on
             if (before.idle()) log.accept("stopping now, no longer waiting for idle, as asked with the discovery token "
                     + "(POST " + SHUTDOWN_PATH + ")");
             return 202;
         }
         log.accept("stopping, as asked with the discovery token (POST " + SHUTDOWN_PATH + ")");
-        // on a thread of its own, once this reply is on its way: the close waits a moment for requests in flight,
-        // this one among them. Not a daemon, so an app that embeds the server doesn't exit halfway through the close
-        stopThread(this::stopAsAsked).start();
         return 202;
     }
 
@@ -1179,12 +1179,16 @@ public final class FornaxServer implements AutoCloseable {
             json(ex, 202, Json.obj("status", "stopping"));
             return 202;
         }
-        List<Map<String, Object>> waiting = waitingJson();
-        json(ex, 202, Json.obj("status", "stopping", "when", IDLE, "deadline", instant(now.deadline()),
-                "waiting_for", waiting));
+        List<Map<String, Object>> waiting;
+        // one wait: a second POST only sets its deadline. Started once the reply is on its way, or has failed (a client
+        // gone): no work is taken from now on, so the wait must go on whatever
+        try {
+            waiting = waitingJson();
+            json(ex, 202, Json.obj("status", "stopping", "when", IDLE, "deadline", instant(now.deadline()),
+                    "waiting_for", waiting));
+        } finally { if (asked.began()) stopThread(this::stopOnceIdle).start(); }
         log.accept("stopping once idle" + (now.deadline() == null ? "" : ", or at " + now.deadline()) + ", as asked "
                 + "with the discovery token (POST " + SHUTDOWN_PATH + "): " + waiting.size() + " under way");
-        if (asked.began()) stopThread(this::stopOnceIdle).start();   // one wait: a second POST only sets its deadline
         return 202;
     }
 

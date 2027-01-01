@@ -447,6 +447,39 @@ class ShutdownRouteTest {
         closes(s);
     }
 
+    /**
+     * A stop when idle whose client has gone before its 202 is written (a script's Ctrl-C, a timeout) still stops the
+     * server: it takes no new work from the ask on, so a reply that can't be sent mustn't leave it refusing work
+     * forever, never closing.
+     */
+    @Test void aStopWhoseClientWentStillStops() throws Exception {
+        var looked = new java.util.concurrent.CountDownLatch(1);
+        var reset = new java.util.concurrent.CountDownLatch(1);
+        var engines = new StubEngines() {
+            @Override public List<Engines.Underway> underway() {   // the reply's waiting_for: held until the client went
+                looked.countDown();
+                try { reset.await(30, java.util.concurrent.TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                return List.of();
+            }
+        };
+        var s = start(builder().engines(engines));
+        byte[] body = "{\"when\": \"idle\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        try (var socket = new java.net.Socket(InetAddress.getLoopbackAddress(), s.port())) {
+            var out = socket.getOutputStream();
+            out.write(("POST " + FornaxServer.SHUTDOWN_PATH + " HTTP/1.1\r\nHost: 127.0.0.1:" + s.port()
+                    + "\r\nAuthorization: " + bearer(token()) + "\r\nContent-Type: application/json\r\n"
+                    + "Content-Length: " + body.length + "\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            out.write(body);
+            out.flush();
+            assertTrue(looked.await(30, java.util.concurrent.TimeUnit.SECONDS), "the stop is asked for");
+            socket.setSoLinger(true, 0);   // closed with a reset: the reply can't be written
+        }
+        Thread.sleep(100);   // the reset met
+        reset.countDown();
+        closes(s);
+    }
+
     @Test void badBodiesAreA400AndStopNothing() throws Exception {
         var s = start(builder());
         String past = java.time.Instant.now().minusSeconds(60).toString();
