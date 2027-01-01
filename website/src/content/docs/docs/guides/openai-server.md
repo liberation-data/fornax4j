@@ -174,7 +174,7 @@ whether a client may [download a model](#downloading-a-model), `context_sizes` t
 [context size](#context-size) and the estimate route answers, `cpu_light` that on a machine with no GPU an embedding
 model or reranker of at most 1 GB loads on the CPU rather than being refused
 ([CPU-light models](/docs/troubleshooting/#cpu-light-models); `true` whatever this machine has, so read `devices` for
-that; missing from a server before 0.4.15, of which 0.4.13 and 0.4.14 load them too and older ones refuse them),
+that; missing from a server before 0.4.15: one from 0.4.13 on loads them too, one from before 0.4.13 refuses them),
 `idle_minutes` how long a model stays loaded unused before it is unloaded (`--idle-minutes`; `null` for
 `--idle-minutes 0`, which never unloads one for being idle), and `video` whether it makes [video](#video) (fornax-sd's
 engine is in it and ffmpeg is installed), and `detection` whether it runs [detections](#detections) (ONNX Runtime's
