@@ -16,7 +16,7 @@ import java.util.OptionalLong;
  *   <li><b>Linux:</b> {@code /proc/meminfo}, ZFS's cache and the cgroup's limit; GPU memory from amdgpu's counters in
  *       sysfs, a card's own and what an APU (Strix Halo) may map. NVIDIA's isn't read yet.
  *   <li><b>macOS:</b> sysctl; the GPU has the system's memory. What is free there may read low, so being over it only
- *       has a notice.
+ *       has a notice; its memory-pressure level ({@link #pressure}), at warning or critical, refuses a load.
  *   <li><b>Elsewhere:</b> nothing is read, and the check says so.
  * </ul>
  */
@@ -104,6 +104,12 @@ public final class MemoryReader {
         var trust = onGpu ? system.trust().and(gpu.trust()) : system.trust();
         return room.map(r -> r.trusted(trust));
     }
+
+    /**
+     * How hard the OS says its memory is pressed now (macOS's pressure level), where it says; empty elsewhere, or where
+     * it can't be read.
+     */
+    Optional<Memory.Pressure> pressure() { return system.pressure(); }
 
     @Override public String toString() { return "system " + system + ", GPU " + gpu; }
 }

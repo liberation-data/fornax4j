@@ -20,6 +20,12 @@ interface SystemReader {
      */
     default OptionalLong gpuLimit() { return OptionalLong.empty(); }
 
+    /**
+     * How hard the OS says its memory is pressed, read each time, where it says (macOS); empty where it doesn't, or it
+     * can't be read. A load is refused while it is at warning or past it ({@link Memory.Pressure#refuses}).
+     */
+    default Optional<Memory.Pressure> pressure() { return Optional.empty(); }
+
     /** How far {@link Reading}'s free figures can be trusted. */
     Memory.Trust trust();
 

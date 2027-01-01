@@ -19,6 +19,7 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  *
  * <p>What is free may read low ({@link Memory.Trust#MAY_READ_LOW}): Metal maps a GGUF's pages without copying them, and
  * while a model's file is mapped they count as in use, though they are given up when another program wants them.
+ * Its pressure level ({@link #pressure}) doesn't: while it is at warning or critical, no load is let in (#1441).
  *
  * @param sysctl a value by its name, or null when it can't be read
  */
@@ -50,6 +51,22 @@ record MacMemory(Function<String, Long> sysctl) implements SystemReader {
     @Override public OptionalLong gpuLimit() {
         Long mb = sysctl.apply("iogpu.wired_limit_mb");
         return mb == null || mb <= 0 ? OptionalLong.empty() : OptionalLong.of(mb << 20);
+    }
+
+    /**
+     * {@code kern.memorystatus_vm_pressure_level}: 1 normal, 2 warning, 4 critical, as macOS's own memory-pressure
+     * notices go by. Unlike the level, it doesn't drop while a model's file is mapped: those pages are given up without
+     * pressure. Empty where it can't be read, or reads something else.
+     */
+    @Override public Optional<Memory.Pressure> pressure() {
+        Long level = sysctl.apply("kern.memorystatus_vm_pressure_level");
+        if (level == null) return Optional.empty();
+        return switch (level.intValue()) {
+            case 1 -> Optional.of(Memory.Pressure.NORMAL);
+            case 2 -> Optional.of(Memory.Pressure.WARNING);
+            case 4 -> Optional.of(Memory.Pressure.CRITICAL);
+            default -> Optional.empty();
+        };
     }
 
     @Override public Memory.Trust trust() { return Memory.Trust.MAY_READ_LOW; }

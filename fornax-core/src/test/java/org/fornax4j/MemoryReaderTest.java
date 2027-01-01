@@ -13,10 +13,12 @@ import java.util.Optional;
 import java.util.OptionalLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Each kind of machine, from made-up readings to what the check does with them: Linux with a card of its own, Linux with
@@ -94,6 +96,29 @@ class MemoryReaderTest {
         assertThrows(ModelTooLargeException.class, () -> load(reader, 17, 17));   // more than the Mac has
     }
 
+    /**
+     * A Mac's memory pressure, {@code kern.memorystatus_vm_pressure_level}: 1 normal, 2 warning, 4 critical, of which
+     * warning and critical refuse a load (#1441); nothing where it can't be read or reads something else. Linux's reader
+     * and one that can't read anything say none.
+     */
+    @Test void aMacsPressureLevel() throws IOException {
+        var said = new java.util.HashMap<Long, Optional<Memory.Pressure>>();
+        for (long level : new long[] {1, 2, 4, 0, 3}) {
+            var sysctl = new java.util.HashMap<>(MOON);
+            sysctl.put("kern.memorystatus_vm_pressure_level", level);
+            said.put(level, new MemoryReader(new MacMemory(sysctl::get), GpuReader.UNIFIED).pressure());
+        }
+        assertEquals(Map.of(1L, Optional.of(Memory.Pressure.NORMAL), 2L, Optional.of(Memory.Pressure.WARNING),
+                4L, Optional.of(Memory.Pressure.CRITICAL), 0L, Optional.empty(), 3L, Optional.empty()), said);
+        assertEquals(Optional.empty(), new MemoryReader(new MacMemory(MOON::get), GpuReader.UNIFIED).pressure());
+        assertTrue(Memory.Pressure.WARNING.refuses() && Memory.Pressure.CRITICAL.refuses());
+        assertFalse(Memory.Pressure.NORMAL.refuses());
+
+        put("proc/meminfo", "MemTotal: 67108864 kB\nMemAvailable: 33554432 kB\n");
+        assertEquals(Optional.empty(), MemoryReader.linux(root).pressure());
+        assertEquals(Optional.empty(), new MemoryReader(SystemReader.UNKNOWN, GpuReader.UNKNOWN).pressure());
+    }
+
     @Test void aMachineThatCantBeRead() {
         var reader = new MemoryReader(SystemReader.UNKNOWN, GpuReader.UNKNOWN);
         assertEquals(Optional.empty(), reader.room(true));
@@ -102,6 +127,15 @@ class MemoryReaderTest {
         load(reader, 1000, 1000);
         assertTrue(said.get(0).startsWith("couldn't check whether m.gguf fits"), said.get(0));
         assertEquals(OptionalLong.empty(), MemoryCheck.most(reader));
+    }
+
+    /**
+     * On a Mac, its reader reads the pressure level through sysctlbyname, a 4-byte value: one of the three it has. This
+     * Mac's memory is only read, never changed.
+     */
+    @Test void aMacsReaderReadsItsPressure() {
+        assumeTrue(System.getProperty("os.name").startsWith("Mac"));
+        assertTrue(new MacMemory().pressure().isPresent());
     }
 
     /** A Mac's reader where sysctlbyname can't be called (any machine but a Mac): it reads nothing, and refuses nothing. */
