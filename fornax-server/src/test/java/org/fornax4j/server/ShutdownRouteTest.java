@@ -406,10 +406,6 @@ class ShutdownRouteTest {
     }
 
     /**
-     * A server closed another way while a stop waits for idle (the app that embeds it closes it): the wait's thread,
-     * not a daemon, ends too, and doesn't keep the JVM.
-     */
-    /**
      * The stop threads once the wait's has started: it starts once the 202 is on its way, so a client may read the
      * reply first.
      */
@@ -423,6 +419,10 @@ class ShutdownRouteTest {
         return threads;
     }
 
+    /**
+     * A server closed another way while a stop waits for idle (the app that embeds it closes it): the wait's thread,
+     * not a daemon, ends too, and doesn't keep the JVM.
+     */
     @Test void aCloseElsewhereEndsTheWait() throws Exception {
         var engines = new StubEngines();
         engines.holdChats = new java.util.concurrent.CountDownLatch(1);
