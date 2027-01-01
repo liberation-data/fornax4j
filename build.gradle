@@ -1070,8 +1070,8 @@ gradle.taskGraph.whenReady { graph ->
 
 // ./gradlew apiCompat: the binary-compatibility check (#1315). Each published module's jar (the keys of `published`;
 // not the BOM or the natives POMs and jars, which hold no Java API) against the same module's jar of the baseline, the
-// newest release on Maven Central older than this build's version: gradle.properties' 0.4.14-SNAPSHOT checks against
-// 0.4.13, and when step 11 of RELEASING.md moves main to the next -SNAPSHOT, the release it follows is the baseline. It
+// newest release on Maven Central older than this build's version: gradle.properties' 0.4.15-SNAPSHOT checks against
+// 0.4.14, and when step 11 of RELEASING.md moves main to the next -SNAPSHOT, the release it follows is the baseline. It
 // fails on a change that breaks binary compatibility unless api-changes.txt lists it, with the reason
 // (scripts/ApiCompat.java, japicmp; CONTRIBUTING.md). Not part of `check`: it needs Maven Central, where the release
 // builds offline, so CI runs it in a job of its own.
