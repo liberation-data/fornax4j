@@ -438,7 +438,7 @@ public final class SharedServer {
             if (tooOld(l, o) != null)
                 return Optional.of(new Installed(named(o.serverCommand(), "serverCommand", List.of()), null,
                         Installed.Source.APP));
-            return Optional.of(new Installed(l.path(), l.version(), l.source()));
+            return Optional.of(new Installed(l.path(), InstallRecord.shownVersion(l.version()), l.source()));
         } catch (NotInstalled e) {   // InstallMoved too
             return Optional.empty();
         }
@@ -448,8 +448,10 @@ public final class SharedServer {
      * The launcher a fresh start of the shared server would run ({@link #installed(Options)}).
      *
      * @param launcher the launcher, a full path; not for showing to others, as it may name the user's home folder
-     * @param version  the version its install record gives; null where nothing records one: an install from before
-     *                 the record, {@value SharedServer#SERVER_COMMAND_ENV}'s launcher, or the app's own
+     * @param version  the version its install record gives, stripped; null where nothing records one (an install from
+     *                 before the record, {@value SharedServer#SERVER_COMMAND_ENV}'s launcher, or the app's own), and
+     *                 where what it records isn't a version ({@link CompatibilityLine#of} reads none), as a record may
+     *                 say anything
      * @param source   where it was found
      */
     public record Installed(Path launcher, String version, Source source) {

@@ -1801,6 +1801,23 @@ class SharedServerTest {
         assertFalse(ran(recorded) || ran(link) || ran(option), "nothing is run");
     }
 
+    /**
+     * The record may say anything as its version, and an app shows it: so only one CompatibilityLine reads, stripped,
+     * else null, as /v1/info's installed_version; the launcher found is the same.
+     */
+    @Test void installedSaysARecordedVersionOnlyWhenItIsOne() throws Exception {
+        Path recorded = installed("0.4.7");
+        for (String notAVersion : List.of("/home/alex/.local/bin/fornax", "0.4.16 (restart now)", "dev", "")) {
+            record(recorded, notAVersion);
+            assertEquals(installedAs(recorded, null, SharedServer.Installed.Source.INSTALLED),
+                    SharedServer.installed(options().build(), env()), notAVersion);
+        }
+        record(recorded, " 0.4.16-SNAPSHOT\\n");
+        assertEquals(installedAs(recorded, "0.4.16-SNAPSHOT", SharedServer.Installed.Source.INSTALLED),
+                SharedServer.installed(options().build(), env()), "stripped");
+        assertFalse(ran(recorded));
+    }
+
     /** An install from before the record, at one of install.sh's paths: installed, with no version to say. */
     @Test void installedAtAnInstallPathHasNoVersion() throws Exception {
         Path link = launcher(home().resolve(".local/bin/fornax"), serves(0));

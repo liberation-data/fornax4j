@@ -1667,8 +1667,9 @@ public final class FornaxServer implements AutoCloseable {
     /**
      * What {@link Builder#installedVersion} answers now, for {@code GET /v1/info}; null when it says none, and when it
      * throws, which never fails the route: a client asks it to decide whether to offer a restart, not to find a fault.
-     * Null too for an answer that isn't a version ({@link CompatibilityLine#of} reads none), as {@code installed} takes
-     * a word alone: the install record it comes from may say anything, and a client shows it.
+     * Null too for an answer that isn't a version, and stripped ({@link InstallRecord#shownVersion}, as fornax-api's
+     * {@code SharedServer.installed} says it), as {@code installed} takes a word alone: the install record it comes from
+     * may say anything, and a client shows it.
      */
     private String installedVersion() {
         String v;
@@ -1677,7 +1678,7 @@ public final class FornaxServer implements AutoCloseable {
         } catch (RuntimeException e) {
             return null;
         }
-        return CompatibilityLine.of(v).isPresent() ? v.strip() : null;
+        return InstallRecord.shownVersion(v);
     }
 
     /** The plugins as {@code /health} lists them, each with its {@code name} and {@code version} alone: no URL. */

@@ -710,7 +710,8 @@ is `COULD_NOT_STOP`, saying so. While it waits, the server's `GET /health` says 
 **After an update.** Updating Fornax4j doesn't always restart the server already running, so the server an app joined
 can be older than the install. `SharedServer.installed(options)` says what a fresh start would run now: an
 `Optional<SharedServer.Installed>` with the `launcher`, the `version` its install record gives (null where nothing
-records one: an install from before the record, `FORNAX_SERVER_COMMAND`'s launcher, or the app's own) and the
+records one: an install from before the record, `FORNAX_SERVER_COMMAND`'s launcher, or the app's own; null too when
+what the record says isn't a version, so it is safe to show) and the
 `source`, `INSTALLED`, `APP` (the app's `serverCommand`) or `OVERRIDE` (`FORNAX_SERVER_COMMAND`). It finds the
 launcher as `connect` does, passing an older install over for the app's own when `olderInstall` asks, and is empty
 when `connect` would start nothing (not installed, the install has moved, or on Windows). It runs nothing and asks
