@@ -480,6 +480,45 @@ class ShutdownRouteTest {
         closes(s);
     }
 
+    /**
+     * The wait's own look failing (the engines' {@code underway()} throwing an Error) doesn't leave the server refusing
+     * work with no thread to close it (a {@code now}, which leaves the close to that thread, would close nothing): it
+     * closes at once.
+     */
+    @Test void aWaitWhoseLookFailsStillStops() throws Exception {
+        var looks = new java.util.concurrent.atomic.AtomicInteger();
+        var engines = new StubEngines() {
+            @Override public List<Engines.Underway> underway() {
+                if (looks.incrementAndGet() > 1) throw new Error("the engines broke");   // the reply's look answers
+                return List.of();
+            }
+        };
+        engines.holdChats = new java.util.concurrent.CountDownLatch(1);
+        var s = start(builder().engines(engines).shutdownTimeout(Duration.ofSeconds(1)));
+        try {
+            heldChat(s, engines);
+            assertEquals(202, stopWith(s, "{\"when\": \"idle\"}").statusCode());
+            closes(s);
+            assertTrue(logged.stream().anyMatch(l -> l.startsWith("error waiting for idle")), logged.toString());
+        } finally { engines.holdChats.countDown(); }
+    }
+
+    /** A log that throws on the deadline's line, after the close has begun, doesn't leave the server never closing. */
+    @Test void aDeadlineWhoseLogFailsStillStops() throws Exception {
+        var engines = new StubEngines();
+        engines.holdChats = new java.util.concurrent.CountDownLatch(1);
+        var s = start(builder().engines(engines).shutdownTimeout(Duration.ofSeconds(1)).log(l -> {
+            if (l.contains("has passed")) throw new IllegalStateException("the log broke");
+            logged.add(l);
+        }));
+        try {
+            heldChat(s, engines);
+            String deadline = java.time.Instant.now().plusSeconds(1).toString();
+            assertEquals(202, stopWith(s, "{\"when\": \"idle\", \"deadline\": \"" + deadline + "\"}").statusCode());
+            closes(s);
+        } finally { engines.holdChats.countDown(); }
+    }
+
     @Test void badBodiesAreA400AndStopNothing() throws Exception {
         var s = start(builder());
         String past = java.time.Instant.now().minusSeconds(60).toString();

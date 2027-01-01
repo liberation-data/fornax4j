@@ -1225,7 +1225,7 @@ public final class FornaxServer implements AutoCloseable {
 
     /**
      * A stop's wait for idle: until nothing is under way, the deadline passes, or it is hurried ({@code now}), then the
-     * close; until it is cancelled, then nothing.
+     * close; until it is cancelled, then nothing. A look that throws closes it at once.
      */
     private void stopOnceIdle() {
         try {
@@ -1248,6 +1248,13 @@ public final class FornaxServer implements AutoCloseable {
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            return;
+        } catch (RuntimeException | Error e) {
+            // a look, or its log, that failed: the server takes no work, and a now leaves the close to this thread, so
+            // it closes now rather than leave the server refusing work with no one to close it; unless cancelled
+            if (!underway.begin()) return;
+            try { log.accept("error waiting for idle (POST " + SHUTDOWN_PATH + "): " + e + ": stopping now"); }
+            finally { stopAsAsked(); }
             return;
         }
         stopAsAsked();
