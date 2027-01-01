@@ -7,6 +7,7 @@ import org.fornax4j.api.SharedServer.StopResult;
 import org.fornax4j.api.SharedServer.StopResult.Outcome;
 import org.fornax4j.api.SharedServerException.ServerBusy;
 import org.fornax4j.api.SharedServerException.StartTimedOut;
+import org.fornax4j.api.internal.Json;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -14,6 +15,8 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -33,12 +36,16 @@ final class SharedServerStop {
     /** How long the stop request may take to be answered: the server answers it at once, before it closes. */
     static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
 
-    static StopResult stop(SharedServer.Options o, SharedServer.Stop how, Environment env) {
-        throw new UnsupportedOperationException("not yet");
-    }
+    static StopResult stop(SharedServer.Options o, Environment env) { return stop(o, SharedServer.Stop.now(), env); }
 
-    static StopResult stop(SharedServer.Options o, Environment env) {
+    /**
+     * {@link SharedServer#stop(SharedServer.Options, SharedServer.Stop)}'s work: as a stop now, but for a stop when
+     * idle (#1449), the server's {@code /health} asked first whether it can, the stop request given its body, and the
+     * wait for it to go as long as its deadline and then the timeout, and ended by the stop's cancel.
+     */
+    static StopResult stop(SharedServer.Options o, SharedServer.Stop how, Environment env) {
         long deadline = System.nanoTime() + o.timeout().toNanos();
+        Duration idleFor = how.deadline();
         Path data;
         try {
             data = SharedServer.dataDir(o, env);
@@ -61,58 +68,111 @@ final class SharedServerStop {
         }
         if (s == null) return new StopResult(Outcome.NOT_RUNNING, 0, "no Fornax4j server is running for " + data);
         String who = "the Fornax4j server at " + s.url() + " (pid " + s.pid() + ")";
+        if (idleFor != null) {
+            Map<String, Object> health = health(s);
+            if (health == null)
+                return couldnt(s, who + " didn't answer GET /health, asked whether it can stop when idle; it wasn't "
+                        + "asked to stop: try again");
+            if (!Boolean.TRUE.equals(health.get("stop_when_idle")))
+                return new StopResult(Outcome.CANNOT_STOP_WHEN_IDLE, s.pid(), who + " (version " + s.version()
+                        + ") can't wait until it is idle: it is from before that, and would stop at once, so it wasn't "
+                        + "asked to stop; stop it now, or update Fornax4j", s.version());
+        }
 
         HttpResponse<Void> reply;
+        Instant idleDeadline = idleFor == null ? null : Instant.now().plus(idleFor);
         Challenge challenge = Challenge.of(s.token());
         try (HttpClient http = HttpClient.newBuilder().connectTimeout(REQUEST_TIMEOUT)
                 .proxy(HttpClient.Builder.NO_PROXY).build()) {
             var request = HttpRequest.newBuilder(URI.create(s.url() + "/v1/shutdown")).timeout(REQUEST_TIMEOUT)
                     .header("Authorization", "Bearer " + s.token().reveal())
                     .header(ServerDiscovery.CHALLENGE_HEADER, challenge.header())
-                    .POST(HttpRequest.BodyPublishers.noBody()).build();
+                    .POST(idleDeadline == null ? HttpRequest.BodyPublishers.noBody()
+                            : HttpRequest.BodyPublishers.ofString(Json.write(Json.obj("when", "idle", "deadline",
+                                    idleDeadline.toString()))))
+                    .build();
             var sent = http.sendAsync(request, HttpResponse.BodyHandlers.discarding());
             try {
                 reply = sent.get(REQUEST_TIMEOUT.toNanos(), TimeUnit.NANOSECONDS);
             } catch (TimeoutException | ExecutionException e) {
                 sent.cancel(true);
                 Throwable cause = e instanceof ExecutionException ? e.getCause() : e;
-                return couldnt(s.pid(), who + " was asked to stop (POST /v1/shutdown) but didn't answer: "
+                return couldnt(s, who + " was asked to stop (POST /v1/shutdown) but didn't answer: "
                         + (cause.getMessage() != null ? cause.getMessage() : cause.getClass().getSimpleName())
                         + "; try again");
             } catch (InterruptedException e) {
                 sent.cancel(true);
                 Thread.currentThread().interrupt();
-                return couldnt(s.pid(), "interrupted asking " + who + " to stop");
+                return couldnt(s, "interrupted asking " + who + " to stop");
             }
         }
         int status = reply.statusCode();
         if (!challenge.answeredBy(reply))   // it proved itself a moment ago: whatever answered this isn't it
-            return couldnt(s.pid(), who + " didn't prove itself on the stop request (POST /v1/shutdown answered "
+            return couldnt(s, who + " didn't prove itself on the stop request (POST /v1/shutdown answered "
                     + status + " without the answer to its challenge): another program may have its port now, so look "
                     + "again");
         if (status == 404)
-            return couldnt(s.pid(), "this server (version " + s.version() + ", pid " + s.pid() + ") predates stop: "
+            return couldnt(s, "this server (version " + s.version() + ", pid " + s.pid() + ") predates stop: "
                     + "stop it with kill " + s.pid() + ", or update Fornax4j");
         if (status != 202)
-            return couldnt(s.pid(), who + " refused to stop: POST /v1/shutdown answered " + status
+            return couldnt(s, who + " refused to stop: POST /v1/shutdown answered " + status
                     + (status == 401 || status == 403 ? ", as it takes only the token in its server.json, which "
                     + "it didn't take from here" : ""));
 
-        long waitStart = System.nanoTime(), wait = Math.max(deadline - waitStart, MIN_WAIT.toNanos());
+        // a stop when idle: its deadline, and then as long as a stop now is given, for its close
+        long waitStart = System.nanoTime(), close = Math.max(deadline - waitStart, MIN_WAIT.toNanos());
+        long wait = close + (idleFor == null ? 0 : idleFor.toNanos());
         Path file = ServerDiscovery.file(data);
-        while (names(file, s) || answers(s)) {
+        while (true) {
+            boolean there;
+            if (idleFor == null) there = names(file, s) || answers(s);
+            else {
+                Map<String, Object> health = health(s);
+                there = names(file, s) || health != null;
+                // answering without a stop asked for: another app's DELETE /v1/shutdown cancelled it
+                if (health != null && !health.containsKey("stopping"))
+                    return couldnt(s, who + " agreed to stop when idle, but its stop was cancelled (DELETE "
+                            + "/v1/shutdown), and it runs on");
+            }
+            if (!there) break;
             if (System.nanoTime() - waitStart - wait >= 0)
-                return couldnt(s.pid(), who + " agreed to stop, but was still there after " + seconds(Duration.ofNanos(
-                        wait)) + ": it may still be finishing a model's load or call (its --shutdown-seconds bounds "
-                        + "that), so look again soon");
+                return couldnt(s, idleFor == null ? who + " agreed to stop, but was still there after "
+                        + seconds(Duration.ofNanos(wait)) + ": it may still be finishing a model's load or call (its "
+                        + "--shutdown-seconds bounds that), so look again soon"
+                        : who + " agreed to stop when idle, but was still there " + seconds(Duration.ofNanos(close))
+                        + " after its deadline: it may still be finishing a model's load or call (its "
+                        + "--shutdown-seconds bounds that), so look again soon");
             try {
                 Thread.sleep(SharedServer.POLL);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return couldnt(s.pid(), who + " agreed to stop; the wait for it to go was interrupted");
+                return couldnt(s, who + " agreed to stop; the wait for it to go was interrupted");
             }
         }
-        return new StopResult(Outcome.STOPPED, s.pid(), "stopped " + who);
+        return new StopResult(Outcome.STOPPED, s.pid(), "stopped " + who, s.version());
+    }
+
+    /**
+     * {@code GET /health} of {@code s}, with the challenge and its token (which a server with API keys takes as one),
+     * as a JSON object; null where it doesn't answer in time, doesn't prove itself, or answers no JSON object.
+     */
+    static Map<String, Object> health(RunningServer s) {
+        Challenge challenge = Challenge.of(s.token());
+        Duration timeout = ServerDiscovery.HEALTH_TIMEOUT;
+        try (HttpClient http = HttpClient.newBuilder().connectTimeout(timeout).proxy(HttpClient.Builder.NO_PROXY)
+                .build()) {
+            var request = HttpRequest.newBuilder(URI.create(s.url() + "/health")).timeout(timeout)
+                    .header("Authorization", "Bearer " + s.token().reveal())
+                    .header(ServerDiscovery.CHALLENGE_HEADER, challenge.header()).GET().build();
+            var sent = http.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> reply;
+            try { reply = sent.get(timeout.toNanos(), TimeUnit.NANOSECONDS); }
+            catch (TimeoutException | ExecutionException e) { sent.cancel(true); return null; }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); return null; }
+            if (!challenge.answeredBy(reply)) return null;
+            try { return Json.map(Json.parse(reply.body())); }
+            catch (RuntimeException e) { return null; }
+        }
     }
 
     /** Whether {@code file} still names {@code s}, as its server left it. */
@@ -128,6 +188,11 @@ final class SharedServerStop {
 
     private static StopResult couldnt(long pid, String reason) {
         return new StopResult(Outcome.COULD_NOT_STOP, pid, reason);
+    }
+
+    /** Not stopped, {@code s} having proved itself: with its pid and version. */
+    private static StopResult couldnt(RunningServer s, String reason) {
+        return new StopResult(Outcome.COULD_NOT_STOP, s.pid(), reason, s.version());
     }
 
     private static String seconds(Duration d) {

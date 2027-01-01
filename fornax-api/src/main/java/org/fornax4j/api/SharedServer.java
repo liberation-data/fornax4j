@@ -179,26 +179,61 @@ public final class SharedServer {
 
     /**
      * {@link #stop(Options)}, stopping as {@code how} says: {@link Stop#now()} as {@code stop(options)} does, or
-     * {@link Stop#whenIdle(Duration)}.
+     * {@link Stop#whenIdle(Duration)}, once the server's work under way has ended (#1449). For that, the server is
+     * asked first whether it can ({@code GET /health}'s {@code "stop_when_idle": true}); one from before it, which
+     * would ignore the ask and stop at once, isn't asked to stop, and the result is
+     * {@link StopResult.Outcome#CANNOT_STOP_WHEN_IDLE} with its version, so an app can offer to stop it now instead.
+     * One that can is asked ({@code POST /v1/shutdown} with {@code {"when": "idle", "deadline": ...}}): it takes no new
+     * work from then on (a request for any is refused, {@code 503 server_stopping}), and stops once nothing is under
+     * way, or at the deadline. This returns once it has gone, waiting up to the deadline and then
+     * {@link Options.Builder#timeout} (at least 5 seconds) more, for its close; or when another app cancels the stop
+     * ({@code DELETE /v1/shutdown}), which is {@link StopResult.Outcome#COULD_NOT_STOP}, saying so. While it waits,
+     * the server's {@code GET /health} says what it waits for, in {@code stopping}.
+     *
+     * @return what was done, never null, as {@link #stop(Options)} says, or {@code CANNOT_STOP_WHEN_IDLE}
      */
     public static StopResult stop(Options options, Stop how) {
-        throw new UnsupportedOperationException("not yet");
+        return SharedServerStop.stop(Objects.requireNonNull(options, "options"), Objects.requireNonNull(how, "how"),
+                Environment.current());
     }
 
-    /** How {@link #stop(Options, Stop)} stops the server. */
+    /** How {@link #stop(Options, Stop)} stops the server: at once, or once it is idle. Immutable. */
     public static final class Stop {
+        /** The longest deadline {@link #whenIdle} takes: a week. */
+        public static final Duration MAX_DEADLINE = Duration.ofDays(7);
+
+        private static final Stop NOW = new Stop(null);
+
         private final Duration deadline;
 
         private Stop(Duration deadline) { this.deadline = deadline; }
 
-        /** At once, as {@link #stop(Options)} does. */
-        public static Stop now() { return new Stop(null); }
+        /**
+         * At once, as {@link #stop(Options)} does: the server waits for a load or call under way up to its
+         * {@code --shutdown-seconds}.
+         */
+        public static Stop now() { return NOW; }
 
-        /** Once nothing is under way, or at {@code deadline} from now, whichever comes first. */
-        public static Stop whenIdle(Duration deadline) { return new Stop(deadline); }
+        /**
+         * Once nothing is under way on the server (no call, load, download or clip, of any app's), or {@code deadline}
+         * from now, whichever comes first; at the deadline it stops as {@link #now()} does.
+         *
+         * @throws IllegalArgumentException for a deadline that isn't after now, or is past {@link #MAX_DEADLINE}
+         */
+        public static Stop whenIdle(Duration deadline) {
+            Objects.requireNonNull(deadline, "deadline");
+            if (deadline.isNegative() || deadline.isZero() || deadline.compareTo(MAX_DEADLINE) > 0)
+                throw new IllegalArgumentException("a stop's deadline is more than 0 and at most "
+                        + MAX_DEADLINE.toDays() + " days, not " + deadline);
+            return new Stop(deadline);
+        }
 
-        /** The deadline of a stop when idle; null for {@link #now()}. */
+        /** How long from the ask the server waits for idle, at most; null for {@link #now()}. */
         public Duration deadline() { return deadline; }
+
+        @Override public String toString() {
+            return deadline == null ? "Stop.now()" : "Stop.whenIdle(" + deadline + ")";
+        }
     }
 
     /**
@@ -236,7 +271,7 @@ public final class SharedServer {
         }
 
         /** Whether no server runs now that {@link SharedServer#stop} has returned: stopped, or none running. */
-        public boolean gone() { return outcome != Outcome.COULD_NOT_STOP; }
+        public boolean gone() { return outcome == Outcome.STOPPED || outcome == Outcome.NOT_RUNNING; }
     }
 
     /** {@link #connect(Options)} with the defaults: {@link Options#defaults()}. */

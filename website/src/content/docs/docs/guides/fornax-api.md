@@ -693,8 +693,19 @@ the same on every platform. `stop()` waits until the `server.json` no longer nam
 answers. It returns a `StopResult`: `STOPPED`, `NOT_RUNNING` (a `server.json` whose server doesn't prove itself is
 left as it is, and nothing is sent), or `COULD_NOT_STOP` (one too busy to prove itself, one from before
 `POST /v1/shutdown`, named with its version and pid to stop with `kill`, a refusal, one still there when the wait
-ended), with a `reason` to show. Every app using the server loses its models, so ask the person first; a `Fornax`
-from `Fornax.shared()` joins or starts a server again at its next request.
+ended), with a `reason` to show, and the server's `version` once it has proved itself. Every app using the server
+loses its models, so ask the person first; a `Fornax` from `Fornax.shared()` joins or starts a server again at its
+next request.
+
+**Stopping it once idle.** `SharedServer.stop(options, SharedServer.Stop.whenIdle(Duration.ofMinutes(30)))` stops it
+without cutting anyone off: the server takes no new work from then on (a request for any, from any app, is refused
+with `503 server_stopping`), and stops once nothing is under way, or at the deadline (at most a week), as
+`Stop.now()`, the same as `stop(options)`, does. It returns once the server has gone, waiting up to the deadline and
+then the options' `timeout`. It asks the server's `/health` first: one from before this (no `"stop_when_idle": true`)
+would stop at once, so it isn't asked, and the result is `CANNOT_STOP_WHEN_IDLE`, with the server's `version`, for an
+app to offer "Restart now" instead. Should another app cancel the stop meanwhile (`DELETE /v1/shutdown`), the result
+is `COULD_NOT_STOP`, saying so. While it waits, the server's `GET /health` says what it waits for, in `stopping`
+([stop it once idle](/docs/guides/openai-server/#stop-it-once-idle)).
 
 **When the shared server restarts.** Any app may stop or restart the shared server, and a restarted server has a new
 token, and may have a new port. A `Fornax` from `Fornax.shared()` joins it again, with the same options, when a

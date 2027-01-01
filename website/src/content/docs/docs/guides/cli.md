@@ -496,7 +496,9 @@ pid, and exits ([keep it running on its own](/docs/guides/openai-server/#keep-it
 `fornax server stop` stops the running server, the shared one unless `--data-dir` names another: once the server has
 proved it holds its `server.json`'s token, it is asked to stop itself with that token ([`POST
 /v1/shutdown`](/docs/guides/openai-server/#stop-it-post-v1shutdown)), and exits 0 as at Ctrl-C. The command exits 0
-when it stopped or none was running, 1 when it wasn't stopped, saying why. And with
+when it stopped or none was running, 1 when it wasn't stopped, saying why. With `--when-idle [--deadline M]` it
+stops once nothing is under way, or after `M` minutes (60 by default), taking no new work meanwhile ([stop it once
+idle](/docs/guides/openai-server/#stop-it-once-idle)). And with
 `--progress-file F` it writes how far its start has got to `F`, for that app's bar ([show its
 startup](/docs/guides/openai-server/#show-its-startup---progress-file)). With `--warm-up`, it runs one small request on
 each `-m` model before it serves, so the first client's doesn't pay the engine's first-run costs ([warm the models

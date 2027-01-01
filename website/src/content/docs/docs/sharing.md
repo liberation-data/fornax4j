@@ -646,6 +646,16 @@ none.
   An app MUST NOT stop the shared server on its own exit. Stop is `POST /v1/shutdown` with the discovery token, sent
   once the server has proved it holds it ([Rule 2.6](#rule-2-6)'s steps); only that token stops the server. It then
   exits 0, so a login service that restarts it only on failure leaves it stopped.
+- <a id="rule-9-2" href="#rule-9-2">**Rule 9.2**</a> A stop is now or once idle. With the body
+  `{"when": "idle", "deadline": ...}` the server takes no new work (`503 server_stopping`), keeps answering reads, and
+  stops once nothing of any app's is under way, or at the deadline; `GET /health`'s `stopping` says what it waits for,
+  a `POST` with `{"when": "now"}` hurries it, and `DELETE /v1/shutdown`, with the same token, cancels it. An app that
+  restarts the server for its own reasons (an update, a setting) SHOULD stop it once idle, with a deadline, rather
+  than cut other apps' calls off. A server from before this ignores the body and stops at once, so an app MUST NOT
+  send `"when": "idle"` unless the server's `/health` says `"stop_when_idle": true`; with one that doesn't, it offers
+  a stop now instead (fornax-api's `SharedServer.stop(options, Stop.whenIdle(deadline))` says
+  `CANNOT_STOP_WHEN_IDLE`, with the server's version). An app that gets `503 server_stopping` joins the next
+  server once this one has gone, as it does any server gone.
 - The login service (section 3) starts it at login, when installed; otherwise the first app that needs it starts it.
 
 ## 10. Platforms
