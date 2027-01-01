@@ -48,7 +48,10 @@ import java.util.function.Consumer;
  * or one stopping as the next starts), each holding what it read at its start, so a save merges rather than writes
  * memory over the file: under {@code clients.json.lock}, it reads the file again, puts in the entries this server
  * registered since its last save, and for the rest only moves {@code lastSeen} on, and writes that. So no server loses
- * another's registration, nor writes an app's older entry over its newer one. A registration saves at once; {@code lastSeen} is kept in memory, moved on
+ * another's registration, nor moves an app's {@code lastSeen} back. One case is left: a server whose save failed while it
+ * held an app's registration writes it at its next save, over a newer one another server saved meanwhile (format 1 has
+ * nothing that orders two registrations); the app is still listed, and registers again at its next connect.
+ * A registration saves at once; {@code lastSeen} is kept in memory, moved on
  * at most once a minute per app ({@link #SEEN_EVERY}), and saved lazily: with the next registration, by the first
  * request a minute or more after the last save (on a thread of its own, never the request's), and on close. A save that
  * fails is logged once until one works again, and what it held stays in memory; so does one that finds the lock held

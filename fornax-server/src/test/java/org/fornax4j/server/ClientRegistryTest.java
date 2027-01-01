@@ -17,8 +17,16 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
+import java.util.Random;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -475,5 +483,247 @@ class ClientRegistryTest {
         assertEquals(160, r.list().size());
         r.close();
         assertEquals(160, clientsOnDisk().size());
+    }
+
+    /** The seeds {@link #savesKeepTheirInvariantsHoweverTheyRace} draws its rounds from: a failure names its round's. */
+    static final long RACE_SEED = 1450L;
+    static final int RACE_ROUNDS = 3;
+
+    /**
+     * The saves as a whole (#1450): three servers share the file, registering and labelling at once, while another
+     * process (a child JVM) holds the lock for random stretches, some past the bounded wait, and the lock path is in
+     * turn a FIFO and a folder, and at times the rename that ends a save fails (a full disk). Throughout, no request fails or waits past the bounded lock times (I1), and a save for
+     * {@code lastSeen} alone is tried at most once a minute, failing or not (I3). Once the lock is free and the servers
+     * stop, every registration answered 200 is in the file, as one of its 200s (I2); the file holds at most 256
+     * entries, each passing the checks (I5); nothing is written beside it; and each run of failures is logged once (I4).
+     * Seeded; the threads' timing isn't, as in {@code ShutdownRouteTest.theStopIsEndedExactlyOnceHoweverItRaces}.
+     */
+    @Test @DisabledOnOs(OS.WINDOWS) void savesKeepTheirInvariantsHoweverTheyRace() throws Exception {
+        Path src = Files.writeString(dir.resolve("Holder.java"), """
+                class Holder {
+                    public static void main(String[] a) throws Exception {
+                        var in = new java.io.BufferedReader(new java.io.InputStreamReader(System.in));
+                        java.nio.channels.FileChannel ch = null;
+                        for (String line; (line = in.readLine()) != null; ) {
+                            if (line.startsWith("lock ")) {
+                                ch = java.nio.channels.FileChannel.open(java.nio.file.Path.of(line.substring(5)),
+                                        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE);
+                                ch.lock();
+                                System.out.println("locked");
+                            } else {
+                                ch.close();
+                                System.out.println("unlocked");
+                            }
+                            System.out.flush();
+                        }
+                    }
+                }
+                """);
+        Process holder = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                src.toString()).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        try (var toHolder = new java.io.PrintWriter(holder.outputWriter(), true);
+             var fromHolder = holder.inputReader()) {
+            var seeds = new Random(RACE_SEED);
+            int failedSaves = 0;
+            for (int i = 0; i < RACE_ROUNDS; i++) failedSaves += race(seeds.nextLong(), toHolder, fromHolder);
+            assertTrue(failedSaves > 0, "the rounds made no save fail, so tested nothing of failing");
+        } finally {
+            holder.destroyForcibly().waitFor();
+        }
+    }
+
+    /** One round of {@link #savesKeepTheirInvariantsHoweverTheyRace}; the runs of failed saves it logged. */
+    int race(long seed, java.io.PrintWriter toHolder, java.io.BufferedReader fromHolder) throws Exception {
+        String at = "seed " + seed;
+        var rnd = new Random(seed);
+        Path roundDir = Files.createDirectories(dir.resolve(Long.toHexString(seed)));
+        Path file = roundDir.resolve("fornax/" + ClientRegistry.FILE);
+        Files.createDirectories(file.getParent());
+        Path lock = file.resolveSibling(ClientRegistry.FILE + ".lock");
+        Duration lockWait = Duration.ofMillis(150);
+        // I1's bound: the wait for another save of this JVM (2 x lockWait) and for the file lock, and the write itself
+        long saveBound = lockWait.toMillis() * 3 + 1_000;
+        long labelBound = 1_000;   // a label does no I/O: its save is on a thread of its own
+        // held (write) to change what's at the lock path, so never while a save is between its look at the path and
+        // its open: that race is the owner's to plant, and left
+        var swap = new ReentrantReadWriteLock(true);
+        Instant start = now.get();
+        int servers = 3;
+        List<ClientRegistry> registries = new ArrayList<>();
+        List<List<String>> logs = new ArrayList<>();
+        List<AtomicInteger> flushes = new ArrayList<>();
+        List<Thread> flushThreads = new CopyOnWriteArrayList<>();
+        Map<String, Set<String>> answered = new ConcurrentHashMap<>();   // id: the names it was answered 200 with
+        Queue<String> failures = new ConcurrentLinkedQueue<>();
+        AtomicLong longest = new AtomicLong();
+        AtomicInteger labels = new AtomicInteger();
+        var renameFails = new java.util.concurrent.atomic.AtomicBoolean();
+        DataFiles.Mover mover = (from, to) -> {
+            if (renameFails.get()) throw new IOException("no space left on the device");
+            DataFiles.moveOver(from, to);
+        };
+        for (int s = 0; s < servers; s++) {
+            List<String> log = new CopyOnWriteArrayList<>();
+            AtomicInteger flushed = new AtomicInteger();
+            logs.add(log);
+            flushes.add(flushed);
+            registries.add(new ClientRegistry(file, clock, log::add, save -> {
+                flushed.incrementAndGet();
+                Thread t = Thread.ofVirtual().unstarted(() -> {
+                    swap.readLock().lock();
+                    try {
+                        long t0 = System.nanoTime();
+                        save.run();
+                        long ms = (System.nanoTime() - t0) / 1_000_000;
+                        if (ms > saveBound) failures.add(at + ": a background save took " + ms + " ms");
+                    } catch (Throwable e) {
+                        failures.add(at + ": a background save threw " + e);
+                    } finally {
+                        swap.readLock().unlock();
+                    }
+                });
+                flushThreads.add(t);
+                t.start();
+            }, mover, lockWait));
+        }
+        var stop = new java.util.concurrent.atomic.AtomicBoolean();
+        List<Thread> workers = new ArrayList<>();
+        for (int s = 0; s < servers; s++) {
+            for (int w = 0; w < 2; w++) {
+                var r = registries.get(s);
+                var wr = new Random(rnd.nextLong());
+                String who = s + "." + w, own = "org.example.s" + s + ".app";
+                workers.add(Thread.ofPlatform().start(() -> {
+                    for (int n = 0; !stop.get(); n++) {
+                        // an app of this server's alone, or one that registers through each of them
+                        String id = wr.nextInt(4) == 0 ? "org.example.app" + wr.nextInt(20) : own + wr.nextInt(60);
+                        boolean registers = wr.nextInt(10) == 0;
+                        String name = "App " + who + "." + n;
+                        swap.readLock().lock();
+                        try {
+                            long t0 = System.nanoTime();
+                            if (registers) {
+                                r.register(app(id, name, "0.4", null));
+                                answered.computeIfAbsent(id, k -> ConcurrentHashMap.newKeySet()).add(name);
+                            } else if (r.label(List.of(id)) != null) {
+                                labels.incrementAndGet();
+                            }
+                            long ms = (System.nanoTime() - t0) / 1_000_000;
+                            longest.accumulateAndGet(ms, Math::max);
+                            if (ms > (registers ? saveBound : labelBound))
+                                failures.add(at + ": a " + (registers ? "registration" : "label") + " took " + ms + " ms");
+                        } catch (Throwable e) {
+                            failures.add(at + ": a request failed: " + e);
+                        } finally {
+                            swap.readLock().unlock();
+                        }
+                        java.util.concurrent.locks.LockSupport.parkNanos(wr.nextInt(10_000_000));
+                    }
+                }));
+            }
+        }
+        int steps = 20 + rnd.nextInt(10);
+        for (int i = 0; i < steps; i++) {
+            later(Duration.ofSeconds(rnd.nextInt(20)));
+            int ms = rnd.nextInt(250);
+            switch (rnd.nextInt(5)) {
+                case 0 -> Thread.sleep(ms);   // the lock free
+                case 1 -> {   // another process holds it, at times past the bounded wait: wedged a while
+                    toHolder.println("lock " + lock);
+                    assertEquals("locked", fromHolder.readLine(), at);
+                    // now and then for longer than a request may wait: one that waited it out would be caught
+                    Thread.sleep(rnd.nextInt(6) == 0 ? saveBound + 200 + rnd.nextInt(300) : ms + rnd.nextInt(200));
+                    toHolder.println("unlock");
+                    assertEquals("unlocked", fromHolder.readLine(), at);
+                }
+                case 2 -> {   // a FIFO at the lock path, which an open would wait on
+                    lockPath(swap, lock, "fifo");
+                    Thread.sleep(ms);
+                    lockPath(swap, lock, "none");
+                }
+                case 3 -> {   // a folder there: the lock fails
+                    lockPath(swap, lock, "folder");
+                    Thread.sleep(ms);
+                    lockPath(swap, lock, "none");
+                }
+                default -> {   // the lock taken and the file merged, then the rename fails
+                    renameFails.set(true);
+                    Thread.sleep(ms);
+                    renameFails.set(false);
+                }
+            }
+        }
+        stop.set(true);
+        for (Thread t : workers) assertTrue(t.join(Duration.ofMillis(saveBound * 2)), at + ": a request never ended");
+        for (Thread t : flushThreads) assertTrue(t.join(Duration.ofMillis(saveBound * 2)), at + ": a save never ended");
+        // the lock free now: each server stops, and saves what it holds
+        for (var r : registries) {
+            long t0 = System.nanoTime();
+            r.close();
+            long ms = (System.nanoTime() - t0) / 1_000_000;
+            if (ms > saveBound) failures.add(at + ": a close took " + ms + " ms");
+        }
+        assertEquals(List.of(), List.copyOf(failures), at);
+
+        // I3: a save for an app seen at most once a minute, by the test's clock, however the saves went
+        long minutes = Duration.between(start, now.get()).toMinutes();
+        for (int s = 0; s < servers; s++)
+            assertTrue(flushes.get(s).get() <= 1 + minutes, at + ": server " + s + " tried " + flushes.get(s).get()
+                    + " saves for apps seen in " + minutes + " minutes, of " + labels.get() + " labels");
+        // I4: a run of failed saves logged once, and nothing else logged
+        int failedRuns = 0;
+        for (int s = 0; s < servers; s++) {
+            List<String> log = logs.get(s);
+            long failing = log.stream().filter(l -> l.contains("couldn't save")).count();
+            long again = log.stream().filter(l -> l.contains("is saved again")).count();
+            assertEquals(log.size(), failing + again, at + ": " + log);
+            assertTrue(failing <= again + 1, at + ": a run of failures logged more than once: " + log);
+            failedRuns += (int) failing;
+        }
+        // I2: every registration answered 200 in the file, as one of the 200s it was answered
+        List<Map<String, Object>> onDisk = clients(file);
+        Map<String, Object> names = new HashMap<>();
+        for (var c : onDisk) assertNull(names.put((String) c.get("id"), c.get("name")), at + ": an id twice");
+        for (var e : answered.entrySet())
+            assertTrue(names.containsKey(e.getKey()) && e.getValue().contains(names.get(e.getKey())),
+                    at + ": " + e.getKey() + " is " + names.get(e.getKey()) + " in the file, answered " + e.getValue());
+        // and an app that registered through one server alone is in the file as that server holds it: its last 200
+        for (var r : registries)
+            for (var c : r.list())
+                if (((String) c.get("id")).startsWith("org.example.s"))
+                    assertEquals(c.get("name"), names.get((String) c.get("id")), at + ": " + c.get("id"));
+        // I5: at most 256, each passing the checks, as a server starting on it finds
+        assertTrue(onDisk.size() <= ClientRegistry.MAX_CLIENTS, at);
+        List<String> startLog = new ArrayList<>();
+        assertEquals(onDisk.size(), new ClientRegistry(file, clock, startLog::add).list().size(), at);
+        assertEquals(List.of(), startLog, at);
+        // nothing written but the file and its lock, no temporary file left
+        try (var files = Files.list(file.getParent())) {
+            assertEquals(Set.of(ClientRegistry.FILE, ClientRegistry.FILE + ".lock"),
+                    files.map(f -> f.getFileName().toString()).collect(java.util.stream.Collectors.toSet()), at);
+        }
+        try (var files = Files.list(roundDir)) { assertEquals(List.of(file.getParent()), files.toList(), at); }
+        return failedRuns;
+    }
+
+    @SuppressWarnings("unchecked")
+    static List<Map<String, Object>> clients(Path file) throws IOException {
+        return (List<Map<String, Object>>) ((Map<String, Object>) org.fornax4j.Json.parse(Files.readString(file)))
+                .get("clients");
+    }
+
+    /** Puts {@code what} at the lock path ("fifo", "folder", or "none"), while no save of this JVM is under way. */
+    static void lockPath(ReentrantReadWriteLock swap, Path lock, String what) throws Exception {
+        swap.writeLock().lock();
+        try {
+            Files.deleteIfExists(lock);
+            switch (what) {
+                case "fifo" -> assertEquals(0, new ProcessBuilder("mkfifo", lock.toString()).inheritIO().start().waitFor());
+                case "folder" -> Files.createDirectory(lock);
+                default -> { }
+            }
+        } finally {
+            swap.writeLock().unlock();
+        }
     }
 }
