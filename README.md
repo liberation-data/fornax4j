@@ -150,7 +150,7 @@ that builds (Maven activates its profiles by OS and arch):
         <dependency>
             <groupId>org.fornax4j</groupId>
             <artifactId>fornax-bom</artifactId>
-            <version>0.4.13</version>
+            <version>0.4.14</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -178,7 +178,7 @@ val fornaxNatives =
     if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64-metal" else "linux-x86_64-vulkan"
 
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.4.13"))
+    implementation(platform("org.fornax4j:fornax-bom:0.4.14"))
     implementation("org.fornax4j:fornax-llama")
     runtimeOnly("org.fornax4j:fornax-natives-$fornaxNatives")
 }
