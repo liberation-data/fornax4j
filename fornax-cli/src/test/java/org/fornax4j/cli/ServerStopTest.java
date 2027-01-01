@@ -93,6 +93,14 @@ class ServerStopTest {
         assertEquals(new Ran(1, "", "it can't wait until it is idle"), r);
     }
 
+    /** A server from before stop (#1452): exit 1 with its words, as any server not stopped. */
+    @Test void aServerThatPredatesStopIsExit1SayingWhy() {
+        Ran r = run(new StopResult(Outcome.PREDATES_STOP, 42, "this server (version 0.4.10, pid 42) predates stop: stop "
+                + "it with kill 42, or update Fornax4j", "0.4.10"));
+        assertEquals(new Ran(1, "", "this server (version 0.4.10, pid 42) predates stop: stop it with kill 42, or "
+                + "update Fornax4j"), r);
+    }
+
     @Test void deadlineMistakesAreRefused() {
         var none = new StopResult(Outcome.NOT_RUNNING, 0, "none");
         for (String[] args : List.of(new String[]{"--deadline", "5"}, new String[]{"--when-idle", "--deadline", "0"},

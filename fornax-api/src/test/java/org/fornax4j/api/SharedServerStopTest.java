@@ -187,12 +187,18 @@ class SharedServerStopTest {
         assertFalse(Files.exists(file()));
     }
 
-    /** A server from before the route: a 404, named with its version and pid, to stop by kill or update. */
+    /**
+     * A server from before the route: a 404, PREDATES_STOP (#1452) with its pid and version, so an app can tell the
+     * person what to do without reading the words; named with them too, to stop by kill or update.
+     */
     @Test void anOlderServerIsNamedWithKill() throws Exception {
         serve(Shutdown.PREDATES);
         long pid = ProcessHandle.current().pid();
         StopResult r = stop(Duration.ofSeconds(10));
-        assertEquals(new StopResult(Outcome.COULD_NOT_STOP, pid, "this server (version 0.4.5, pid " + pid
+        assertEquals(Outcome.PREDATES_STOP, r.outcome(), r.reason());
+        assertEquals(pid, r.pid());
+        assertEquals("0.4.5", r.version());
+        assertEquals(new StopResult(Outcome.PREDATES_STOP, pid, "this server (version 0.4.5, pid " + pid
                 + ") predates stop: stop it with kill " + pid + ", or update Fornax4j", "0.4.5"), r);
         assertFalse(r.gone());
         assertTrue(Files.exists(file()));

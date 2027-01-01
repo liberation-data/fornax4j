@@ -544,13 +544,20 @@ public final class StudioServer {
             placement.release();
             throw e;
         }
-        if (r.outcome() == SharedServer.StopResult.Outcome.COULD_NOT_STOP) placement.release();
+        if (!r.gone()) placement.release();   // it runs on: not stopped, or too old to stop (#1452)
         return r;
     }
 
-    /** {@code POST /api/server/stop}'s reply for {@code r}. */
+    /**
+     * {@code POST /api/server/stop}'s reply for {@code r}. A server too old to stop ({@code PREDATES_STOP}, fornax4j#1452)
+     * is {@code could_not_stop}, with its reason, which names its pid to stop it by: the outcomes this route has always
+     * given are the only ones a Studio app takes, and one it doesn't know it shows as an answer it can't read rather than
+     * the reason. Studio may take the finer outcome once every Studio app knows it.
+     */
     static Map<String, Object> stopped(SharedServer.StopResult r) {
-        return Json.obj("outcome", r.outcome().name().toLowerCase(java.util.Locale.ROOT), "pid", r.pid() > 0 ? r.pid() : null, "reason", r.reason());
+        var outcome = r.outcome() == SharedServer.StopResult.Outcome.PREDATES_STOP
+                ? SharedServer.StopResult.Outcome.COULD_NOT_STOP : r.outcome();
+        return Json.obj("outcome", outcome.name().toLowerCase(java.util.Locale.ROOT), "pid", r.pid() > 0 ? r.pid() : null, "reason", r.reason());
     }
 
     /**

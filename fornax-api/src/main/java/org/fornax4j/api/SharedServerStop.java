@@ -127,8 +127,8 @@ final class SharedServerStop {
                     + status + " without the answer to its challenge): another program may have its port now, so look "
                     + "again");
         if (status == 404)
-            return couldnt(s, "this server (version " + s.version() + ", pid " + s.pid() + ") predates stop: "
-                    + "stop it with kill " + s.pid() + ", or update Fornax4j");
+            return new StopResult(Outcome.PREDATES_STOP, s.pid(), "this server (version " + s.version() + ", pid "
+                    + s.pid() + ") predates stop: stop it with kill " + s.pid() + ", or update Fornax4j", s.version());
         if (status != 202)
             return couldnt(s, who + " refused to stop: POST /v1/shutdown answered " + status
                     + (status == 401 || status == 403 ? ", as it takes only the token in its server.json, which "

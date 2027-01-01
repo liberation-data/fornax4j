@@ -167,11 +167,11 @@ public final class SharedServer {
      *       {@code /health}.
      * </ol>
      *
-     * @return what was done, never null: {@link StopResult.Outcome#STOPPED}, {@link StopResult.Outcome#NOT_RUNNING}, or
-     *         {@link StopResult.Outcome#COULD_NOT_STOP} with the reason (a server too busy to prove itself, one from
-     *         before {@code POST /v1/shutdown}, which answers 404 and is named with its version and pid to stop by
-     *         {@code kill}, a refusal, one still there at the end of the wait, a config that isn't taken), each with
-     *         words for a person
+     * @return what was done, never null: {@link StopResult.Outcome#STOPPED}, {@link StopResult.Outcome#NOT_RUNNING},
+     *         {@link StopResult.Outcome#PREDATES_STOP} for a server from before {@code POST /v1/shutdown}, which
+     *         answers 404, with its version and pid to stop it by {@code kill}, or
+     *         {@link StopResult.Outcome#COULD_NOT_STOP} with the reason (a server too busy to prove itself, a refusal,
+     *         one still there at the end of the wait, a config that isn't taken), each with words for a person
      */
     public static StopResult stop(Options options) {
         return SharedServerStop.stop(Objects.requireNonNull(options, "options"), Environment.current());
@@ -239,7 +239,7 @@ public final class SharedServer {
     /**
      * What {@link #stop} did.
      *
-     * @param outcome stopped, not running, or couldn't stop it
+     * @param outcome stopped, not running, or not stopped, and why in kind ({@link Outcome})
      * @param pid     the server's process id, as its {@code server.json} names it, once the server proved itself; 0 when
      *                none proved itself
      * @param reason  what was done, or why not, in words for a person: never null, and never the token
@@ -267,7 +267,14 @@ public final class SharedServer {
              * Asked to stop when idle ({@link Stop#whenIdle}), the server is one from before that, which would stop
              * at once: it wasn't asked, and runs on. {@link StopResult#version()} says its version.
              */
-            CANNOT_STOP_WHEN_IDLE
+            CANNOT_STOP_WHEN_IDLE,
+            /**
+             * The server predates stopping ({@code POST /v1/shutdown} answered 404): it wasn't stopped, and runs on.
+             * {@link StopResult#pid()} and {@link StopResult#version()} name it, for the person to stop it by its
+             * pid ({@code kill}), or to update Fornax4j. Before 0.4.15 this was {@link #COULD_NOT_STOP}, told by its
+             * {@link StopResult#reason()} alone.
+             */
+            PREDATES_STOP
         }
 
         /** Whether no server runs now that {@link SharedServer#stop} has returned: stopped, or none running. */
@@ -1172,8 +1179,13 @@ public final class SharedServer {
         /** What {@link Fornax#shared} tells of each server it joins again ({@link Builder#onRejoin}); never null. */
         public Consumer<RunningServer> onRejoin() { return onRejoin; }
 
-        /** The range checked: {@link #versions}, or the default for this client. */
-        VersionRange range() { return range; }
+        /**
+         * The range of versions {@link SharedServer#connect} takes with these options: {@link #versions} read, or this
+         * client's default ({@link Builder#versions}); never null. An app checks an installed version against it
+         * ({@link VersionRange#contains}) before it offers a restart to run that version, by the same rule connect
+         * uses (F4J-001 Rule 4.4).
+         */
+        public VersionRange range() { return range; }
 
         /** How long past the timeout the launcher is given to exit ({@link SharedServer#EXIT_GRACE}). */
         Duration grace() { return grace; }
