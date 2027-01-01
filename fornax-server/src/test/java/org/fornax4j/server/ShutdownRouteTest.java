@@ -409,6 +409,20 @@ class ShutdownRouteTest {
      * A server closed another way while a stop waits for idle (the app that embeds it closes it): the wait's thread,
      * not a daemon, ends too, and doesn't keep the JVM.
      */
+    /**
+     * The stop threads once the wait's has started: it starts once the 202 is on its way, so a client may read the
+     * reply first.
+     */
+    static List<Thread> theWait() throws InterruptedException {
+        long until = System.nanoTime() + 10_000_000_000L;
+        List<Thread> threads = stopThreads();
+        while (threads.isEmpty() && System.nanoTime() < until) {
+            Thread.sleep(5);
+            threads = stopThreads();
+        }
+        return threads;
+    }
+
     @Test void aCloseElsewhereEndsTheWait() throws Exception {
         var engines = new StubEngines();
         engines.holdChats = new java.util.concurrent.CountDownLatch(1);
@@ -416,8 +430,7 @@ class ShutdownRouteTest {
         try {
             heldChat(s, engines);
             assertEquals(202, stopWith(s, "{\"when\": \"idle\"}").statusCode());
-            var waiting = Thread.getAllStackTraces().keySet().stream()
-                    .filter(t -> t.getName().equals("fornax-server-shutdown-request")).toList();
+            var waiting = theWait();
             assertEquals(1, waiting.size(), "one wait");
             assertFalse(waiting.getFirst().isDaemon());
             s.close(Duration.ofSeconds(1));
@@ -531,12 +544,36 @@ class ShutdownRouteTest {
         try {
             heldChat(s, engines);
             assertEquals(202, stopWith(s, "{\"when\": \"idle\"}").statusCode());
-            var waits = Thread.getAllStackTraces().keySet().stream()
-                    .filter(t -> t.getName().equals("fornax-server-shutdown-request")).toList();
+            var waits = theWait();
             assertEquals(1, waits.size(), "the wait's thread: " + waits);
             waits.getFirst().interrupt();
             closes(s);
         } finally { engines.holdChats.countDown(); }
+    }
+
+    /**
+     * An interrupt that lands while the wait looks at what's under way, rather than while it sleeps, is held off the
+     * close too, as one caught from the sleep is: else the close's own waits (the plugins', the models' unloading) are
+     * cut short.
+     */
+    @Test void anInterruptDuringALookDoesntCutTheCloseShort() throws Exception {
+        var closedInterrupted = new java.util.concurrent.CompletableFuture<Boolean>();
+        var engines = new StubEngines() {
+            @Override public List<Engines.Underway> underway() {
+                if (Thread.currentThread().getName().equals("fornax-server-shutdown-request"))
+                    Thread.currentThread().interrupt();
+                return super.underway();
+            }
+
+            @Override public List<org.fornax4j.ModelPool.Entry> close(Duration timeout) {
+                closedInterrupted.complete(Thread.currentThread().isInterrupted());
+                return super.close(timeout);
+            }
+        };
+        var s = start(builder().engines(engines).shutdownTimeout(Duration.ofSeconds(1)));
+        assertEquals(202, stopWith(s, "{\"when\": \"idle\"}").statusCode());
+        closes(s);
+        assertFalse(closedInterrupted.get(10, java.util.concurrent.TimeUnit.SECONDS), "the close ran interrupted");
     }
 
     @Test void badBodiesAreA400AndStopNothing() throws Exception {

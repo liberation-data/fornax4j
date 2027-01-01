@@ -1215,12 +1215,17 @@ public final class FornaxServer implements AutoCloseable {
         return t;
     }
 
-    /** The close a stop request asked for, logging a failure: it has ended all the same, and {@link #await} returns. */
+    /**
+     * The close a stop request asked for, logging a failure: it has ended all the same, and {@link #await} returns. An
+     * interrupt of this thread (nothing here does, but an app that embeds the server can) is held off it and kept for
+     * after: it would cut the close's waits short, and the discovery file's release with them.
+     */
     private void stopAsAsked() {
+        boolean interrupted = Thread.interrupted();
         try { stop(shutdownTimeout); }
         catch (RuntimeException | Error e) {
             log.accept("error stopping, as asked (POST " + SHUTDOWN_PATH + "): " + e);
-        }
+        } finally { if (interrupted) Thread.currentThread().interrupt(); }
     }
 
     /**
