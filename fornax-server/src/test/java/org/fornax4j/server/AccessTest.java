@@ -4753,6 +4753,24 @@ class AccessTest {
     }
 
     /**
+     * {@code GET /v1/clients} lists the apps registered to a caller that may observe the server, and none to one that
+     * may not: the apps are other callers' too. Registering needs no observe.
+     */
+    @Test void theAppsAreListedOnlyToAnObserver() throws Exception {
+        withRules();
+        decide = (c, a) -> a.kind().equals("observe") ? Decision.refuse("not an operator") : Decision.allow();
+        assertEquals(200, sendLabelled("POST", "/v1/clients", "{\"id\": \"org.example.app\", \"name\": \"App\", "
+                + "\"versions\": \"0.4\"}", "alice").statusCode());
+        var r = sendAs("GET", "/v1/clients", null, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(List.of(), object(r).get("clients"), "not an observer");
+        decide = (c, a) -> Decision.allow();
+        var listed = org.fornax4j.api.internal.Json.list(object(sendAs("GET", "/v1/clients", null, "alice")).get("clients"));
+        assertEquals(1, listed.size(), listed.toString());
+        assertEquals("org.example.app", ((Map<?, ?>) listed.getFirst()).get("id"));
+    }
+
+    /**
      * An id not registered, garbage, or the header sent twice gives a null client, and none of it is logged: a label is
      * only ever a registered id.
      */

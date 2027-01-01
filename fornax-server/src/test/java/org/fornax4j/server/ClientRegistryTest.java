@@ -385,6 +385,29 @@ class ClientRegistryTest {
         }
     }
 
+    /**
+     * A save that fails (here, a file where the registry's folder should be) is tried again for an app seen at most once
+     * a minute, as a save that works is: not by every request that names an app, each on a thread of its own.
+     */
+    @Test void aFailingSaveIsntTriedAgainByEveryLabelledRequest() throws Exception {
+        Files.writeString(file().getParent(), "not a folder");
+        var saves = new java.util.concurrent.atomic.AtomicInteger();
+        var r = new ClientRegistry(file(), clock, logged::add, run -> {
+            saves.incrementAndGet();
+            run.run();
+        }, DataFiles::moveOver);
+        r.register(app("org.example.app"));
+        assertEquals(1, logged.size(), logged.toString());
+        for (int i = 0; i < 5; i++) {
+            later(Duration.ofSeconds(1));
+            assertEquals("org.example.app", r.label(List.of("org.example.app")));
+        }
+        assertEquals(0, saves.get(), "within a minute of the failed save");
+        later(Duration.ofMinutes(1));
+        r.label(List.of("org.example.app"));
+        assertEquals(1, saves.get(), "a minute on, tried again");
+    }
+
     /** Something other than a file at {@code clients.json.lock} (a FIFO, which opening would wait on): a failed save. */
     @Test @DisabledOnOs(OS.WINDOWS) void aLockThatIsntAFileIsRefusedNotWaitedOn() throws Exception {
         Files.createDirectories(file().getParent());

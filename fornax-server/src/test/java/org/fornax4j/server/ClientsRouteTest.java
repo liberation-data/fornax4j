@@ -192,6 +192,10 @@ class ClientsRouteTest {
         register(APP);
         now.set(now.get().plus(Duration.ofMinutes(10)));
         assertEquals(401, send("GET", "/v1/models", null, "Fornax4j-Client", "org.example.app").statusCode());
+        assertEquals(401, send("HEAD", "/v1/models", null, "Fornax4j-Client", "org.example.app").statusCode());
+        assertEquals(401, send("OPTIONS", "/v1/models", null, "Fornax4j-Client", "org.example.app").statusCode());
+        assertEquals(405, send("OPTIONS", "/v1/models", null, "Authorization", "Bearer " + KEY,
+                "Fornax4j-Client", "org.example.app").statusCode(), "a method the route hasn't: no request let in");
         assertEquals(false, listed().getFirst().get("connected"));
     }
 

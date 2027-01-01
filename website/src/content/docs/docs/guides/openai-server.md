@@ -2102,7 +2102,7 @@ are registered is a `409` (`too_many_clients`). Other fields are dropped.
   "registered": "2027-01-02T09:00:00Z", "lastSeen": "2027-01-02T09:41:00Z", "connected": true}]}
 ```
 
-`appVersion` is `null` for an app that gave none. `lastSeen` is when the server last saw the app, to the minute: at its
+`appVersion` is `null` for an app that gave none. `lastSeen` is when the server last saw the app, within a minute: at its
 registration, and at each request that names it. `connected` is whether that was in the last 5 minutes, by the
 server's clock. The list has no work and no usage in it. Where an [access policy](/docs/guides/server-plugins/) doesn't
 let the caller observe the server, the list is empty.

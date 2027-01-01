@@ -386,10 +386,14 @@ final class ClientRegistry implements AutoCloseable {
         }
     }
 
-    /** A save that failed: what it held ({@code mine}) kept for the next, and a run of failures logged once. */
+    /**
+     * A save that failed: what it held ({@code mine}) kept for the next, and a run of failures logged once. It counts
+     * as a save for when an app seen saves next ({@link #label}): a minute on, not at every request that names one.
+     */
     private void failed(Exception e, Set<String> mine) {
         boolean was;
         synchronized (this) {
+            lastSave = now();
             dirty = true;
             registeredSince.addAll(mine);
             was = saveFailing;
