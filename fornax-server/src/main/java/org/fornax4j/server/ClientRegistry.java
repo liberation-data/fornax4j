@@ -10,6 +10,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -25,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 
@@ -49,7 +51,9 @@ import java.util.function.Consumer;
  * another's registration, nor writes an app's older entry over its newer one. A registration saves at once; {@code lastSeen} is kept in memory, moved on
  * at most once a minute per app ({@link #SEEN_EVERY}), and saved lazily: with the next registration, by the first
  * request a minute or more after the last save (on a thread of its own, never the request's), and on close. A save that
- * fails is logged once until one works again, and what it held stays in memory.
+ * fails is logged once until one works again, and what it held stays in memory; so does one that finds the lock held
+ * longer than {@link #LOCK_WAIT} (a wedged server: a crashed one lets go as it ends), or something other than a file at
+ * {@code clients.json.lock}, so neither a registration's request nor the server's stop waits without end.
  *
  * <p>It lists no work and no usage. The label a request gives ({@value Clients#HEADER}, {@link #label}) counts only as
  * a registered id, so no free text from a request goes anywhere. Thread-safe.
@@ -65,6 +69,11 @@ final class ClientRegistry implements AutoCloseable {
     static final Duration SEEN_EVERY = Duration.ofMinutes(1);
     /** How recently an app is seen to be {@code connected}. */
     static final Duration CONNECTED = Duration.ofMinutes(5);
+    /**
+     * The most a save waits for {@code clients.json.lock}: another server that holds it that long is wedged (a crashed
+     * one lets go as it ends), and a registration waits on its request thread, a close on the server's stop.
+     */
+    static final Duration LOCK_WAIT = Duration.ofSeconds(5);
 
     /** One app, as registered; its times to the second, as the file has them. */
     private record Entry(String id, String name, String versions, String appVersion, Instant registered,
@@ -94,6 +103,8 @@ final class ClientRegistry implements AutoCloseable {
     /** Where a save for an app seen runs: a virtual thread of its own, or a test's. */
     private final Executor flusher;
     private final DataFiles.Mover mover;
+    /** {@link #LOCK_WAIT}, or a test's. */
+    private final Duration lockWait;
     /** The apps, in the order first registered. Under this object's lock. */
     private final Map<String, Entry> entries = new LinkedHashMap<>();
     /**
@@ -112,7 +123,7 @@ final class ClientRegistry implements AutoCloseable {
     private boolean dirty;
     private Instant lastSave;
     private boolean flushing;
-    /** Whether the last save failed, so that a run of failures is logged once. Under {@link #WRITING}. */
+    /** Whether the last save failed, so that a run of failures is logged once. Under this object's lock. */
     private boolean saveFailing;
 
     /** The registry in {@code file} (in memory alone for null), read now; saved for an app seen on a thread apart. */
@@ -125,11 +136,18 @@ final class ClientRegistry implements AutoCloseable {
      * files renamed into place by {@code mover}.
      */
     ClientRegistry(Path file, InstantSource clock, Consumer<String> log, Executor flusher, DataFiles.Mover mover) {
+        this(file, clock, log, flusher, mover, LOCK_WAIT);
+    }
+
+    /** {@link #ClientRegistry(Path, InstantSource, Consumer, Executor, DataFiles.Mover)}, waiting {@code lockWait}. */
+    ClientRegistry(Path file, InstantSource clock, Consumer<String> log, Executor flusher, DataFiles.Mover mover,
+                   Duration lockWait) {
         this.file = file;
         this.clock = clock;
         this.log = log;
         this.flusher = flusher;
         this.mover = mover;
+        this.lockWait = lockWait;
         Loaded loaded = file == null ? null : read(true);
         if (loaded != null) entries.putAll(loaded.entries());
         this.writable = loaded == null || loaded.writable();
@@ -299,14 +317,41 @@ final class ClientRegistry implements AutoCloseable {
     private void save() {
         if (file == null) return;
         Set<String> mine = Set.of();
-        WRITING.lock();   // first: a save under way is waited for, as close must
+        // first: a save under way is waited for, as close must; but for a bounded time, as it waits a bounded time for
+        // the file lock. Then this JVM's saves one at a time, and the file lock keeping other processes out
+        try {
+            if (!WRITING.tryLock(lockWait.toNanos() * 2, TimeUnit.NANOSECONDS)) {
+                failed(new IOException("another save in this process took over " + lockWait.toMillis() * 2 + " ms"),
+                        mine);
+                return;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            failed(new IOException("interrupted waiting for another save"), mine);
+            return;
+        }
         try {
             synchronized (this) { if (!writable || !dirty) return; }
             Path dir = file.toAbsolutePath().getParent();
             Files.createDirectories(dir);
-            try (FileChannel lock = FileChannel.open(dir.resolve(file.getFileName() + ".lock"), Set.<OpenOption>of(
+            Path lockFile = dir.resolve(file.getFileName() + ".lock");
+            // a FIFO there would hold the open up until someone reads it: a regular file or none, never a link
+            try {
+                if (!Files.readAttributes(lockFile, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS)
+                        .isRegularFile())
+                    throw new IOException(lockFile + " isn't a regular file");
+            } catch (NoSuchFileException e) { /* made now */ }
+            try (FileChannel lock = FileChannel.open(lockFile, Set.<OpenOption>of(
                     StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS), ownerOnly(dir))) {
-                lock.lock();   // released as the channel closes
+                // released as the channel closes; a server that crashed let go as it ended, one that holds it this
+                // long is wedged, and this save fails rather than hold up the request or the stop that made it
+                long end = System.nanoTime() + lockWait.toNanos();
+                while (lock.tryLock() == null) {
+                    if (System.nanoTime() - end >= 0)
+                        throw new IOException("another process has held " + lockFile + " for over "
+                                + lockWait.toMillis() + " ms");
+                    Thread.sleep(20);
+                }
                 Loaded onDisk = read(false);
                 Map<String, Object> doc;
                 synchronized (this) {
@@ -328,21 +373,32 @@ final class ClientRegistry implements AutoCloseable {
                 }
                 DataFiles.writeOwnerOnlyOwnTemp(file, doc, mover);
             }
-            if (saveFailing) log.accept("the client registry in " + file + " is saved again");
-            saveFailing = false;
+            boolean was;
+            synchronized (this) { was = saveFailing; saveFailing = false; }
+            if (was) log.accept("the client registry in " + file + " is saved again");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            failed(new IOException("interrupted waiting for " + file.getFileName() + ".lock"), mine);
         } catch (IOException | RuntimeException e) {
-            synchronized (this) {
-                dirty = true;
-                registeredSince.addAll(mine);
-            }
-            if (!saveFailing)
-                log.accept("warning: couldn't save the client registry in " + file + " (" + DataFiles.reason(e)
-                        + "): the apps registered are kept until the server stops, and the next registration "
-                        + "saves them again");
-            saveFailing = true;
+            failed(e, mine);
         } finally {
             WRITING.unlock();
         }
+    }
+
+    /** A save that failed: what it held ({@code mine}) kept for the next, and a run of failures logged once. */
+    private void failed(Exception e, Set<String> mine) {
+        boolean was;
+        synchronized (this) {
+            dirty = true;
+            registeredSince.addAll(mine);
+            was = saveFailing;
+            saveFailing = true;
+        }
+        if (!was)
+            log.accept("warning: couldn't save the client registry in " + file + " (" + DataFiles.reason(e)
+                    + "): the apps registered are kept until the server stops, and the next registration "
+                    + "saves them again");
     }
 
     /** Owner-only from the start, where {@code dir}'s file system has POSIX modes; as the folder gives elsewhere. */

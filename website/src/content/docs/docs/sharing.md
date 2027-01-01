@@ -516,7 +516,8 @@ The file is the server's to write, in the account's Fornax4j folder beside the i
 (`~/.local/share/fornax/clients.json`, on Linux and macOS), or in the server's data folder where there is no such
 folder (Windows, for now); readable by the account alone, and written whole, so a reader finds the old file or the new.
 Every server on the account may write it: each merges its changes into the file as it is, under `clients.json.lock`
-beside it, so none writes over another's registrations. `lastSeen` moves on at most once a minute for each app. A server that can't read the file, or finds another format,
+beside it, so none writes over another's registrations; it waits for the lock a few seconds at most, and keeps
+its changes in memory for its next save when another holds it longer. `lastSeen` moves on at most once a minute for each app. A server that can't read the file, or finds another format,
 starts with no apps registered, and never writes over a format it doesn't know:
 
 ```json

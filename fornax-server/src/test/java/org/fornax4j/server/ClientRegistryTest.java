@@ -345,6 +345,58 @@ class ClientRegistryTest {
         assertEquals(2, r.list().size());
     }
 
+    /**
+     * Another server that holds {@code clients.json.lock} and doesn't let go (wedged, not crashed): a registration, on
+     * its request thread, and the server's close wait a bounded time, then keep the app in memory and log it once.
+     */
+    @Test void aLockHeldWithoutEndHoldsNeitherARegistrationNorCloseUp() throws Exception {
+        Files.createDirectories(file().getParent());
+        Path lock = file().resolveSibling(ClientRegistry.FILE + ".lock");
+        Path src = Files.writeString(dir.resolve("Holder.java"), """
+                class Holder {
+                    public static void main(String[] a) throws Exception {
+                        try (var ch = java.nio.channels.FileChannel.open(java.nio.file.Path.of(a[0]),
+                                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE)) {
+                            ch.lock();
+                            System.out.println("locked");
+                            System.out.flush();
+                            System.in.read();   // until the test ends
+                        }
+                    }
+                }
+                """);
+        Process holder = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                src.toString(), lock.toString()).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        try {
+            assertEquals("locked", holder.inputReader().readLine());
+            var r = new ClientRegistry(file(), clock, logged::add, Runnable::run, DataFiles::moveOver,
+                    Duration.ofMillis(200));
+            assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+                assertEquals("org.example.app", r.register(app("org.example.app")).get("id"));
+                r.register(app("org.example.other"));
+                r.close();
+            });
+            assertEquals(2, r.list().size(), "kept in memory");
+            assertFalse(Files.exists(file()), "nothing written under another's lock");
+            assertEquals(1, logged.size(), logged.toString());
+            assertTrue(logged.getFirst().contains("clients.json.lock"), logged.toString());
+        } finally {
+            holder.destroyForcibly().waitFor();
+        }
+    }
+
+    /** Something other than a file at {@code clients.json.lock} (a FIFO, which opening would wait on): a failed save. */
+    @Test @DisabledOnOs(OS.WINDOWS) void aLockThatIsntAFileIsRefusedNotWaitedOn() throws Exception {
+        Files.createDirectories(file().getParent());
+        Path lock = file().resolveSibling(ClientRegistry.FILE + ".lock");
+        assertEquals(0, new ProcessBuilder("mkfifo", lock.toString()).inheritIO().start().waitFor());
+        var r = registry();
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> r.register(app("org.example.app")));
+        assertEquals(1, r.list().size(), "kept in memory");
+        assertFalse(Files.exists(file()));
+        assertEquals(1, logged.size(), logged.toString());
+    }
+
     @Test void connectedIsSeenInTheLastFiveMinutes() {
         var r = registry();
         r.register(app("org.example.app"));

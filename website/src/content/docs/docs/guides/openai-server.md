@@ -2118,7 +2118,9 @@ it, in the account's Fornax4j folder beside the install record (`~/.local/share/
 macOS), or in its data directory where there is no such folder (Windows, for now). It writes the file whole, readable
 by the account alone, at each registration, and saves `lastSeen` lazily, at most once a minute. Every server on the
 account may share the file (a second one beside Studio's, say), so each save reads it again under `clients.json.lock`
-and merges in what this server changed: no server writes over another's registrations. A file it can't read,
+and merges in what this server changed: no server writes over another's registrations. It waits for that lock 5 s at
+most, so a wedged server holds up neither a registration nor a stop; the changes then wait in memory for the next
+save. A file it can't read,
 or one of a format it doesn't know, is logged, and the server starts with no apps registered; one of another format
 (a newer Fornax4j's) is never written over. A server embedded in an app keeps the registry in memory unless
 `FornaxServer.Builder.clientsFile` names a file.
