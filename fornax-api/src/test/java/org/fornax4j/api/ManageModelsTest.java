@@ -15,6 +15,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -38,6 +40,8 @@ class ManageModelsTest {
     @BeforeEach
     void start() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        // its handlers off the dispatcher thread, which stop joins with no timeout (#1290)
+        server.setExecutor(Executors.newCachedThreadPool(Thread.ofPlatform().daemon().factory()));
         server.createContext("/", this::handle);
         server.start();
         url = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
@@ -49,7 +53,7 @@ class ManageModelsTest {
             + "\"idle_minutes\":15}";
 
     @AfterEach
-    void stop() { server.stop(0); }
+    void stop() { server.stop(0); ((ExecutorService) server.getExecutor()).shutdownNow(); }
 
     private void handle(HttpExchange ex) throws IOException {
         byte[] body = ex.getRequestBody().readAllBytes();
@@ -178,6 +182,30 @@ class ManageModelsTest {
         }
     }
 
+    /**
+     * The listing says where each loaded model runs ({@code runs_on}, #1436): a plain string, as {@code kind} is; null
+     * where the server leaves it out (a model not loaded, or a server from before it was listed) or gives a blank.
+     */
+    @Test
+    void theListingSaysWhereEachModelRuns() {
+        reply("GET /v1/models", 200, "{\"object\":\"list\",\"data\":["
+                + "{\"id\":\"bge-m3\",\"kind\":\"embedding\",\"state\":{\"status\":\"loaded\"},\"runs_on\":\"cpu\"},"
+                + "{\"id\":\"qwen3-4b\",\"kind\":\"chat\",\"state\":{\"status\":\"loaded\"},\"runs_on\":\"gpu\"},"
+                + "{\"id\":\"older\",\"state\":{\"status\":\"loaded\"}},{\"id\":\"blank\",\"runs_on\":\" \"},"
+                + "{\"id\":\"odd\",\"runs_on\":7}]}");
+        try (Fornax fornax = remote()) {
+            Map<String, String> runsOn = new java.util.HashMap<>();
+            for (ModelInfo m : fornax.models()) runsOn.put(m.id(), m.runsOn());
+            assertEquals(ModelInfo.CPU, runsOn.get("bge-m3"));
+            assertEquals(ModelInfo.GPU, runsOn.get("qwen3-4b"));
+            assertNull(runsOn.get("older"));
+            assertNull(runsOn.get("blank"));
+            assertNull(runsOn.get("odd"));
+        }
+        assertNull(new ModelInfo("m", Set.of(), ModelInfo.State.LOADED, 0, -1, -1, false, null, -1, -1, "chat", null,
+                List.of()).runsOn(), "a ModelInfo made as before: not known");
+    }
+
     /** A reply to a model route that isn't a model is the server's fault, not a model of no name. */
     @Test
     void anAnswerThatIsntAModelIsTheServersFault() {
@@ -213,6 +241,13 @@ class ManageModelsTest {
                 + "\"pin_cap_bytes\":\"512\"}");
         reply("POST /v1/models/negcap/pin", 409, "{\"error\":{\"message\":\"no room\",\"code\":\"insufficient_memory\"},"
                 + "\"pin_cap_bytes\":-5}");
+        reply("POST /v1/models/unseen/pin", 409, "{\"error\":{\"message\":\"the model can't be pinned\","
+                + "\"code\":\"insufficient_memory\"},\"needed_bytes\":600,\"holders\":[],\"limit\":\"pin_cap\","
+                + "\"visible_holders_bytes\":0}");
+        reply("POST /v1/models/full/load", 409, "{\"error\":{\"message\":\"no room\",\"code\":\"insufficient_memory\"},"
+                + "\"needed_bytes\":600,\"available_bytes\":0,\"budget_bytes\":1024,\"limit\":\"budget\"}");
+        reply("POST /v1/models/later/load", 409, "{\"error\":{\"message\":\"no room\",\"code\":\"insufficient_memory\"},"
+                + "\"pin_cap_bytes\":512,\"limit\":\"something_newer\"}");
         reply("POST /v1/models/odd/load", 404, "{\"error\":{\"message\":\"no such endpoint\",\"code\":\"not_found\"}}");
         reply("POST /v1/chat/completions", 409, "{\"error\":{\"message\":\"qwen3-4b is not loaded; load it first (it needs 2.5 GB)\","
                 + "\"type\":\"invalid_request_error\",\"param\":\"model\",\"code\":\"model_not_loaded\"},\"id\":\"qwen3-4b\","
@@ -243,6 +278,20 @@ class ManageModelsTest {
             var capped = assertThrows(NoRoomException.class, () -> fornax.pin("capped"));
             assertEquals(512, capped.pinCapBytes(), "the pin cap's refusal");
             assertEquals(512, capped.available(), "what is left of the cap");
+            // limit: read where the server says it; from a server from before it, worked out from pin_cap_bytes
+            assertEquals(NoRoomException.BUDGET, noRoom.limit(), "an old server's budget refusal");
+            assertEquals(NoRoomException.PIN_CAP, capped.limit(), "an old server's pin-cap refusal, by its pin_cap_bytes");
+            assertEquals(NoRoomException.BUDGET, bare.limit());
+            var unseen = assertThrows(NoRoomException.class, () -> fornax.pin("unseen"));
+            assertEquals(NoRoomException.PIN_CAP, unseen.limit(), "said, with the totals left out");
+            assertEquals(-1, unseen.pinCapBytes());
+            assertEquals(-1, unseen.available(), "left out: not said, not 0 free");
+            assertEquals(-1, bare.available(), "a server that doesn't say");
+            assertEquals(600, unseen.needed());
+            assertEquals(0, assertThrows(NoRoomException.class, () -> fornax.load("full")).available(),
+                    "said as 0: nothing free, not left out");
+            assertEquals("something_newer", assertThrows(NoRoomException.class, () -> fornax.load("later")).limit(),
+                    "a later server's value, kept");
             assertEquals(-1, assertThrows(NoRoomException.class, () -> fornax.pin("oddcap")).pinCapBytes(),
                     "a pin cap that isn't a number isn't one");
             assertEquals(-1, assertThrows(NoRoomException.class, () -> fornax.pin("negcap")).pinCapBytes(),
@@ -309,6 +358,11 @@ class ManageModelsTest {
         reply("GET /v1/models/object/estimate", 200, fits);
         reply("GET /v1/models/fitswhy/estimate", 200,
                 "[" + fits.replace("}", ",\"reason\":\"insufficient_memory\"}") + "]");
+        reply("GET /v1/models/nothingfree/estimate", 200, "[" + fits.replace("\"available_bytes\":50", "\"available_bytes\":0")
+                .replace("\"pinned_bytes\":20", "\"pinned_bytes\":0") + "]");
+        // as told to a caller its access policy doesn't let see the server's memory: the totals left out read as -1, not 0
+        reply("GET /v1/models/reduced/estimate", 200,
+                "[{\"context_length\":4096,\"memory_bytes\":10,\"fits\":true,\"pin_fits\":true}]");
         try (Fornax fornax = remote()) {
             assertEquals(List.of(new ContextEstimate(4096, 10, true, 100, 50, null, true, null, 50, 20)),
                     fornax.estimate("a", 4096));
@@ -328,6 +382,10 @@ class ManageModelsTest {
             assertThrows(IllegalStateException.class, () -> fornax.estimate("object", 4096));
             assertEquals(List.of(new ContextEstimate(4096, 10, true, 100, 50, null, true, null, 50, 20)),
                     fornax.estimate("fitswhy", 4096));
+            assertEquals(List.of(new ContextEstimate(4096, 10, true, 100, 0, null, true, null, 50, 0)),
+                    fornax.estimate("nothingfree", 4096), "a total said as 0 is 0, not left out");
+            assertEquals(List.of(new ContextEstimate(4096, 10, true, -1, -1, null, true, null, -1, -1)),
+                    fornax.estimate("reduced", 4096), "without the server-wide totals, not said (#1222)");
         }
         assertThrows(IllegalArgumentException.class, () -> new ContextEstimate(4096, 10, true, 100, 50,
                 ContextEstimate.Reason.INSUFFICIENT_MEMORY, true, null, 50, 20));
@@ -336,6 +394,41 @@ class ManageModelsTest {
         assertEquals("pin_cap_exceeded", ContextEstimate.Reason.PIN_CAP_EXCEEDED.code());
         assertEquals(ContextEstimate.Reason.PIN_CAP_EXCEEDED, ContextEstimate.Reason.of("pin_cap_exceeded"));
         assertTrue(requests.contains("GET /v1/models/short/estimate Bearer k1"), requests.toString());
+    }
+
+    /**
+     * An estimate says how it was sized and what the model's download takes of the disk (#1408): a catalogue model not
+     * downloaded is sized from the catalogue, with what its download needs, the bytes free and whether they hold it. A
+     * way of sizing this client doesn't know is null; the free bytes a server left out (a caller its policy doesn't let
+     * observe it) are -1; a server from before the fields says none, for a model on disk, sized from its files.
+     */
+    @Test
+    void anEstimateSaysHowItWasSizedAndWhatTheDiskHas() {
+        String base = "{\"context_length\":4096,\"memory_bytes\":5000,\"fits\":false,\"budget_bytes\":100,"
+                + "\"available_bytes\":50,\"reason\":\"insufficient_memory\",\"pin_fits\":false,"
+                + "\"pin_reason\":\"pin_cap_exceeded\",\"pin_cap_bytes\":50,\"pinned_bytes\":20";
+        reply("GET /v1/models/measured/estimate", 200, "[" + base + ",\"sized\":\"measured\",\"download_bytes\":3000,"
+                + "\"disk_free_bytes\":2000,\"disk_fits\":false}]");
+        reply("GET /v1/models/estimated/estimate", 200, "[" + base + ",\"sized\":\"estimated\",\"download_bytes\":3000,"
+                + "\"disk_fits\":true}]");
+        reply("GET /v1/models/novel/estimate", 200, "[" + base + ",\"sized\":\"guessed\",\"download_bytes\":0,"
+                + "\"disk_free_bytes\":9000,\"disk_fits\":true}]");
+        try (Fornax fornax = remote()) {
+            var notFits = ContextEstimate.Reason.INSUFFICIENT_MEMORY;
+            var pinCap = ContextEstimate.Reason.PIN_CAP_EXCEEDED;
+            assertEquals(List.of(new ContextEstimate(4096, 5000, false, 100, 50, notFits, false, pinCap, 50, 20,
+                    ContextEstimate.Sizing.MEASURED, 3000, 2000, false)), fornax.estimate("measured", 4096));
+            assertEquals(List.of(new ContextEstimate(4096, 5000, false, 100, 50, notFits, false, pinCap, 50, 20,
+                    ContextEstimate.Sizing.ESTIMATED, 3000, -1, true)), fornax.estimate("estimated", 4096),
+                    "the free bytes left out: not known");
+            assertNull(fornax.estimate("novel", 4096).getFirst().sized(), "a way this client doesn't know");
+        }
+        assertEquals("measured", ContextEstimate.Sizing.MEASURED.code());
+        assertEquals(ContextEstimate.Sizing.FILES, ContextEstimate.Sizing.of("files"));
+        assertNull(ContextEstimate.Sizing.of("guessed"));
+        var old = new ContextEstimate(4096, 10, true, 100, 50, null, true, null, 50, 20);
+        assertEquals(List.of(ContextEstimate.Sizing.FILES, 0L, -1L, true),
+                List.of(old.sized(), old.downloadBytes(), old.diskFreeBytes(), old.diskFits()), "as a model on disk");
     }
 
     /**

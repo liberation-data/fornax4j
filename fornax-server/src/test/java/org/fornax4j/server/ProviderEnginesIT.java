@@ -1,6 +1,8 @@
 package org.fornax4j.server;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.fornax4j.Audio;
 import org.fornax4j.ModelPool;
 import org.fornax4j.hub.FornaxHub;
@@ -31,7 +33,12 @@ import static org.fornax4j.Json.get;
  * base.en and FLUX.2 klein, each skipped unless it is in the Hugging Face cache. The contract suite's Remote*IT check
  * the routes against the in-process side; these check what only the server does: warm through the runtime, the WAV it
  * sends, the whole transcript, and close() stopping what is under way.
+ * <p>
+ * 30 minutes a test, not the build's 10 (#1290): a close test waits up to 5 minutes for its model to load and its call
+ * to get under way, then up to 90 s for close and 20 s for the call, and closeStopsAnImageUnderWay has run out that
+ * first wait (300 s). Its own bound's message says more than a JUnit timeout would.
  */
+@Timeout(value = 30, unit = TimeUnit.MINUTES)
 class ProviderEnginesIT {
     static final HttpClient HTTP = HttpClient.newHttpClient();
 
@@ -52,6 +59,7 @@ class ProviderEnginesIT {
      * Started with Kokoro and whisper, which warm loads through the runtime: the speech is a stereo 16-bit WAV with the
      * same samples on both sides, and transcribed (verbose_json) it has its words with their times.
      */
+    @Models({"kokoro", "whisper-base.en"})
     @Test void speechAndItsTranscriptOverHttp() throws Exception {
         assumeSpeechAndWhisper();
         List<String> logged = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -106,6 +114,7 @@ class ProviderEnginesIT {
     }
 
     /** A long transcription under way is stopped by close(), which doesn't wait for its end, and the call fails. */
+    @Models({"kokoro", "whisper-base.en"})
     @Test void closeStopsATranscriptionUnderWay() throws Exception {
         assumeSpeechAndWhisper();
         Audio said;
@@ -126,6 +135,7 @@ class ProviderEnginesIT {
     }
 
     /** An image under way is stopped by close() at its next step, and the call fails. */
+    @Models("flux2-klein")
     @Test void closeStopsAnImageUnderWay() throws Exception {
         assumeTrue(FornaxHub.standard().status(ModelCatalog.require("flux2-klein")).available(), "not downloaded: fornax pull flux2-klein");
         var e = engines();

@@ -25,12 +25,13 @@ import java.util.concurrent.FutureTask;
  * gives them; {@link #kinds}): each it serves for chat as a chat model, and those that also see as vision models too;
  * each it serves for embeddings as an embedding model (fornax-studio#102); each that draws or edits images as an image
  * model (its {@code capabilities} say which: {@code image}, {@code image_edit}, or both); and each it serves for songs,
- * speech, transcription, stems or reranking as a model of that kind (#558). Studio runs chat, vision, image, song and
- * transcription models there (fornax-studio#143); the rest (speech, stems, rerank) it loads, unloads and pins there,
- * for the server's other clients (a Desk host's apps), and nothing runs on this computer instead. Video, which a server
- * serves since #554, isn't listed yet: Studio makes clips on this computer alone. Each is listed by an id of its kind and its name: one of this computer's presets' own id where the server's model is one of them,
+ * video, speech, transcription, stems or reranking as a model of that kind (#558). Studio runs chat, vision, image,
+ * song, video (#1206) and transcription models there (fornax-studio#143); the rest (speech, stems, rerank) it loads,
+ * unloads and pins there, for the server's other clients (a Desk host's apps), and nothing runs on this computer
+ * instead. Each is listed by an id of its kind and its name: one of this computer's presets' own id where the server's model is one of them,
  * whatever the server's spelling of it ({@code chat:qwen3-4b}, {@code vision:qwen3-vl-4b}, {@code image:qwen-image-2512},
- * {@code song:acestep-turbo}, {@code transcription:whisper-base.en}, as this computer's are), else a catalogue set's id
+ * {@code song:acestep-turbo}, {@code video:ltx-2.5-distilled}, {@code transcription:whisper-base.en}, as this computer's
+ * are), else a catalogue set's id
  * or the server's name ({@code chat:org/name:Q4_K_M}, {@code embedding:qwen3-embedding-0.6b}, {@code speech:kokoro}),
  * with its {@code capabilities} as the server says them, in its spelling. The list is asked
  * with a short wait ({@link Placement#checkTimeout}): the page polls it. A model's state is the server's: loaded, loading, downloading
@@ -40,9 +41,9 @@ import java.util.concurrent.FutureTask;
  *
  * <p>A listed model is loaded, unloaded, pinned and unpinned on the server, through its model routes (fornax-api's
  * {@code Fornax.load}, {@code unload}, {@code pin} and {@code unpin}, through {@link Placement#manage}), by the server's
- * own name for it, as a chat runs it ({@link Placement#serverName}). The server's semantics hold: a load is strict,
- * nothing unloaded to make room for it, and refused when the model doesn't fit; an unload waits for the requests running
- * on the model and unpins it. A load answers when the server does, or after {@link Placement#manageTimeout} with the
+ * own name for it, as a chat runs it ({@link Placement#serverName}). The server's semantics hold, which are Studio's
+ * own: a load makes room as a request's does, unloading idle unpinned models, and is refused when the model doesn't fit
+ * even so; an unload waits for the requests running on the model and unpins it. A load answers when the server does, or after {@link Placement#manageTimeout} with the
  * load still under way there; how it ends, the listing (polled) says. A refusal is the server's, in its words under its
  * name ({@link Placement#refusal}).
  */
@@ -106,7 +107,7 @@ final class ServerModels implements ModelListing {
     /**
      * The kinds of model the server's model {@code m} is listed as, by its capabilities: chat, and vision too for one
      * that also sees; embedding; image, for one that draws or edits (or both); song, speech, transcription, stems or
-     * rerank. None for one the server serves for nothing Studio lists: video (served since #554, not listed yet), or a model it can't run, which it
+     * rerank; video (#1206). None for one the server serves for nothing Studio lists: a model it can't run, which it
      * lists with no capabilities (a vision model where jitllm runs the language models, a reranker with no reranker).
      */
     static Set<Catalog.Kind> kinds(ModelInfo m) {
@@ -119,6 +120,7 @@ final class ServerModels implements ModelListing {
         if (c.contains(Capability.EMBEDDING)) out.add(Catalog.Kind.embedding);
         if (c.contains(Capability.IMAGE) || c.contains(Capability.IMAGE_EDIT)) out.add(Catalog.Kind.image);
         if (c.contains(Capability.SONG)) out.add(Catalog.Kind.song);
+        if (c.contains(Capability.VIDEO)) out.add(Catalog.Kind.video);
         if (c.contains(Capability.SPEECH)) out.add(Catalog.Kind.speech);
         if (c.contains(Capability.TRANSCRIPTION)) out.add(Catalog.Kind.transcription);
         if (c.contains(Capability.STEMS)) out.add(Catalog.Kind.stems);
@@ -133,9 +135,6 @@ final class ServerModels implements ModelListing {
      * it ready, is {@link Placement#place}'s to say, as for any model.
      */
     @Override public Catalog.Model known(String id, Catalog.Kind kind) {
-        if (!SERVER_KINDS.contains(kind))
-            throw new IllegalArgumentException(id + " isn't listed on a server: Studio lists no " + kind + " model there"
-                    + " (a server serves none yet)");
         var here = id == null ? null : studio.catalog().find(id).filter(m -> m.kind() == kind).orElse(null);
         if (here != null) return here;
         String prefix = kind.name() + ":";
@@ -145,15 +144,8 @@ final class ServerModels implements ModelListing {
     }
 
     /**
-     * The kinds of model Studio lists on a server, and loads there: every kind but video, which a server serves since
-     * #554 but Studio runs on this computer alone, until it makes clips there too.
-     */
-    static final Set<Catalog.Kind> SERVER_KINDS = EnumSet.complementOf(EnumSet.of(Catalog.Kind.video));
-
-    /**
      * The kind a listed id names by its prefix ({@code vision:}, {@code image:}, {@code speech:} and the rest), else
-     * chat (a catalogue id too, and a reference, whose {@code org/name} isn't a kind). {@code video:} names video, which
-     * {@link #known} refuses.
+     * chat (a catalogue id too, and a reference, whose {@code org/name} isn't a kind).
      */
     static Catalog.Kind kind(String id) {
         int colon = id == null ? -1 : id.indexOf(':');
@@ -184,6 +176,8 @@ final class ServerModels implements ModelListing {
                 "defaults", model.defaults(), "loaded", m.state() == ModelInfo.State.LOADED, "inUse", false,
                 "loading", m.state() == ModelInfo.State.LOADING, "lastUsed", null, "loadSeconds", null, "stub", false,
                 "license", model.license(), "pinned", m.pinned(), "residentBytes", m.residentBytes(), "download", download,
+                // where it runs while loaded, cpu or gpu, as the server lists it (#1436): for the page's CPU badge
+                "runsOn", m.runsOn(),
                 // the server's own traits for it, as its /v1/models lists them: tools for a chat model that calls them,
                 // image and image_edit for an image model that draws and edits
                 "capabilities", Catalog.wire(m.capabilities()),
@@ -197,10 +191,11 @@ final class ServerModels implements ModelListing {
     /**
      * The server's model {@code served} as a model of {@code kind}: one of this computer's presets of the kind, by its
      * id, name, engine, defaults and licence, when it is one (a vision preset's settings are made for Inspect, an image
-     * preset's say whether it takes reference images, a transcription preset's whether it times words); else the
+     * preset's say whether it takes reference images, a transcription preset's whether it times words, a video preset's
+     * its size, frames and recipe); else the
      * catalogue set's title, engine and licence, or its name alone (an embedder's made readable: {@link ServedTitle}),
-     * with the kind's defaults (none but a chat or vision model's: nothing here generates with an embedder, and nothing
-     * has defaults for the rest). It has no parts: its files are the server's.
+     * with the kind's defaults and the set's own (MedGemma's frequency penalty) (none but a chat or vision model's:
+     * nothing here generates with an embedder, and nothing has defaults for the rest). It has no parts: its files are the server's.
      */
     private Catalog.Model model(String served, Catalog.Kind kind) {
         for (Catalog.Model p : presets(kind))
@@ -213,8 +208,8 @@ final class ServerModels implements ModelListing {
         String name = set != null ? set.title() : kind == Catalog.Kind.embedding ? ServedTitle.of(served) : served;
         return new Catalog.Model(id, kind, name, set != null ? set.engine() : engine(kind),
                 List.of(), switch (kind) {
-                    case chat -> Catalog.chatDefaults();
-                    case vision -> Catalog.visionDefaults();
+                    case chat -> Catalog.chatDefaults(set);
+                    case vision -> Catalog.visionDefaults(set);
                     default -> Json.obj();
                 }, set == null ? null : set.license());
     }
@@ -225,6 +220,7 @@ final class ServerModels implements ModelListing {
             case vision -> studio.catalog().visionPresets();
             case image -> studio.catalog().imagePresets();
             case song -> studio.catalog().songPresets();
+            case video -> studio.catalog().videoPresets();
             case transcription -> studio.catalog().transcriptionPresets();
             default -> List.of();
         };
@@ -267,13 +263,18 @@ final class ServerModels implements ModelListing {
         int[] sizes = ModelListing.sizes(contextLengths);
         String name = serverName(id, Placement.Manage.LOAD, placement.served());
         List<Map<String, Object>> out = new ArrayList<>();
-        for (ContextEstimate e : placement.estimate(name, sizes))
-            out.add(Json.obj("contextLength", e.contextLength(), "memoryBytes", e.memoryBytes(), "fits", e.fits(),
+        for (ContextEstimate e : placement.estimate(name, sizes)) {
+            var o = Json.obj("contextLength", e.contextLength(), "memoryBytes", e.memoryBytes(), "fits", e.fits(),
                     "budgetBytes", e.budgetBytes(), "availableBytes", e.availableBytes(),
                     "reason", e.reason() == null ? null : e.reason().code(),
                     // a pin's own check, the server's pin cap with it, for the picker's Pin
                     "pinFits", e.pinFits(), "pinReason", e.pinReason() == null ? null : e.pinReason().code(),
-                    "pinCapBytes", e.pinCapBytes(), "pinnedBytes", e.pinnedBytes()));
+                    "pinCapBytes", e.pinCapBytes(), "pinnedBytes", e.pinnedBytes());
+            // a total the server left out (-1: a caller its access policy doesn't let observe it) isn't shown as one
+            for (String total : List.of("budgetBytes", "availableBytes", "pinCapBytes", "pinnedBytes"))
+                if (o.get(total) instanceof Long n && n < 0) o.remove(total);
+            out.add(o);
+        }
         return out;
     }
 
@@ -309,6 +310,8 @@ final class ServerModels implements ModelListing {
      * @throws IllegalArgumentException for an id that isn't of a kind listed on a server ({@link #known})
      * @throws Placement.InvalidServer  for a load or pin of a model the server doesn't have ready, or any action on one
      *                                  it lists as another kind only
+     * @throws Features.NotSupported    for a load or pin of a video model where the server makes no videos
+     *                                  ({@link Features#VIDEO_OFF})
      */
     private String serverName(String id, Placement.Manage action, List<ModelInfo> served) {
         Catalog.Kind kind = kind(id);
@@ -320,6 +323,9 @@ final class ServerModels implements ModelListing {
                 .filter(i -> kinds(i).contains(kind) || kind == Catalog.Kind.chat && i.capabilities().isEmpty())
                 .toList();
         boolean loads = action == Placement.Manage.LOAD || action == Placement.Manage.PIN;
+        // a video model on a server that makes no videos is refused as its clips are, in the same words: loading it
+        // there would make nothing (fornax4j#1206); letting go of one still goes through
+        if (loads && kind == Catalog.Kind.video) Features.require(placement, Features.Feature.VIDEO);
         // an unload or unpin goes to the copy that is loaded (or pinned), should the server list the model by two names
         String held = loads ? null : Placement.serverName(m, all.stream()
                 .filter(i -> i.pinned() || i.state() == ModelInfo.State.LOADED || i.state() == ModelInfo.State.LOADING).toList(), Set.of());

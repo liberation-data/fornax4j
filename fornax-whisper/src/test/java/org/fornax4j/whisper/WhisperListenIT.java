@@ -1,5 +1,6 @@
 package org.fornax4j.whisper;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -32,6 +33,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * to the targets (about 300 ms each) only with {@code -Dfornax.gpu=true} (or {@code -Pfornax.gpu=true}), on a machine
  * whose GPU is free: on a CPU, or a GPU shared with other work, they are only logged.
  */
+@Models({"kokoro", "whisper-base.en", "silero-vad"})
 class WhisperListenIT {
     static final String MODEL = "whisper-base.en";
     /** What the speech says, as {@link #words} reads it: the contract suite's sentence. */

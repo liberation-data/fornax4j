@@ -29,13 +29,14 @@ add `-Pfornax.backend=hip` (or `cuda`, `metal`, `cpu`) to a Gradle command, or c
 
 | Backend | GPUs | State |
 |---|---|---|
-| [Vulkan](#vulkan) | AMD, Intel, NVIDIA | the backend Fornax4j is developed and tested on |
+| [Vulkan](#vulkan) | AMD, Intel, NVIDIA | the backend Fornax4j is developed on; passes the test suite nightly on the Radeon 8060S; Intel and NVIDIA not tested yet |
 | [HIP (ROCm)](#hip-rocm) | AMD | passes the test suite nightly on the Radeon 8060S; makes images and LTX video faster than Vulkan ([Benchmarks](/docs/benchmarks/#across-backends)) |
-| [CUDA](#cuda) | NVIDIA | builds from the same script; not tested yet |
+| [CUDA](#cuda) | NVIDIA | passes the quick test set each week on a 16 GB Tesla T4; no natives jar yet, built from the same script |
 | [Metal](#metal) | Macs | passes the test suite nightly on an M2 Max; chat, images and songs [benchmarked](/docs/benchmarks/#across-backends); LTX video doesn't fit 32 GB |
 | [CPU](#cpu) | none | for checking a setup; slow |
 
-Start with Vulkan unless you have a reason not to. Reports and fixes for the untested backends are welcome.
+Start with Vulkan unless you have a reason not to; on NVIDIA, CUDA is the tested one.
+Reports and fixes for the untested backends are welcome.
 
 ## Vulkan
 
@@ -51,18 +52,28 @@ Everything on the [Introduction](/docs/#status)'s results table ran on Vulkan, o
 
 **Running it** needs your GPU's Vulkan driver and the Vulkan loader. Desktop Linux usually has both; see
 [Installing GPU drivers](/docs/gpu-drivers/) if not. Fornax4j won't quietly fall back to the CPU: with no GPU it stops and
-says what to install.
+says what to install. Only small embedding models and rerankers
+[load on the CPU there](/docs/gpu-drivers/#embedding-models-and-rerankers-run-on-the-cpu), and their load says so.
 
-**The driver's compute timeout.** A GPU driver resets a GPU that runs one piece of work for too long. ggml's Vulkan
-backend puts up to 100 graph nodes in each submission to the GPU, and a big decode can then run past the timeout and
-lose the device. Lower it:
+**The driver's compute timeout.** A GPU driver resets a GPU that runs one piece of work for too long (amdgpu: 2 s),
+and the work in flight is lost. Fornax4j gives ggml's Vulkan backend a time budget per submission to the GPU,
+`-Dfornax.gpu.submitBudgetMs`, 300 ms by default. ggml times each submission on the GPU and learns how fast this GPU runs
+each kind of heavy op, then sizes its submissions to fit in the budget. A single op predicted to run longer (a large
+matrix product, a convolution, or im2col, as in a video decode) is recorded as several pieces over parts of its output,
+each submitted on its own. The output is the same, bit for bit, as without the budget. The extra submissions cost a few
+percent of throughput at most; `0` turns the budget off:
+
+```sh
+java -Dfornax.gpu.submitBudgetMs=150 ...            # sets GGML_VK_SUBMIT_BUDGET_MS for the engines
+```
+
+Not every op can be split: a matrix product that already splits its inner dimension (a small output over a long
+one), a convolution over fewer output channels than its tile, and attention (which stable-diffusion.cpp splits itself)
+run whole. The older setting still applies too, and caps the graph nodes in each submission:
 
 ```sh
 java -Dfornax.vulkan.maxNodesPerSubmit=8 ...        # sets GGML_VK_MAX_NODES_PER_SUBMIT for the engines
 ```
-
-This is most likely on a power-limited GPU, such as a laptop on battery, and for video. A single very long dispatch
-(attention over a long video clip) can't be split at all; use [HIP](#hip-rocm) for those.
 
 **bf16 on RADV.** The Mesa driver for the Radeon 8060S reports no bf16 support, so bf16 work falls back to the CPU. A
 checkpoint that mixes bf16 and f32 can then abort. See [Troubleshooting](/docs/troubleshooting/#bf16-checkpoints-on-amd-vulkan-radv).
@@ -102,14 +113,54 @@ What Fornax4j has learned on HIP so far, with LTX-2.5 video on the 8060S:
 
 ## CUDA
 
-For NVIDIA GPUs. Building needs the CUDA toolkit (with cuBLAS) at `CUDA_PATH`:
+For NVIDIA GPUs. Building needs the CUDA toolkit (with cuBLAS) at `CUDA_PATH`, with `nvcc` on the `PATH`:
 
 ```sh
 native/build.sh cuda
 ```
 
+`scripts/gpu-tests.sh basic cuda` runs each week on a 16 GB Tesla T4: chat, batched chat, embeddings, rerank, image
+generation, upscaling, music (ACE-Step), stem separation (Demucs), speech and transcription (Whisper). Its detection
+test skips itself there for now ([#1370](https://github.com/liberation-data/fornax4j/issues/1370)).
+
 `-Dfornax.gpu.graphs` applies to CUDA too: Fornax4j turns ggml's CUDA graphs off by default, as on HIP. Whether CUDA
 needs that hasn't been tested; `-Dfornax.gpu.graphs=true` turns them back on.
+
+### Testing on a 16 GB GPU
+
+The full test suite assumes a machine with room for every model it tests (it runs nightly on 128 GB). On a smaller
+GPU, such as a rented T4 or L4 or a 16 GB desktop card, `-Pfornax.gpuMemory` runs only the integration tests (`*IT`)
+whose models fit:
+
+```sh
+./gradlew test --tests '*IT' -Pfornax.backend=cuda -Pfornax.gpuMemory=16
+```
+
+Each integration test declares the models it loads with `@Models`, never which GPUs it runs on, so the same switch
+serves any size: `=24`, `=32`, `=96`. A test fits when the largest of its models needs at most 80% of the GPU's memory
+(12.8 GB of 16), the rest being the driver's and the display's. What a model needs is the catalogue's figure, the peak
+measured where it was [measured](/docs/catalogue-benchmarks/), else 1.2 times its files. The others are skipped, each
+with what it needs, and listed at the end. A file a test reads without loading it onto the GPU, such as a tokenizer
+or a header, is declared apart (`@Models(reads = ...)`): it is downloaded for the test, and counts for nothing here.
+`-Pfornax.gpuMemory.plan=true` lists the decisions and runs nothing, with no GPU, natives or models needed. On 16 GB,
+every engine is covered, among them chat and vision models up to Gemma 4 E4B and DeepSeek-R1 14B, embeddings,
+reranking, Whisper, Kokoro, FLUX 3 Image Klein images with its prompt upsampler, ACE-Step turbo, YuE2, Demucs and the
+Real-ESRGAN upscaler; FLUX.2 [klein], ACE-Step with its language model, gpt-oss-20b and LTX video are over it.
+
+`-Pfornax.gpuTests=basic` runs a quick set instead: the tests tagged `basic`, one or two for each engine on a small
+model (chat, embeddings, reranking, speech to text, speech, a FLUX 3 Image Klein image, upscaling, songs, stems and
+detection), about 16 GB of downloads. It goes with the memory switch:
+
+```sh
+./gradlew test --tests '*IT' -Pfornax.backend=cuda -Pfornax.gpuTests=basic -Pfornax.gpuMemory=16
+```
+
+On a fresh Linux machine, `scripts/gpu-tests.sh` does it all: it builds the CUDA natives for the GPU it finds
+(`vulkan` as an argument for Vulkan's), downloads the models the selected tests declare, runs them, and writes
+`build/gpu-tests/summary.md`. A model the catalogue hasn't got is sized by asking the Hub before anything is
+downloaded, so a test it makes too big is skipped rather than fetched for (`-Pfornax.gpuMemory.sizes` takes those
+sizes). It runs the basic set; `scripts/gpu-tests.sh full` runs every test that fits (about 90 GB of downloads on
+16 GB). The top of the script lists what the machine needs.
 
 ## Metal
 
@@ -146,6 +197,7 @@ yourself always wins.
 |---|---|---|
 | `-Dfornax.gpu.graphs` | `false` | ggml's CUDA and HIP graph capture; `false` sets `GGML_CUDA_DISABLE_GRAPHS=1` |
 | `-Dfornax.vulkan.maxNodesPerSubmit` | ggml's (100) | graph nodes per Vulkan submission; sets `GGML_VK_MAX_NODES_PER_SUBMIT` |
+| `-Dfornax.gpu.submitBudgetMs` | `300` | GPU time per Vulkan submission, in ms; longer ops are split, with the same output. `0`: off. Sets `GGML_VK_SUBMIT_BUDGET_MS` |
 
 And these the engines read themselves:
 
@@ -154,6 +206,8 @@ And these the engines read themselves:
 | `FORNAX_VERBOSE` | unset | `1` shows the engines' own logs; `debug` (for stable-diffusion.cpp) shows everything |
 | `FORNAX_ACESTEP_VAE_CHUNK` | `512` | frames per ACE-Step VAE decode tile; smaller means shorter GPU dispatches |
 | `GGML_VK_MAX_NODES_PER_SUBMIT` | 100 | as `-Dfornax.vulkan.maxNodesPerSubmit` |
+| `GGML_VK_SUBMIT_BUDGET_MS` | `300` (set by Fornax4j) | as `-Dfornax.gpu.submitBudgetMs` |
+| `GGML_VK_SUBMIT_BUDGET_LOG` | unset | set: ggml logs each timed submission and each op it splits, through ggml's log |
 | `GGML_CUDA_DISABLE_GRAPHS` | `1` (set by Fornax4j) | as `-Dfornax.gpu.graphs` |
 
 Where your app finds the libraries (`-Dfornax.library.path` and the rest) is on

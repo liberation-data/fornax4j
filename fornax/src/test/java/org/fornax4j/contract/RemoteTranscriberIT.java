@@ -1,11 +1,13 @@
 package org.fornax4j.contract;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.fornax4j.api.Fornax;
 import org.fornax4j.server.FornaxServer;
 
 /** {@link TranscriberContract} on a Fornax4j Server in this process, through fornax-api's client. */
+@Models({"whisper-base.en", "kokoro"})
 class RemoteTranscriberIT extends TranscriberContract {
     static FornaxServer server;
     static Fornax fornax;

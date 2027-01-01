@@ -397,6 +397,16 @@ class StudioServerTest {
 
     private static final String QWEN = "chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf";
 
+    /** A chat's frequencyPenalty out of OpenAI's range, or not a number, is a 400 before the stream (#835). */
+    @Test void aChatsFrequencyPenaltyOutOfRangeIsRefused() throws Exception {
+        for (String bad : List.of("2.5", "\"0.3\"")) {
+            var r = call("POST", "/api/chat", "{\"model\": \"" + QWEN + "\", \"frequencyPenalty\": " + bad
+                    + ", \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}");
+            assertEquals(400, r.statusCode(), bad + ": " + r.body());
+            assertTrue(r.body().contains("frequencyPenalty"), r.body());
+        }
+    }
+
     @Test void aPageThatLeavesStopsTheGeneration() throws Exception {
         // The stub says 500 words, 20 ms each: ten seconds, unless the page going stops it.
         String body = "{\"model\": \"" + QWEN + "\", \"messages\": [{\"role\": \"user\", \"content\": \""
@@ -424,7 +434,7 @@ class StudioServerTest {
 
     @Test void anEngineThatCannotLoadSaysWhyInTheStream() throws Exception {
         // Chat on its real engine, which can't load here: Fornax refuses a missing library, or a GPU build on a machine
-        // with no GPU, with an UnsatisfiedLinkError (an Error, so not a RuntimeException), then NoClassDefFoundError.
+        // with no GPU, with an UnsatisfiedLinkError (an Error, so not a RuntimeException), each time it's tried (#1262).
         var real = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null,
                 EnumSet.complementOf(EnumSet.of(Catalog.Kind.chat)), dir.resolve("outputs"));
         var bare = new StudioServer(real, 0, null);
@@ -1168,14 +1178,14 @@ class StudioServerTest {
 
     @Test void aFirstFrameOfAnySizeIsMadeTheClips() throws Exception {
         var square = new java.awt.image.BufferedImage(1024, 1024, java.awt.image.BufferedImage.TYPE_INT_RGB);
-        var one = server.keyframe(square, 672, 448, false);
+        var one = server.keyframe(Requests.FIRST_FRAME, square, 672, 448, false);
         assertEquals("672x448", one.getWidth() + "x" + one.getHeight());
-        var two = server.keyframe(square, 672, 448, true);
+        var two = server.keyframe(Requests.FIRST_FRAME, square, 672, 448, true);
         assertEquals("1344x896", two.getWidth() + "x" + two.getHeight(), "the refine's, which is twice the draft's");
         // LTX's sizes are multiples of 32: the engine rounds others, halves up, and would scale a frame that isn't.
-        var odd = server.keyframe(square, 144, 272, false);
+        var odd = server.keyframe(Requests.FIRST_FRAME, square, 144, 272, false);
         assertEquals("160x288", odd.getWidth() + "x" + odd.getHeight());
-        odd = server.keyframe(square, 144, 272, true);
+        odd = server.keyframe(Requests.FIRST_FRAME, square, 144, 272, true);
         assertEquals("320x576", odd.getWidth() + "x" + odd.getHeight());
         var out = new java.io.ByteArrayOutputStream();
         javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(500, 60, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", out);
@@ -1185,7 +1195,7 @@ class StudioServerTest {
         assertTrue(r.body().contains("too small"), r.body());
     }
 
-    /** The stub, as the engine would not, fails on a first frame of another size. */
+    /** The stub, as the engine would not, fails on a first or end frame of another size. */
     @Test void theEngineHasTheFirstFrameAtItsOwnSize() throws Exception {
         assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");
         for (boolean twoStage : new boolean[]{false, true}) {
@@ -1196,14 +1206,51 @@ class StudioServerTest {
         }
     }
 
+    /** An end frame is made the clip's as the first is, beside it or alone; one of a shape no clip takes is refused. */
+    @Test void anEndFrameIsMadeTheClipsAsTheFirstIs() throws Exception {
+        assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");
+        for (String frames : List.of(", \"image\": \"" + pngDataUrl(300, 200) + "\", \"endImage\": \"" + pngDataUrl(200, 300) + "\"",
+                ", \"endImage\": \"" + pngDataUrl(200, 300) + "\"")) {
+            String s = call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\", \"width\": 144,"
+                    + "\"height\": 128, \"frames\": 9, \"fps\": 8, \"steps\": 1, \"twoStage\": true" + frames + "}").body();
+            assertEquals(9L, event(s, "done").get("frames"), s);
+        }
+        var r = call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\", \"endImage\": \""
+                + pngDataUrl(500, 60) + "\"}");
+        assertEquals(400, r.statusCode());
+        assertTrue(r.body().contains("the end frame is too small"), r.body());
+    }
+
+    /** A bad end frame is refused before the first frame goes through ffmpeg: no ffmpeg runs, nor does the engine. */
+    @Test void aBadEndFrameIsRefusedBeforeAnyWork() throws Exception {
+        Path ran = dir.resolve("ffmpeg-ran");
+        Path fake = dir.resolve("fake-ffmpeg");
+        Files.writeString(fake, "#!/bin/sh\ntouch '" + ran + "'\nexit 1\n");
+        assertTrue(fake.toFile().setExecutable(true));
+        var checking = new StudioServer(studio, 0, fake.toString());
+        checking.start();
+        try {
+            var r = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + checking.port() + "/api/video"))
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\","
+                            + "\"width\": 144, \"height\": 128, \"frames\": 9, \"twoStage\": true, \"image\": \""
+                            + pngDataUrl(300, 200) + "\", \"endImage\": \"" + pngDataUrl(500, 60) + "\"}")).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(400, r.statusCode(), r.body());
+            assertTrue(r.body().contains("the end frame is too small"), r.body());
+            assertFalse(Files.exists(ran), "ffmpeg ran for a clip that was to be refused");
+        } finally {
+            checking.stop();
+        }
+    }
+
     /** Two-stage's goes through H.264, as LTX was trained; one pass's doesn't. */
     @Test void twoStagesFirstFrameIsCompressed() throws Exception {
         assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");
         var noise = new java.awt.image.BufferedImage(256, 256, java.awt.image.BufferedImage.TYPE_INT_RGB);
         var random = new java.util.Random(1);
         for (int y = 0; y < 256; y++) for (int x = 0; x < 256; x++) noise.setRGB(x, y, random.nextInt(1 << 24));
-        assertEquals(noise.getRGB(100, 100), server.keyframe(noise, 256, 256, false).getRGB(100, 100));
-        var two = server.keyframe(noise, 128, 128, true);
+        assertEquals(noise.getRGB(100, 100), server.keyframe(Requests.FIRST_FRAME, noise, 256, 256, false).getRGB(100, 100));
+        var two = server.keyframe(Requests.FIRST_FRAME, noise, 128, 128, true);
         int same = 0;
         for (int x = 0; x < 256; x++) if (two.getRGB(x, 100) == noise.getRGB(x, 100)) same++;
         assertTrue(same < 128, same + " of 256 pixels are as they were");
@@ -1467,7 +1514,8 @@ class StudioServerTest {
     @Test void transcribeRefusesWhatIsntAWavOrNotATranscriptionModel() throws Exception {
         var notWav = call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \"aGVsbG8=\"}");
         assertEquals(400, notWav.statusCode());
-        assertTrue(notWav.body().contains("ffmpeg"), notWav.body());
+        assertTrue(notWav.body().contains("the audio is not a WAV (")
+                && notWav.body().contains("); convert other formats first, e.g. ffmpeg -i in.mp3 in.wav"), notWav.body());
         var none = call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\"}");
         assertEquals(400, none.statusCode());
         assertTrue(none.body().contains("no audio"), none.body());
@@ -1603,6 +1651,15 @@ class StudioServerTest {
         var done = event(call("POST", "/api/inspect", "{\"model\": \"vision:medgemma-4b\", \"prompt\": \"Describe it.\", \"image\": \""
                 + pngDataUrl(64, 48) + "\"}").body(), "done");
         assertTrue(done.get("text").toString().endsWith(", frequency penalty 0.3."), done.toString());
+        var off = event(call("POST", "/api/inspect", "{\"model\": \"vision:medgemma-4b\", \"prompt\": \"Describe it.\","
+                + " \"frequencyPenalty\": 0, \"image\": \"" + pngDataUrl(64, 48) + "\"}").body(), "done");
+        assertFalse(off.get("text").toString().contains("frequency penalty"), "the page's 0 wins: " + off);
+        for (String bad : List.of("2.5", "\"0.3\"")) {   // refused as the chat route and a server's frequency_penalty are
+            var r = call("POST", "/api/inspect", "{\"model\": \"vision:medgemma-4b\", \"prompt\": \"Describe it.\","
+                    + " \"frequencyPenalty\": " + bad + ", \"image\": \"" + pngDataUrl(64, 48) + "\"}");
+            assertEquals(400, r.statusCode(), bad + ": " + r.body());
+            assertTrue(r.body().contains("frequencyPenalty"), r.body());
+        }
         var qwen = event(call("POST", "/api/inspect", "{\"model\": \"vision:qwen3-vl-4b\", \"prompt\": \"What?\", \"image\": \""
                 + pngDataUrl(64, 48) + "\"}").body(), "done");
         assertFalse(qwen.get("text").toString().contains("frequency penalty"), qwen.toString());

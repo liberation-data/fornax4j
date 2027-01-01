@@ -27,8 +27,11 @@ import java.util.Map;
  * @param parallelToolCalls false to have the model make at most one tool call a turn; true or null to let it make
  *                       several, where its template can
  * @param frequencyPenalty OpenAI's {@code frequency_penalty}, from -2 to 2: taken from a token's logit for each time it
- *                       has been generated, so that above 0 the model repeats itself less; null (or 0) for none. As
- *                       llama.cpp's server, over the last 64 tokens generated
+ *                       has been generated, so that above 0 the model repeats itself less; 0 for none. As
+ *                       llama.cpp's server, over the last 64 tokens generated. null for the model's own default, where
+ *                       its catalogue entry has one and the reply is free text (MedGemma's 0.3; none with a
+ *                       {@code responseSchema} or tools), else none: a model's default applies only when the request
+ *                       sets none, and an explicit 0 means off
  * @param presencePenalty OpenAI's {@code presence_penalty}, from -2 to 2: taken once from the logit of a token generated
  *                       at all, so that above 0 the model moves to new words; null (or 0) for none, over the same 64
  * @param logitBias      OpenAI's {@code logit_bias}: a number from -100 to 100 added to the logit of a token, by its id

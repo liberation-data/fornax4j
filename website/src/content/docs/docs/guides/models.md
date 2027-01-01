@@ -183,6 +183,9 @@ are set, all their folders are searched, in the order named here.
 export FORNAX_MODEL_DIRS=~/ComfyUI/models:/mnt/models
 ```
 
+The shared server reads none of these: list its folders as `model-dirs` in
+[`shared-server.properties`](/docs/guides/shared-server-config/#the-keys), so every app that joins it sees the same.
+
 For a part whose file is `split_files/vae/flux2-vae.safetensors`, Fornax4j looks in each folder for:
 
 1. `split_files/vae/flux2-vae.safetensors`, the file's path in the repo;
@@ -263,8 +266,8 @@ models with the same files:
 
 | Kind | Sets |
 |---|---|
-| `CHAT` | `qwen3-0.6b`, `qwen3-4b`, `gpt-oss-20b` (about 12 GB), `qwen3-coder-30b` (about 18 GB), `hy-mt3-1.8b`, `hy-mt3-7b`, `deepseek-r1-8b`, `deepseek-r1-14b`, `deepseek-r1-32b` (about 20 GB), `gpt-oss-120b` (about 63 GB) |
-| `VISION` | `qwen3-vl-4b`, `paddleocr-vl`, `glm-ocr`, `lightonocr-2-1b`, `medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-e4b`, `gemma4-26b` (about 18 GB), `qwen3.8-27b` (about 20 GB), `inkling-2-mini` (about 28 GB) |
+| `CHAT` | `qwen3-0.6b`, `qwen3-4b`, `gpt-oss-20b` (about 12 GB), `qwen3-coder-30b` (about 18 GB), `hy-mt3-1.8b`, `hy-mt3-7b`, `deepseek-r1-8b`, `deepseek-r1-14b`, `deepseek-r1-32b` (about 20 GB), `granite-4.2-8b`, `gpt-oss-120b` (about 63 GB), `gemma4-e4b-q4` |
+| `VISION` | `qwen3-vl-4b`, `paddleocr-vl`, `glm-ocr`, `lightonocr-2-1b`, `medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-e4b`, `gemma4-26b` (about 18 GB), `qwen3.8-27b` (about 20 GB), `inkling-2-mini` (about 28 GB), `qwen4-35b` (about 34 GB) |
 | `EMBEDDING` | `all-minilm-l6-v2`, `bge-small-en-v1.5`, `nomic-embed-text-v1.5`, `qwen3-embedding-0.6b`, `bge-m3` |
 | `RERANK` | `qwen3-reranker-0.6b` |
 | `SPEECH` | `kokoro`, `zonos3-mini`, `voxcpm2`, `lfm3-audio` |
@@ -280,7 +283,8 @@ models with the same files:
 
 The table is written from the catalogue (`./gradlew syncCatalog`), and the [Models page](/docs/models/) lists each
 model with its sizes, memory and license. `hy-mt3-1.8b` and `hy-mt3-7b` are chat models made for translation, and
-`gemma4-e4b` hears audio too. `ace-step` and `ace-step-xl` have the 4B lyric LM, which writes a song's words.
+`gemma4-e4b` hears audio too; `gemma4-e4b-q4` is its smaller Q4_0 model alone, without the mmproj, for text.
+`ace-step` and `ace-step-xl` have the 4B lyric LM, which writes a song's words.
 `qwen3-asr-0.6b` and `qwen3-asr-1.7b` give text only, with no word times. The `EMBEDDING` sets are
 text embedding models, which Fornax4j Server serves at `/v1/embeddings` and Java loads by name
 ([embeddings guide](/docs/guides/embeddings/)); Fornax4j Studio gets them only for a server. So is the `RERANK` set,
@@ -387,8 +391,10 @@ The set is put together from the repo's file list and the files' headers, before
   stable-diffusion.cpp, which LTX-2.5's 78-byte names fit), and one with a longer name is refused as too long.
 
 A pull pins the set: the revision (default `main`) resolves to its commit, and each part to its sha256. It is kept as
-a small JSON manifest in `sets/` under Fornax4j's own folder, `FORNAX_HOME` (default `$XDG_DATA_HOME/fornax`, else
-`~/.local/share/fornax`, the folder the installer uses). From then on its reference names it offline too:
+a small JSON manifest in your account's data folder, `~/.local/share/fornax/sets` (`~\AppData\Local\fornax\sets` on
+Windows), for every app: the shared server, `fornax`'s commands, `Fornax.open` and a server of an app's own alike
+(sets an earlier Fornax4j kept elsewhere: see
+[below](#moving-fine-tune-sets-from-an-earlier-folder)). From then on its reference names it offline too:
 `ModelCatalog.byName` and `hub.named` find it, `fornax list`, a server's `GET /v1/models` and `ModelCatalog.withSaved()`
 list it beside the catalogue's sets, titled after its base, repo and variant ("LTX-2.5 22B distilled, some/fine-tune
 Q8_0 (fine-tune)"), and `fornax rm` or `hub.evict` removes its files and its manifest, keeping the base's files while the
@@ -399,14 +405,45 @@ name asked for, else the one it has, else its repo's name made unique (`fornax p
 fine-tune they pull, `--as` asking for one, and Studio's Models lists each by it). `ModelCatalog.byName` and
 `hub.named` find the set by it, as by its reference; `hub.fineTuneName(set)` says it; `hub.fineTuneNameRefusal(name, ref)` says why a name can't be one before anything is
 downloaded. Evicting the set drops the name with its manifest.
-A pull that can't save the set there (a read-only `FORNAX_HOME`) fails, saying so; running a fine-tune whose files are
+A pull that can't save the set there (a read-only `sets` folder) fails, saying so; running a fine-tune whose files are
 on disk never needs to write there: a manifest already as it is isn't written again, and one that can't be written is
 only logged.
 
+No app's `FORNAX_HOME`, `-Dfornax.home`, `XDG_DATA_HOME` or `HOME` moves that folder: see
+[the account's home](/docs/guides/shared-server-config/#the-accounts-home-on-each-os). install.sh moves the sets an earlier install kept in
+`FORNAX_HOME` or under `XDG_DATA_HOME` there. An app that keeps its sets elsewhere names the folder to its hub,
+`FornaxHub.builder().sets(path)`.
+
 A fine-tune behaves as its base wherever Fornax4j keys behaviour on a set: its steps, guidance and reference images,
-its video recipe (the distilled set's two stages), its capabilities and kind. `ModelCatalog.base(set)` gives the
+its video recipe (the distilled set's two stages), its capabilities and kind, and its chat defaults (MedGemma's
+frequency penalty). `ModelCatalog.base(set)` gives the
 catalogue set it is a fine-tune of. Its license is the base's, and the fine-tune's own, which its repo's model card
 states, applies to its parts too.
+
+### Moving fine-tune sets from an earlier folder
+
+This is for you if Fornax4j warns about fine-tune sets in a folder where an earlier Fornax4j kept them: that it is
+using them from there, or that it isn't. Up to 0.4.7, `-Dfornax.home`, `FORNAX_HOME` or `XDG_DATA_HOME` set to a value
+that isn't a full path, such as `~/fx` or `fx`, named that folder: Fornax4j still finds the sets you pulled there while
+your account's folder has none, but a later release stops looking there. Up to 0.4.8, a full-path `FORNAX_HOME` or
+`-Dfornax.home` kept them in its `sets/`: neither moves the sets now, and Fornax4j reads those the same way, while your
+account's folder has none (running install.sh again moves its own install's). And since
+[#1275](https://github.com/liberation-data/fornax4j/issues/1275), on Windows your account's sets are in
+`~\AppData\Local\fornax\sets`: sets in `~\.local\share\fornax\sets`, where they were kept before, are read the same
+way while the new folder has none. Either way, move them. The warning names both folders. To move them:
+
+1. Stop Fornax4j: every app, server, Studio and `fornax` command using it. One still running keeps using the old
+   folder until it restarts.
+2. If the new `sets/` holds a `.names.lock` file, delete that file first: it is a lock a pull leaves behind, not a
+   set, and the old `sets/` may have one too.
+3. Check for sets of the same name before moving. A file of the same name in both `sets/` is the same fine-tune
+   reference, pulled at both places, perhaps pinned to another commit or given another short name: compare their
+   `commit` and `name`, keep the one you want, and delete the other.
+4. Move the contents of the old `sets/` into the new `sets/`, making the new folder if it isn't there: on macOS, drag
+   them across in Finder; on Linux, in your file manager; on Windows, in File Explorer.
+
+The next run uses the new folder and logs nothing, and `fornax list` lists the sets. The old folder, once empty, can
+be deleted.
 
 ## Trusting a model file
 
@@ -432,6 +469,6 @@ own (`HF_HUB_CACHE`).
 | `HF_HUB_CACHE`, `HF_HOME` | where the cache is: `HF_HUB_CACHE`, else `$HF_HOME/hub`, else `$XDG_CACHE_HOME/huggingface/hub`, else `~/.cache/huggingface/hub`, as `hf` has it. `FornaxHub.builder().cacheRoot(path)` overrides them |
 | `-Dfornax.modelDirs`, `FORNAX_MODEL_DIRS` | model folders searched after the cache |
 | `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`, `HF_TOKEN_PATH` | the access token for gated repos |
-| `HF_ENDPOINT` | the Hub to download from (default `https://huggingface.co`), for a mirror |
-| `HF_HUB_OFFLINE` | when set to `1`, a pull that needs the network fails at once with reason `OFFLINE` |
-| `-Dfornax.home`, `FORNAX_HOME` | Fornax4j's own folder, whose `sets/` keeps the [fine-tunes](#fine-tunes-of-a-set) pulls assemble: `$XDG_DATA_HOME/fornax`, else `~/.local/share/fornax`, as the installer has it. `FornaxHub.builder().home(path)` overrides them |
+| `HF_ENDPOINT` | the Hub to download from (default `https://huggingface.co`), for a mirror. The shared server's is `hub-endpoint` in [its config](/docs/guides/shared-server-config/) instead |
+| `HF_HUB_OFFLINE` | when set to `1`, a pull that needs the network fails at once with reason `OFFLINE`. The shared server's is `offline` in [its config](/docs/guides/shared-server-config/) instead |
+| `-Dfornax.home`, `FORNAX_HOME` | `FORNAX_HOME` is where install.sh puts Fornax4j's versions (default `~/.local/share/fornax`; `XDG_DATA_HOME` no longer moves it), taken only as a full path, as the installer takes it: no `~`, nothing relative. Neither moves the [fine-tunes](#fine-tunes-of-a-set) pulls assemble, which every app keeps in your account's data folder (`~/.local/share/fornax/sets`, `~\AppData\Local\fornax\sets` on Windows; [the account's home](/docs/guides/shared-server-config/#the-accounts-home-on-each-os)): sets an earlier Fornax4j kept where such a value pointed are named in a warning that links [moving them](#moving-fine-tune-sets-from-an-earlier-folder). `FornaxHub.builder().sets(path)` names another folder for an app's own hub |

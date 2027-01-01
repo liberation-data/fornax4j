@@ -25,6 +25,7 @@ class BuildFactsTest {
     @Test void readsTheCommitAndEachEngineInOrder() throws Exception {
         var f = facts("""
                 fornax.commit=500f9a6
+                fornax.version=0.4.9
                 engines=whisper.cpp,llama.cpp,yue2.cpp,odd.cpp
                 llama.cpp.upstream=22b9912
                 llama.cpp.patches=19
@@ -34,6 +35,7 @@ class BuildFactsTest {
                 yue2.cpp.patches=0
                 """);
         assertEquals("500f9a6", f.commit());
+        assertEquals("0.4.9", f.version(), "Fornax4j's version, which the shared server is checked against");
         assertEquals(List.of(new BuildFacts.Engine("whisper.cpp", "v1.9.6", 1), new BuildFacts.Engine("llama.cpp", "22b9912", 19),
                 new BuildFacts.Engine("yue2.cpp", "e646d52", 0)), f.engines(), "one without an upstream is left out");
         assertEquals(List.of("v1.9.6 + 1 Fornax4j patch", "22b9912 + 19 Fornax4j patches", "e646d52"),
@@ -43,6 +45,7 @@ class BuildFactsTest {
     @Test void saysNothingRatherThanGuessWhenTheBuildDidNotWriteIt() throws Exception {
         var f = facts("fornax.commit=\n");
         assertNull(f.commit());
+        assertNull(f.version());
         assertEquals(List.of(), f.engines());
     }
 

@@ -1,5 +1,6 @@
 package org.fornax4j.tts;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.api.Fornax;
 import org.fornax4j.api.FornaxConfig;
@@ -25,6 +26,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * target (200 ms) only with {@code -Dfornax.gpu=true} (or {@code -Pfornax.gpu=true}), on a machine whose GPU is free:
  * on a CPU, or a GPU shared with other work, it is only logged.
  */
+@Models("kokoro")
 class StreamedSpeechIT {
     /** The first chunk's target, in milliseconds: held to only on a free GPU ({@code fornax.gpu}). */
     static final long FIRST_CHUNK_TARGET_MS = 200;

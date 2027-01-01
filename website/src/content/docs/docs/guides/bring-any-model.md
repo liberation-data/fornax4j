@@ -7,7 +7,7 @@ description: Pull a model that isn't in Fornax4j's catalogue from any Hugging Fa
 limit. `fornax pull` takes any Hugging Face repo, and whatever it downloads loads by the same reference in Java, on
 Fornax4j Server and in Fornax4j Studio. This page walks through it with
 [Qwen2.5 1.5B Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF), a 1.1 GB chat model under Apache-2.0
-that isn't in the catalogue. Every output below is from a real run of `fornax` 0.3.8, trimmed.
+that isn't in the catalogue. Every output below is from a real run of `fornax` 0.3.8, trimmed. <!-- version-history -->
 
 First check that an engine runs what you want to pull: see [What loads](#what-loads). For a chat model that means a
 GGUF file, which most model families publish, often in a repo whose name ends in `-GGUF`.
@@ -77,7 +77,8 @@ file every time, pin the commit the pull printed, as the catalogue does:
 `Qwen/Qwen2.5-1.5B-Instruct-GGUF@<commit>:Q4_K_M`, with the whole 40-character commit
 ([Trusting a model file](/docs/guides/models/#trusting-a-model-file)).
 
-The files go into the Hugging Face cache (`~/.cache/huggingface/hub`, or where `HF_HUB_CACHE` or `HF_HOME` says),
+The files go into the shared server's Hugging Face cache (`~/.cache/huggingface/hub`, or the `model-cache` a
+[`shared-server.properties`](/docs/guides/shared-server-config/) names),
 the one `hf download` uses, so `fornax`, `hf`, Fornax4j Studio and your own code share one copy. `fornax list` shows the
 model among "Other GGUF models in the cache". `fornax rm Qwen/Qwen2.5-1.5B-Instruct-GGUF:Q4_K_M` removes that
 model's files again, and `fornax rm Qwen/Qwen2.5-1.5B-Instruct-GGUF` every file of the repo in the cache (add `--dry-run`
@@ -174,7 +175,9 @@ form that an engine takes:
 
 Each engine's class takes a reference as `fornax pull` does, or a path, but `fornax-onnx`, which takes files with
 their sha256. Fornax4j Studio's **Add a model…** takes GGUF chat models of
-an architecture llama.cpp runs, and refuses others before downloading.
+an architecture llama.cpp runs, and refuses others before downloading. A GGUF newer than Fornax4j's llama.cpp, whose
+architecture, tokenizer or pre-tokenizer it doesn't know yet, is refused as it loads in those words ("this model needs
+a newer Fornax4j engine: its tokenizer 'qwen4' is unknown to this version"), in the CLI, the server and Studio alike.
 
 ## Use it
 
@@ -238,7 +241,7 @@ try (Fornax fornax = Fornax.open()) {   // in-process, or on the Fornax4j Server
 A fornax is a type of oven used for baking or roasting food.
 ```
 
-Both ran with `org.fornax4j:fornax-llama`, `fornax-api` and the natives jar at 0.3.8 on the classpath
+Both ran on 0.3.8, with `org.fornax4j:fornax-llama`, `fornax-api` and the natives jar on the classpath
 ([Maven and Gradle](/docs/maven-and-gradle/)).
 
 ### On Fornax4j Server

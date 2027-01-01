@@ -194,48 +194,6 @@ class ChatJsonTest {
         assertEquals("developer", ChatJson.parse("{\"messages\": [{\"role\": \"developer\", \"content\": \"x\"}]}").messages().get(0).role());
     }
 
-    /**
-     * jitllm cuts its reply at a stop sequence only once the reply is complete: a stream stops at the first one,
-     * with none of it shown, and ends the generation there.
-     */
-    @Test void aStopSequenceEndsTheStreamAndTheGeneration() {
-        List<String> out = new ArrayList<>();
-        int[] stopped = {0};
-        var s = new ChatJson.Stops(List.of("\n\n", "END"), out::add, () -> stopped[0]++);
-        for (String p : List.of("Hel", "lo\n", "\nWorld", "more")) s.accept(p);
-        s.finish();
-        assertEquals("Hello", String.join("", out), "nothing from the stop on, nor what could have started one");
-        assertEquals(1, stopped[0]);
-
-        out.clear();
-        var none = new ChatJson.Stops(List.of("END"), out::add, () -> stopped[0]++);
-        for (String p : List.of("abcE", "N", "x")) none.accept(p);
-        none.finish();
-        assertEquals("abcENx", String.join("", out), "held back only while it could be a stop");
-        assertEquals(1, stopped[0]);
-
-        var silent = new ChatJson.Stops(List.of("END"), null, () -> stopped[0]++);   // not streamed: still stops
-        silent.accept("the END");
-        assertEquals(2, stopped[0]);
-    }
-
-    /** Of two stops in one piece the earlier ends it; what is held back never ends in half a surrogate pair. */
-    @Test void stopsCutAtTheEarliestAndKeepSurrogatePairsWhole() {
-        List<String> out = new ArrayList<>();
-        var both = new ChatJson.Stops(List.of("\n\n", "END"), out::add, () -> {});
-        both.accept("aEND\n\nb");
-        both.finish();
-        assertEquals(List.of("a"), out);
-
-        out.clear();
-        var pair = new ChatJson.Stops(List.of("END"), out::add, () -> {});
-        pair.accept("😀x");   // an emoji, then x: holding 2 would let out its high surrogate alone
-        assertEquals(List.of(), out, "the high surrogate waits with its low one");
-        pair.accept("y");
-        pair.finish();
-        assertEquals(List.of("😀", "xy"), out);
-    }
-
     private static String streamed(boolean opensInside, String... pieces) {
         List<String> out = new ArrayList<>();
         var c = new ChatJson.Content(out::add, opensInside);

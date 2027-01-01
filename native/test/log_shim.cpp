@@ -26,7 +26,7 @@ int main(int argc, char ** argv) {
     if (!strcmp(kind, "llama_kv")) {
         void * f = dlsym(lib, "fornax_llama_kv_bytes");
         if (!f) { printf("no fornax_llama_kv_bytes\n"); return 2; }
-        int64_t n = ((int64_t (*)(const char *, int)) f)(arg, 512);
+        int64_t n = ((int64_t (*)(const char *, int, int, int)) f)(arg, 512, 1, 1);
         printf("fornax_llama_kv_bytes: %s\n", n < 0 ? "refused" : "read (unexpected)");
         return n < 0 ? 0 : 1;
     }
@@ -68,7 +68,7 @@ int main(int argc, char ** argv) {
     if (!strcmp(kind, "llama")) {
         snprintf(name, sizeof name, "fornax_llama_chat_json");
         char * response = nullptr;
-        rc = ((int (*)(void *, const char *, void *, void *, char **)) dlsym(lib, name))(h, request, nullptr, nullptr, &response);
+        rc = ((int (*)(void *, const char *, void *, void *, char **, uint64_t)) dlsym(lib, name))(h, request, nullptr, nullptr, &response, 0);
     } else {
         snprintf(name, sizeof name, "fornax_%s_run", kind);
         fornax_engine_output out{};

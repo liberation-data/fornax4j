@@ -1,0 +1,83 @@
+No thought before a response format when thinking is off (#1392), in llama.cpp's Gemma 4 parser. Gemma 4's template
+only ever turns thinking on: off, it leaves <|think|> out, and E4B's generation prompt (<|turn>model\n) doesn't close
+the thought channel, as the 31B template's does with an empty thought. The grammar for a json_schema request was
+optional(thought) + response_format whatever enable_thinking said, so E4B, asked for JSON with thinking off, often
+opened <|channel>thought by itself and thought before the answer: 9 to 11 of 20 seeds asked by the user alone, 8 of 20
+behind a mail client's long system message.
+
+With thinking off the grammar now allows only an empty thought before the response format, which a template may write
+in its generation prompt and a model may write itself; it parses to the answer as content with no reasoning_content.
+With thinking on, a thought is allowed as before. Fornax4j also sets a reasoning budget of 0 when thinking is off
+(fornax_llama.cpp's chat_sampling), which closes a thought once it opens; this patch keeps it from opening before a
+schema's answer at all.
+
+This is ggml-org/llama.cpp PR #36258 (https://github.com/ggml-org/llama.cpp/pull/36258), for issue #36252, as it is,
+its test-chat cases with it. Upstream master (at the PR's base, 2bbde6cd1) allows a thought there. The PR is closed
+for now, to be opened again when Fornax4j has no other open there; drop this patch once it is merged.
+Tested by native/test/gemma4_no_thought.sh, on llama.cpp's copy of Gemma 4's 31B template, as it is and without its
+empty thought, and on gemma-4-E4B's own template and tokens (its vocabulary alone loaded), with no model run, and by
+tests/test-chat.
+
+--- a/common/parsers/gemma4.cpp
++++ b/common/parsers/gemma4.cpp
+@@ -355,6 +355,10 @@
+             auto response_format = p.literal("```json") <<
+                 p.content(p.schema(p.json(), "response-format-schema", inputs.json_schema)) <<
+                 p.literal("```");
++            if (!inputs.enable_thinking) {
++                // only an empty thought, as some templates write it in the generation prompt
++                return start + p.optional(think_start + p.space() + channel_end) + response_format;
++            }
+             return start + p.optional(thought) + response_format;
+         }
+ 
+--- a/tests/test-chat.cpp
++++ b/tests/test-chat.cpp
+@@ -3738,6 +3738,47 @@
+         }
+ 
+         {
++            // With thinking off, the response format grammar must not let the model open a thought (#36252)
++            const std::string answer  = "```json\n{\"a\": 1}\n```";
++            const std::string thought = "<|channel>thought\nI'm\nthinking<channel|>";
++            const std::string empty   = "<|channel>thought\n<channel|>";
++
++            // The 31B template closes an empty thought in the generation prompt when thinking is off, the E4B GGUF template does not
++            const std::string closed_src = read_file("models/templates/google-gemma-4-31B-it.jinja");
++            std::string       open_src   = closed_src;
++            string_replace_all(open_src, R"({{- '<|channel>thought\n<channel|>' -}})", "");
++            assert_equals(true, open_src != closed_src);
++
++            for (const std::string * src : std::initializer_list<const std::string *>{ &closed_src, &open_src }) {
++                auto tmpls = common_chat_templates_ptr(common_chat_templates_init(/* model= */ nullptr, *src));
++
++                for (const bool thinking : { false, true }) {
++                    common_chat_templates_inputs inputs;
++                    inputs.messages         = { message_user };
++                    inputs.json_schema      = R"({"type": "object", "properties": {"a": {"type": "integer"}}, "required": ["a"]})";
++                    inputs.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
++                    inputs.enable_thinking  = thinking;
++                    auto params = common_chat_templates_apply(tmpls.get(), inputs);
++
++                    auto accepts_grammar = [&](const std::string & output) {
++                        auto grammar = build_grammar(params.grammar);
++                        return match_string_detailed(fake_tokenize({}, params.generation_prompt + output), grammar.get()).success;
++                    };
++                    assert_equals(true, accepts_grammar(answer));
++                    assert_equals(thinking, accepts_grammar(thought + answer));
++
++                    if (src == &open_src) {
++                        // a model may still write the empty thought itself
++                        assert_equals(true, accepts_grammar(empty + answer));
++                        auto msg = common_chat_peg_parse(params.parser, common_chat_input(empty + answer), false, common_chat_parser_params(params));
++                        assert_equals(std::string(""), msg.reasoning_content);
++                        assert_equals(std::string("{\"a\": 1}"), msg.content);
++                    }
++                }
++            }
++        }
++
++        {
+             // StepFun trimming regression test (see https://github.com/ggml-org/llama.cpp/pull/25238)
+             auto tmpls = read_templates("models/templates/StepFun3.5-Flash.jinja");
+ 

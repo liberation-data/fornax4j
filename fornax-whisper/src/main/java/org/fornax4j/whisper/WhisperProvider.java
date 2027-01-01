@@ -3,6 +3,7 @@ package org.fornax4j.whisper;
 import org.fornax4j.Audio;
 import org.fornax4j.InProcessProvider;
 import org.fornax4j.LocalModels.Found;
+import org.fornax4j.SpeechProbabilities;
 import org.fornax4j.WindowDecoder;
 import org.fornax4j.hub.ModelSet;
 import org.fornax4j.internal.AudioProgress;
@@ -53,12 +54,19 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
         }
     }
 
+    /** Makes a live transcription's voice detector from its file: {@link SileroVad}'s, or a test's stand-in. */
+    private final Function<String, ? extends SpeechProbabilities> vads;
+
     /**
      * The catalogue's whisper.cpp sets, and any model named by reference or path: Qwen3-ASR's sets, through llama.cpp,
      * are fornax-llama's ({@code SpeechRecognitionProvider}).
      */
-    WhisperProvider(Shared shared) {
+    WhisperProvider(Shared shared) { this(shared, SileroVad::new); }
+
+    /** As {@link #WhisperProvider(Shared)}, with {@code vads} making a live transcription's voice detector from its file. */
+    WhisperProvider(Shared shared, Function<String, ? extends SpeechProbabilities> vads) {
         super(shared, EnumSet.of(Capability.TRANSCRIPTION), Set.of("whisper.cpp"));
+        this.vads = vads;
     }
 
     @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
@@ -205,7 +213,7 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
             if (options.language() != null && !WhisperModel.knowsLanguage(options.language()))
                 throw new IllegalArgumentException("unknown language: " + options.language());
             Path vad = runtime().companionForCall(VAD, ModelSet.Kind.VAD).get("model");
-            return listening(id(), options, onEvent, listeningBytes(options.sampleRate()), new SileroVad(vad.toString()),
+            return listening(id(), options, onEvent, listeningBytes(options.sampleRate()), vads.apply(vad.toString()),
                     WhisperProvider::decoder);
         }
     }

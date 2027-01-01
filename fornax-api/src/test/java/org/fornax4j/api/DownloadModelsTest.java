@@ -241,7 +241,7 @@ class DownloadModelsTest {
             var failed = assertInstanceOf(ServerFailedException.class, e.getCause());
             assertEquals(503, failed.status());
         }
-        assertEquals(1 + RemoteServer.DOWNLOAD_POLL_RETRIES, polled());
+        assertEquals(1 + RemoteServer.POLL_RETRIES, polled());
         // 0.5 s, then 1, 2, 4 and 8 between the polls
         assertTrue(System.nanoTime() - start >= TimeUnit.MILLISECONDS.toNanos(15_000), "waited longer each time");
     }

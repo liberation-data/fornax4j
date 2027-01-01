@@ -2,6 +2,7 @@ package org.fornax4j.server;
 
 import com.sun.net.httpserver.HttpExchange;
 import org.fornax4j.api.Speech;
+import org.fornax4j.api.SpeedMethod;
 import org.fornax4j.api.internal.SpeechStream;
 import org.fornax4j.api.internal.Wav;
 
@@ -26,7 +27,7 @@ sealed interface SpeechSink extends AutoCloseable {
      * {@link SpeechStream#SAMPLE_RATE_HEADER}, exposed to a page from an allowed origin ({@code --cors}): CORS hides a
      * header not exposed.
      */
-    void start(HttpExchange ex, int sampleRate) throws IOException;
+    void start(HttpExchange ex, int sampleRate, SpeedMethod method) throws IOException;
 
     /**
      * One piece's speech, the text it speaks, and which piece it is ({@code piece}, from 1) of how many
@@ -45,16 +46,21 @@ sealed interface SpeechSink extends AutoCloseable {
 
     @Override void close();
 
-    /** The headers every encoding's reply has. */
-    private static void rate(HttpExchange ex, int sampleRate) {
+    /**
+     * The headers every encoding's reply has: its rate, and how its speed was made ({@link SpeedMethod#HEADER}), the
+     * same for every piece of a request, as one model speaks them all at one speed.
+     */
+    private static void rate(HttpExchange ex, int sampleRate, SpeedMethod method) {
         ex.getResponseHeaders().set(SpeechStream.SAMPLE_RATE_HEADER, String.valueOf(sampleRate));
-        ex.getResponseHeaders().set("Access-Control-Expose-Headers", SpeechStream.SAMPLE_RATE_HEADER);
+        if (method != null) ex.getResponseHeaders().set(SpeedMethod.HEADER, method.wire());
+        ex.getResponseHeaders().set("Access-Control-Expose-Headers", SpeechStream.SAMPLE_RATE_HEADER + ", " + SpeedMethod.HEADER);
     }
 
     /**
      * {@code stream_format: "sse"}: OpenAI's speech events, {@code data: {"type": "speech.audio.delta", "audio": ...}}
      * of base64 16-bit little-endian mono PCM, with Fornax4j's own beside OpenAI's fields (which OpenAI's clients pass
-     * over): {@code text}, the piece it speaks, and {@code piece} and {@code pieces}, which piece it is of how many; then
+     * over): {@code text}, the piece it speaks, {@code piece} and {@code pieces}, which piece it is of how many, and
+     * {@code speed_method} ({@link SpeedMethod#wire()}); then
      * {@code {"type": "speech.audio.done"}}. No {@code [DONE]}: OpenAI's speech stream has none. A failure once started
      * is an error event, as a chat stream's is; an Error is thrown on and the stream closed without one, as chat's is.
      */
@@ -72,15 +78,17 @@ sealed interface SpeechSink extends AutoCloseable {
             this.streamError = streamError;
         }
 
-        @Override public void start(HttpExchange ex, int sampleRate) {
-            rate(ex, sampleRate);
+        @Override public void start(HttpExchange ex, int sampleRate, SpeedMethod method) {
+            rate(ex, sampleRate, method);
             sse = new Sse(ex, onGone);
         }
 
         @Override public void piece(Speech speech, String text, int piece, int pieces) {
-            sse.data(Json.obj("type", "speech.audio.delta",
-                    "audio", Base64.getEncoder().encodeToString(Wav.pcm16le(speech.samples())), "text", text,
-                    "piece", piece, "pieces", pieces));
+            String audio = Base64.getEncoder().encodeToString(Wav.pcm16le(speech.samples()));
+            sse.data(speech.speedMethod() == null
+                    ? Json.obj("type", "speech.audio.delta", "audio", audio, "text", text, "piece", piece, "pieces", pieces)
+                    : Json.obj("type", "speech.audio.delta", "audio", audio, "text", text, "piece", piece, "pieces", pieces,
+                            "speed_method", speech.speedMethod().wire()));
         }
 
         @Override public void end() { sse.data(Json.obj("type", "speech.audio.done")); }
@@ -112,8 +120,8 @@ sealed interface SpeechSink extends AutoCloseable {
             this.wav = wav;
         }
 
-        @Override public void start(HttpExchange ex, int sampleRate) throws IOException {
-            rate(ex, sampleRate);
+        @Override public void start(HttpExchange ex, int sampleRate, SpeedMethod method) throws IOException {
+            rate(ex, sampleRate, method);
             ex.getResponseHeaders().set("Content-Type", wav ? "audio/wav" : "audio/pcm");
             // as an SSE stream's (EventStream): never stored, and not held back or recompressed by a proxy
             ex.getResponseHeaders().set("Cache-Control", "no-store, no-transform");

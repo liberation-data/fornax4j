@@ -12,6 +12,7 @@ pluginManagement {
 rootProject.name = 'fornax'
 
 include 'fornax-api'      // the capability interfaces, Fornax.open() and a Fornax4j Server client: JDK only
+include 'fornax-gpu-arbiter' // the GPU gate: who computes on a GPU when work of different kinds shares it; plain Java, JDK only
 include 'fornax-core'     // native library loading (natives jars unpacked with org.tukaani:xz), Hugging Face cache lookup, audio
 include 'fornax-llama'    // llama.cpp: GGUF language models
 include 'fornax-jitllm'   // jitllm: GGUF language models in Java, on the GPU through TornadoVM
@@ -52,15 +53,16 @@ def inputsHash = { Properties props, List<String> keys, List<File> files, boolea
 
 // The engines' natives jars, org.fornax4j:fornax-natives-<os>-<arch>-<backend> (#795): published at
 // native/natives.properties' artifact.version, the release that first published these natives, and only when Maven
-// Central hasn't got it. Their inputs are what native/build.sh builds the libraries from: build.sh itself, the engines'
-// pins (engines.properties), the patches to them (native/patches/**), the headers beside build.sh (native/*.h), the
-// symbols each library exports (exports.map), and each engine module's shim (<module>/native/**). Not native/ffmpeg/ or
-// native/onnxruntime/, whose jars are versioned apart (below), nor native/test/, which no library holds.
+// Central hasn't got it. Their inputs are what native/build.sh builds the libraries from: build.sh itself and the
+// winpthreads.sh it sources, the engines' pins (engines.properties), the patches to them (native/patches/**), the
+// headers beside build.sh (native/*.h), the symbols each library exports (exports.map), and each engine module's shim
+// (<module>/native/**). Not native/ffmpeg/ or native/onnxruntime/, whose jars are versioned apart (below), nor
+// native/test/, which no library holds.
 def natives = new Properties()
 file('native/natives.properties').withInputStream { natives.load(it) }
 gradle.ext.natives = natives
 def filesUnder = { File dir -> java.nio.file.Files.walk(dir.toPath()).withCloseable { w -> w.filter { java.nio.file.Files.isRegularFile(it) }.map { it.toFile() }.toList() } }
-def nativeInputFiles = (['native/build.sh', 'native/engines.properties', 'native/exports.map'].collect { file(it) }
+def nativeInputFiles = (['native/build.sh', 'native/winpthreads.sh', 'native/engines.properties', 'native/exports.map'].collect { file(it) }
         + file('native').listFiles().findAll { it.isFile() && it.name.endsWith('.h') }
         + filesUnder(file('native/patches'))
         + rootDir.listFiles().findAll { it.isDirectory() && it.name.startsWith('fornax-') && new File(it, 'native').isDirectory() }
@@ -74,7 +76,7 @@ if (nativeInputs != natives.getProperty('artifact.inputs')) {
     def nativesVersion = natives.getProperty('artifact.version', '')
     def raise = developing && developing != nativesVersion
             ? "set artifact.version=$developing (from $nativesVersion, which a release has published or will), " : ''
-    throw new GradleException("The engines' native sources changed (native/build.sh, engines.properties, exports.map, " +
+    throw new GradleException("The engines' native sources changed (native/build.sh, winpthreads.sh, engines.properties, exports.map, " +
             "native/*.h, native/patches/ or a module's native/): their hash is $nativeInputs, not the pinned " +
             "${natives.getProperty('artifact.inputs')}. In native/natives.properties, ${raise}set artifact.inputs=$nativeInputs " +
             "and delete any artifact.sha256 lines (RELEASING.md)")

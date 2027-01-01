@@ -37,7 +37,7 @@ import java.util.regex.Pattern;
  */
 final class Video {
     static final Set<String> FLAGS = Set.of(Fit.FLAG);
-    static final Set<String> OPTIONS = Set.of("out", "size", "frames", "fps", "steps", "cfg", "seed", "first");
+    static final Set<String> OPTIONS = Set.of("out", "size", "frames", "fps", "steps", "cfg", "seed", "first", "last");
     static final Map<String, String> SHORT = Map.of("o", "out");
 
     static final String USAGE = """
@@ -57,6 +57,7 @@ final class Video {
               --cfg X              guidance scale: ltx-2.5-distilled takes 1 alone; default 3 for ltx-2.5-dev
               --seed N             default random; the seed is printed, to make the same clip again
               --first FILE         a picture to start from (PNG, JPEG, BMP or GIF), cropped to the clip's shape
+              --last FILE          a picture to end on, taken as --first is; the same picture for both loops
               --force              load it even if it looks too big for the memory there is
             Ctrl+C stops it between steps.""".formatted(Models.ids(Kind.VIDEO), VideoRequest.WIDTH, VideoRequest.HEIGHT,
             VideoRequest.WIDTH * 2, VideoRequest.HEIGHT * 2, VideoRequest.FRAMES, VideoRequest.FRAMES / (double) VideoRequest.FPS,
@@ -77,8 +78,7 @@ final class Video {
         if (prompt.isEmpty()) throw new UsageException("what should it film? Give a prompt");
         Models.checkKind(spec, java.util.EnumSet.of(Kind.VIDEO), "video", false);   // the wrong kind first, as fetch says it
         Job job = job(a, prompt);
-        BufferedImage first = a.option("first", null) == null ? null : read(Path.of(a.option("first", null)));
-        if (first != null) refusal(() -> Requests.firstFrameSize(first.getWidth(), first.getHeight()));
+        BufferedImage first = keyframe(a, "first", Requests.FIRST_FRAME), last = keyframe(a, "last", Requests.END_FRAME);
         // the recipe's refusals (a guidance the set doesn't take) before anything downloads, for a set known by name
         var known = Models.known(spec).filter(s -> s.kind() == Kind.VIDEO);
         if (known.isPresent()) recipe(known.get(), job);
@@ -102,8 +102,10 @@ final class Video {
         DiffusionModel.VideoRequest request = VideoGeneration.request(prompt, job.width(), job.height(), job.frames(),
                 job.fps(), r.steps(), r.cfg(), job.seed(), r.twoStage(), r.strength(),
                 r.twoStage() ? m.file("upscaler") : null);
-        if (first != null) request = request.withInitImage(VideoGeneration.keyframe(first, job.width(), job.height(),
-                r.twoStage(), ffmpeg));
+        if (first != null) request = request.withInitImage(VideoGeneration.keyframe(Requests.FIRST_FRAME, first,
+                job.width(), job.height(), r.twoStage(), ffmpeg));
+        if (last != null) request = request.withEndImage(VideoGeneration.keyframe(Requests.END_FRAME, last,
+                job.width(), job.height(), r.twoStage(), ffmpeg));
         err.printf(Locale.ROOT, "[fornax] %dx%d, %d frames at %d fps%s, seed %d%n", w, h, job.frames(), job.fps(),
                 r.twoStage() ? " (drafted at " + (w / 2) + "x" + (h / 2) + ", then refined)" : "", job.seed());
 
@@ -253,6 +255,18 @@ final class Video {
             else if (m.startsWith("seed")) m = "--seed: " + m;
             throw new UsageException(m);
         }
+    }
+
+    /**
+     * The picture {@code --first} or {@code --last} names, read and its shape checked ({@link Requests#keyframeSize}),
+     * before anything downloads; null for none. {@code frame} names it in a refusal of its shape.
+     */
+    private static BufferedImage keyframe(Args a, String option, String frame) throws IOException {
+        String file = a.option(option, null);
+        if (file == null) return null;
+        BufferedImage img = read(Path.of(file));
+        refusal(() -> Requests.keyframeSize(frame, img.getWidth(), img.getHeight()));
+        return img;
     }
 
     private static BufferedImage read(Path file) throws IOException {

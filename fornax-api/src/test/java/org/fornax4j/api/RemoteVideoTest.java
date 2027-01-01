@@ -148,9 +148,9 @@ class RemoteVideoTest {
                 + "\"remaining_seconds\":\"soon\"");
         poll("\"status\":\"completed\",\"progress\":100");
         List<VideoProgress> heard = new CopyOnWriteArrayList<>();
-        byte[] first = FornaxTest.png(672, 448);
+        byte[] first = FornaxTest.png(672, 448), last = FornaxTest.png(640, 448);
         Video clip = unwrap(model.videoAsync(VideoRequest.of("a kiln").withFrames(9).withSeed(7)
-                .withImage(Image.of(first)), heard::add));
+                .withImage(Image.of(first)).withEndImage(Image.of(last)), heard::add));
 
         assertEquals(List.of(1344, 896, 9, 24, 7L, true), List.of(clip.width(), clip.height(), clip.frames(), clip.fps(),
                 clip.seed(), clip.audio()));
@@ -171,10 +171,40 @@ class RemoteVideoTest {
         assertEquals("672x448", body.get("size"));
         assertEquals(List.of(9L, 24L, 7L, true), List.of(body.get("frames"), body.get("fps"), body.get("seed"), body.get("audio")));
         assertArrayEquals(first, Base64.getDecoder().decode((String) body.get("input_reference")));
+        assertArrayEquals(last, Base64.getDecoder().decode((String) body.get("end_image")));
         assertFalse(body.containsKey("steps"), "the set's own");
         asked("DELETE " + JOB);
         assertTrue(requests.indexOf("GET " + JOB + "/content") < requests.indexOf("DELETE " + JOB),
                 "deleted once its clip is fetched, freeing the server's slot and storage: " + requests);
+    }
+
+    /**
+     * A job loading its set says what the load unloaded to make room and about how long it takes (#733): read into the
+     * LOADING progress's report, a report that doesn't read (no model) passed over as none, and gone once it generates.
+     */
+    @Test void aLoadingJobsReportIsRead() throws Throwable {
+        String loading = "\"status\":\"in_progress\",\"phase\":\"loading\",\"progress\":0,\"step\":0,\"steps\":0,"
+                + "\"stage\":1";
+        poll(loading + ",\"loading\":null");
+        poll(loading + ",\"loading\":{\"model\":\"" + MODEL + "\",\"expected_seconds\":21.5,\"unloaded\":["
+                + "{\"id\":\"qwen3-8b\",\"bytes\":9000000000,\"reload_seconds\":6.25,\"expected\":null},"
+                + "{\"bytes\":1},{\"id\":\"bge-m3\",\"bytes\":\"many\",\"expected\":{\"reason\":\"its chat\"}}]}");
+        poll(loading + ",\"loading\":{\"expected_seconds\":3}");
+        poll("\"status\":\"in_progress\",\"phase\":\"generating\",\"progress\":25,\"step\":1,\"steps\":2,"
+                + "\"stage\":1,\"loading\":null");
+        poll("\"status\":\"completed\",\"progress\":100");
+        List<VideoProgress> heard = new CopyOnWriteArrayList<>();
+        unwrap(model.videoAsync(VideoRequest.of("a kiln").withFrames(9).withSeed(7), heard::add));
+
+        var report = new LoadReport(MODEL, List.of(
+                new LoadReport.Unloaded("qwen3-8b", 9_000_000_000L, Duration.ofMillis(6250)),
+                new LoadReport.Unloaded("bge-m3", 0, null, new LoadReport.Expected("its chat"))), Duration.ofMillis(21_500));
+        assertEquals(List.of(
+                new VideoProgress(VideoProgress.Phase.QUEUED, 2, 0, 0, 1, 2, 0),
+                new VideoProgress(VideoProgress.Phase.LOADING, 0, 0, 0, 1, 2, 0),
+                new VideoProgress(VideoProgress.Phase.LOADING, 0, 0, 0, 1, 2, 0, null, report),
+                new VideoProgress(VideoProgress.Phase.LOADING, 0, 0, 0, 1, 2, 0),
+                new VideoProgress(VideoProgress.Phase.GENERATING, 0, 1, 2, 1, 2, 0.25)), heard);
     }
 
     /**

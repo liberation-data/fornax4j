@@ -8,6 +8,7 @@ import org.fornax4j.HfCache;
 import org.fornax4j.ModelFailedException;
 import org.fornax4j.ModelThread;
 import org.fornax4j.NativeLibrary;
+import org.fornax4j.Once;
 import org.fornax4j.api.Voice;
 import org.fornax4j.hub.GgufHeader;
 import org.fornax4j.hub.ModelCatalog;
@@ -50,20 +51,31 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  * {@link #close()} are safe from any thread.
  */
 public final class TtsModel implements FailableModel, GpuWork {
-    private static final NativeLibrary LIB = NativeLibrary.load("fornax_tts");
-    private static final MethodHandle LAST_ERROR = LIB.function("fornax_tts_last_error", FunctionDescriptor.of(ADDRESS));
-    private static final MethodHandle CREATE = LIB.function("fornax_tts_create",
-            FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT));
-    private static final MethodHandle INFO = LIB.function("fornax_tts_info",
-            FunctionDescriptor.ofVoid(ADDRESS, ADDRESS, ADDRESS, ADDRESS));
-    private static final MethodHandle VOICE_NAME = LIB.function("fornax_tts_voice_name",
-            FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT));
-    private static final MethodHandle SPEAK = LIB.function("fornax_tts_speak", FunctionDescriptor.of(JAVA_INT,
-            ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_FLOAT, JAVA_INT, JAVA_FLOAT, JAVA_INT,
-            ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
-    private static final MethodHandle FREE = LIB.function("fornax_tts_free", FunctionDescriptor.ofVoid(ADDRESS));
-    private static final MethodHandle FAILED = LIB.function("fornax_tts_failed", FunctionDescriptor.of(JAVA_INT, ADDRESS));
-    private static final MethodHandle DESTROY = LIB.function("fornax_tts_destroy", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+    /**
+     * The engine's functions, bound on first use rather than as this class initialises: a library that can't be found
+     * or loaded then fails that use, not the class, and the next use tries again ({@link Once}).
+     */
+    private static final class N {
+        final NativeLibrary lib = NativeLibrary.load("fornax_tts");
+        final MethodHandle lastError = lib.function("fornax_tts_last_error", FunctionDescriptor.of(ADDRESS));
+        final MethodHandle create = lib.function("fornax_tts_create",
+                FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT));
+        final MethodHandle info = lib.function("fornax_tts_info",
+                FunctionDescriptor.ofVoid(ADDRESS, ADDRESS, ADDRESS, ADDRESS));
+        final MethodHandle voiceName = lib.function("fornax_tts_voice_name",
+                FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT));
+        final MethodHandle speak = lib.function("fornax_tts_speak", FunctionDescriptor.of(JAVA_INT,
+                ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_FLOAT, JAVA_INT, JAVA_FLOAT, JAVA_INT,
+                ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
+        final MethodHandle free = lib.function("fornax_tts_free", FunctionDescriptor.ofVoid(ADDRESS));
+        final MethodHandle failed = lib.function("fornax_tts_failed", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        final MethodHandle destroy = lib.function("fornax_tts_destroy", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+    }
+    private static final Once<N> NATIVE = new Once<>(N::new);
+
+    /** The engine's functions, bound now if they weren't yet: a library that can't be loaded throws its error again each time. */
+    private static N n() { return NATIVE.get(); }
+
     /**
      * The shim's return code for speech whose computation failed part-way, and for every later call of that model: its
      * audio is dropped, and the model must be closed, which frees it, and loaded again (native/fornax_failed.h). Its close
@@ -157,7 +169,10 @@ public final class TtsModel implements FailableModel, GpuWork {
 
     /**
      * lang null = the model's default. temperature &lt; 0 = the model's default. seed -1 = random.
-     * speed &lt;= 0 = the model's own pace (most models take no other value). maxFrames &lt;= 0 = the model's limit.
+     * speed &lt;= 0 = the model's own pace; another is the engine's own pacing, which only some models have (Kokoro,
+     * ZONOS3, Tiny Voca), and which a model without it refuses. {@link SpeechGeneration#speak} gives every model a speed:
+     * the engine's pacing where it is the rate asked for ({@link #pacesNatively}, Kokoro's), else a stretch.
+     * maxFrames &lt;= 0 = the model's limit.
      */
     public record Options(String lang, float temperature, int seed, float speed, int maxFrames) {
         public static final Options DEFAULT = new Options(null, -1, -1, 0, 0);
@@ -173,6 +188,8 @@ public final class TtsModel implements FailableModel, GpuWork {
     private final List<String> voices;
     /** {@link #voices}, each with what the model says of it ({@link Voices#described}). */
     private final List<Voice> voiceDetails;
+    /** Whether a speed goes to the model itself ({@link #pacesNatively}). */
+    private final boolean pacesNatively;
     private final ModelThread thread;
     /** What the shim said when a computation in this model failed part-way; null while none has. Set on the model's thread. */
     private volatile String failure;
@@ -203,22 +220,23 @@ public final class TtsModel implements FailableModel, GpuWork {
         mmprojPath = ModelReferences.locate(mm, ENGINE).map(f -> f.getOrDefault("mmproj", f.get("gguf")).toString()).orElse(mm);   // an alias: its mmproj
         modelPath = model.map(f -> f.get("gguf").toString()).orElse(given);
         try (Arena a = Arena.ofConfined()) {
-            handle = (MemorySegment) CREATE.invokeExact(NativeLibrary.cString(a, modelPath), NativeLibrary.cString(a, mmprojPath), gpuLayers, contextSize);
+            handle = (MemorySegment) n().create.invokeExact(NativeLibrary.cString(a, modelPath), NativeLibrary.cString(a, mmprojPath), gpuLayers, contextSize);
             if (handle.equals(MemorySegment.NULL)) throw new IllegalStateException("fornax_tts_create: " + error());
             MemorySegment rate = a.allocate(JAVA_INT), ch = a.allocate(JAVA_INT), nv = a.allocate(JAVA_INT);
-            INFO.invokeExact(handle, rate, ch, nv);
+            n().info.invokeExact(handle, rate, ch, nv);
             sampleRate = rate.get(JAVA_INT, 0);
             channels = Math.max(1, ch.get(JAVA_INT, 0));
             List<String> v = new ArrayList<>();
-            for (int i = 0; i < nv.get(JAVA_INT, 0); i++) v.add(NativeLibrary.string((MemorySegment) VOICE_NAME.invokeExact(handle, i)));
+            for (int i = 0; i < nv.get(JAVA_INT, 0); i++) v.add(NativeLibrary.string((MemorySegment) n().voiceName.invokeExact(handle, i)));
             voices = List.copyOf(v);
-        } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+        } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         voiceDetails = Voices.described(GgufHeader.read(Path.of(mmprojPath)).get(Voices.PROJECTOR) instanceof String p
                 ? p : null, voices);
+        pacesNatively = SpeechGeneration.paces(GgufHeader.read(Path.of(modelPath)));
         MemorySegment h = handle;
         thread = new ModelThread(java.nio.file.Path.of(modelPath).getFileName().toString(), () -> {
             try {
-                if ((int) DESTROY.invokeExact(h) != DEAD) return;
+                if ((int) n().destroy.invokeExact(h) != DEAD) return;
                 // its free failed part-way (a lost device): what is left is kept until the process ends, and it has failed
                 if (failure == null) failure = error();
                 kept = true;
@@ -232,6 +250,12 @@ public final class TtsModel implements FailableModel, GpuWork {
     public TtsModel(String alias) { this(alias, null, -1, 0); }
 
     public TtsModel(Weights w) { this(w.model(), w.mmproj()); }
+
+    /**
+     * Whether a speed is the model's own pacing ({@link Options#speed} goes to the engine): only for a model whose pace
+     * comes out as the rate asked for. Otherwise {@link SpeechGeneration#speak} stretches its speech.
+     */
+    public boolean pacesNatively() { return pacesNatively; }
 
     public int sampleRate() { return sampleRate; }
 
@@ -316,7 +340,7 @@ public final class TtsModel implements FailableModel, GpuWork {
      * build's model takes one even with no layer offloaded, as llama.cpp still runs a prompt's batches on the GPU (its op
      * offload).
      */
-    @Override public boolean onGpu() { return LIB.gpuBuild(); }
+    @Override public boolean onGpu() { return n().lib.gpuBuild(); }
 
     private Audio speakOn(Call call, String text, String voice, Options o, Consumer<Audio> onChunk) {
         try (Arena a = Arena.ofConfined()) {
@@ -326,17 +350,17 @@ public final class TtsModel implements FailableModel, GpuWork {
                         MethodHandles.insertArguments(ON_AUDIO, 0, new Sink(call, sampleRate, onChunk)), AUDIO_CB, a);
             }
             MemorySegment pcm = a.allocate(ADDRESS), nFrames = a.allocate(JAVA_LONG), nGen = a.allocate(JAVA_INT);
-            int rc = (int) SPEAK.invokeExact(handle, NativeLibrary.cString(a, text), cstr(a, voice), cstr(a, o.lang()), o.temperature(),
+            int rc = (int) n().speak.invokeExact(handle, NativeLibrary.cString(a, text), cstr(a, voice), cstr(a, o.lang()), o.temperature(),
                     o.seed(), o.speed(), o.maxFrames(), cb, MemorySegment.NULL, pcm, nFrames, nGen);
             MemorySegment p = pcm.get(ADDRESS, 0);
             float[] f = new float[0];
             if (!p.equals(MemorySegment.NULL)) {
                 f = p.reinterpret(nFrames.get(JAVA_LONG, 0) * channels * Float.BYTES).toArray(JAVA_FLOAT);
-                FREE.invokeExact(p);
+                n().free.invokeExact(p);
             }
             // a failed computation first: a consumer's exception mustn't hide that the model can't be used any more. The
             // handle is open (this is the model's thread), so the breaker itself can be asked.
-            if (rc == DEAD || rc != 0 && (int) FAILED.invokeExact(handle) != 0) {
+            if (rc == DEAD || rc != 0 && (int) n().failed.invokeExact(handle) != 0) {
                 String message = error();
                 if (failure == null) failure = message;
                 throw new ModelFailedException("the model failed (rc=" + rc + "): " + message);
@@ -350,7 +374,7 @@ public final class TtsModel implements FailableModel, GpuWork {
     private static MemorySegment cstr(Arena a, String s) { return s == null ? MemorySegment.NULL : NativeLibrary.cString(a, s); }
 
     private static String error() {
-        try { return NativeLibrary.string((MemorySegment) LAST_ERROR.invokeExact()); }
+        try { return NativeLibrary.string((MemorySegment) n().lastError.invokeExact()); }
         catch (Throwable t) { return t.toString(); }
     }
 

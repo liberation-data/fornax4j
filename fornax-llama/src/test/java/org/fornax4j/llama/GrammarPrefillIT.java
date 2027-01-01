@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.HfCache;
 
@@ -33,12 +34,14 @@ class GrammarPrefillIT {
         assertFalse(((String) colour).isBlank(), reply);
     }
 
+    @Models("TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF/tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf")
     @Test void tinyLlamaAnswersInTheSchema() {
         try (LlamaModel m = model(TINYLLAMA, TINYLLAMA_FILE)) {
             answersInSchema(m);
         }
     }
 
+    @Models("qwen3-0.6b")
     @Test void qwen3StillAnswersInTheSchema() {
         try (LlamaModel m = model(BatchedLlamaIT.REPO, BatchedLlamaIT.FILE)) {
             answersInSchema(m);

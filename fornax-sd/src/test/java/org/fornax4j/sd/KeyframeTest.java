@@ -1,5 +1,6 @@
 package org.fornax4j.sd;
 
+import org.fornax4j.api.internal.Requests;
 import org.junit.jupiter.api.Test;
 
 import java.awt.image.BufferedImage;
@@ -100,12 +101,18 @@ class KeyframeTest {
         assertEquals(0x406080, Keyframe.cover(deep, 64, 64).getRGB(30, 30) & 0xFFFFFF);
     }
 
-    @Test void aPictureTooSmallOrTooLongIsRefused() {
-        var small = assertThrows(IllegalArgumentException.class, () -> Keyframe.cover(of(200, 63, (x, y) -> 0), 672, 448));
-        assertTrue(small.getMessage().contains("too small"), small.getMessage());
-        var tall = assertThrows(IllegalArgumentException.class, () -> Keyframe.cover(of(100, 241, (x, y) -> 0), 672, 448));
-        assertTrue(tall.getMessage().contains("too long"), tall.getMessage());
-        assertEquals(448, Keyframe.cover(of(100, 240, (x, y) -> 0), 672, 448).getHeight());
-        assertEquals(448, Keyframe.cover(of(64, 64, (x, y) -> 0), 672, 448).getHeight());
+    /** Refused before it is scaled, naming the frame: the first or the end one ({@link VideoGeneration#keyframe}). */
+    @Test void aPictureTooSmallOrTooLongIsRefused() throws Exception {
+        var small = assertThrows(IllegalArgumentException.class, () -> keyframe(Requests.FIRST_FRAME, of(200, 63, (x, y) -> 0)));
+        assertEquals("the first frame is too small: 200x63, and each side is at least 64", small.getMessage());
+        var tall = assertThrows(IllegalArgumentException.class, () -> keyframe(Requests.END_FRAME, of(100, 241, (x, y) -> 0)));
+        assertTrue(tall.getMessage().startsWith("the end frame is too long"), tall.getMessage());
+        assertEquals(448, keyframe(Requests.END_FRAME, of(100, 240, (x, y) -> 0)).getHeight());
+        assertEquals(448, keyframe(Requests.FIRST_FRAME, of(64, 64, (x, y) -> 0)).getHeight());
+    }
+
+    /** One pass's keyframe at 672x448, which needs no ffmpeg. */
+    private static BufferedImage keyframe(String frame, BufferedImage img) throws java.io.IOException {
+        return VideoGeneration.keyframe(frame, img, 672, 448, false, null);
     }
 }

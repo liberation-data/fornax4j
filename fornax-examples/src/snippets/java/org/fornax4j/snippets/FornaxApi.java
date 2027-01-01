@@ -48,6 +48,9 @@ import org.fornax4j.api.NoRoomException;
 import org.fornax4j.api.Download;
 import org.fornax4j.api.NoDiskSpaceException;
 // --8<-- [end:download]
+// --8<-- [start:importModel]
+import org.fornax4j.api.ModelImport;
+// --8<-- [end:importModel]
 // --8<-- [start:timeouts]
 import org.fornax4j.api.Fornax;
 import org.fornax4j.api.FornaxConfig;
@@ -56,6 +59,28 @@ import org.fornax4j.api.ServerUnreachableException;
 import java.net.URI;
 import java.time.Duration;
 // --8<-- [end:timeouts]
+// --8<-- [start:shared]
+import org.fornax4j.api.Fornax;
+import org.fornax4j.api.SharedServer;
+import org.fornax4j.api.SharedServerException;
+
+import java.nio.file.Path;
+import java.time.Duration;
+// --8<-- [end:shared]
+// --8<-- [start:shared-connect]
+import org.fornax4j.api.ServerDiscovery.RunningServer;
+import org.fornax4j.api.SharedServer;
+
+import java.net.URI;
+// --8<-- [end:shared-connect]
+// --8<-- [start:after-update]
+import org.fornax4j.api.ServerDiscovery.RunningServer;
+import org.fornax4j.api.SharedServer;
+import org.fornax4j.api.SharedServer.StopResult;
+import org.fornax4j.api.Version;
+
+import java.time.Duration;
+// --8<-- [end:after-update]
 
 /** The snippets of website/src/content/docs/docs/guides/fornax-api.md: compiled, never run. */
 class FornaxApi {
@@ -196,7 +221,7 @@ class FornaxApi {
     void models(Fornax fornax) {
         // --8<-- [start:models]
         try {
-            fornax.load("qwen3-4b");                 // ahead of the first call; nothing is unloaded to make room
+            fornax.load("qwen3-4b");                 // ahead of the first call; idle models are unloaded to make room
         } catch (NoRoomException e) {
             System.out.println(e.getMessage());      // what it needs, what is free, and which models hold the rest
             for (var h : e.holders()) System.out.println("held by " + h.id() + (h.pinned() ? " (pinned)" : ""));
@@ -224,6 +249,16 @@ class FornaxApi {
         // --8<-- [end:download]
     }
 
+    void importModel(Fornax fornax) {
+        // --8<-- [start:importModel]
+        ModelImport m = fornax.importModel("all-minilm-l6-v2", Path.of("/opt/some-app/models/all-MiniLM-L6-v2.Q8_0.gguf"));
+        switch (m.outcome()) {
+            case WRITTEN, PRESENT -> System.out.println(m.id() + " is in the cache");   // m.inCache()
+            case WRONG, OTHER -> System.out.println(m.message());   // something else in its place, left as it is
+        }
+        // --8<-- [end:importModel]
+    }
+
     void timeouts() {
         // --8<-- [start:timeouts]
         var config = FornaxConfig.builder().server(URI.create("https://gpu-box:8080"))
@@ -237,6 +272,51 @@ class FornaxApi {
             System.out.println(e.getMessage());          // which bound ran out, and the setting for it
         }
         // --8<-- [end:timeouts]
+    }
+
+    void shared() {
+        // --8<-- [start:shared]
+        var options = SharedServer.Options.builder()
+                .serverCommand(Path.of("/opt/my-app/fornax/bin/fornax"))   // the app's bundled one, if none is installed
+                .timeout(Duration.ofSeconds(60))                           // to start one (30 s by default)
+                .onRejoin(s -> System.out.println("joined it again, pid " + s.pid()))   // after a restart
+                .build();
+        try (Fornax fornax = Fornax.shared(options)) {                     // found, or started and waited for
+            System.out.println(fornax.models().size() + " models");
+        } catch (SharedServerException.IncompatibleServer e) {
+            System.out.println("running " + e.found() + ", not one of " + e.wanted());
+        } catch (SharedServerException e) {
+            System.out.println(e.getMessage());   // not installed, failed to start, or still starting
+        }
+        // --8<-- [end:shared]
+    }
+
+    void sharedConnect() {
+        // --8<-- [start:shared-connect]
+        RunningServer server = SharedServer.connect();
+        URI base = server.openAiBase();          // http://127.0.0.1:54154/v1, for any OpenAI client...
+        String key = server.token().reveal();    // ...with this as its API key
+        // --8<-- [end:shared-connect]
+        System.out.println(base + " " + key.length());
+    }
+
+    void afterUpdate(SharedServer.Options options) {
+        // --8<-- [start:after-update]
+        RunningServer running = SharedServer.connect(options);
+        String installed = SharedServer.installed(options).map(SharedServer.Installed::version).orElse(null);
+        if (installed != null && options.range().contains(installed)   // what a restart would run, and connect takes
+                && !Version.parse(installed).equals(Version.parse(running.version()))) {
+            System.out.println(installed + " is installed, " + running.version() + " is running");
+            // the person says yes to a restart:
+            StopResult r = SharedServer.stop(options, SharedServer.Stop.whenIdle(Duration.ofMinutes(30)));
+            switch (r.outcome()) {
+                case STOPPED, NOT_RUNNING -> SharedServer.connect(options);   // starts the installed version
+                case CANNOT_STOP_WHEN_IDLE -> System.out.println("offer to restart it now");   // Stop.now()
+                case PREDATES_STOP -> System.out.println("stop it with kill " + r.pid());   // from before stop
+                case COULD_NOT_STOP -> System.out.println(r.reason());
+            }
+        }
+        // --8<-- [end:after-update]
     }
 
     void imageProgress(Fornax fornax) {

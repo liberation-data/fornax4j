@@ -1,6 +1,6 @@
 package org.fornax4j.demucs;
 
-import org.fornax4j.GpuGate;
+import org.fornax4j.gpu.GpuGate;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;

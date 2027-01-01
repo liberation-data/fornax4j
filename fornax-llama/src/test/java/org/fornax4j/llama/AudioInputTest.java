@@ -73,23 +73,25 @@ class AudioInputTest {
     @Test
     void chatJsonArgumentsRoundTripAudioAsMono() {
         Audio stereo = new Audio(new float[]{1f, 0f, -1f}, new float[]{0f, 0f, 1f}, 22050);
-        var in = new Wire.In(LlamaService.chatJsonArgs("{\"messages\": []}", List.of(RED), List.of(BEEP, stereo), true));
-        assertEquals("{\"messages\": []}", in.string());
-        LlamaServiceTest.assertImages(List.of(RED), LlamaService.images(in));
-        List<Audio> back = LlamaService.audio(in);
+        var c = LlamaService.ChatJsonCall.read(new Wire.In(
+                LlamaService.chatJsonArgs(7L, "{\"messages\": []}", List.of(RED), List.of(BEEP, stereo), true)));
+        assertEquals(7L, c.caller());
+        assertEquals("{\"messages\": []}", c.request());
+        LlamaServiceTest.assertImages(List.of(RED), c.images());
+        List<Audio> back = c.audio();
         assertEquals(2, back.size());
         assertArrayEquals(BEEP.left(), back.get(0).left());
         assertArrayEquals(BEEP.left(), back.get(0).right());
         assertEquals(16000, back.get(0).sampleRate());
         assertArrayEquals(new float[]{0.5f, 0f, 0f}, back.get(1).left());   // the sides mixed down
         assertEquals(22050, back.get(1).sampleRate());
-        assertTrue(in.bool());
+        assertTrue(c.stream());
 
-        in = new Wire.In(LlamaService.chatJsonArgs("{}", List.of(), List.of(), false));
-        assertEquals("{}", in.string());
-        assertEquals(List.of(), LlamaService.images(in));
-        assertEquals(List.of(), LlamaService.audio(in));
-        assertFalse(in.bool());
+        c = LlamaService.ChatJsonCall.read(new Wire.In(LlamaService.chatJsonArgs(0L, "{}", List.of(), List.of(), false)));
+        assertEquals("{}", c.request());
+        assertEquals(List.of(), c.images());
+        assertEquals(List.of(), c.audio());
+        assertFalse(c.stream());
     }
 
     @Test

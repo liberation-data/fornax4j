@@ -3,7 +3,7 @@
 #   curl -sL https://raw.githubusercontent.com/ggml-org/llama.cpp/<commit>/src/llama-arch.cpp \
 #     | awk '/LLM_ARCH_NAMES = \{/,/^\};/' | grep -o '"[^"]*" *}' | tr -d '"} ' | grep -vx clip | sort -u
 # (clip is a vision projector, never a model of its own.)
-# commit 22b99122e1dfe1d8a5175bfa2eaa8389699c0b92
+# commit 6f5774124ce763d9d8bd6dc31a5e6dc5fb17df60
 afmoe
 apertus
 arcee
@@ -15,16 +15,19 @@ bailingmoe2
 bailingmoe3
 beam
 bert
+bienenelfe1
 bitnet
 bloom
 chameleon
 chatglm
 clef
+clef-omni
 clover_moe
 codeshell
 cogvlm
 cohere2
 cohere2moe
+cohere_asr_v2
 command-r
 dbrx
 deci
@@ -40,6 +43,7 @@ dots1
 dots3note
 dream
 eagle3
+ergo
 ernie4_5
 ernie4_5-moe
 eurobert
@@ -78,6 +82,7 @@ hunyuan-moe
 hunyuan_vl
 hy_v3
 hy_v4
+hy_v4_flash
 inkling2
 inkling2_loop
 internlm2
@@ -112,6 +117,7 @@ metis16
 mimo2
 minicpm
 minicpm3
+minicpm5_moe
 minimax-01
 minimax-m2
 minimax-m3
@@ -158,6 +164,7 @@ qwen3tts
 qwen3vl
 qwen3vlmoe
 qwen4exp
+raon1
 refact
 ricursive
 rnd1

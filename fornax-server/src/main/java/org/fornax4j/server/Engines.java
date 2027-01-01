@@ -47,9 +47,16 @@ interface Engines extends AutoCloseable {
      * ({@code LocalRuntime.voices}): empty where none are known.
      */
     record Listed(String id, String kind, State state, ModelFacts facts, List<String> capabilities, long residentBytes,
-                  long sizeBytes, long diskBytes, boolean pinned, int contextLength, List<Voice> voices) {
+                  long sizeBytes, long diskBytes, boolean pinned, int contextLength, List<Voice> voices, String runsOn) {
         public Listed {
             voices = voices == null ? List.of() : List.copyOf(voices);
+        }
+
+        /** A model of where it runs not known (not loaded): {@code runs_on} left out. The canonical constructor before it. */
+        public Listed(String id, String kind, State state, ModelFacts facts, List<String> capabilities, long residentBytes,
+               long sizeBytes, long diskBytes, boolean pinned, int contextLength, List<Voice> voices) {
+            this(id, kind, state, facts, capabilities, residentBytes, sizeBytes, diskBytes, pinned, contextLength, voices,
+                    null);
         }
 
         /** A model of no voices known. */
@@ -75,7 +82,7 @@ interface Engines extends AutoCloseable {
             boolean downloading = s.status() == Status.DOWNLOADING;
             return new Listed(id, kind, s, facts, capabilities, residentBytes, downloading ? -1 : sizeBytes,
                     downloading ? -1 : diskBytes, pinned, downloading ? -1 : contextLength,
-                    downloading ? List.of() : voices);
+                    downloading ? List.of() : voices, downloading ? null : runsOn);
         }
     }
 
@@ -260,7 +267,8 @@ interface Engines extends AutoCloseable {
      * Throws as {@link #video} would for the model's name and the request, with nothing downloaded or loaded, so that a
      * clip refused is refused before it is queued: a name that names nothing here a 404; one of another kind, or a cfg
      * scale the set doesn't take, a 400; no ffmpeg to write the mp4 a 400; and, where models load only when told to, a
-     * model neither loaded nor loading a 409 ({@link ApiError#notLoaded}). The request's own values are the route's to
+     * model neither loaded nor loading a 409 ({@link ApiError#notLoaded}); then, where the server has an allowed-models
+     * file, the model decided on as the clip's run will be, a 403 for one it doesn't list. The request's own values are the route's to
      * check first ({@code Requests.video}). None but {@link ProviderEngines} makes video.
      */
     default VideoJob checkVideo(String model, VideoRequest request) {
@@ -319,14 +327,21 @@ interface Engines extends AutoCloseable {
     List<org.fornax4j.llama.Devices.Device> devices();
 
     /**
+     * Who is told after a model loads or is unloaded ({@link org.fornax4j.ModelPool#onChange}), for {@code /health}'s
+     * devices to be listed again: on the thread that loaded or unloaded it, so it must not block. Engines without a pool
+     * tell nobody.
+     */
+    default void onLoadsChanged(Runnable listener) {}
+
+    /**
      * Does {@code action} to the model, and gives it as {@link #models} lists it after. Nothing is downloaded. The
      * actions are fornax-api's ({@link LocalProvider.Action}), so a server's model routes and {@code Fornax.load} and
      * the rest in-process name the same four.
      *
      * @throws ApiError a 404 for a name that names nothing here, or a model not on disk (nor, to unload or unpin, in
      *                  memory); a 400 for one the server can't run
-     * @throws org.fornax4j.NoRoomException for a load or pin that doesn't fit as things are, or a pin over
-     *                  the pin cap (a 409)
+     * @throws org.fornax4j.NoRoomException for a load or pin that doesn't fit even with the idle unpinned models
+     *                  unloaded, or a pin over the pin cap (a 409)
      */
     default Listed manage(String model, LocalProvider.Action action) { return manage(model, action, 0); }
 
@@ -344,7 +359,8 @@ interface Engines extends AutoCloseable {
      * What loading the model with each context size would take, and whether each would fit now
      * ({@code LocalRuntime.estimate}), in the order asked. Nothing is loaded or downloaded.
      *
-     * @throws ApiError a 404 for a name that names nothing here or a model not on disk; a 400 on {@code model} for one
+     * @throws ApiError a 404 for a name that names nothing here or a model not on disk (but a catalogue language model,
+     *                  sized from the catalogue); a 400 on {@code model} for one
      *                  the server can't run or size, and on {@code context_length} for one that takes no size
      */
     List<org.fornax4j.api.ContextEstimate> estimate(String model, List<Integer> contextLengths);
@@ -378,8 +394,36 @@ interface Engines extends AutoCloseable {
      */
     Listed cancelDownload(String model);
 
+    /** An import asked for ({@link #importModel}): the model as listed after, what was found, and that in words. */
+    record Imported(Listed model, org.fornax4j.api.ModelImport.Outcome outcome, String message) {}
+
+    /**
+     * Imports a model file on this machine ({@code file}, absolute, a regular file) into the cache, placed only as the
+     * catalogue's bytes for the model ({@code LocalRuntime.importModel}), and gives the model as {@link #models} lists
+     * it after, with what the import found. Nothing is loaded. By default, engines that import nothing: a 400.
+     *
+     * @throws ApiError a 400 for a name the catalogue doesn't pin ({@code model_not_importable}), a file that can't be
+     *                  read ({@code invalid_path}) or whose bytes aren't the catalogue's ({@code checksum_mismatch}, on
+     *                  {@code path}); a 409 ({@code insufficient_disk}) when the disk hasn't room for a copy; a 500
+     *                  ({@code cache_not_writable}) for a cache that can't be written, or a folder in it that is a link
+     */
+    default Imported importModel(String model, java.nio.file.Path file) {
+        throw new ApiError(400, "invalid_request_error", "this server's engines import no models", null, NOT_IMPORTABLE);
+    }
+
+    /** The code of an import of a name that names no file the catalogue pins, or engines that import nothing. */
+    String NOT_IMPORTABLE = "model_not_importable";
+
     /** Whether the model is pinned now; false for a name that names nothing. For a model route's error, and the pins saved ({@link SavedPins}). */
     boolean pinned(String model);
+
+    /**
+     * Whether the pool holds the model loaded or loading now; false for a name that names nothing. A lookup in the pool
+     * by the model's id and use, as {@link #pinned} is: nothing is listed or decided. For the start's
+     * {@link SavedPins#pinLoaded}, which pins the saved models that are loaded without going over every model
+     * {@link #models} lists.
+     */
+    boolean loaded(String model);
 
     /**
      * The id the model's name stands for, as {@link #models} and {@link #manage} give it: a catalogue alias as its id;
@@ -393,6 +437,18 @@ interface Engines extends AutoCloseable {
      * separation or video) that names none gets, or null.
      */
     String defaultModel(Capability use);
+
+    /**
+     * Work under way in the engines that no request of the server's is waiting on, or may be: a model loading, a call on
+     * a loaded model (a plugin's, through {@link #providers}), a download running in the background. For a stop that
+     * waits for idle ({@code POST /v1/shutdown} with {@code "when": "idle"}, #1449), which stops once the server's
+     * requests and these have all ended. {@code kind} is what {@code waiting_for} calls it ({@code load},
+     * {@code download}, or a call's: {@code chat}, {@code embed}, ...), {@code model} the model's id.
+     */
+    record Underway(String kind, String model) {}
+
+    /** The work under way in the engines ({@link Underway}); none for engines with no pool and no downloads. */
+    default List<Underway> underway() { return List.of(); }
 
     /**
      * The in-process providers the routes run on, over one model pool, in the order made: what a plugin's

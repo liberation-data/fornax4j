@@ -1,7 +1,9 @@
 package org.fornax4j.sd;
 
 import org.fornax4j.InProcessProvider;
+import org.fornax4j.LocalRuntime;
 import org.fornax4j.LocalModels.Found;
+import org.fornax4j.ModelPool;
 import org.fornax4j.api.Capability;
 import org.fornax4j.api.FornaxConfig;
 import org.fornax4j.api.Image;
@@ -161,11 +163,11 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
 
         /**
          * The set found, as it is, once the upsampler has written the caption ({@code starting} run first): loaded,
-         * asked and freed here, holding
-         * the pool's budget for its memory meanwhile ({@link #holding}: idle models unloaded to make room, as for a
-         * load), so that it never shares memory the pool doesn't know of. A caption longer than an image prompt may be
-         * fails the call ({@link PromptUpsampler#drawable}), as one the model left empty does: the model's answer, not
-         * the request, is at fault. The engine requests are made with it here too, before the set is leased, so that
+         * asked and freed here, holding the pool's budget for its memory meanwhile ({@link #hold}: idle models unloaded
+         * to make room, as for a load), so that it never shares memory the pool doesn't know of, and the floor until it
+         * has loaded (#1428). A caption longer than an image prompt may be fails the call
+         * ({@link PromptUpsampler#drawable}), as one the model left empty does: the model's answer, not the request, is
+         * at fault. The engine requests are made with it here too, before the set is leased, so that
          * one the engine would refuse (a caption naming a file) is refused before the set loads.
          *
          * @throws IllegalStateException        for an empty or too long caption, or system prompts not the model's
@@ -174,15 +176,27 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
         Found upsampled(Found f, Runnable starting) {
             if (files == null) return f;
             checkOpen();
-            starting.run();
-            long bytes = PromptUpsampler.bytes(files, upsamplers);
-            String c = holding(id, Capability.IMAGE, "upsampling its prompt", bytes, () -> {
-                try {
-                    return PromptUpsampler.drawable(PromptUpsampler.upsample(files, prompt, references, upsamplers));
-                } catch (IOException e) {
-                    throw new UncheckedIOException(e);
+            // decided on as files run beside the set, where a gate decides on models, before any is read; and each
+            // checked to be the file decided on just before the upsampler loads
+            LocalRuntime.Beside upsampler = runtime().groupForCall(id, ModelCatalog.UPSAMPLER, files);
+            PromptUpsampler.Loader checked = new PromptUpsampler.Loader() {
+                @Override public PromptUpsampler.Model load(Path gguf, Path mmproj) {
+                    upsampler.check().run();
+                    return upsamplers.load(gguf, mmproj, workerOptions());   // its worker the runtime's (#1273)
                 }
-            });
+
+                @Override public long bytes(Path gguf, Path mmproj) { return upsamplers.bytes(gguf, mmproj); }
+            };
+            starting.run();
+            long bytes = PromptUpsampler.bytes(upsampler.files(), upsamplers);
+            String c;
+            // the hold counts against the floor until the upsampler has loaded, its memory taken then (#1428)
+            try (ModelPool.Hold held = hold(id, Capability.IMAGE, "upsampling its prompt", bytes)) {
+                c = PromptUpsampler.drawable(PromptUpsampler.upsample(upsampler.files(), prompt, references,
+                        checked.allocating(held)));
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
             drawn = requests.stream().map(r -> r.withPrompt(c)).toList();
             caption = c;
             return f;
@@ -211,7 +225,7 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
     private UnaryOperator<Found> encoder(ImageRequest request) {
         if (request.textEncoder() == null) return UnaryOperator.identity();
         Path encoder = ImageGeneration.textEncoder(request.textEncoder(), runtime().settings().hub());
-        return f -> ImageGeneration.withTextEncoder(f, encoder);
+        return f -> ImageGeneration.withTextEncoder(runtime(), f, encoder);
     }
 
     /** {@link #edit}'s requests, checked as it says, before anything loads. */

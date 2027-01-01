@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -28,6 +29,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * logits move with the batch. Against Qwen3 0.6B, when it's in the Hugging Face cache and the native library is built;
  * skipped otherwise.
  */
+@Models("qwen3-0.6b")
 class ApiLogprobsIT {
     static Fornax fornax;
     static Chat chat;

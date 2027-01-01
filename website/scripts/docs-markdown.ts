@@ -5,14 +5,30 @@
  *       writes a release's <dir>/fornax4j-docs-<version>.zip (its layout is in RELEASING.md) and
  *       <dir>/fornax4j-docs-<version>.md (every page in one file); the commit defaults to git's HEAD
  *   node scripts/docs-markdown.ts site <dir> [--unreleased-ok]
- *       writes the site's downloads into <dir>: docs.zip and fornax4j-docs.md, the latest release's own, from its
- *       GitHub release (src/lib/docs-release.ts), and llms.txt and llms-full.txt, the site's current pages with the
- *       next release's (the sidebar's Next badge) marked; `npm run build` runs it into public/. Without GitHub it
+ *       writes the site's downloads into <dir>: docs.zip and fornax4j-docs.md, a release's own, from its GitHub
+ *       release (src/lib/docs-release.ts: FORNAX_DOCS_TAG's, or the newest release that has its docs),
+ *       and llms.txt and llms-full.txt, the site's current pages (on the published site, the latest release's:
+ *       scripts/docs-from-release.sh) with the next release's (the sidebar's Next badge) marked;
+ *       `npm run build` runs it into public/. Without GitHub it
  *       fails, unless --unreleased-ok (`npm run dev`) and not on CI: then docs.zip and fornax4j-docs.md are built from
  *       the working tree, labelled an unreleased build. It records the release in website/.docs-release.json
  *   node scripts/docs-markdown.ts check <dist>
- *       fails, naming each, unless the built site has every download, the zip and the one file for the latest release
- *       (as recorded), and the page offering them
+ *       fails, naming each, unless the built site has every download, the zip and the one file for the release `site`
+ *       took them from (as recorded), and the page offering them
+ *   node scripts/docs-markdown.ts version [--fix]
+ *       fails, naming each line, unless the docs pages and src/data/*.json are the current release's, CHANGELOG.md's
+ *       top heading (freezeProblemsOf): they name no other release but as history, say "Next" with no released
+ *       version, and the sidebar badges no page Next. With --fix it first makes each mention of the previous release
+ *       it flags (the second heading) the current one, printing each change (fixVersions). The freeze
+ *       (`scripts/changelog.sh release`) runs it with --fix; the release workflow without --fix
+ *   node scripts/docs-markdown.ts coordinates
+ *       prints the one Fornax4j version the pages' org.fornax4j coordinates name (releasedVersionOf), and fails unless
+ *       they name exactly one: the release workflow fails unless it is the release's, and scripts/docs-from-release.sh
+ *       warns unless a release's docs name its own
+ *   node scripts/docs-markdown.ts docs-tag < releases.json
+ *       prints the tag of the release the site's docs come from without FORNAX_DOCS_TAG, of GitHub's list of releases
+ *       on stdin (newestWithDocs in src/lib/docs-release.ts), and on stderr the line saying it passed over the newest
+ *       release for lacking its docs; fails, saying why, if none has them. scripts/docs-from-release.sh picks with it
  *
  * Each fails, naming every page it can't flatten, rather than leave a page out. Node's standard library only.
  */
@@ -22,10 +38,11 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COMPONENTS } from '../src/lib/docs-components.ts';
 import {
-    FlattenError, SITE, UNRELEASED, docsZip, flatten, fullTextOf, indexOf, isVersion, nextPagesOf, parseFrontMatter,
-    sidebarOf, unzip, urlPathOf, zipPathOf, type Page,
+    FlattenError, SIDEBAR, SITE, UNRELEASED, docsZip, fixVersions, flatten, freezeProblemsOf, fullTextOf, indexOf,
+    isVersion, knownVersionsOf, nextPagesOf, parseFrontMatter, releasedVersionOf, sidebarOf, unzip, urlPathOf, zipPathOf,
+    type Page, type Source,
 } from '../src/lib/docs-markdown.ts';
-import { docsRelease, isCi, siteDocs } from '../src/lib/docs-release.ts';
+import { docsRelease, isCi, newestWithDocs, siteDocs } from '../src/lib/docs-release.ts';
 import { DOWNLOADS, RECORD, checkSite, latestOf, type DocsRecord } from '../src/lib/downloads.ts';
 
 const website = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -67,7 +84,8 @@ const loadPages = (): Page[] => {
 };
 
 const config = readFileSync(join(website, 'astro.config.mjs'), 'utf8');
-const sidebar = sidebarOf(config);
+const sidebarText = readFileSync(join(website, SIDEBAR), 'utf8');
+const sidebar = sidebarOf(sidebarText);
 const summary = /description:\s*'([^']+)'/.exec(config)?.[1];
 if (!summary) {
     throw new Error('astro.config.mjs has no description');
@@ -80,7 +98,7 @@ const option = (name: string): string | undefined => {
     const i = args.indexOf(`--${name}`);
     return i >= 0 ? args[i + 1] : undefined;
 };
-const usage = 'usage: docs-markdown.ts release --version <version> [--commit <sha>] --out <dir> | site <dir> | check <dist>';
+const usage = 'usage: docs-markdown.ts release --version <version> [--commit <sha>] --out <dir> | site <dir> | check <dist> | version [--fix] | coordinates | docs-tag';
 
 const checkCommit = (commit: string): string => {
     if (!/^[0-9a-f]{40}$/.test(commit)) {
@@ -129,7 +147,7 @@ if (command === 'release') {
         console.error((e as Error).message);
         process.exit(1);
     }
-    const next = { urls: nextPagesOf(config), latest: docs.unreleased ? undefined : docs.version };
+    const next = { urls: nextPagesOf(sidebarText), latest: docs.unreleased ? undefined : docs.version };
     if (!docs.unreleased) {
         // A page badged Next that the latest release already has: the badge is likely stale (llms*.txt say it isn't in it).
         const manifest = unzip(docs.zip).find((e) => e.name === 'index.json')!;
@@ -138,7 +156,7 @@ if (command === 'release') {
         if (stale.length) {
             console.warn(`The sidebar badges ${stale.length} page${stale.length > 1 ? 's' : ''} Next that Fornax4j ${docs.version}'s docs `
                 + `already hold, and llms.txt and llms-full.txt mark them as not in it: ${stale.join(', ')}. If the release has them, `
-                + 'take the badge off in astro.config.mjs.');
+                + `take the badge off in ${SIDEBAR}.`);
         }
     }
     mkdirSync(out, { recursive: true });
@@ -168,7 +186,52 @@ if (command === 'release') {
         console.error(`The site's docs downloads aren't right:\n  ${problems.join('\n  ')}`);
         process.exit(1);
     }
-    console.log(`${dist}: the docs downloads are there, /${DOWNLOADS.zip} and /${DOWNLOADS.single} for Fornax4j ${version}, the latest release`);
+    console.log(`${dist}: the docs downloads are there, /${DOWNLOADS.zip} and /${DOWNLOADS.single} for Fornax4j ${version}, the release they were taken from`);
+} else if (command === 'version') {
+    const dataDir = join(website, 'src/data');
+    const read = (paths: string[]): Source[] => paths.map((file) => ({ file: relative(website, file), text: readFileSync(file, 'utf8') }));
+    const sources = () => read([...files(join(website, 'src/content/docs')).sort(),
+        ...readdirSync(dataDir).filter((f) => f.endsWith('.json')).sort().map((f) => join(dataDir, f))]);
+    const changelog = readFileSync(join(website, '..', 'CHANGELOG.md'), 'utf8');
+    const [current, previous] = knownVersionsOf(changelog);
+    if (args.includes('--fix')) {
+        const { fixed, changes } = fixVersions(sources(), changelog);
+        for (const { file, text } of fixed) {
+            writeFileSync(join(website, file), text);
+        }
+        if (previous !== undefined) {
+            console.log(changes.length
+                ? `${previous} made ${current} in the docs, ${changes.length} line${changes.length > 1 ? 's' : ''}:\n  ${changes.join('\n  ')}`
+                : `No mention of ${previous} in the docs to make ${current}`);
+        }
+    }
+    const problems = freezeProblemsOf(sources(), changelog, sidebarText);
+    if (problems.length) {
+        console.error(`The docs aren't Fornax4j ${current}'s (CHANGELOG.md's top heading). Make each line name ${current}, `
+            + `or word a mention of another release as history ("since 0.4.3", "0.4.3 or later") or mark its line `
+            + `(RELEASING.md step 1); take off each released Next note and badge:\n  ${problems.join('\n  ')}`);
+        process.exit(1);
+    }
+    console.log(`The docs are Fornax4j ${current}'s: they name no other release but as history, and nothing is marked Next for a released version`);
+} else if (command === 'coordinates') {
+    const sources = files(docsDir).sort().map((file) => ({ file: relative(website, file), text: readFileSync(file, 'utf8') }));
+    try {
+        console.log(releasedVersionOf(sources));
+    } catch (e) {
+        console.error((e as Error).message);
+        process.exit(1);
+    }
+} else if (command === 'docs-tag') {
+    try {
+        const { release, skipped } = newestWithDocs(JSON.parse(readFileSync(0, 'utf8')));
+        if (skipped) {
+            console.error(skipped);
+        }
+        console.log(release.tag_name);
+    } catch (e) {
+        console.error(`Can't pick the release the site's docs come from: ${(e as Error).message}`);
+        process.exit(1);
+    }
 } else {
     throw new Error(usage);
 }

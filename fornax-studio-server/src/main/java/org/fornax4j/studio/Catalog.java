@@ -64,7 +64,7 @@ final class Catalog {
                 case chat, vision -> Capability.CHAT;
                 case image -> Capability.IMAGE;
                 case song -> Capability.SONG;
-                case video -> Capability.VIDEO;   // fornax-sd's VideoProvider in-process; no Fornax4j Server route yet
+                case video -> Capability.VIDEO;   // fornax-sd's VideoProvider in-process, or a Fornax4j Server's /v1/videos
                 case transcription -> Capability.TRANSCRIPTION;
                 case embedding -> Capability.EMBEDDING;
                 case speech -> Capability.SPEECH;
@@ -191,11 +191,12 @@ final class Catalog {
     static final List<LlamaModel.Weights> VISION = List.of(
             LlamaModel.Weights.QWEN3_VL_4B, LlamaModel.Weights.PADDLEOCR_VL, LlamaModel.Weights.MEDGEMMA_4B, LlamaModel.Weights.OCRIA_1,
             LlamaModel.Weights.QWEN3_5_4B, LlamaModel.Weights.QWEN3_5_9B, LlamaModel.Weights.GEMMA4_E4B,
-            LlamaModel.Weights.GEMMA4_26B, LlamaModel.Weights.QWEN3_8_27B, LlamaModel.Weights.INKLING_2_MINI);
+            LlamaModel.Weights.GEMMA4_26B, LlamaModel.Weights.QWEN3_8_27B, LlamaModel.Weights.INKLING_2_MINI,
+            LlamaModel.Weights.QWEN4_35B);
 
     // GGUFs in the cache that aren't chat models: the song engines' own weights, ERNIE-Image's diffusion model, embedders,
     // VAEs and vision projectors, the vision models that don't also chat, which the Inspect window loads with their
-    // projectors (Qwen3.5, Gemma 4, Qwen3.8 and Inkling are in both; GLM-OCR and LightOnOCR-2, which fornax see runs,
+    // projectors (Qwen3.5, Gemma 4, Qwen3.8, Inkling and Qwen4 are in both; GLM-OCR and LightOnOCR-2, which fornax see runs,
     // it doesn't offer yet), and Qwen3-ASR (its audio projector keeps it out too, when
     // its header can be read).
     private static final Set<String> NOT_CHAT_REPOS = Set.of("Serveurperso/ACE-Step-1.5-GGUF", YUE2, "unsloth/ERNIE-Image-Turbo-GGUF",
@@ -236,7 +237,7 @@ final class Catalog {
 
     /**
      * The Hugging Face cache, then the model folders that are set, by any of the names {@link ModelFolders#configured} reads;
-     * and the fine-tunes a pull has kept in Fornax4j's own folder ({@link FineTunes#standard}).
+     * and the fine-tunes a pull has kept in the account's sets ({@link FineTunes#standard}).
      */
     Catalog() { this(HfCache.root(), ModelFolders.configured().dirs(), FineTunes.standard()); }
 
@@ -396,11 +397,33 @@ final class Catalog {
     /** A chat model's generation settings, which the page fills its form with: a fresh map, for the caller to keep. */
     static Map<String, Object> chatDefaults() { return Json.obj("maxTokens", 1024L, "temperature", 0.7, "contextSize", 8192L); }
 
-    /** MedGemma's {@code frequencyPenalty} default in Inspect, for free text: 0.1 already stopped its review on Vulkan, 0.2 on the CPU. */
-    static final double MEDGEMMA_FREQUENCY_PENALTY = 0.3;
+    /** {@link #chatDefaults()}, with the model's own where its catalogue set has them ({@link #withModelsOwn}). */
+    static Map<String, Object> chatDefaults(ModelSet set) { return withModelsOwn(chatDefaults(), set); }
+
+    /**
+     * MedGemma's {@code frequencyPenalty} default, for free text, as the catalogue gives it ({@link ModelCatalog#chatDefaults}):
+     * 0.1 already stopped its review on Vulkan, 0.2 on the CPU.
+     */
+    static final double MEDGEMMA_FREQUENCY_PENALTY = ModelCatalog.MEDGEMMA_FREQUENCY_PENALTY;
 
     /** A vision model's, greedy as reading a document wants, before a preset's own: a fresh map, for the caller to change. */
     static Map<String, Object> visionDefaults() { return Json.obj("maxTokens", 1024L, "temperature", 0.0, "contextSize", 8192L); }
+
+    /** {@link #visionDefaults()}, with the model's own where its catalogue set has them ({@link #withModelsOwn}). */
+    static Map<String, Object> visionDefaults(ModelSet set) { return withModelsOwn(visionDefaults(), set); }
+
+    /**
+     * {@code defaults} with the model's own sampling, where its catalogue set (null for none) has it
+     * ({@link ModelCatalog#chatDefaults}): its {@code frequencyPenalty} (MedGemma's). The routes that start a chat take
+     * it from here for free text where the page sends none ({@code StudioServer.frequencyPenalty}). Only a model named
+     * by its catalogue name has one: a vision preset, or a server's model it serves by that name. A chat model Studio
+     * found in the cache by its file has none, as a GGUF by path or reference has none anywhere in Fornax4j (#835).
+     */
+    private static Map<String, Object> withModelsOwn(Map<String, Object> defaults, ModelSet set) {
+        Double penalty = set == null ? null : ModelCatalog.chatDefaults(set.id()).frequencyPenalty();
+        if (penalty != null) defaults.put("frequencyPenalty", penalty);
+        return defaults;
+    }
 
     // ---- image, song and video: presets, as the Fornax examples have them ----
 
@@ -553,7 +576,9 @@ final class Catalog {
         List<Model> out = new ArrayList<>();
         for (var w : VISION) {
             boolean ocr = w == LlamaModel.Weights.PADDLEOCR_VL;
-            var defaults = visionDefaults();
+            // its files and license as the catalogue pins them, and its own frequency penalty (MedGemma's, #832)
+            ModelSet set = ModelCatalog.require(visionId(w));
+            var defaults = visionDefaults(set);
             if (ocr) defaults.put("ocr", true);
             // OCRia-1 writes the page twice with thinking on (inside its think block, then again); a page takes more context
             if (w == LlamaModel.Weights.OCRIA_1) {
@@ -562,15 +587,10 @@ final class Catalog {
                 defaults.put("maxTokens", 4096L);
                 defaults.put("contextSize", 16384L);
             }
-            // MedGemma, greedy, can list "Cannot assess for ..." lines until maxTokens runs out (fornax4j#832): whether it
-            // stops turns on near-ties that a GPU's rounding decides. A light frequency penalty ends the list on every
-            // backend tried (Vulkan, Vulkan in f32, CPU), and the review keeps its sections.
-            if (w == LlamaModel.Weights.MEDGEMMA_4B) defaults.put("frequencyPenalty", MEDGEMMA_FREQUENCY_PENALTY);
             // Qwen3.5 can reason until maxTokens runs out: thinking off, as the CLI has it (ModelCatalog.thinksTooLong)
             if (w != LlamaModel.Weights.OCRIA_1 && org.fornax4j.hub.ModelCatalog.thinksTooLong(visionId(w)))
                 defaults.put("thinking", false);
-            // its files and license as the catalogue pins them: a model split across files has each file as a part
-            ModelSet set = ModelCatalog.require(visionId(w));
+            // a model split across files has each file as a part
             var m = preset(visionId(w), Kind.vision, switch (w) {
                         case QWEN3_VL_4B -> "Qwen3-VL 4B";
                         case PADDLEOCR_VL -> "PaddleOCR-VL 1.6";
@@ -582,6 +602,7 @@ final class Catalog {
                         case GEMMA4_26B -> "Gemma 4 26B-A4B";
                         case QWEN3_8_27B -> "Qwen3.8 27B";
                         case INKLING_2_MINI -> "Inkling-2-Mini";
+                        case QWEN4_35B -> "Qwen4 35B-A3B";
                         default -> w.name();
                     }, "llama.cpp", defaults, parts(set).toArray(Part[]::new));
             out.add(m.licensed(set.license()));

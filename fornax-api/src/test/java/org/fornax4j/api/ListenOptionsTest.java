@@ -2,7 +2,11 @@ package org.fornax4j.api;
 
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
@@ -70,6 +74,47 @@ class ListenOptionsTest {
             var e = assertThrows(IllegalArgumentException.class, () -> o.withEndpointingMs(ms), "" + ms);
             assertEquals("endpointingMs must be from 100 to 10000 ms, or null for none, not " + ms, e.getMessage());
         }
+    }
+
+    @Test
+    void progressIsNoneByDefaultAndGivenWithItsListener() {
+        var o = ListenOptions.of(16000);
+        assertNull(o.progressEvery());
+        assertNull(o.onProgress());
+        Consumer<ListenProgress> told = p -> {};
+        var p = o.withProgress(Duration.ofSeconds(1), told);
+        assertEquals(Duration.ofSeconds(1), p.progressEvery());
+        assertSame(told, p.onProgress());
+        assertSame(told, p.withInterim(false).withLanguage("en").withSampleRate(8000).withVocabulary(List.of("x"))
+                .withEndpointingMs(null).onProgress(), "each with keeps it");
+        assertEquals(o, p.withProgress(null, null), "both null: none");
+        assertEquals(ListenOptions.MIN_PROGRESS_EVERY, o.withProgress(Duration.ofMillis(100), told).progressEvery());
+        assertEquals(ListenOptions.MAX_PROGRESS_EVERY, o.withProgress(Duration.ofSeconds(60), told).progressEvery());
+        for (var d : new Duration[] {Duration.ZERO, Duration.ofMillis(99), Duration.ofMillis(60_001), Duration.ofSeconds(-1)}) {
+            var e = assertThrows(IllegalArgumentException.class, () -> o.withProgress(d, told), "" + d);
+            assertEquals("progressEvery must be from 100 ms to 60 s, or null for none, not " + d, e.getMessage());
+        }
+        assertThrows(IllegalArgumentException.class, () -> o.withProgress(Duration.ofSeconds(1), null));
+        assertThrows(IllegalArgumentException.class, () -> o.withProgress(null, told));
+    }
+
+    @Test
+    void progressIsNeverNegative() {
+        assertThrows(IllegalArgumentException.class, () -> new ListenProgress(Duration.ofMillis(-1), Duration.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> new ListenProgress(Duration.ZERO, Duration.ofMillis(-1)));
+        assertThrows(NullPointerException.class, () -> new ListenProgress(null, Duration.ZERO));
+        assertThrows(NullPointerException.class, () -> new ListenProgress(Duration.ZERO, null));
+    }
+
+    /** A stream that can't tell how far behind it is says so, rather than a made-up zero. */
+    @Test
+    void aStreamThatCantTellItsBacklogSaysNone() {
+        TranscriptionStream s = new TranscriptionStream() {
+            @Override public void feed(float[] samples) {}
+            @Override public CompletableFuture<Void> finish() { return CompletableFuture.completedFuture(null); }
+            @Override public void close() {}
+        };
+        assertEquals(Optional.empty(), s.backlog());
     }
 
     /** An event's times are checked as a word's are. */

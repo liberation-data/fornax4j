@@ -23,6 +23,22 @@ class EngineFailureTest {
         assertFalse(EngineFailure.byRequest(new IllegalStateException("llama chat failed (rc=1): out of memory")));
     }
 
+    /**
+     * A reply the chat parser can't read is the model's failure, not the request's (#1059): not by the request, typed
+     * as it is (an IllegalStateException, never an IllegalArgumentException), and told apart by replyUnreadable.
+     */
+    @Test
+    void aReplyTheParserCantReadIsTheModelsFailure() {
+        var unread = new IllegalStateException("llama chat failed (rc=" + EngineFailure.REPLY_UNREADABLE
+                + "): chat: the model's reply couldn't be read in its chat format (unparsed)");
+        assertEquals(18, EngineFailure.REPLY_UNREADABLE, "fornax_llama.cpp's REPLY_UNREADABLE");
+        assertFalse(EngineFailure.byRequest(unread));
+        assertTrue(EngineFailure.replyUnreadable(unread));
+        assertSame(unread, EngineFailure.typed(unread));
+        assertFalse(EngineFailure.replyUnreadable(new IllegalStateException("llama chat failed (rc=7): bad input")));
+        assertFalse(EngineFailure.replyUnreadable(new IllegalStateException("no code")));
+    }
+
     @Test
     void aFailureWithNoCodeIsTheEnginesAndKeepsItsMessage() {
         var e = new IllegalStateException("fornax_llama_create: no such file");
@@ -30,6 +46,28 @@ class EngineFailureTest {
         assertFalse(EngineFailure.byRequest(e));
         assertEquals("fornax_llama_create: no such file", EngineFailure.withoutCode(e));
         assertFalse(EngineFailure.byRequest(new IllegalStateException()));   // no message at all
+    }
+
+    /**
+     * Only the code the engine writes at its message's start counts (#1059): an (rc=N) further on (a file's name, the
+     * text of a model's reply quoted in a message with no code, or after a code the pattern doesn't read) is no code,
+     * so a reply that quotes "(rc=18)" or "(rc=7)" is neither the model's unreadable reply nor the request's fault.
+     */
+    @Test
+    void onlyTheCodeAtTheMessagesStartCounts() {
+        for (var e : java.util.List.of(new IllegalStateException("fornax_llama_create: can't open /m/x (rc=18): y.gguf"),
+                new IllegalStateException("the reply was \"see (rc=7): bad input\""),
+                new IllegalStateException("llama chat failed (rc=-1): the reply said (rc=18): no"))) {
+            assertEquals(OptionalInt.empty(), EngineFailure.code(e), e.getMessage());
+            assertFalse(EngineFailure.byRequest(e), e.getMessage());
+            assertFalse(EngineFailure.replyUnreadable(e), e.getMessage());
+            assertSame(e, EngineFailure.typed(e), e.getMessage());
+            assertEquals(e.getMessage(), EngineFailure.withoutCode(e), "kept whole: it has no code to take away");
+        }
+        // what the engine writes after its code is the message, (rc=N) and all
+        var quoted = new IllegalStateException("llama chat failed (rc=7): the reply said (rc=18): no");
+        assertEquals(OptionalInt.of(7), EngineFailure.code(quoted));
+        assertEquals("the reply said (rc=18): no", EngineFailure.withoutCode(quoted));
     }
 
     /**

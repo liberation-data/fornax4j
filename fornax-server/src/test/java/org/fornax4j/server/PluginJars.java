@@ -36,7 +36,8 @@ final class PluginJars {
      * returns from stop until interrupted, {@code block} waits in start for the {@code CountDownLatch} at
      * {@code events.gate}, or an interrupt, {@code flicker}
      * gives its URL on every second ask alone; {@code probe}: class names it tries to load, each told as
-     * {@code sees NAME} or {@code blind NAME}. It lists the server's models through its Fornax, and serves on its own
+     * {@code sees NAME} or {@code blind NAME}. It lists the server's models through its Fornax (a gate's refusal of the
+     * listing caught by fornax-api's type, told as {@code models refused STATUS CODE}), and serves on its own
      * listener, answering with the guard's verdict. Its version is 1.2.3, or the system property
      * {@code fornax.test.plugin.version.NAME}; one starting {@code !} it throws, with the rest as its message.
      */
@@ -45,6 +46,7 @@ final class PluginJars {
 
             import com.sun.net.httpserver.HttpServer;
             import org.fornax4j.api.ModelInfo;
+            import org.fornax4j.api.RefusedException;
             import org.fornax4j.api.plugin.Admission;
             import org.fornax4j.api.plugin.PluginContext;
             import org.fornax4j.api.plugin.ServerPlugin;
@@ -82,6 +84,7 @@ final class PluginJars {
                             ((java.util.concurrent.CountDownLatch) System.getProperties().get(ctx.config().get("events") + ".gate")).await();
                         } catch (InterruptedException e) { events.add("start interrupted " + name()); throw e; }
                     try { events.add("models " + ctx.fornax().models().stream().map(ModelInfo::id).toList()); }
+                    catch (RefusedException e) { events.add("models refused " + e.status() + " " + e.code()); }
                     catch (RuntimeException e) { events.add("models " + e.getClass().getSimpleName()); }
                     http = HttpServer.create(ctx.listenAddress(), 0);
                     http.createContext("/", ex -> {

@@ -69,9 +69,13 @@ public final class SpeechRecognitionProvider extends InProcessProvider {
 
     @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
 
-    /** With its audio mmproj, at {@link SpeechRecognition#CONTEXT}, as {@code fornax transcribe} loads it. */
+    /**
+     * With its audio mmproj, at {@link SpeechRecognition#CONTEXT}, as {@code fornax transcribe} loads it; its worker,
+     * where {@code fornax.isolation} asks for one, given the runtime's environment (#1273).
+     */
     @Override protected AutoCloseable load(Found f) {
-        return new LlamaModel(f.file("gguf").toString(), f.file("mmproj").toString(), -1, SpeechRecognition.CONTEXT);
+        return LlamaModel.load(f.file("gguf").toString(), f.file("mmproj").toString(), LlamaModel.Mode.CHAT, -1,
+                SpeechRecognition.CONTEXT, 1, true, workerOptions());
     }
 
     @Override protected void stop(AutoCloseable model) { ((LlamaModel) model).cancel(); }

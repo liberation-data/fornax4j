@@ -3,6 +3,7 @@ package org.fornax4j.cli;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.fornax4j.LocalModels;
+import org.fornax4j.http.TestHttpServers;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.HubException;
 import org.fornax4j.hub.ModelFolders;
@@ -113,9 +114,11 @@ class ModelsTest {
         var ps = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
         var several = assertThrows(IllegalArgumentException.class, () -> Models.fetch("some/Multi-GGUF", CHAT, "chat", true, hub, ps, false));
         assertTrue(several.getMessage().contains("name one"), several.getMessage());
-        // nothing in the cache to name: the connection's own failure, not one made up for it
-        var none = assertThrows(java.io.IOException.class, () -> Models.fetch("some/Multi-GGUF:IQ2", CHAT, "chat", true, hub, ps, false));
-        assertFalse(none instanceof HubException, none.toString());
+        // nothing in the cache to name: the Hub that couldn't be reached (#1274), the connection's failure its cause,
+        // not a refusal made up for it
+        var none = assertThrows(HubException.class, () -> Models.fetch("some/Multi-GGUF:IQ2", CHAT, "chat", true, hub, ps, false));
+        assertEquals(HubException.Reason.UNREACHABLE, none.reason(), none.toString());
+        assertInstanceOf(java.net.ConnectException.class, none.getCause(), none.toString());
     }
 
     @Test
@@ -135,7 +138,7 @@ class ModelsTest {
         String commit = "0123456789abcdef0123456789abcdef01234567";
         byte[] content = "not really a gguf".getBytes(StandardCharsets.UTF_8);
         String etag = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(content));
-        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var server = TestHttpServers.loopback();
         server.createContext("/", ex -> {
             String path = ex.getRequestURI().getPath();
             byte[] body = new byte[0];
@@ -166,7 +169,7 @@ class ModelsTest {
             assertArrayEquals(content, Files.readAllBytes(gguf));
             assertTrue(gguf.startsWith(root.resolve("empty")), gguf.toString());
         } finally {
-            server.stop(0);
+            TestHttpServers.stop(server);
         }
     }
 
@@ -302,7 +305,7 @@ class ModelsTest {
         byte[] content = org.fornax4j.hub.GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
         String etag = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(content));
         List<String> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
-        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var server = TestHttpServers.loopback();
         server.createContext("/", ex -> {
             String path = ex.getRequestURI().getPath();
             seen.add(ex.getRequestMethod() + " " + path);
@@ -337,7 +340,7 @@ class ModelsTest {
             Path gguf = Models.fetchPart(spec, CHAT, "image --text-encoder", hub, ps, false).file("gguf");
             assertArrayEquals(content, Files.readAllBytes(gguf));
         } finally {
-            server.stop(0);
+            TestHttpServers.stop(server);
         }
     }
 

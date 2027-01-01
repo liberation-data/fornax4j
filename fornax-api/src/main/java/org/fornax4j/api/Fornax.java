@@ -5,6 +5,7 @@ import org.fornax4j.api.internal.Requests;
 import org.fornax4j.api.internal.SharedState;
 import org.fornax4j.api.spi.LocalProvider;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -15,6 +16,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 import java.util.Set;
@@ -53,6 +55,10 @@ public final class Fornax implements AutoCloseable {
     private volatile boolean closed;   // read unsynchronized by takesContextSizes and reportsIdleTimeout
     /** Over a host's providers ({@link Hosting}), which {@link #close} leaves to the host. */
     private final boolean hosted;
+    /** How {@link #shared} joins its server again once it is found gone; null for every other {@code Fornax}. */
+    private final RemoteServer.Rejoin rejoin;
+    /** The client of {@link #shared}'s server, once a call has made it; kept after {@link #close}, for {@link #server}. */
+    private volatile RemoteServer onShared;
 
     static {
         Hosting.install(new Hosting.Access() {
@@ -65,10 +71,11 @@ public final class Fornax implements AutoCloseable {
         });
     }
 
-    private Fornax(FornaxConfig config, ClassLoader loader) {
+    private Fornax(FornaxConfig config, ClassLoader loader, RemoteServer.Rejoin rejoin) {
         this.config = Objects.requireNonNull(config, "config");
         this.loader = loader;
         this.hosted = false;
+        this.rejoin = rejoin;
     }
 
     /** In-process, over the providers a host made and closes ({@link Hosting#over}). */
@@ -77,6 +84,7 @@ public final class Fornax implements AutoCloseable {
         this.loader = null;
         this.providers = List.copyOf(providers);
         this.hosted = true;
+        this.rejoin = null;
     }
 
     /** Configured from system properties and the environment ({@link FornaxConfig#fromEnvironment()}). */
@@ -84,7 +92,109 @@ public final class Fornax implements AutoCloseable {
 
     /** Configured by {@code config}: for tests, and for apps that keep their settings elsewhere. */
     public static Fornax open(FornaxConfig config) {
-        return new Fornax(config, Thread.currentThread().getContextClassLoader());
+        return new Fornax(config, Thread.currentThread().getContextClassLoader(), null);
+    }
+
+    /**
+     * On the Fornax4j Server this user's apps share on this machine, found or started ({@link SharedServer#connect()}),
+     * every model on it, given its token. The server outlives this {@code Fornax} and the app: closing this cuts off
+     * its calls under way, as on any server, and leaves the server and its models to the next app; models nobody
+     * pinned unload once idle.
+     *
+     * <p>Any app may stop or restart the shared server, and a restarted server has a new token, and may have a new
+     * port. So this {@code Fornax} joins it again ({@link SharedServer#connect}, with the same options) when a request
+     * finds it gone, and goes on there: its models, opened before, and a download it follows, included. A request is
+     * sent again, once, to the server joined, only when its failure proves that no server acted on it: a 401 (the
+     * old token refused) or a connection never made ({@link ServerUnreachableException#neverConnected}). One lost once
+     * sent (a connection lost, a reply not begun in time, a stream cut off) may have done its work, so it is never sent
+     * again, whatever it was: it fails as it did, and the next request finds the server gone and joins it again. One
+     * join serves every request that finds the server gone at once, and a call joins at most once, however many
+     * requests it makes. A request whose second sending fails too fails so, with no third. A model opened before asks
+     * the server joined for its traits at its first use there, {@link Model#capabilities}, {@link Model#is} and
+     * {@link Model#as} included, as that server may be another version: so those can fail as a request does, and a
+     * model it doesn't have is {@link UnknownModelException}. {@link SharedServer.Options.Builder#onRejoin} is told of
+     * each server joined so, and {@link #server} says which server it is on now. Once this is closed it never joins again, so nothing starts the shared server for an app
+     * that has closed.
+     *
+     * <p>A download and a video are work on the server that answered their first request, and their follow-ups (a
+     * poll, a clip, a cancel, a DELETE, and those {@link #close} sends) go to that server alone and never join, so
+     * they never start a server someone stopped, nor take another server's "not found" for the work stopped. Each
+     * follow-up challenges that server to prove it holds the token it was joined with, as {@link SharedServer#connect}
+     * does: the token is fresh at each start, and the server proves it on every reply. So the work's server is still
+     * there when it proves it, whatever it answers (a 404 then is the work stopped there); it is gone when a reply
+     * doesn't prove it (another run of the server, or another program, on its port), unless that reply is a proxy's
+     * or the server's own uncoded 502, 503 or 504, which a poll asks again. With no reply at all, the server's process
+     * and the discovery file decide: the server is gone if its process is dead (whatever file a crash left), or the
+     * file names another run; otherwise it may be alive but busy, and a poll asks again. Once that server is gone, a
+     * download is asked after once of the shared server as it is now, joining a running one but never starting one:
+     * followed there if it is downloading the model, done if it has the model whole on disk, else failed as a
+     * {@link ServerUnreachableException} saying so; a cancel then sends nothing and throws nothing. A video's job
+     * lives in its server's memory alone, so it is lost with it, failing as a {@link ServerUnreachableException},
+     * never as cancelled, with nothing sent to the server joined.
+     * Nor is a load made again there: a model loaded, pinned or sized on the server before is the new server's to
+     * load as it does, so an app that needs it loaded so loads it again in
+     * {@link SharedServer.Options.Builder#onRejoin}.
+     *
+     * @throws SharedServerException         when there is no server to join, as
+     *                                       {@link SharedServer#connect(SharedServer.Options)} says
+     * @throws UnsupportedOperationException on Windows with no server running, as starting one isn't available
+     *                                       there yet
+     */
+    public static Fornax shared() { return shared(SharedServer.Options.defaults()); }
+
+    /**
+     * {@link #shared()} as {@code options} say ({@link SharedServer#connect(SharedServer.Options)}). For timeouts or
+     * other settings of the config's own, connect, then
+     * {@code FornaxConfig.builder().server(s.url(), s.token().reveal())}.
+     */
+    public static Fornax shared(SharedServer.Options options) {
+        Objects.requireNonNull(options, "options");
+        SharedServer.Options found = options.notStarting();
+        return shared(() -> SharedServer.connect(options), () -> SharedServer.connect(found),
+                () -> SharedServer.listed(options), options.onRejoin());
+    }
+
+    /**
+     * {@link #shared(SharedServer.Options)}, joined, at first and again, by {@code join}, its discovery file read by
+     * {@code listed}: for tests.
+     */
+    static Fornax shared(Supplier<ServerDiscovery.RunningServer> join,
+                         Supplier<Optional<ServerDiscovery.RunningServer>> listed,
+                         Consumer<ServerDiscovery.RunningServer> told) {
+        return shared(join, join, listed, told);
+    }
+
+    /**
+     * {@link #shared(SharedServer.Options)}, joined, at first and again, by {@code join}, and, where a join must never
+     * start a server (a download's adoption), by {@code find}, its discovery file read by {@code listed} (where a
+     * follow-up that got no reply looks to tell its server gone from busy): for tests.
+     */
+    static Fornax shared(Supplier<ServerDiscovery.RunningServer> join, Supplier<ServerDiscovery.RunningServer> find,
+                         Supplier<Optional<ServerDiscovery.RunningServer>> listed,
+                         Consumer<ServerDiscovery.RunningServer> told) {
+        ServerDiscovery.RunningServer s = join.get();
+        return new Fornax(FornaxConfig.builder().serverWithToken(s.url(), s.token()).build(),
+                Thread.currentThread().getContextClassLoader(), new RemoteServer.Rejoin(s, join, find, listed, told));
+    }
+
+    /**
+     * The shared server this {@code Fornax} is on now, as its discovery file named it when it was joined: for a
+     * {@code Fornax} from {@link #shared}, the server first joined, then each server joined again after a restart;
+     * empty for every other {@code Fornax} ({@link #open}, on a server the config names or in-process, and one over a
+     * host's providers), which never joins one. It is the server as of now, and it changes when the shared server
+     * restarts and is joined again: read it again in {@link SharedServer.Options.Builder#onRejoin}, which is told once
+     * this already gives the new one (read there, it may even be a later one than the listener was told of, should
+     * two joins follow close on each other), rather than keep the one read once. After {@link #close}, the last one.
+     * It asks no server, and never joins one.
+     *
+     * <p>It carries the server's token ({@link ServerDiscovery.RunningServer#token}), for an app's own requests to
+     * that server. {@code RunningServer}'s {@code toString} prints the token as {@link Secret} does, hidden, never its
+     * value, but callers mustn't log or show {@code token().reveal()}, nor send it anywhere but that server.
+     */
+    public Optional<ServerDiscovery.RunningServer> server() {
+        if (rejoin == null) return Optional.empty();
+        RemoteServer s = onShared;   // read without the lock: a call under way, or a close, holds it
+        return Optional.of(s == null ? rejoin.first() : s.endpoint().running());
     }
 
     /**
@@ -174,7 +284,10 @@ public final class Fornax implements AutoCloseable {
      * The models that have every one of {@code traits} (all of them with none), from the default server or, with no
      * default server, from the engines here. With a default server, the models a per-model setting runs in-process (or
      * on another server) aren't among them: a setting from the environment names one model, and can't be listed.
+     * In-process, a model whose information the host's gate refuses is left out, as a server's listing leaves it out.
      *
+     * @throws RefusedException in-process, where the host's gate couldn't decide on a model ({@link
+     *         RefusedException#isUndecided}, a 503): rather than leaving it out as refused, as a server's listing fails
      * @throws ServerRefusedException from a default server that refuses the key (a 401 or 403)
      * @throws ServerFailedException from a default server that fails, in its own words
      * @throws UnexpectedReplyException from a default server that answers with something that isn't a list of models,
@@ -191,13 +304,17 @@ public final class Fornax implements AutoCloseable {
 
     /**
      * Loads the model, where the config puts it, unless it is loaded, and gives it as {@link #models} lists it after:
-     * so that the first call doesn't wait for it. Nothing is unloaded to make room, and nothing is downloaded: it must be
+     * so that the first call doesn't wait for it. It makes room as a call's load does: idle models that aren't pinned are
+     * unloaded for it, least recently used first, never one in use. Nothing is downloaded: it must be
      * on disk. A load under way is waited for. In-process and on a Fornax4j Server ({@code POST /v1/models/{id}/load})
      * alike; idempotent.
      *
      * @throws UnknownModelException  for a name that names nothing there, or a model not on disk
      * @throws ModelRefusedException  for a model there that nothing there runs (a reranker where nothing reranks)
-     * @throws NoRoomException        if it doesn't fit as things are: it names the models holding the memory
+     * @throws NoRoomException        if, even with the idle unpinned models unloaded, it would leave the machine less
+     *                                free memory than its floor (within the memory budget or over it), or would go over
+     *                                the budget where it may not: it names the models in use and pinned that hold the
+     *                                memory
      * @throws ServerRefusedException from a server that refuses the key (a 401 or 403)
      * @throws ServerFailedException  from a server that fails otherwise, in its own words
      * @throws UnexpectedReplyException from a server that answers with something that isn't a model
@@ -218,7 +335,7 @@ public final class Fornax implements AutoCloseable {
      * @throws ContextLengthException   for a size past the context the model was trained for
      *                                  ({@link ModelInfo#maxContextLength}), or a model that takes no context size
      * @throws ContextMismatchException if the model is loaded, or being loaded, with another size: unload it first
-     * @throws NoRoomException          if it doesn't fit with that size as things are
+     * @throws NoRoomException          if it doesn't fit with that size, as {@link #load(String)} throws it
      * @throws UnsupportedByServerException from a server that doesn't say it takes a size
      *                                  ({@link #takesContextSizes}), which would load the model at its own and not
      *                                  say so: nothing is sent
@@ -279,12 +396,15 @@ public final class Fornax implements AutoCloseable {
      * fit now, in the order asked, as a load and as a pin ({@link ContextEstimate#pinFits}, within the pin cap too): so
      * that a client can offer sizes with their cost before {@link #load(String, int)} or {@link #pin(String, int)}.
      * Each figure is the one that load or pin would be held to, worked out by the same code. Nothing is loaded or
-     * downloaded.
+     * downloaded. A catalogue model not downloaded yet is sized from the catalogue instead, and each estimate says what
+     * its download would take of the disk and whether it would fit there, so that an app can tell, before offering a
+     * model, whether this computer can run it ({@link ContextEstimate#sized}, {@link ContextEstimate#diskFits}).
      * In-process and on a Fornax4j Server ({@code GET /v1/models/{id}/estimate?context_length=N&context_length=M})
      * alike.
      *
      * @param contextLengths at least one size, at most {@value Requests#MAX_CONTEXT_ESTIMATES}, each 1 or more
-     * @throws UnknownModelException    for a name that names nothing there, or a model not on disk
+     * @throws UnknownModelException    for a name that names nothing there, or a model not on disk that isn't a
+     *                                  catalogue model (one from a server before 0.4.11, whatever it is)
      * @throws ContextLengthException   for a model that takes no context size
      * @throws UnsupportedByServerException as {@link #load(String, int)} throws it
      * @throws IllegalArgumentException for no sizes, too many, or one below 1
@@ -415,6 +535,56 @@ public final class Fornax implements AutoCloseable {
         throw noModel(id);
     }
 
+    /** {@link #importModel(String, Path, boolean)}, without pinning it. */
+    public ModelImport importModel(String id, Path file) { return importModel(id, file, false); }
+
+    /**
+     * Puts a model file the app has on disk (one it ships in its bundle, say) into the Hugging Face cache, where the
+     * config puts the model: on a Fornax4j Server ({@code POST /v1/models/{id}/import}), into its own cache, which reads
+     * the file at that path on its machine; or in-process. So the shared server, {@code fornax} and other apps find the
+     * model without downloading it again. {@code id} is a catalogue id ({@code all-minilm-l6-v2}) or a pinned reference
+     * to one of the catalogue's files ({@code org/name@<commit>:<file>}): the repo, commit, path and sha256 the file must
+     * have are always the catalogue's, never the caller's. The file is cloned into the cache where its file system can
+     * (a reflink, a clone on APFS), else copied; hashed either way, and placed only when its sha256 is the catalogue's,
+     * else nothing is left of it. Never a hard link: the app's file stays its own. What the cache had decides the
+     * {@link ModelImport.Outcome}: {@code PRESENT} (found with a few stats, nothing read: cheap enough to call at every
+     * start), {@code WRITTEN}, or {@code WRONG} or {@code OTHER}, where something else is in its place, which is left as
+     * it is. With {@code pin}, the model is pinned after ({@link #pin}), whatever was found. Blocks until it is in place;
+     * {@link #models} lists it as {@link ModelInfo.State#DOWNLOADING} while bytes are placed, and a failure of it as a
+     * download's ({@link ModelInfo#downloadError}).
+     *
+     * @throws IllegalArgumentException  in-process, for a file that isn't named by an absolute path, isn't a regular
+     *                                   file or can't be read, or whose bytes aren't the catalogue's, and a name the
+     *                                   catalogue doesn't pin
+     * @throws ServerInvalidRequestException from a server, for those (its {@code code}: {@code invalid_path},
+     *                                   {@code checksum_mismatch}, {@code model_not_importable})
+     * @throws UnknownModelException     for a name that names no model there
+     * @throws NoDiskSpaceException      if the disk hasn't room for a copy
+     * @throws NoRoomException           for a pin that doesn't fit, as {@link #pin} throws
+     * @throws ServerRefusedException    from a server that refuses the key (a 401 or 403)
+     * @throws ServerFailedException     from a server that turns downloads off ({@code download_route_off}), one from
+     *                                   before imports ({@code POST /v1/models/{id}/import} unknown to it), or one that
+     *                                   fails otherwise (a folder in its cache that is a link), in its own words
+     * @throws UnexpectedReplyException  from a server that answers with something that isn't an import
+     * @throws ServerUnreachableException for a server that can't be reached
+     * @throws IllegalStateException     if it would run in-process and no engine module is here, and as the cache
+     *                                   refuses it in-process
+     * @throws java.util.concurrent.CancellationException if a cancel of the model's download stops it, in-process or
+     *                                   on a server ({@code import_cancelled})
+     */
+    public ModelImport importModel(String id, Path file, boolean pin) {
+        Objects.requireNonNull(id, "id");
+        Objects.requireNonNull(file, "file");
+        FornaxConfig.Target target = config.target(id);
+        if (target.server() != null) return server(target).importModel(id, file, pin);
+        for (LocalProvider p : providers()) {
+            ModelImport m = p.importModel(id, file, pin);
+            if (m != null) return m;
+        }
+        if (providers().isEmpty()) throw noProvider(null);
+        throw noModel(id);
+    }
+
     /**
      * {@code action} on the model, on its server or by the first engine here that runs it, with a context of
      * {@code contextLength} tokens (0 for the default).
@@ -433,7 +603,10 @@ public final class Fornax implements AutoCloseable {
 
     private synchronized RemoteServer server(FornaxConfig.Target target) {
         checkOpen();
-        return servers.computeIfAbsent(target, t -> new RemoteServer(t.server(), t.key(), config.timeouts(), config.maxStreamEvent()));
+        RemoteServer s = servers.computeIfAbsent(target,
+                t -> new RemoteServer(t.server(), t.key(), config.timeouts(), config.maxStreamEvent(), rejoin));
+        if (rejoin != null) onShared = s;
+        return s;
     }
 
     private synchronized List<LocalProvider> providers() {

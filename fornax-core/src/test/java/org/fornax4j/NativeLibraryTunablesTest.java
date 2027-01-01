@@ -32,19 +32,37 @@ class NativeLibraryTunablesTest {
     }
 
     @Test
+    void passesTheVulkanSubmitBudgetOn() {
+        Properties p = new Properties();
+        p.setProperty("fornax.gpu.submitBudgetMs", "150");
+        Map<String, String> set = new HashMap<>();
+        NativeLibrary.Tunables.apply(p, set::put);
+        assertEquals("150", set.get("GGML_VK_SUBMIT_BUDGET_MS"));
+    }
+
+    @Test
+    void turnsTheVulkanSubmitBudgetOffWhenAsked() {
+        Properties p = new Properties();
+        p.setProperty("fornax.gpu.submitBudgetMs", "0");
+        Map<String, String> set = new HashMap<>();
+        NativeLibrary.Tunables.apply(p, set::put);
+        assertEquals("0", set.get("GGML_VK_SUBMIT_BUDGET_MS"), "0 reaches ggml, which reads it as no budget");
+    }
+
+    @Test
     void leavesGpuGraphsOnWhenAsked() {
         Properties p = new Properties();
         p.setProperty("fornax.gpu.graphs", "true");
         Map<String, String> set = new HashMap<>();
         NativeLibrary.Tunables.apply(p, set::put);
-        assertEquals(Map.of("ORT_DISABLE_TELEMETRY", "1"), set);
+        assertEquals(Map.of("ORT_DISABLE_TELEMETRY", "1", "GGML_VK_SUBMIT_BUDGET_MS", "300"), set);
     }
 
     @Test
     void turnsGpuGraphsAndOnnxRuntimeTelemetryOffByDefault() {
         Map<String, String> set = new HashMap<>();
         NativeLibrary.Tunables.apply(new Properties(), set::put);
-        assertEquals(Map.of("GGML_CUDA_DISABLE_GRAPHS", "1", "ORT_DISABLE_TELEMETRY", "1"), set);
+        assertEquals(Map.of("GGML_CUDA_DISABLE_GRAPHS", "1", "ORT_DISABLE_TELEMETRY", "1", "GGML_VK_SUBMIT_BUDGET_MS", "300"), set);
     }
 
     @Test
@@ -53,7 +71,7 @@ class NativeLibraryTunablesTest {
         p.setProperty("fornax.onnxruntime.telemetry", "true");
         Map<String, String> set = new HashMap<>();
         NativeLibrary.Tunables.apply(p, set::put);
-        assertEquals(Map.of("GGML_CUDA_DISABLE_GRAPHS", "1"), set);
+        assertEquals(Map.of("GGML_CUDA_DISABLE_GRAPHS", "1", "GGML_VK_SUBMIT_BUDGET_MS", "300"), set);
     }
 
     @Test

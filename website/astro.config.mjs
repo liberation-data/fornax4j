@@ -1,6 +1,7 @@
 // @ts-check
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
+import { sidebar } from './src/sidebar.mjs';
 
 // The landing page is src/pages/index.astro; the docs are Starlight's, under /docs/ (src/content/docs/docs/), as
 // worlds.embabel.com's guide is. `site` makes canonical and og:image URLs absolute.
@@ -40,53 +41,8 @@ export default defineConfig({
                 '@fontsource/jetbrains-mono/latin-500.css',
                 './src/styles/docs.css'
             ],
-            sidebar: [
-                {
-                    label: 'Start here',
-                    items: [
-                        { label: 'Introduction', link: '/docs/' },
-                        { slug: 'docs/getting-started' },
-                        { slug: 'docs/models' },
-                        'docs/platforms',
-                        'docs/gpu-drivers',
-                        'docs/maven-and-gradle'
-                    ]
-                },
-                {
-                    label: 'Guides',
-                    items: [
-                        { slug: 'docs/guides/language-models' },
-                        'docs/guides/vision',
-                        'docs/guides/embeddings',
-                        'docs/guides/detection',
-                        'docs/guides/onnx',
-                        { slug: 'docs/guides/jitllm' },
-                        { slug: 'docs/guides/speech' },
-                        { slug: 'docs/guides/speech-to-text' },
-                        { slug: 'docs/guides/stem-separation' },
-                        'docs/guides/audio-decoding',
-                        { slug: 'docs/guides/images' },
-                        { slug: 'docs/guides/video' },
-                        { slug: 'docs/guides/songs' },
-                        { slug: 'docs/guides/models' },
-                        { slug: 'docs/guides/bring-any-model' },
-                        { slug: 'docs/guides/cli' },
-                        { slug: 'docs/guides/claude-code' },
-                        { slug: 'docs/guides/local-model-server' },
-                        { slug: 'docs/guides/openai-server' },
-                        { slug: 'docs/guides/server-plugins' },
-                        { slug: 'docs/guides/fornax-api' },
-                        { slug: 'docs/guides/model-pool' },
-                        { slug: 'docs/guides/threading' },
-                        { slug: 'docs/guides/isolation' },
-                        { slug: 'docs/guides/dispatch' },
-                        { slug: 'docs/guides/gpu-backends' }
-                    ]
-                },
-                { label: 'Benchmarks', items: [{ slug: 'docs/benchmarks' }, 'docs/catalogue-benchmarks'] },
-                { label: 'Troubleshooting', items: [{ slug: 'docs/troubleshooting' }] },
-                { label: 'Reference', items: [{ slug: 'docs/reference' }] }
-            ]
+            // In a file of its own, as it must list exactly the docs pages (#1083).
+            sidebar
         })
     ]
 });

@@ -27,7 +27,11 @@ import java.util.concurrent.locks.ReentrantLock;
  * unreadable, and kept: the same bytes would do it again.
  */
 final class HeaderReader implements AutoCloseable {
-    /** The one every provider shares. */
+    /**
+     * The one every provider shares, of every runtime in the JVM: so its worker starts with the defaults, no runtime's
+     * environment edit ({@link Worker.Options#environmentEdit}, #1273), whichever runtime's read starts it. It reads
+     * the files it is given, wherever they are, and loads no model.
+     */
     static final HeaderReader SHARED = new HeaderReader(HeaderService.class.getName(), Duration.ofSeconds(30),
             Duration.ofSeconds(20), Worker.Options.DEFAULT);
 
@@ -60,6 +64,9 @@ final class HeaderReader implements AutoCloseable {
         this.options = options;
     }
 
+    /** The options its worker starts with. */
+    Worker.Options options() { return options; }
+
     /** What the file's chat template can do, read in the helper. Never throws for the file: it is unreadable instead. */
     ChatTemplates.Read chatTraits(Path gguf) {
         byte[] out;
@@ -72,13 +79,16 @@ final class HeaderReader implements AutoCloseable {
     }
 
     /**
-     * The KV cache's bytes, as {@link LlamaModel#kvCacheBytes} says, read in the helper.
+     * The KV cache's bytes, as {@link LlamaModel#kvCacheBytes(String, int, int, boolean)} says, read in the helper.
      * @throws GgufHeaders.Unreadable if the file can't be read as a GGUF, or crashed or hung the helper reading it
      * @throws RuntimeException        if the helper couldn't start, or the reader is closed: nothing said of the file
      */
-    long kvBytes(String gguf, int contextTokens) {
+    long kvBytes(String gguf, int contextTokens, int sequences, boolean fullWindowCache) {
         byte[] out;
-        try { out = invoke("kvBytes", new Wire.Out().string(gguf).integer(contextTokens).toBytes(), HEADER); }
+        try {
+            out = invoke("kvBytes", new Wire.Out().string(gguf).integer(contextTokens).integer(sequences).bool(fullWindowCache)
+                    .toBytes(), HEADER);
+        }
         catch (Failed f) { throw new GgufHeaders.Unreadable(gguf + ": " + f.getMessage()); }
         Wire.In in = new Wire.In(out);
         if (!in.bool()) throw new GgufHeaders.Unreadable(in.string());

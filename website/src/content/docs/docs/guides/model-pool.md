@@ -56,15 +56,22 @@ Closing the pool unloads everything.
   and is unloaded like any other from then on) or `unload(key)` (which unpins it too). `unloadAll()` leaves pinned
   models loaded and pinned; `unloadAll(true)` unloads and unpins them too. Pinning a pinned model does nothing. Pinned
   models may take at most the pin cap, half the budget unless you choose.
-- **Over the budget only while the machine keeps its floor.** If the models in use and the pinned ones leave too little
-  of the budget, the load may still go over it, but only if the machine's free memory, less the model, stays at or
-  above the free-memory floor: an eighth of its memory (a container's limit, in one) and at least 16 GiB, but at most a
-  quarter of it (`ModelPool.defaultFloorBytes()`; 16 GiB where the machine's memory can't be read). On a Mac, free memory is macOS's
-  own memory-pressure level, the figure it goes by when it kills a process. Otherwise, or where free memory can't be
-  read, `acquire` throws a `NoRoomException` that says what the model needs, what is free and which models hold the
-  rest, pinned ones included (`needed()`, `available()`, `budget()`, `floor()`, `holders()`). Nothing is unloaded for a
-  load that is then refused, unless unloading idle models gives the machine back less memory than the pool counted
-  on, which it checks once they are gone. `new ModelPool(budget, idleTimeout, floorBytes, pinCapBytes)` chooses the
+- **Every load keeps the machine's floor.** A load, within the budget or over it, is let in only if the machine's
+  free memory, less the model, stays at or above the free-memory floor; idle unpinned models are unloaded to keep it,
+  least recently used first, as they are to fit the budget. If the models in use and the pinned ones leave too little
+  of the budget, the load may still go over it while the floor holds. The floor is an eighth of the machine's memory
+  (a container's limit, in one) and at least 16 GiB, but at most a quarter of it (`ModelPool.defaultFloorBytes()`;
+  16 GiB where the machine's memory can't be read). On a Mac, free memory is macOS's own memory-pressure level, the
+  figure it goes by when it kills a process. It may read low while a model's file is mapped, so on a Mac the floor
+  holds only a load over the budget: one within the budget that the reading says would break the floor is let in, with
+  a warning in the log naming the model, the free memory read and the floor, while one over the budget is refused, and
+  the refusal says the reading may be low on macOS. Where free memory can't be read, the budget alone decides: a load
+  within it is let in, one past it refused. Otherwise `acquire` throws a `NoRoomException` that says what the model needs,
+  what is free and which models hold the rest, pinned ones included (`needed()`, `available()`, `budget()`,
+  `floor()`, `holders()`). Nothing is unloaded for a load that is then refused, unless unloading idle models gives the
+  machine back less memory than the pool counted on: it reads free memory again after each unload, and unloads the
+  next idle model while the floor still doesn't hold, so it refuses only once none is left.
+  `new ModelPool(budget, idleTimeout, floorBytes, pinCapBytes)` chooses the
   floor and the pin cap.
 
   A big shared machine keeps the headroom its other heavy jobs need, while a laptop, for which 16 GiB would be all or
@@ -78,16 +85,17 @@ Closing the pool unloads everything.
   | 128 GB | 16 GB |
   | 256 GB | 32 GB |
 
-- **A budget over the machine's memory less the floor gets a warning.** The floor is checked only for loads that go
-  over the budget (and for pins and explicit loads), so with a 120 GB budget on a 121 GB machine whose floor is 16 GB,
-  loads within the budget can leave less than the floor free. The pool allows it, and logs a warning when it is
-  created (`System.Logger` `org.fornax4j.ModelPool`), once per process for a budget and floor, so that
+- **A budget over the machine's memory less the floor gets a warning.** Every load keeps the floor, so with a 120 GB
+  budget on a 121 GB machine whose floor is 16 GB, the floor refuses loads before the budget is full; on a Mac, where
+  the floor refuses only a load over the budget, the warning says instead that a load within it may leave the machine
+  less than the floor free. The pool allows it, and logs a warning when it is created (`System.Logger` `org.fornax4j.ModelPool`), once per process for a budget and floor, so that
   each `Fornax.open()` doesn't repeat it; where the machine's memory can't be read, it says nothing. The default
   budget (below) is never over it.
-- **A pin, or an explicit load, unloads nothing.** `pin`, and `acquire` with `ModelPool.Admission.STRICT`, must fit in
-  the budget as things are and keep the floor, or throw `NoRoomException`: make room yourself, by unloading or
-  unpinning. Where free memory can't be read, the budget alone decides. `Admission.EXISTING` lends a model only if it
-  is loaded already, and throws `NotLoadedException` otherwise, even for a request that waited behind an `unload`.
+- **A pin, or an explicit load, makes room as a request's load does.** There is one way a model is let in
+  (`Admission.ON_DEMAND`): `pin` unloads idle unpinned models for it, least recently used first, as `acquire` does,
+  and the pinned models with it must stay within the pin cap, in which no unload makes room. `Admission.EXISTING` lends
+  a model only if it is loaded already, and throws `NotLoadedException` otherwise, even for a request that waited
+  behind an `unload`. (`Admission.STRICT`, which unloaded nothing, was removed in #733.)
 - **A model that has failed isn't lent again.** When a computation in it
   [failed part-way](/docs/troubleshooting/#a-computation-in-this-model-failed), the pool closes it, which gives its memory
   back, and the next `acquire` loads it anew. Should the close itself fail part-way (another model lost the device), its
@@ -174,12 +182,21 @@ try (var lease = pool.acquire("flux2-klein", ModelPool.sizeOf(flux, vae, qwen3),
 Any `AutoCloseable` can go in a pool, so the same pool can hold your own resources too.
 
 What a request makes beside its model can be held against the budget as well: `pool.hold(what, bytes)` admits
-`bytes` as a load of that size is admitted (idle models unloaded to make room, past the budget only while the floor
-holds; a `NoRoomException` naming `what` if not), and counts it until the hold is closed. Take it once the model is
-leased, so that the model isn't unloaded for its own request. `pool.hold(what, bytes, Admission.STRICT)` unloads
-nothing, as an explicit load: Fornax4j's calls hold that way where models load only when told to. Fornax4j's stem
+`bytes` as a load of that size is admitted (idle models unloaded to make room and keep the floor, past the budget only
+while the floor holds; a `NoRoomException` naming `what` if not), and counts it until the hold is closed. Take it once the model is
+leased, so that the model isn't unloaded for its own request. `pool.hold(what, bytes, Admission.EXISTING)` unloads
+nothing, and must fit in the budget and keep the floor as things are (on a Mac, fitting in the budget is enough, as
+above): Fornax4j's calls hold that way where models load
+only when told to, as unloading the models loaded for one request's memory would leave the other requests refused. Fornax4j's stem
 separation and Whisper transcription hold their decoded audio and output this way, Studio's own Whisper transcription
 too: 15 minutes of a song into four stereo stems is about 2.7 GB.
+
+Until the request has taken that memory, the machine's free memory doesn't show it yet, so a hold counts against the
+floor too, as a load under way does: else a load let in meanwhile could leave the machine under its floor once both
+have their memory. Call the hold's `allocated()` once the request has its memory, and from then on it counts in the
+budget only, as the free memory now shows it; until then, or without the call, it counts against the floor until it
+is closed, which errs on the side of the floor. Fornax4j's prompt upsampler says so once its model has loaded; stem
+separation and transcription, whose memory grows until they end, don't.
 
 ## Looking inside, and letting go
 
@@ -205,9 +222,10 @@ process's end frees them if they never do. Fornax4j Server stops this way.
 
 The pool decides what is loaded; it doesn't decide who computes. When an image is drawing and a live transcription
 decodes on the same GPU, both run at once, and the decode can take many times as long as it does alone. So the
-in-process engines (`Fornax.open()`, Fornax4j Server, Studio) take a turn of a `GpuGate`, one per device for the whole
-process, for each engine call, once its model is leased: memory first, then the GPU. A call waiting for its model or for
-room holds no turn, and nor does a model on the CPU (a CPU build, `fornax.backend=cpu`, a transcription or stem model
+in-process engines (`Fornax.open()`, Fornax4j Server, Studio) take a turn of a `GpuGate` (in `fornax-gpu-arbiter`,
+which any Java program can use on its own), one per device for the whole process, for each engine call, once its
+model is leased: memory first, then the GPU. A call waiting for its model or for room holds no turn,
+and nor does a model on the CPU (a CPU build, `fornax.backend=cpu`, a transcription or stem model
 loaded to run on the CPU, or a detection, which ONNX Runtime runs on the CPU): it doesn't share the GPU. A chat or
 speech model with no GPU layers still takes one, as llama.cpp runs its prompt's batches on the GPU. Each call has a
 class (`org.fornax4j.api.Priority`), from what it does:
@@ -232,19 +250,40 @@ the gate. A batch call parks at its next step while a higher class runs, and goe
 (`-Dfornax.gpu.lingerMs`), so the gap between one decode and the next is no room for another step. It keeps its memory
 meanwhile. One batch call runs on a device at a time; the others wait their turn, in the order they came, before they
 start. Background calls wait for the same turn, after every batch call waiting, so a batch call that comes later
-still goes first; and they park at their steps as batch work does. So that a long chat or an hour of dictation can't
-freeze a render, a batch call parked for 60 s
-(`-Dfornax.gpu.maxParkMs`, 0 for never) runs one step, and then parks again; but never while live work runs. That is
-batch work's bound on how long it can be held off: in any window of maxPark plus one step, it advances at least one
-step, unless live work runs throughout, and that step runs only while no live call does. There is no cap on how often
-it yields, which would make live work wait just when there is most of it.
+still goes first; and they park at their steps as batch work does.
+
+So that a long chat, an hour of dictation or an open microphone can't freeze a render, batch work has a bound. A batch
+call parked more than half of the last 60 s (`-Dfornax.gpu.starveWindowMs`, 0 for never) is starved: its next step waits
+only for the live calls running, not for the 300 ms after them, nor for interactive work that has begun to answer. It
+does wait while an interactive call is still before its first output, a chat reading its prompt: someone waiting for an
+answer sees nothing until its first token, and a step beside the prompt's read delays it (by 7 to 8 s for a 25,830-token
+prompt beside a FLUX.2 klein step on Vulkan). Chats say their first token to the gate, whether streamed or not; a model
+that thinks says its answer's first token, after the reasoning, unless the reasoning is streamed (a streamed request to
+the server); a call that never does, an embedding or a whole file's transcription, whose output comes at its end, is
+before its first output throughout. Either way it waits at most 60 s (`GpuGate.FIRST_OUTPUT_CEILING`, not a setting)
+past when it would have run, and then one step goes on regardless, so chats that come back to back, one always reading
+its prompt, can't starve a render; the step after waits again. Live work still goes first at each step: a decode running
+when the step comes due runs to its end before the step starts. A decode that comes while the step runs starts at once,
+as always, and shares the GPU with that one step rather than wait for it, so the gate never makes a live call wait; but
+the GPU may. On some GPUs a decode that lands mid-step waits for the step's work already queued on the device. On
+Vulkan, an image or video step keeps at most four GPU submissions queued, so on a Strix Halo GPU a whisper base.en
+decode beside one waits 0.5 s at most, where it waited 1 to 4.6 s before (up to the rest of an 18 s FLUX.2 klein step),
+and the step takes no longer; a large-v3-turbo decode still waits 2 to 3.5 s; song and stem steps still queue all their
+work at once. A starved call makes such a wait more likely, as it runs more steps while live work is about, and can
+start one in the gap between two decodes. Once its parks are back under half the minute, the call parks as before; so
+under steady interactive work that streams, or live work whose calls are shorter than its steps, a render gets about
+half the GPU's time, and takes at most about twice as long as it would alone, plus a minute, rather than a step a
+minute. Live calls longer than its steps hold each step for one call, as live work goes first. An occasional decode
+never makes a call starved. Behind that, a batch call parked for 60 s (`-Dfornax.gpu.maxParkMs`, 0 for never) runs one
+step, and then parks again; but never while live work runs. There is no cap on how often it yields, which would make
+live work wait just when there is most of it.
 
 Background work has no such bound: it stays parked for as long as live or interactive work keeps coming. And it gives
 way to batch work too: a background call holding the turn parks at its next step while a batch call waits, and, parked,
 hands the turn to it. So a batch call waits for one step of a background call at most, never for the whole of it, nor
 for as long as live work keeps a background call parked; that is, where the background call's engine has steps (below):
 one with none, an embedding or a chat, holds the turn for its whole call. The batch call then runs as batch work does:
-it parks for live work, with maxPark as its bound. The background call stays parked, and takes the turn back once no
+it parks for live work, with batch work's bound. The background call stays parked, and takes the turn back once no
 batch call holds it or waits for it and no live or interactive work is pending; cancelled meanwhile, or its thread
 interrupted, it stops there instead, without taking the turn back or running another step. A park keeps its memory, so
 meanwhile both calls' models are on the device; a parked call's memory isn't given back to make room yet.
@@ -256,8 +295,11 @@ first: a decode that comes mid-step shares the GPU until the step ends, and runs
 `CallTiming.gpuWaited()` is how long a call waited for the GPU, and the server's
 [`/health`](/docs/guides/openai-server/) says each gate's state, parks and the last batch or background call's yields
 (`gpu`). The log says a park of a second or more, and each batch or background call's yields when it is done, as
-`GPU 0: IMAGE:flux2-klein: 16 yield points, yielded 5×, waited 3.2 s (longest park 1.1 s), 0 maxPark steps`; at DEBUG,
-each shorter yield as it happens, and the summary of a call that never yielded.
+`GPU 0: IMAGE:flux2-klein: 16 yield points, yielded 5×, waited 3.2 s (longest park 1.1 s), 0 maxPark steps`, with
+`, 9 starved steps` after it for a call that was starved; a park that ends as the call is starved, at the first of a
+run of them or after a second or more, with how long it was held for a chat before its first token, if it was (a hold that runs to the default `maxPark` is
+counted as a maxPark step instead, without that note); at
+DEBUG, each shorter yield as it happens, and the summary of a call that never yielded.
 
 ## Isolated models
 

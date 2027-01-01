@@ -1,6 +1,7 @@
 package org.fornax4j.sd;
 
 import org.fornax4j.GreyLevels;
+import org.fornax4j.LocalRuntime;
 import org.fornax4j.LocalModels.Found;
 import org.fornax4j.UnknownModelException;
 import org.fornax4j.api.internal.Requests;
@@ -74,18 +75,21 @@ public final class ImageGeneration {
     }
 
     /**
-     * The set found ({@code f}, with its files) with {@code encoder} in place of its own text encoder ({@code llm}),
-     * once {@link TextEncoders#refusal} finds it of the shape the set was trained with: another model in the pool from
-     * the set with its own ({@link Found#withFile}), and the same one for every request with that file. Read from the
-     * headers alone, before anything loads.
+     * The set found for a call ({@code f}, with its files) with {@code encoder} in place of its own text encoder
+     * ({@code llm}), as {@code runtime} puts it there ({@link LocalRuntime#withFile}: decided on first, where a
+     * {@link org.fornax4j.Gate} decides on models, before its header is read), once {@link TextEncoders#refusal} finds
+     * it of the shape the set was trained with: another model in the pool from the set with its own, and the same one
+     * for every request with that file. Read from the headers alone, before anything loads.
      *
      * @throws IllegalArgumentException for a file that is no text encoder Fornax4j can read, or one of another shape,
      *                                  naming both shapes, as {@code fornax image --text-encoder} refuses it
+     * @throws org.fornax4j.GateRefusedException as the gate refuses the file
      */
-    public static Found withTextEncoder(Found f, Path encoder) {
+    public static Found withTextEncoder(LocalRuntime runtime, Found f, Path encoder) {
+        Found with = runtime.withFile(f, "llm", encoder);
         var why = TextEncoders.refusal(f.set() != null ? f.set().id() : f.id(), f.file("llm"), encoder);
         if (why.isPresent()) throw new IllegalArgumentException(why.get());
-        return f.withFile("llm", encoder);
+        return with;
     }
 
     /**

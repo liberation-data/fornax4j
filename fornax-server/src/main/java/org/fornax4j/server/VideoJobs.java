@@ -66,7 +66,8 @@ import java.util.stream.Stream;
  *       shouldn't take it.</li>
  *   <li>A job leaves the map in one place, {@link #retire}, whether deleted, expired or closed: it is stopped there and
  *       its file deleted, so a job's bytes, file and slot go together.</li>
- *   <li>Every key sees every job, as every key may do everything on this server.</li>
+ *   <li>Every key sees every job, as every key may do everything on this server; with an allowed-models file, a
+ *       caller sees only its own ({@link #sees}).</li>
  * </ul>
  */
 final class VideoJobs implements AutoCloseable {
@@ -177,8 +178,8 @@ final class VideoJobs implements AutoCloseable {
         final String id = "video_" + HexFormat.of().formatHex(randomBytes());
         /**
          * What it makes ({@link Engines#checkVideo}), only while it waits: the maker takes it as the job starts
-         * ({@link #next}), so that its first frame, which may be 50 MB, isn't held the hour the job is kept. What the
-         * job says of itself is copied out of it below.
+         * ({@link #next}), so that its first and end frames, which may be 50 MB each, aren't held the hour the job is
+         * kept. What the job says of itself is copied out of it below.
          */
         Engines.VideoJob plan;
         final long order;
@@ -192,6 +193,11 @@ final class VideoJobs implements AutoCloseable {
          * request's thread, for the maker's thread, which has none, to make the clip at.
          */
         final Priority priority = Priority.requested().orElse(null);
+        /**
+         * The call its request was ({@link Access.Call}), null for none: taken here with its priority, so that its clip
+         * is decided on and recorded for its caller, and only its caller sees the job ({@link #sees}).
+         */
+        final Access.Call call = Access.current();
         /** Told by {@link #retire}: stops the clip between its steps. */
         final Stopper stop = new Stopper();
         Status status = Status.QUEUED;
@@ -200,6 +206,8 @@ final class VideoJobs implements AutoCloseable {
         double fraction;
         /** About how long the clip will take from here, as the provider last said; null with nothing to go by. */
         java.time.Duration remaining;
+        /** While loading, what the load unloaded and about how long it takes, as the provider last said; else null. */
+        org.fornax4j.api.LoadReport loading;
         Instant completed, expires;
         /** The clip's, once made: as planned until then. */
         int width, height, frames, fps;
@@ -236,7 +244,9 @@ final class VideoJobs implements AutoCloseable {
          * {@code frames}, {@code fps}, {@code seconds}, {@code seed}, {@code audio}, and {@code error} ({@code code} and
          * {@code message} once failed, else null), and Fornax4j's {@code remaining_seconds}: about how long the clip will
          * take from here, while in progress and where there is something to go by ({@link VideoProgress#remaining}),
-         * else null.
+         * else null; and its {@code loading}, while its phase is {@code loading} and the load has begun: what the load
+         * unloaded to make room and about how long it will take ({@link org.fornax4j.api.internal.LoadReports}), else
+         * null.
          */
         Map<String, Object> json() {
             synchronized (VideoJobs.this) {
@@ -251,6 +261,8 @@ final class VideoJobs implements AutoCloseable {
                         "seed", seed, "audio", audio,
                         "remaining_seconds", status == Status.IN_PROGRESS
                                 ? org.fornax4j.api.internal.ProgressComments.seconds(remaining) : null,
+                        "loading", status == Status.IN_PROGRESS && "loading".equals(phase) && loading != null
+                                ? org.fornax4j.api.internal.LoadReports.json(loading) : null,
                         "error", errorCode == null ? null : Json.obj("code", errorCode, "message", errorMessage));
             }
         }
@@ -327,7 +339,21 @@ final class VideoJobs implements AutoCloseable {
                 .mapToLong(j -> (Duration.between(now, j.expires).toMillis() + 999) / 1000).min().orElse(1);
     }
 
-    /** The job, unless it was deleted or has expired: a 404. */
+    /** The server's extension points, which a job's clip is decided on and recorded by; none by default. */
+    volatile Access access = Access.NONE;
+
+    /**
+     * Whether the call bound now may see, fetch or delete {@code j}: with any of the server's extension points
+     * ({@link Access#active}), only its own caller's (by name) and the server's own work; without, every one, as before.
+     */
+    boolean sees(Job j) {
+        if (!access.active()) return true;
+        Access.Call now = Access.current();
+        if (now == null) return false;
+        return now.caller.equals(Access.SERVER) || j.call != null && j.call.caller.name().equals(now.caller.name());
+    }
+
+    /** The job, unless it was deleted, has expired, or isn't the caller's to see ({@link #sees}): a 404. */
     Job get(String id) {
         sweep();
         synchronized (this) { return find(id); }
@@ -336,7 +362,7 @@ final class VideoJobs implements AutoCloseable {
     /** The job by this id, with this held: a 404 without one. */
     private Job find(String id) {
         Job j = jobs.get(id);
-        if (j == null) throw notFound(id);
+        if (j == null || !sees(j)) throw notFound(id);   // another caller's: as one not here, so none learns of another's
         return j;
     }
 
@@ -345,11 +371,21 @@ final class VideoJobs implements AutoCloseable {
                 + "after it was done (GET /v1/videos lists them)", null, "video_not_found");
     }
 
-    /** Every job, newest first. */
+    /**
+     * The clips queued or being made, whoever asked for them, oldest first: work a stop waiting for idle waits for
+     * (#1449), each as {@code waiting_for} lists it.
+     */
+    synchronized List<Underway.Work> underway() {
+        return jobs.values().stream().filter(j -> j.status == Status.QUEUED || j.status == Status.IN_PROGRESS)
+                .sorted(Comparator.comparingLong((Job j) -> j.order))
+                .map(j -> new Underway.Work("video", j.model, j.created)).toList();
+    }
+
+    /** Every job the caller may see ({@link #sees}), newest first. */
     List<Job> list() {
         sweep();
         synchronized (this) {
-            List<Job> out = new ArrayList<>(jobs.values());
+            List<Job> out = new ArrayList<>(jobs.values().stream().filter(this::sees).toList());
             out.sort(Comparator.comparingLong((Job j) -> j.order).reversed());
             return out;
         }
@@ -440,8 +476,23 @@ final class VideoJobs implements AutoCloseable {
         Video clip = null;
         Path file = null;
         try {
-            clip = job.priority == null ? engines.video(plan, p -> progress(job, p), job.stop)
+            Video[] made = {null};
+            Runnable run = () -> made[0] = job.priority == null ? engines.video(plan, p -> progress(job, p), job.stop)
                     : Priority.where(job.priority, () -> engines.video(plan, p -> progress(job, p), job.stop));
+            if (job.call == null) run.run();
+            else access.runAs(job.call.caller, job.call.request, () -> {   // its own record: its request has ended
+                try { run.run(); }
+                // told while its call is bound, as a route's is: a 409 names only the models its caller may know of
+                // (Access#knowing), and is told as its caller may see it, decided in its clip's call: each call is
+                // its own, so the clip's runAs asks observe again, under the same request id as the request that made
+                // the job
+                catch (RuntimeException e) {
+                    ApiError a = e instanceof ApiError x ? x : ApiError.server(e);
+                    if ("insufficient_memory".equals(a.code)) throw access.toldTo(Access.current(), a);
+                    throw e;
+                }
+            });
+            clip = made[0];
             synchronized (folder) {
                 file = dir().resolve(job.id + ".mp4");
                 Files.write(file, clip.mp4());
@@ -470,6 +521,9 @@ final class VideoJobs implements AutoCloseable {
         if (p.stages() > 0) job.stages = p.stages();
         job.fraction = p.fraction();
         job.remaining = p.remaining();
+        // kept from the load's report until the clip moves on: a QUEUED told after it is the same wait
+        if (p.loadReport() != null) job.loading = p.loadReport();
+        else if (p.phase() != VideoProgress.Phase.QUEUED && p.phase() != VideoProgress.Phase.LOADING) job.loading = null;
     }
 
     /**

@@ -33,6 +33,35 @@ class StubEngines implements Engines {
     volatile List<String> reasoning = List.of();
     volatile boolean streamsReasoning = true;
     volatile String finish = "stop";
+    /**
+     * A chat's work starts, after its waits and its load, as an in-process provider's call tells its request's tally
+     * ({@link org.fornax4j.internal.CallTally#started}).
+     */
+    private void started(java.time.Duration load) {
+        var tally = org.fornax4j.internal.CallTally.current();
+        if (tally != null) tally.started(queuedFor, load);
+    }
+
+    /** The reply's timings, as llama's engine measures them (fornax_llama.cpp), or null for none (jitllm). */
+    volatile String timings = "{\"cache_n\": 0, \"prompt_n\": 7, \"prompt_ms\": 4210.0, \"prompt_per_token_ms\": 601.4, "
+            + "\"prompt_per_second\": 1.66, \"predicted_n\": 3, \"predicted_ms\": 1.5, \"predicted_per_token_ms\": 0.75, "
+            + "\"predicted_per_second\": 1333.3}";
+
+    /** How long a chat waited for its model and its GPU turn, as it tells its request's tally. */
+    volatile java.time.Duration queuedFor = java.time.Duration.ZERO;
+    /** The usage's prompt_tokens_details.cached_tokens, as llama's chats count them, or null for none (other engines). */
+    volatile Integer cachedTokens;
+    /**
+     * When set, a chat keeps its prompt for the next, as llama's do, for its caller alone (#1130): cached_tokens is the
+     * prompt's 7 when the chat before was the same caller's ({@link org.fornax4j.internal.CallScope#key}, bound where
+     * the server calls the engine) with the same messages, else 0.
+     */
+    volatile boolean keepsByCaller;
+    private boolean kept;                                   // guarded by this: whether a chat has left its prompt
+    private org.fornax4j.internal.CallScope.Key keptFor;    // guarded by this: its caller
+    private Object keptMessages;                            // guarded by this: its messages
+    /** Each chat's caller, as the engine saw it bound ("none" for none). */
+    final List<Object> callers = new CopyOnWriteArrayList<>();
     volatile long pieceDelayMillis;
     /** Thrown by chat after this many pieces have been sent (a model failing mid-reply), or null for none. */
     volatile RuntimeException failure;
@@ -56,22 +85,112 @@ class StubEngines implements Engines {
      * then the model is loaded.
      */
     volatile java.time.Duration coldLoad;
+    /** What a {@link #coldLoad} reports as it begins ({@link LoadListener#loading(java.util.function.Supplier)}), or null for none. */
+    volatile org.fornax4j.api.LoadReport coldReport;
     /** Thrown by a {@link #coldLoad} once it has begun (a model that fails as it loads), or null for none. */
     volatile RuntimeException loadFailure;
     /** Counted down when a {@link #coldLoad} ends, loaded or not; {@link #generated} counts the chats that went on. */
     final CountDownLatch loadEnded = new CountDownLatch(1);
     final java.util.concurrent.atomic.AtomicInteger generated = new java.util.concurrent.atomic.AtomicInteger();
 
+    /**
+     * A prompt read before the reply, when readSlices is set: one chat at a time (the model's), each slice taking
+     * sliceMillis, a stop seen only between slices, as the engine's ubatches are.
+     */
+    volatile int readSlices;
+    volatile long sliceMillis;
+    private final java.util.concurrent.locks.ReentrantLock model = new java.util.concurrent.locks.ReentrantLock(true);
+    /** Each read's start, its end and the slices it read, in the order they began (System.nanoTime). */
+    record Read(long started, long ended, int slices, boolean stopped) {}
+    final List<Read> reads = new CopyOnWriteArrayList<>();
+    /** Counted down as each read starts. */
+    volatile CountDownLatch readStarted = new CountDownLatch(1);
+
+    /**
+     * When set, each chat, once its work has started, counts down {@link #chatRunning} and waits for this to be counted
+     * down: a call under way, for as long as a test needs one (a stop that waits for idle, #1449).
+     */
+    volatile CountDownLatch holdChats;
+    /** Counted down as a chat held by {@link #holdChats} starts waiting. */
+    final CountDownLatch chatRunning = new CountDownLatch(1);
+    /** The work under way outside any request, as {@link Engines#underway} says it: a download, a plugin's call. */
+    volatile List<Engines.Underway> underway = List.of();
+
+    @Override public List<Engines.Underway> underway() { return underway; }
+
     @Override public String chat(String model, String requestJson, boolean images, boolean tools, Consumer<String> onContent,
+            Stopper stop, LoadListener loads) {
+        CountDownLatch hold = holdChats;
+        if (hold != null) {
+            chatRunning.countDown();
+            try { hold.await(); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        }
+        try {
+            if (coldLoad == null) started(java.time.Duration.ZERO);   // a cold load starts its work once loaded
+            if (readSlices > 0) {
+                this.model.lock();
+                try { read(stop); }
+                finally { this.model.unlock(); }
+                if (stop.requested()) return "{\"message\": {\"role\": \"assistant\", \"content\": \"\"}, \"finish_reason\": \"stop\"}";
+            }
+            return reply(model, requestJson, images, tools, onContent, stop, loads);
+        } finally { gated(Capability.CHAT); }   // at the end, as a turn's figures are added once it closes
+    }
+
+    /**
+     * Each chat's and image call's turn of the GPU's gate, its parks and starved steps, or null for one that took none;
+     * {@link #gated} adds the next one to the request's tally, or none once they run out.
+     */
+    final java.util.concurrent.ConcurrentLinkedQueue<org.fornax4j.gpu.GpuGate.Job> gpuJobs =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+    /**
+     * Adds an engine call for {@code use} to the tally of the request it runs for, as an in-process provider's call does
+     * once its turn closes: at its use's class, lowered to the one its request asked for, with the next of
+     * {@link #gpuJobs}.
+     */
+    private void gated(Capability use) {
+        var tally = org.fornax4j.internal.CallTally.current();
+        if (tally != null)
+            tally.add(org.fornax4j.api.Priority.forCall(org.fornax4j.GpuClasses.priority(use)), gpuJobs.poll());
+    }
+
+    private void read(Stopper stop) {
+        long t0 = System.nanoTime();
+        readStarted.countDown();
+        int slices = 0, of = readSlices;
+        try {
+            for (; slices < of && !stop.requested(); slices++) Thread.sleep(sliceMillis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        reads.add(new Read(t0, System.nanoTime(), slices, stop.requested()));
+    }
+
+    private String reply(String model, String requestJson, boolean images, boolean tools, Consumer<String> onContent,
             Stopper stop, LoadListener loads) {
         checkChat(model, images, tools);
         requests.add(requestJson);
         models.add(model);
+        var caller = org.fornax4j.internal.CallScope.key();
+        callers.add(caller == null ? "none" : caller);
+        Integer cached = cachedTokens;
+        if (keepsByCaller) {
+            Object messages = org.fornax4j.Json.get(org.fornax4j.Json.parse(requestJson), "messages");
+            synchronized (this) {
+                cached = kept && keptFor == caller && messages.equals(keptMessages) ? 7 : 0;
+                kept = true;
+                keptFor = caller;
+                keptMessages = messages;
+            }
+        }
         java.time.Duration load = coldLoad;
         coldLoad = null;
         if (load != null) {
             try {
-                loads.loading();
+                if (coldReport != null) loads.loading(() -> coldReport);
+                else loads.loading();
                 try { Thread.sleep(load); }
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); }
                 if (loadFailure != null) throw loadFailure;
@@ -79,6 +198,8 @@ class StubEngines implements Engines {
                 generated.incrementAndGet();
             } finally { loadEnded.countDown(); }
         }
+        if (load != null) started(load);
+        var tally = org.fornax4j.internal.CallTally.current();
         boolean[] cancelled = {false};
         stop.attach(() -> { cancelled[0] = true; stopped.countDown(); });
         StringBuilder sent = new StringBuilder();
@@ -97,6 +218,7 @@ class StubEngines implements Engines {
                 if (pieceDelayMillis > 0) Thread.sleep(pieceDelayMillis);
                 if (failure != null && done++ == failAfter) throw failure;
                 if (cancelled[0]) break;
+                if (tally != null && sent.isEmpty()) tally.firstOutput();   // its first piece, as markingFirstOutput tells it
                 sent.append(p);
                 if (logprobs) tokens.add(token(p, -0.25 * (tokens.size() + 1)));
                 if (onContent != null && logprobs) onContent.accept(JsonChat.LOGPROBS_MARK + "[" + tokens.getLast() + "]");
@@ -118,7 +240,9 @@ class StubEngines implements Engines {
         return "{\"message\": {\"role\": \"assistant\", \"content\": " + org.fornax4j.Json.quote(sent.toString())
                 + (reasoning.isEmpty() ? "" : ", \"reasoning_content\": " + org.fornax4j.Json.quote(String.join("", reasoning)))
                 + (toolCalls == null ? "" : ", \"tool_calls\": " + toolCalls) + "}, \"finish_reason\": \"" + finish
-                + "\", \"usage\": {\"prompt_tokens\": 7, \"completion_tokens\": " + pieces.size() + "}"
+                + "\", \"usage\": {\"prompt_tokens\": 7, \"completion_tokens\": " + pieces.size()
+                + (cached == null ? "" : ", \"prompt_tokens_details\": {\"cached_tokens\": " + cached + "}") + "}"
+                + (timings == null ? "" : ", \"timings\": " + timings)
                 + (logprobs ? ", \"logprobs\": [" + String.join(", ", tokens) + "]" : "") + "}";
     }
 
@@ -150,7 +274,8 @@ class StubEngines implements Engines {
     /** Each text takes its length in tokens, plus one. */
     @Override public Embeddings embed(String model, List<String> texts) {
         models.add(model);
-        embedClasses.add(org.fornax4j.api.Priority.forCall(org.fornax4j.GpuGate.priority(Capability.EMBEDDING)));
+        embedClasses.add(org.fornax4j.api.Priority.forCall(org.fornax4j.GpuClasses.priority(Capability.EMBEDDING)));
+        gated(Capability.EMBEDDING);
         embedThreads.add(Thread.currentThread());
         float[][] out = new float[texts.size()][];
         int tokens = 0;
@@ -221,10 +346,12 @@ class StubEngines implements Engines {
      * thrown after it.
      */
     @Override public List<Image> images(String model, ImageJob job, Consumer<org.fornax4j.api.Progress> progress, Stopper stop) {
-        models.add(model);
-        requests.add(job.toString());
-        tell(job, progress, stop);
-        return black(job);
+        try {
+            models.add(model);
+            requests.add(job.toString());
+            tell(job, progress, stop);
+            return black(job);
+        } finally { gated(Capability.IMAGE); }
     }
 
     /** Awaited, when set, after the first progress an image call tells, until a stop: which ends the call cancelled. */
@@ -467,9 +594,14 @@ class StubEngines implements Engines {
 
     @Override public List<Listed> models() {
         return List.of(new Listed("qwen3-4b", "chat", State.LOADED, new ModelFacts(null, 32768, "Qwen3 4B"), List.of("chat"), 2500, 2500,
-                        2300, false, 8192),
+                        2300, false, 8192, List.of(), "gpu"),
                 new Listed("flux2-klein", "image", kleinState, ModelFacts.NONE, List.of("image"), 0, -1, -1, false));
     }
+
+    /** Told after each of {@link #manage}'s loads and unloads, as a pool tells its listener: the server's. */
+    volatile Runnable loadsChanged = () -> {};
+
+    @Override public void onLoadsChanged(Runnable listener) { loadsChanged = listener; }
 
     /** What the model routes asked: "PIN qwen3-4b", or "LOAD qwen3-4b 16384" with a context size. */
     final List<String> managed = new CopyOnWriteArrayList<>();
@@ -481,6 +613,7 @@ class StubEngines implements Engines {
     @Override public Listed manage(String model, LocalProvider.Action action, int contextLength) {
         if (model.equals("missing")) throw ApiError.noSuchModel("no model missing");
         managed.add(action + " " + model + (contextLength > 0 ? " " + contextLength : ""));
+        loadsChanged.run();   // as a pool tells of a load or an unload
         return new Listed(model, "chat", State.LOADED, ModelFacts.NONE, List.of("chat"), 2500, 2500, 2300,
                 action == LocalProvider.Action.PIN, contextLength > 0 ? contextLength : 8192);
     }
@@ -532,7 +665,32 @@ class StubEngines implements Engines {
         return new Listed(model, "chat", State.NOT_LOADED, ModelFacts.NONE, List.of("chat"), 0, -1, -1, false);
     }
 
+    /** What the import route asked: "IMPORT x /the/path". */
+    final List<String> imports = new CopyOnWriteArrayList<>();
+    /** What the next import finds, and what it throws, if anything. */
+    volatile org.fornax4j.api.ModelImport.Outcome importFinds = org.fornax4j.api.ModelImport.Outcome.WRITTEN;
+    volatile RuntimeException importFails;
+
+    /**
+     * Records it; the model is listed not loaded, with what {@link #importFinds} says. "missing" names nothing; a file
+     * that isn't one is a 400 {@code invalid_path}, as the runtime's import refuses it once its gate has decided.
+     */
+    @Override public Imported importModel(String model, java.nio.file.Path file) {
+        if (model.equals("missing")) throw new ApiError(400, "invalid_request_error", "missing isn't pinned", null, NOT_IMPORTABLE);
+        try { org.fornax4j.hub.FornaxHub.requireImportable(file); }
+        catch (org.fornax4j.hub.FornaxHub.ImportPathException e) {
+            throw new ApiError(400, "invalid_request_error", e.getMessage(), "path", FornaxServer.INVALID_PATH);
+        }
+        RuntimeException fails = importFails;
+        if (fails != null) throw fails;
+        imports.add("IMPORT " + model + " " + file);
+        return new Imported(new Listed(model, "embedding", State.NOT_LOADED, ModelFacts.NONE, List.of("embedding"), 0, 25_000_000,
+                25_000_000, false), importFinds, model + ": " + importFinds.name().toLowerCase(java.util.Locale.ROOT));
+    }
+
     @Override public boolean pinned(String model) { return false; }
+
+    @Override public boolean loaded(String model) { return false; }
 
     @Override public String canonical(String model) { return model; }
 

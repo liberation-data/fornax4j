@@ -1,5 +1,6 @@
 package org.fornax4j.server;
 
+import org.fornax4j.gpu.WorkClass;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -123,15 +124,30 @@ class FornaxServerTest {
     }
 
     /**
+     * /health's answer once one satisfies {@code ok}: each request starts the devices' next listing, in the background,
+     * for a later one to say (#1280).
+     */
+    HttpResponse<String> healthUntil(java.util.function.Predicate<HttpResponse<String>> ok) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        HttpResponse<String> r;
+        do {
+            r = getPath("/health");
+            if (ok.test(r)) return r;
+            Thread.sleep(10);
+        } while (System.nanoTime() < deadline);
+        return fail("not seen in 10 s: " + r.body());
+    }
+
+    /**
      * /health names the devices models run on: each one's backend, type, driver (null where its backend can't say),
-     * memory and label; with free memory read again on each request.
+     * memory and label; with free memory read again after each request, in the background, and when it was read.
      */
     @Test void healthNamesTheDevices() throws Exception {
         engines.devices = List.of(
                 new Devices.Device("Vulkan0", "AMD Radeon 8060S Graphics", "Vulkan", Devices.Type.INTEGRATED_GPU,
                         Optional.of(new Devices.Driver("radv", "Mesa 26.2.8")), 96_000_000_000L, 90_000_000_000L),
                 new Devices.Device("CPU", "AMD RYZEN AI MAX+ 395", "CPU", Devices.Type.CPU, Optional.empty(), 128_000_000_000L, 1));
-        var r = getPath("/health");
+        var r = healthUntil(h -> ((List<?>) get(json(h), "devices")).size() == 2);
         assertEquals(200, r.statusCode(), r.body());
         assertEquals(2, ((List<?>) get(json(r), "devices")).size(), r.body());
         assertEquals("Vulkan0", get(json(r), "devices", 0, "name"));
@@ -146,16 +162,140 @@ class FornaxServerTest {
         assertEquals("cpu", get(json(r), "devices", 1, "type"));
         var cpu = (java.util.Map<?, ?>) get(json(r), "devices", 1);
         assertTrue(cpu.containsKey("driver") && cpu.get("driver") == null, "said absent, not left out: " + r.body());
+        var checked = java.time.Instant.parse((String) get(json(r), "memory_checked_at"));
         engines.devices = List.of(new Devices.Device("CPU", "AMD RYZEN AI MAX+ 395", "CPU", Devices.Type.CPU, Optional.empty(), 128_000_000_000L, 7));
-        assertEquals(7L, ((Number) get(json(getPath("/health")), "devices", 0, "memory_free")).longValue(), "read again");
+        var again = healthUntil(h -> ((Number) get(json(h), "devices", 0, "memory_free")).longValue() == 7L);
+        assertFalse(java.time.Instant.parse((String) get(json(again), "memory_checked_at")).isBefore(checked),
+                "read again, later: " + again.body());
     }
 
-    /** A server whose engine library can't be loaded still answers /health, with no devices. */
+    /**
+     * {@code GET /v1/info} (#1187): the version as server.json says it, its line by {@code CompatibilityLine} (null for
+     * {@code dev}, a build run outside its jar), the plugins (none here) and {@code installed}, {@code unknown} until an
+     * install records it, and {@code installed_version}, null with no {@link FornaxServer.Builder#installedVersion};
+     * those fields alone, in that order. HEAD answers as GET does, without the body; another method is a 405 saying GET
+     * and HEAD.
+     */
+    @Test void infoSaysTheVersionLinePluginsAndHowItWasInstalled() throws Exception {
+        var r = getPath("/v1/info");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.headers().firstValue("Content-Type").orElse("").startsWith("application/json"), r.headers().toString());
+        @SuppressWarnings("unchecked")
+        var body = (Map<String, Object>) json(r);
+        assertEquals(List.of("version", "line", "plugins", "installed", "installed_version"),
+                List.copyOf(body.keySet()), r.body());
+        assertEquals(FornaxServer.version(), body.get("version"));
+        assertEquals(org.fornax4j.api.CompatibilityLine.of(FornaxServer.version()).orElse(null), body.get("line"));
+        assertEquals(List.of(), body.get("plugins"));
+        assertEquals("unknown", body.get("installed"));
+        assertTrue(body.containsKey("installed_version") && body.get("installed_version") == null, r.body());
+
+        var head = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/info"))
+                .method("HEAD", HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, head.statusCode());
+        assertEquals("", head.body());
+        var wrong = post("/v1/info", "{}");
+        assertEquals(405, wrong.statusCode(), wrong.body());
+        assertEquals("GET, HEAD", wrong.headers().firstValue("Allow").orElseThrow());
+        assertEquals("method_not_allowed", get(json(wrong), "error", "code"));
+    }
+
+    /** {@code /v1/info}'s body for a version: a release's line, none for {@code dev}; each plugin's name and version alone. */
+    @Test void infoForAVersionAndPlugins() {
+        var plugins = List.of(Json.obj("name", "echo", "version", "1.2.3", "url", "http://127.0.0.1:5000"),
+                Json.obj("name", "quiet", "version", null, "url", null));
+        var released = FornaxServer.info("0.4.7", plugins, "unknown", null);
+        assertEquals("0.4.7", released.get("version"));
+        assertEquals("0.4", released.get("line"));
+        assertEquals(List.of(Json.obj("name", "echo", "version", "1.2.3"), Json.obj("name", "quiet", "version", null)),
+                released.get("plugins"), "without the listener's URL; a version a jar doesn't say is null");
+        assertEquals("0.4", FornaxServer.info("0.4.8-SNAPSHOT", List.of(), "unknown", null).get("line"));
+        var dev = FornaxServer.info("dev", List.of(), "unknown", null);
+        assertTrue(dev.containsKey("line") && dev.get("line") == null, "said absent, not left out: " + dev);
+        assertEquals("unknown", dev.get("installed"));
+        assertEquals("install.sh", FornaxServer.info("0.4.7", List.of(), "install.sh", null).get("installed"));
+        assertEquals("0.4.16", FornaxServer.info("0.4.15", List.of(), "install.sh", "0.4.16").get("installed_version"));
+    }
+
+    /**
+     * {@code installed_version} (#1451): what {@link FornaxServer.Builder#installedVersion} answers, asked at each
+     * request, so it changes when the install does while this server runs on; null when it says none, when it
+     * throws, which never fails {@code /v1/info}, and when it isn't a version, as a record may say anything.
+     */
+    @Test void infoSaysTheInstalledVersionAskedAtEachRequest() throws Exception {
+        var answer = new java.util.concurrent.atomic.AtomicReference<Object>("0.4.16");
+        server.close();
+        server = FornaxServer.builder().port(0).engines(engines).log(logged::add).installedVersion(() -> {
+            Object a = answer.get();
+            if (a instanceof RuntimeException e) throw e;
+            return (String) a;
+        }).build().start();
+        var r = getPath("/v1/info");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals("0.4.16", get(json(r), "installed_version"), r.body());
+
+        answer.set("0.4.17");
+        r = getPath("/v1/info");
+        assertEquals("0.4.17", get(json(r), "installed_version"), "read again: " + r.body());
+
+        answer.set(null);
+        r = getPath("/v1/info");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(((Map<?, ?>) json(r)).containsKey("installed_version"), r.body());
+        assertNull(get(json(r), "installed_version"), r.body());
+
+        answer.set(new IllegalStateException("no account home"));
+        r = getPath("/v1/info");
+        assertEquals(200, r.statusCode(), r.body());
+        assertNull(get(json(r), "installed_version"), r.body());
+        assertFalse(r.body().contains("no account home"), r.body());
+
+        answer.set("0.4.18");
+        assertEquals("0.4.18", get(json(getPath("/v1/info")), "installed_version"), "and after a failure");
+
+        // the install record's version is repeated only when it reads as one: never a path, or words to show
+        for (String notAVersion : List.of("/home/alex/.local/bin/fornax", "0.4.16 (restart now)", "dev", "")) {
+            answer.set(notAVersion);
+            r = getPath("/v1/info");
+            assertEquals(200, r.statusCode(), r.body());
+            assertNull(get(json(r), "installed_version"), r.body());
+        }
+        answer.set(" 0.4.19-SNAPSHOT\n");
+        assertEquals("0.4.19-SNAPSHOT", get(json(getPath("/v1/info")), "installed_version"), "stripped");
+    }
+
+    /** {@code installedVersion} takes a supplier, never null: its default answers null. */
+    @Test void installedVersionIsASupplier() {
+        var b = FornaxServer.builder();
+        assertSame(b, b.installedVersion(() -> "0.4.16"));
+        assertThrows(NullPointerException.class, () -> FornaxServer.builder().installedVersion(null));
+    }
+
+    /**
+     * {@code installed}, which {@code fornax server} sets from the install record (#1189): an installer's short name,
+     * or null for {@code unknown}; anything else is refused rather than said to clients.
+     */
+    @Test void installedIsAnInstallersNameOrUnknown() {
+        var b = FornaxServer.builder();
+        assertSame(b, b.installed("install.sh"));
+        b.installed(null);
+        b.installed("dnf");
+        for (String bad : List.of("", "Install.sh", "a b", "x".repeat(33), "-x", "../x"))
+            assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().installed(bad), bad);
+    }
+
+    /**
+     * A server whose engine library can't be loaded still answers /health, with no devices, and no time their memory
+     * was read.
+     */
     @Test void healthWithDevicesThatCantBeListedHasNone() throws Exception {
+        server.close();
         engines.devices = null;
+        server = FornaxServer.builder().port(0).engines(engines).log(logged::add).build().start();
         var r = getPath("/health");
         assertEquals(200, r.statusCode(), r.body());
         assertEquals(List.of(), get(json(r), "devices"));
+        assertNull(get(json(r), "memory_checked_at"), r.body());
         assertEquals("ok", get(json(r), "status"));
     }
 
@@ -179,14 +319,14 @@ class FornaxServerTest {
 
     /** /health says each device's GPU gate: what runs on it now, its turns and its batch work's parks (#914). */
     @Test void healthSaysTheGpuGate() throws Exception {
-        try (var t = org.fornax4j.GpuGate.of("0").enter(org.fornax4j.api.Priority.LIVE, "a test's")) {
+        try (var t = org.fornax4j.gpu.GpuGate.of("0").enter(WorkClass.LIVE, "a test's")) {
             var r = json(getPath("/health"));
             assertEquals("live", get(r, "gpu", "0", "state"));
             assertTrue(((Number) get(r, "gpu", "0", "live_running")).intValue() >= 1, r.toString());
             assertTrue(((Number) get(r, "gpu", "0", "live_turns")).longValue() >= 1, r.toString());
-            for (String k : List.of("interactive_running", "batch_running", "batch_parked", "batch_waiting",
-                    "interactive_turns", "batch_turns", "parks", "yields", "parked_ms", "longest_park_ms",
-                    "max_park_steps", "last_job"))
+            for (String k : List.of("interactive_running", "interactive_reading", "batch_running", "batch_parked",
+                    "batch_waiting", "interactive_turns", "batch_turns", "parks", "yields", "parked_ms", "longest_park_ms",
+                    "max_park_steps", "starved_steps", "last_job"))
                 assertTrue(((Map<?, ?>) get(r, "gpu", "0")).containsKey(k), k + " in " + r);
         }
     }
@@ -196,12 +336,12 @@ class FornaxServerTest {
      * (#975).
      */
     @Test void healthSaysBackgroundWork() throws Exception {
-        var gate = org.fornax4j.GpuGate.of("0");
+        var gate = org.fornax4j.gpu.GpuGate.of("0");
         long before = ((Number) get(json(getPath("/health")), "gpu", "0", "background_turns")).longValue();
-        var t = gate.enter(org.fornax4j.api.Priority.BACKGROUND, "a test's index");
+        var t = gate.enter(WorkClass.BACKGROUND, "a test's index");
         try {
             var waiting = java.util.concurrent.CompletableFuture.supplyAsync(
-                    () -> gate.enter(org.fornax4j.api.Priority.BACKGROUND, "another test's index"));
+                    () -> gate.enter(WorkClass.BACKGROUND, "another test's index"));
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
             while (gate.stats().backgroundWaiting() < 1) {
                 assertTrue(System.nanoTime() < deadline, "never queued: " + gate.stats());
@@ -344,12 +484,14 @@ class FornaxServerTest {
     /** /health's last_job is the last batch call's yields, as an object of figures, not its log line; null for none. */
     @Test void theLastBatchJobIsAnObjectOfFigures() {
         assertNull(FornaxServer.job(null));
-        var j = new org.fornax4j.GpuGate.Job("IMAGE:flux2-klein", 16, 5, java.time.Duration.ofMillis(3200),
-                java.time.Duration.ofMillis(1100), 0);
+        var j = new org.fornax4j.gpu.GpuGate.Job("IMAGE:flux2-klein", 16, 5, java.time.Duration.ofMillis(3200),
+                java.time.Duration.ofMillis(1100), 0, 2, 6, java.time.Duration.ofMillis(2900));
         assertEquals(Map.of("what", "IMAGE:flux2-klein", "yield_points", 16L, "yields", 5L, "waited_ms", 3200.0,
-                "longest_park_ms", 1100.0, "max_park_steps", 0L), FornaxServer.job(j));
+                "longest_park_ms", 1100.0, "max_park_steps", 0L, "starved_steps", 2L, "parks", 6L, "parked_ms", 2900.0),
+                FornaxServer.job(j));
         assertEquals("{\"what\":\"IMAGE:flux2-klein\",\"yield_points\":16,\"yields\":5,\"waited_ms\":3200.0,"
-                + "\"longest_park_ms\":1100.0,\"max_park_steps\":0}", Json.write(FornaxServer.job(j)));
+                + "\"longest_park_ms\":1100.0,\"max_park_steps\":0,\"starved_steps\":2,\"parks\":6,\"parked_ms\":2900.0}",
+                Json.write(FornaxServer.job(j)));
     }
 
     /** A client that sent it again by itself would fail the model's replacement too, and that is the last one. */
@@ -427,9 +569,9 @@ class FornaxServerTest {
         org.fornax4j.NoRoomException refused;
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
             pool.acquire("CHAT:qwen3-4b", 60, () -> () -> {}).close();
-            // strict: nothing unloaded, and the budget decides before the machine's memory is read
-            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire(
-                    "CHAT:/home/someone/models/big.gguf", 50, 1, org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+            // where models load only when told to: nothing unloaded, and the budget decides before the memory is read
+            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold(
+                    "CHAT:/home/someone/models/big.gguf", 50, org.fornax4j.ModelPool.Admission.EXISTING));
         }
         engines.failure = refused;
         var r = post("/v1/chat/completions", "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
@@ -459,8 +601,8 @@ class FornaxServerTest {
         org.fornax4j.NoRoomException refused;
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
             pool.acquire("CHAT:/home/someone/models/held.gguf", 60, () -> () -> {}).close();
-            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire(
-                    "CHAT:qwen3-4b", 50, 1, org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold(
+                    "CHAT:qwen3-4b", 50, org.fornax4j.ModelPool.Admission.EXISTING));
         }
         engines.failure = refused;
         var r = post("/v1/chat/completions", "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
@@ -627,6 +769,42 @@ class FornaxServerTest {
     }
 
     /**
+     * The engine's count of the prompt's tokens kept from the last chat goes out as OpenAI's
+     * prompt_tokens_details.cached_tokens, in a reply and in a streamed one's include_usage chunk (#1117).
+     */
+    @Test void aChatsUsageCarriesTheEnginesCachedTokens() throws Exception {
+        engines.cachedTokens = 5;
+        String hi = "\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]";
+        Object j = json(post("/v1/chat/completions", "{" + hi + "}"));
+        assertEquals(Map.of("cached_tokens", 5L), get(j, "usage", "prompt_tokens_details"));
+        assertEquals(10L, get(j, "usage", "total_tokens"), "cached tokens are prompt tokens still, counted once");
+
+        List<Object> ev = events(post("/v1/chat/completions",
+                "{\"stream\": true, \"stream_options\": {\"include_usage\": true}, " + hi + "}").body());
+        Object usage = ev.get(ev.size() - 1);
+        assertEquals(List.of(), get(usage, "choices"));
+        assertEquals(Map.of("cached_tokens", 5L), get(usage, "usage", "prompt_tokens_details"));
+        assertEquals(10L, get(usage, "usage", "total_tokens"));
+
+        engines.cachedTokens = 0;   // nothing kept is still a count, and goes out as one
+        assertEquals(Map.of("cached_tokens", 0L),
+                get(json(post("/v1/chat/completions", "{" + hi + "}")), "usage", "prompt_tokens_details"));
+    }
+
+    /** An engine that counts no cached tokens (all but llama's) gives replies without prompt_tokens_details, as before. */
+    @Test void aChatsUsageHasNoPromptTokenDetailsWhenTheEngineGivesNone() throws Exception {
+        String hi = "\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]";
+        Object j = json(post("/v1/chat/completions", "{" + hi + "}"));
+        assertEquals(List.of("prompt_tokens", "completion_tokens", "total_tokens"),
+                List.copyOf(((Map<?, ?>) get(j, "usage")).keySet()));
+
+        List<Object> ev = events(post("/v1/chat/completions",
+                "{\"stream\": true, \"stream_options\": {\"include_usage\": true}, " + hi + "}").body());
+        assertEquals(List.of("prompt_tokens", "completion_tokens", "total_tokens"),
+                List.copyOf(((Map<?, ?>) get(ev.get(ev.size() - 1), "usage")).keySet()));
+    }
+
+    /**
      * The reasoning streams as it comes, as reasoning_content deltas before the content, when the engine marks it; an
      * engine that doesn't (jitllm) gives it whole, sent once after the content. Never in the content.
      */
@@ -697,6 +875,26 @@ class FornaxServerTest {
         var plain = post("/v1/chat/completions", "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
         assertEquals("Hello!", get(json(plain), "choices", 0, "message", "content"));
         assertFalse(plain.body().contains("loading"), plain.body());
+    }
+
+    /**
+     * A streamed chat whose load reports what it unloaded says so in a comment just before the load's own (#733), which
+     * other clients skip as they skip the rest, and fornax-api's client gives with its LOADING delta.
+     */
+    @Test void aStreamedChatsLoadReportIsACommentBeforeTheLoads() throws Exception {
+        String ask = "{\"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}";
+        engines.coldLoad = java.time.Duration.ofMillis(5);
+        engines.coldReport = new org.fornax4j.api.LoadReport("qwen3-4b", List.of(
+                new org.fornax4j.api.LoadReport.Unloaded("bge-m3", 2_000_000L, java.time.Duration.ofMillis(500))),
+                java.time.Duration.ofSeconds(2));
+        var cold = post("/v1/chat/completions", ask);
+        assertEquals(200, cold.statusCode());
+        assertTrue(cold.body().startsWith(": fornax load-report {\"model\":\"qwen3-4b\",\"expected_seconds\":2.0,"
+                + "\"unloaded\":[{\"id\":\"bge-m3\",\"bytes\":2000000,\"reload_seconds\":0.5,\"expected\":null}]}\n\n"
+                + ": fornax loading\n\n: fornax loaded 0.005\n\ndata: "), cold.body());
+        StringBuilder text = new StringBuilder();
+        for (Object e : events(cold.body())) if (get(e, "choices", 0, "delta", "content") instanceof String c) text.append(c);
+        assertEquals("Hello!", text.toString(), "the data as ever, after the comments");
     }
 
     /**
@@ -1027,6 +1225,55 @@ class FornaxServerTest {
     }
 
     /**
+     * A server's request reaches the model's catalogue entry as the same request in-process does (#835): the engine is
+     * sent MedGemma's frequency penalty for free text that sets none, and not with a JSON response_format (json_object
+     * or json_schema) or tools; an explicit value, 0 included, is kept. The server's request, as its engines are given
+     * it, through the runtime's catalogue step ({@code LlamaProvider.forCatalogue}), against fornax-api's for the same.
+     */
+    @Test void aServersRequestTakesTheModelsDefaultAsInProcess() throws Exception {
+        String ask = "\"model\": \"medgemma-4b\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]";
+        String tool = "{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \"The weather.\","
+                + " \"parameters\": {\"type\": \"object\"}}}";
+        var hi = org.fornax4j.api.ChatRequest.of(List.of(org.fornax4j.api.Message.user("Hi")));
+        Object[][] cases = {
+                {"", hi, 0.3},
+                {", \"response_format\": {\"type\": \"text\"}", hi, 0.3},
+                {", \"response_format\": {\"type\": \"json_object\"}", hi.withResponseSchema("{\"type\": \"object\"}"), null},
+                {", \"response_format\": {\"type\": \"json_schema\", \"json_schema\": {\"name\": \"r\", \"schema\": {\"type\": \"object\"}}}",
+                        hi.withResponseSchema("{\"type\": \"object\"}"), null},
+                {", \"tools\": [" + tool + "]", hi.withTools(List.of(new org.fornax4j.api.Tool("weather", "The weather.", "{\"type\": \"object\"}"))), null},
+                // streamed, as a client streams: the same request, with the engine's stream keys
+                {", \"stream\": true", hi, 0.3},
+                {", \"stream\": true, \"response_format\": {\"type\": \"json_object\"}", hi.withResponseSchema("{\"type\": \"object\"}"), null},
+                // tools it may not call: free text
+                {", \"tools\": [" + tool + "], \"tool_choice\": \"none\"", hi.withTools(List.of(new org.fornax4j.api.Tool("weather",
+                        "The weather.", "{\"type\": \"object\"}"))).withToolChoice(org.fornax4j.api.ToolChoice.NONE), 0.3},
+                {", \"tools\": [" + tool + "], \"tool_choice\": \"required\"", hi.withTools(List.of(new org.fornax4j.api.Tool("weather",
+                        "The weather.", "{\"type\": \"object\"}"))).withToolChoice(org.fornax4j.api.ToolChoice.REQUIRED), null},
+                {", \"frequency_penalty\": 0", hi.withFrequencyPenalty(0), 0.0},
+                {", \"stream\": true, \"frequency_penalty\": 0", hi.withFrequencyPenalty(0), 0.0},
+                {", \"frequency_penalty\": 0.5", hi.withFrequencyPenalty(0.5), 0.5}};
+        for (Object[] c : cases) {
+            var r = post("/v1/chat/completions", "{" + ask + c[0] + "}");
+            assertEquals(200, r.statusCode(), c[0] + ": " + r.body());
+            assertEquals("medgemma-4b", engines.models.getLast());
+            Object served = org.fornax4j.Json.parse(org.fornax4j.llama.LlamaProvider.forCatalogue("medgemma-4b", engines.requests.getLast()));
+            Object here = org.fornax4j.Json.parse(org.fornax4j.llama.LlamaProvider.forCatalogue("medgemma-4b",
+                    org.fornax4j.llama.LlamaProvider.request((org.fornax4j.api.ChatRequest) c[1])));
+            assertEquals(c[2], penalty(served), "served" + c[0]);
+            assertEquals(c[2], penalty(here), "in-process" + c[0]);
+        }
+        var r = post("/v1/chat/completions", "{\"model\": \"qwen3-4b\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+        assertEquals(200, r.statusCode(), r.body());
+        assertNull(get(org.fornax4j.Json.parse(org.fornax4j.llama.LlamaProvider.forCatalogue("qwen3-4b", engines.requests.getLast())),
+                "frequency_penalty"), "a model without one");
+    }
+
+    private static Double penalty(Object request) {
+        return get(request, "frequency_penalty") instanceof Number n ? n.doubleValue() : null;
+    }
+
+    /**
      * A client of a server lists each model with the traits it has in-process, over the same provider: a chat model's
      * template's (tools, thinking) among them, less what the catalogue knows its model hasn't got, so an application
      * picks a model for tools or thinking the same way either side.
@@ -1040,8 +1287,8 @@ class FornaxServerTest {
         java.nio.file.Files.write(dir.resolve("models/Qwen3-Embedding-0.6B-Q8_0.gguf"), new byte[] {0});
         var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(new ModelFolders(List.of(dir.resolve("models"))))
                 .offline(true).build();
-        ProviderEnginesTest.Fake[] fake = {null};
-        LocalProvider.Factory factory = (config, shared) -> fake[0] = new ProviderEnginesTest.Fake(shared);
+        Fake[] fake = {null};
+        LocalProvider.Factory factory = (config, shared) -> fake[0] = new Fake(shared);
         var providers = new ProviderEngines(ProviderEnginesTest.settings(hub, List.of(), 0, 1, PullListener.NONE, s -> {}, false),
                 FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory));
         try (var remote = FornaxServer.builder().port(0).engines(providers).log(s -> {}).build().start();
@@ -1164,8 +1411,10 @@ class FornaxServerTest {
         // sizes not known: left out, not null or -1, as a client takes a size there as known
         Map<?, ?> klein = (Map<?, ?>) get(j, "data", 1);
         assertFalse(klein.containsKey("size_bytes") || klein.containsKey("disk_bytes"), klein.toString());
+        assertEquals("gpu", get(j, "data", 0, "runs_on"), "where a loaded model runs (#1436)");
+        assertFalse(klein.containsKey("runs_on"), "not known for one not loaded: left out");
         assertEquals(List.of("id", "object", "created", "owned_by", "title", "kind", "loaded", "state", "resident_bytes",
-                "size_bytes", "disk_bytes", "pinned", "context_length", "max_context_length", "capabilities"),
+                "size_bytes", "disk_bytes", "pinned", "runs_on", "context_length", "max_context_length", "capabilities"),
                 List.copyOf(((Map<?, ?>) get(j, "data", 0)).keySet()), "the sizes beside resident_bytes");
         assertEquals("flux2-klein", get(json(getPath("/v1/models/flux2-klein")), "id"));
         assertEquals(404, getPath("/v1/models/nope").statusCode());
@@ -1419,8 +1668,8 @@ class FornaxServerTest {
         org.fornax4j.NoRoomException refused;
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
             pool.acquire("CHAT:qwen3-4b", 60, () -> () -> {}).close();
-            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire(
-                    "RERANK:/models/scorer.gguf", 50, 1, org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold(
+                    "RERANK:/models/scorer.gguf", 50, org.fornax4j.ModelPool.Admission.EXISTING));
         }
         engines.rerankFailure = refused;
         var r = post("/v1/rerank", "{\"model\": \"/models/scorer.gguf\", \"query\": \"q\", \"documents\": [\"a\"]}");
@@ -1618,6 +1867,27 @@ class FornaxServerTest {
             engines.editHeld.countDown();
             pool.shutdownNow();
             Sse.keepAliveMillis = 3_000;
+        }
+    }
+
+    /**
+     * A handler that blocks (here an edit held in its engine) holds only its own thread: /health still answers. The
+     * server's handlers run on an executor of its own; on the JDK's one dispatcher thread, the edit would hold every
+     * request behind it (#1290).
+     */
+    @Test void aHeldHandlerDoesntStallHealth() throws Exception {
+        engines.editHeld = new CountDownLatch(1);
+        var pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            pool.submit(() -> edit(FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "p"),
+                    FormPart.file("image", picture("png", 64, 64))));
+            assertTrue(engines.editStarted.await(10, TimeUnit.SECONDS), "the edit is running, held");
+            var health = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/health"))
+                    .timeout(Duration.ofSeconds(5)).GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, health.statusCode(), health.body());
+        } finally {
+            engines.editHeld.countDown();
+            pool.shutdownNow();
         }
     }
 
@@ -2469,8 +2739,8 @@ class FornaxServerTest {
         org.fornax4j.NoRoomException refused;
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
             pool.acquire("CHAT:qwen3-4b", 60, () -> () -> {}).close();
-            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire(
-                    "STEMS:/models/htdemucs.gguf", 50, 1, org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold(
+                    "STEMS:/models/htdemucs.gguf", 50, org.fornax4j.ModelPool.Admission.EXISTING));
         }
         engines.separateFailure = refused;
         var r = stems(Map.of("model", "/models/htdemucs.gguf"), song(44100, 441));
@@ -2594,8 +2864,8 @@ class FornaxServerTest {
         org.fornax4j.NoRoomException refused;
         try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
             pool.acquire("CHAT:qwen3-4b", 60, () -> () -> {}).close();
-            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire(
-                    "SONG:ace-step", 50, 1, org.fornax4j.ModelPool.Admission.STRICT, () -> () -> {}));
+            refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold(
+                    "SONG:ace-step", 50, org.fornax4j.ModelPool.Admission.EXISTING));
         }
         engines.songFailure = refused;
         var r = post("/v1/audio/songs", "{\"model\": \"ace-step\", \"prompt\": \"x\"}");
@@ -2956,6 +3226,12 @@ class FornaxServerTest {
                         () -> FornaxServer.builder().port(0).budget(machine).pinCapBytes(11).build()).getMessage());
         assertEquals(10, FornaxServer.builder().budgetBytes(10).pinCapBytes(10).settings().pinCapBytes());
         assertEquals(5, FornaxServer.builder().budgetBytes(10).settings().pinCapBytes(), "half the budget, not given");
+    }
+
+    /** A sliding-window model's window cache is as large as its context unless the builder says otherwise (#1043). */
+    @Test void theRuntimesSettingsCarryTheWindowCache() {
+        assertTrue(FornaxServer.builder().budgetBytes(10).settings().fullWindowCache(), "the default");
+        assertFalse(FornaxServer.builder().budgetBytes(10).fullWindowCache(false).settings().fullWindowCache());
     }
 
     /**

@@ -5,6 +5,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.fornax4j.LocalModels.Found;
 import org.fornax4j.api.Capability;
 import org.fornax4j.api.internal.SharedState;
+import org.fornax4j.http.TestHttpServers;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.GgufHeaderTest;
 import org.fornax4j.hub.HubException;
@@ -76,6 +77,7 @@ class LocalRuntimeTest {
         assertEquals(Duration.ofMinutes(15), d.idleTimeout());
         assertEquals(8192, d.contextSize());
         assertEquals(1, d.parallel());
+        assertTrue(d.fullWindowCache(), "a sliding-window model's window cache as large as its context (#1043)");
         assertEquals(List.of(), d.models());
         assertTrue(d.allowDownloads());
         assertEquals(LocalRuntime.Loading.ON_REQUEST, d.loading(), "a call loads the model it names");
@@ -431,8 +433,7 @@ class LocalRuntimeTest {
         String reference = LocalRuntime.EMBEDDINGS.get("bge-m3");
         var ref = ModelRef.parse(reference);
         String otherHash = "d".repeat(64);
-        var api = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var api = TestHttpServers.loopback();
         api.createContext("/", x -> {
             x.getResponseHeaders().add("X-Repo-Commit", ref.revision());
             x.getResponseHeaders().add("X-Linked-Etag", "\"" + otherHash + "\"");
@@ -452,7 +453,7 @@ class LocalRuntimeTest {
             assertTrue(e.getMessage().contains(otherHash) && e.getMessage().contains(LocalRuntime.EMBEDDING_SHA256.get(reference)),
                     e.getMessage());
             assertEquals(Optional.empty(), r.models().fileByName("bge-m3"), "nothing downloaded");
-        } finally { api.stop(0); }
+        } finally { TestHttpServers.stop(api); }
     }
 
     /**
@@ -515,8 +516,7 @@ class LocalRuntimeTest {
         Files.createDirectories(snapshot);
         byte[] header = GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L);
         Files.write(snapshot.resolve("bge-m3-Q8_0.gguf"), header);
-        var api = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var api = TestHttpServers.loopback();
         api.createContext("/", x -> {
             byte[] body = ("{\"sha\":\"" + commit + "\",\"siblings\":[{\"rfilename\":\"bge-m3-Q8_0.gguf\",\"size\":"
                     + header.length + "}]}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
@@ -540,7 +540,7 @@ class LocalRuntimeTest {
             assertEquals(1, leased.size());
             assertEquals(Capability.EMBEDDING, leased.getFirst().use());
             assertEquals(Capability.EMBEDDING, r.models().use(ref));
-        } finally { api.stop(0); }
+        } finally { TestHttpServers.stop(api); }
     }
 
     /**
@@ -555,8 +555,7 @@ class LocalRuntimeTest {
         Files.createDirectories(snapshot);
         byte[] header = GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L);
         Files.write(snapshot.resolve("Scorer-Q8_0.gguf"), header);
-        var api = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var api = TestHttpServers.loopback();
         api.createContext("/", x -> {
             byte[] body = ("{\"sha\":\"" + commit + "\",\"siblings\":[{\"rfilename\":\"Scorer-Q8_0.gguf\",\"size\":"
                     + header.length + "}]}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
@@ -579,7 +578,7 @@ class LocalRuntimeTest {
             r.warm();
             assertEquals(1, leased.size());
             assertEquals(Capability.RERANK, leased.getFirst().use());
-        } finally { api.stop(0); }
+        } finally { TestHttpServers.stop(api); }
     }
 
     /**
@@ -594,8 +593,7 @@ class LocalRuntimeTest {
         Files.createDirectories(snapshot);
         byte[] header = GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
         Files.write(snapshot.resolve("Scorer-Reranker-Q8_0.gguf"), header);
-        var api = com.sun.net.httpserver.HttpServer.create(
-                new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var api = TestHttpServers.loopback();
         api.createContext("/", x -> {
             byte[] body = ("{\"sha\":\"" + commit + "\",\"siblings\":[{\"rfilename\":\"Scorer-Reranker-Q8_0.gguf\",\"size\":"
                     + header.length + "}]}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
@@ -619,7 +617,7 @@ class LocalRuntimeTest {
             assertEquals(1, leased.size());
             assertEquals(Capability.CHAT, leased.getFirst().use());
             assertEquals(Capability.CHAT, r.models().use(ref), "after: its header, which has no rank pooling");
-        } finally { api.stop(0); }
+        } finally { TestHttpServers.stop(api); }
     }
 
     /**
@@ -701,11 +699,12 @@ class LocalRuntimeTest {
     }
 
     /**
-     * An explicit load leases strictly through its use's provider, unless the model is loaded, and a pin pins through it;
-     * each logs "loaded" only when it loaded the model. A model not downloaded is found only by find(), never by findDownloaded, which says so.
+     * An explicit load leases through its use's provider as a request's load does (#733), unless the model is loaded, and
+     * a pin pins through it; each logs "loaded" only when it loaded the model. A model not downloaded is found only by
+     * find(), never by findDownloaded, which says so.
      */
     @Test
-    void loadIsStrictAndPinPinsThroughTheUsesLeases() throws Exception {
+    void loadAndPinGoThroughTheUsesLeases() throws Exception {
         String a = chatGguf("a.gguf").toString(), b = chatGguf("b.gguf").toString();
         try (var r = new LocalRuntime(settings(List.of(a, b, "qwen3-4b")), MadeUp.small())) {   // not this machine's free memory
             List<ModelPool.Admission> admissions = new CopyOnWriteArrayList<>();
@@ -730,7 +729,7 @@ class LocalRuntimeTest {
             });
             r.load(r.models().findDownloaded(a, Capability.CHAT));
             r.load(r.models().findDownloaded(a, Capability.CHAT));
-            assertEquals(List.of(ModelPool.Admission.STRICT), admissions, "a loaded model isn't leased again, nor waited for");
+            assertEquals(List.of(ModelPool.Admission.ON_DEMAND), admissions, "a loaded model isn't leased again, nor waited for");
             assertEquals(1, logged.stream().filter(s -> s.startsWith("loaded " + a + " in ")).count(), "loaded once: " + logged);
             r.pin(r.models().findDownloaded(b, Capability.CHAT));
             assertTrue(logged.stream().anyMatch(s -> s.startsWith("loaded " + b + " in ")), logged.toString());
@@ -742,6 +741,80 @@ class LocalRuntimeTest {
             var x = assertThrows(UnknownModelException.class, () -> r.models().findDownloaded("qwen3-4b", Capability.CHAT));
             assertTrue(x.getMessage().startsWith("no model qwen3-4b on disk here: it isn't downloaded"), x.getMessage());
         }
+    }
+
+    /**
+     * An explicit load makes room as a request's load does (#733): an idle, unpinned model is unloaded for it, least
+     * recently used first, and one in use never is. Here two models of 600 MiB each in a 1 GiB budget, on a machine whose
+     * floor is kept: the second unloads the first, and with the first in use, the load goes over the budget beside it
+     * (the floor holding) and unloads nothing.
+     */
+    @Test
+    void anExplicitLoadMakesRoomAsARequestDoes() throws Exception {
+        String a = chatGguf("a.gguf").toString(), b = chatGguf("b.gguf").toString(), c = chatGguf("c.gguf").toString();
+        long big = 600L << 20;
+        try (var r = new LocalRuntime(settings(List.of(a, b, c)), MadeUp.small())) {
+            r.leases(Capability.CHAT, new LocalRuntime.Leases() {
+                @Override public ModelPool.Lease<?> lease(Found f, ModelPool.Admission admission,
+                                                         org.fornax4j.internal.LoadListener loads) {
+                    return r.models().lease(f, big, 1, admission, x -> () -> {});
+                }
+
+                @Override public void pin(Found f, org.fornax4j.internal.LoadListener loads) {
+                    r.models().pin(f, big, 1, x -> () -> {});
+                }
+
+                @Override public long sizeBytes(Found f) { return LocalModels.sizeBytes(f, big); }
+            });
+            r.load(r.models().findDownloaded(a, Capability.CHAT));
+            r.load(r.models().findDownloaded(b, Capability.CHAT));
+            assertEquals(List.of(LocalModels.key(Capability.CHAT, b)), loadedKeys(r), "a, idle, was unloaded for b");
+
+            try (var inUse = r.models().lease(r.models().findDownloaded(b, Capability.CHAT), big, 1, x -> () -> {})) {
+                r.load(r.models().findDownloaded(c, Capability.CHAT));
+                assertEquals(List.of(LocalModels.key(Capability.CHAT, b), LocalModels.key(Capability.CHAT, c)),
+                        loadedKeys(r), "b, in use, stays: c goes over the budget beside it while the floor holds");
+            }
+        }
+    }
+
+    /**
+     * An explicit load and a pin keep the machine's free-memory floor within the budget too (#733, "A: every load holds
+     * the floor"): on a 16 GiB machine (a floor of 4 GiB) with 4 GiB and 100 MiB free, 400 MiB in the 1 GiB budget
+     * (and the 512 MiB pin cap) would leave under the floor, and nothing idle can be unloaded, so each is refused and
+     * nothing loads.
+     */
+    @Test
+    void anExplicitLoadAndAPinKeepTheFloorWithinTheBudget() throws Exception {
+        String a = chatGguf("a.gguf").toString();
+        long big = 400L << 20;
+        var tight = new MemoryReader(new MadeUp.Ram(new Memory.Room((4L << 30) + (100L << 20), 16L << 30),
+                Memory.Trust.FIRM), GpuReader.UNKNOWN);
+        try (var r = new LocalRuntime(settings(List.of(a)), tight)) {
+            r.leases(Capability.CHAT, new LocalRuntime.Leases() {
+                @Override public ModelPool.Lease<?> lease(Found f, ModelPool.Admission admission,
+                                                         org.fornax4j.internal.LoadListener loads) {
+                    return r.models().lease(f, big, 1, admission, x -> () -> {});
+                }
+
+                @Override public void pin(Found f, org.fornax4j.internal.LoadListener loads) {
+                    r.models().pin(f, big, 1, x -> () -> {});
+                }
+
+                @Override public long sizeBytes(Found f) { return LocalModels.sizeBytes(f, big); }
+            });
+            Found f = r.models().findDownloaded(a, Capability.CHAT);
+            var load = assertThrows(NoRoomException.class, () -> r.load(f));
+            assertTrue(load.getMessage().contains("under the 4 GB kept for the rest of it"), load.getMessage());
+            var pin = assertThrows(NoRoomException.class, () -> r.pin(f));
+            assertTrue(pin.getMessage().contains("under the 4 GB kept for the rest of it"), pin.getMessage());
+            assertEquals(List.of(), loadedKeys(r));
+        }
+    }
+
+    /** The keys of the models loaded in the runtime's pool, sorted. */
+    private static List<String> loadedKeys(LocalRuntime r) {
+        return r.pool().entries().stream().filter(ModelPool.Entry::loaded).map(ModelPool.Entry::key).sorted().toList();
     }
 
     /** The pool's pin cap is the settings': a pin past it is refused, naming the cap. */
@@ -809,6 +882,33 @@ class LocalRuntimeTest {
             breaks.set(null);
             Files.delete(a);
             assertEquals(LocalRuntime.Sizes.UNKNOWN, r.sizes(a.toString(), Capability.CHAT), "gone");
+        }
+    }
+
+    /**
+     * A pool's load as a report tells it (#733): the models it unloaded by id, a variant as the model it is a variant
+     * of and merged with it, those the host says its caller may not know of left out, and the expected time as the pool
+     * said it.
+     */
+    @Test
+    void aLoadsReportNamesWhatItUnloadedByIdAndOnlyWhatItsCallerMayKnowOf() {
+        try (var r = new LocalRuntime(settings(List.of()))) {
+            var loading = new ModelPool.Loading("VIDEO:ltx", 30, List.of(
+                    new ModelPool.Unloaded("CHAT:qwen3-4b", 10, java.time.Duration.ofSeconds(2)),
+                    new ModelPool.Unloaded("IMAGE:flux2-klein (with llm /models/encoder.gguf)", 7, null),
+                    new ModelPool.Unloaded("IMAGE:flux2-klein", 5, java.time.Duration.ofSeconds(4)),
+                    new ModelPool.Unloaded("CHAT:secret", 3, null)), java.time.Duration.ofSeconds(9), true);
+            r.reportsUnloaded(() -> key -> !key.equals("CHAT:secret"));
+            org.fornax4j.api.LoadReport report = r.report("ltx", loading);
+            assertEquals("ltx", report.model());
+            assertEquals(java.time.Duration.ofSeconds(9), report.expectedLoad());
+            assertEquals(List.of(
+                    new org.fornax4j.api.LoadReport.Unloaded("qwen3-4b", 10, java.time.Duration.ofSeconds(2)),
+                    new org.fornax4j.api.LoadReport.Unloaded("flux2-klein", 12, java.time.Duration.ofSeconds(4))),
+                    report.unloaded(), "by id, the variant with its model; the hidden one left out");
+
+            r.reportsUnloaded(() -> key -> { throw new IllegalStateException("a policy that is down, on purpose"); });
+            assertEquals(List.of(), r.report("ltx", loading).unloaded(), "what can't be decided isn't told");
         }
     }
 }

@@ -6,10 +6,12 @@ import org.fornax4j.MemoryReader;
 import org.fornax4j.ModelPool;
 import org.fornax4j.VariantMismatchException;
 import org.fornax4j.api.Capability;
+import org.fornax4j.api.ModelInfo;
 import org.fornax4j.hub.ModelFacts;
 import org.fornax4j.hub.ModelSet;
 import org.fornax4j.hub.TextEncoders;
 import org.fornax4j.llama.LlamaModel;
+import org.fornax4j.sd.PromptUpsampler;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -20,7 +22,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.ToLongBiFunction;
 import java.util.stream.Collectors;
@@ -37,7 +42,17 @@ final class Studio implements AutoCloseable, ModelListing {
     /** The budget with where it came from, for health: set where a test or caller gave bytes. */
     private Budget budget;
     private final Set<Catalog.Kind> stubs;
+    /**
+     * Told the frequency penalty each stub chat here is asked with (null for one asked with none), as a server's stub
+     * records its chats: a test's, which sees what an engine here is sent; nothing in Studio's own.
+     */
+    private final java.util.function.Consumer<Double> stubPenalties;
     private final Path outputs;
+    /**
+     * What a stub's lease takes of the budget: nothing, as a stub loads nothing, but in a test that fills the budget with
+     * stubs to see what a load unloads to make room.
+     */
+    volatile long stubBytes;
     /** The ids being loaded now, for the Models panel to say so while a load takes its time. */
     private final Set<String> loading = ConcurrentHashMap.newKeySet();
     private final Map<String, Double> loadSeconds = new ConcurrentHashMap<>();
@@ -62,6 +77,10 @@ final class Studio implements AutoCloseable, ModelListing {
      * model that isn't the catalogue's ({@link Catalog#traits}); none while chat is stubbed, but in tests.
      */
     private final Function<Path, Set<Capability>> templates;
+    /** What loads an image set's prompt upsampler (fornax-studio#226): llama.cpp's vision chat, or a stub. */
+    private final PromptUpsampler.Loader upsamplers;
+    /** The turn to run a prompt upsampler ({@link #upsampling}): one at a time, in the order asked. */
+    private final UpsampleTurns upsampleTurns = new UpsampleTurns();
 
     Studio(Catalog catalog, long budgetBytes, Duration idleTimeout, Set<Catalog.Kind> stubs, Path outputs) throws IOException {
         this(catalog, budgetBytes, idleTimeout, stubs, outputs, LlamaModel::kvCacheBytes);
@@ -90,6 +109,30 @@ final class Studio implements AutoCloseable, ModelListing {
      */
     Studio(Catalog catalog, long budgetBytes, Duration idleTimeout, Set<Catalog.Kind> stubs, Path outputs,
            ToLongBiFunction<String, Integer> kvCache, Function<Path, Set<Capability>> templates) throws IOException {
+        // a stub image model's prompt is rewritten by a stub, so that nothing loads on the GPU for it either
+        this(catalog, budgetBytes, idleTimeout, stubs, outputs, kvCache, templates,
+                stubs.contains(Catalog.Kind.image) ? Engines.stubUpsampler() : PromptUpsampler.LLAMA);
+    }
+
+    /**
+     * {@link #Studio(Catalog, long, Duration, Set, Path, ToLongBiFunction, Function)}, with an image set's prompt
+     * upsampler loaded by {@code upsamplers} ({@link #upsamplers}): a test's.
+     */
+    Studio(Catalog catalog, long budgetBytes, Duration idleTimeout, Set<Catalog.Kind> stubs, Path outputs,
+           ToLongBiFunction<String, Integer> kvCache, Function<Path, Set<Capability>> templates,
+           PromptUpsampler.Loader upsamplers) throws IOException {
+        this(catalog, budgetBytes, idleTimeout, stubs, outputs, kvCache, templates, upsamplers, penalty -> {});
+    }
+
+    /**
+     * {@link #Studio(Catalog, long, Duration, Set, Path, ToLongBiFunction, Function, PromptUpsampler.Loader)}, with
+     * each stub chat's frequency penalty told to {@code stubPenalties} ({@link #stubPenalties}): a test's.
+     */
+    Studio(Catalog catalog, long budgetBytes, Duration idleTimeout, Set<Catalog.Kind> stubs, Path outputs,
+           ToLongBiFunction<String, Integer> kvCache, Function<Path, Set<Capability>> templates,
+           PromptUpsampler.Loader upsamplers, java.util.function.Consumer<Double> stubPenalties) throws IOException {
+        this.stubPenalties = stubPenalties;
+        this.upsamplers = upsamplers;
         this.kvCache = kvCache;
         this.templates = templates;
         this.catalog = catalog;
@@ -97,7 +140,7 @@ final class Studio implements AutoCloseable, ModelListing {
         this.budget = Budget.set(budgetBytes);
         this.pool = new ModelPool(budgetBytes, idleTimeout);
         this.stubs = Set.copyOf(stubs);
-        this.outputs = Files.createDirectories(outputs);
+        this.outputs = SaveFolders.privateFolder(outputs);   // a folder Studio makes: 0700 (fornax-studio#321)
     }
 
     Catalog catalog() { return catalog; }
@@ -235,7 +278,7 @@ final class Studio implements AutoCloseable, ModelListing {
         // A stub loads nothing, so it holds nothing of the budget; a language model holds its KV cache besides its weights.
         int context = takesContext(m) ? (contextLength > 0 ? contextLength : defaultContext(m)) : 0;
         // a header that can't be read for it counts no KV cache, as before sizes: the engine's load then says what is wrong
-        long size = stubbed(m.kind()) ? 0 : m.sizeBytes() + (context > 0 ? Math.max(0, kvOrNone(m, context)) : 0);
+        long size = stubbed(m.kind()) ? stubBytes : m.sizeBytes() + (context > 0 ? Math.max(0, kvOrNone(m, context)) : 0);
         var lease = pool.acquire(m.id(), size, 1, ModelPool.Admission.ON_DEMAND, context > 0 ? context : null,
                 contextLength > 0, () -> type.cast(load(m, context)));
         // the vision model answers chat now, so a chat model's copy of the same weights is let go once it is idle; not
@@ -292,6 +335,52 @@ final class Studio implements AutoCloseable, ModelListing {
      * {@link org.fornax4j.NoRoomException} naming {@code what} when there is none. Close it when done.
      */
     ModelPool.Hold hold(String what, long bytes) { return pool.hold(what, bytes); }
+
+    /**
+     * What loads an image set's prompt upsampler ({@link PromptUpsampler#LLAMA}, or with image models stubbed a stub):
+     * it isn't one of the pool's models, as it is loaded, asked and freed within a request, but its memory is held
+     * from the pool's budget meanwhile, one request at a time ({@link #upsampling}).
+     */
+    PromptUpsampler.Loader upsamplers() { return upsamplers; }
+
+    /**
+     * The studio's turn to run a prompt upsampler of about {@code bytes} ({@link #upsamplers}), its memory held from
+     * the pool's budget for the turn ({@link #hold}); closing it gives both back. One request upsamples at a time, the
+     * others waiting in the order they asked ({@link UpsampleTurns}), so that two requests never load two copies of a
+     * model larger than the image model's own files. A waiting request asks {@code wanted} each second, and once more
+     * when its turn comes, and gives up once it says no (the page has gone: a stream sees that within about a tenth of
+     * a second on Linux and macOS, {@link Sse#open}). The hold is not waited for: with no room for it once the turn
+     * comes, as when another request's image model is drawing and can't be unloaded, it is refused, as the pool
+     * refuses a hold.
+     *
+     * @throws CancellationException once {@code wanted} says no, or the wait is interrupted (the interrupt kept)
+     * @throws org.fornax4j.NoRoomException with no room for the hold
+     */
+    ModelPool.Hold upsampling(String what, long bytes, BooleanSupplier wanted) {
+        Runnable giveBack = upsampleTurns.take(wanted);
+        ModelPool.Hold held;
+        try {
+            held = pool.hold(what, bytes);
+        } catch (RuntimeException | Error e) {
+            giveBack.run();
+            throw e;
+        }
+        var given = new AtomicBoolean();
+        return new ModelPool.Hold() {
+            @Override public void allocated() { held.allocated(); }
+
+            @Override public void close() {
+                if (!given.compareAndSet(false, true)) return;
+                try { held.close(); } finally { giveBack.run(); }
+            }
+        };
+    }
+
+    /** Requests waiting their turn to upsample now ({@link #upsampling}). */
+    int upsamplesWaiting() { return upsampleTurns.waiting(); }
+
+    /** What requests hold of the pool's budget now of their own ({@link #hold}, {@link #upsampling}). */
+    long workingBytes() { return pool.workingBytes(); }
 
     /**
      * Unloads the model, and its variants with another text encoder ({@link #withTextEncoder}), which no listing names
@@ -353,8 +442,8 @@ final class Studio implements AutoCloseable, ModelListing {
     }
 
     /**
-     * What loading the model with each size would take here, and whether the pool would let it in now (a strict load's
-     * check, the model itself counted unloaded: {@link ModelPool#room}), as {@link ModelListing#estimate} gives it.
+     * What loading the model with each size would take here, and whether the pool would let it in now (a load's check,
+     * the idle unpinned models it would unload and the model itself counted unloaded: {@link ModelPool#room}), as {@link ModelListing#estimate} gives it.
      */
     @Override public List<Map<String, Object>> estimate(String id, List<Integer> contextLengths) {
         int[] sizes = ModelListing.sizes(contextLengths);
@@ -450,13 +539,13 @@ final class Studio implements AutoCloseable, ModelListing {
         long t0 = System.nanoTime();
         try {
             AutoCloseable model = switch (m.kind()) {
-                case chat -> stubbed(m.kind()) ? Engines.stubChat()
+                case chat -> stubbed(m.kind()) ? Engines.stubChat(stubPenalties)
                         : Engines.llama(m, context);
                 case image -> stubbed(m.kind()) ? Engines.stubPainter() : Engines.diffusion(m);
                 case song -> stubbed(m.kind()) ? Engines.stubSinger()
                         : m.engine().equals("yue2.cpp") ? Engines.yue2(m) : Engines.aceStep(m);
                 case video -> stubbed(m.kind()) ? Engines.stubFilmmaker(m.path("audio_vae") != null) : Engines.ltx(m);
-                case vision -> stubbed(m.kind()) ? Engines.stubSeer()
+                case vision -> stubbed(m.kind()) ? Engines.stubSeer(stubPenalties)
                         : Engines.vision(m, context);
                 case transcription -> stubbed(m.kind()) ? Engines.stubScribe(Json.bool(m.defaults(), "words", true))
                         : m.engine().equals("whisper.cpp") ? Engines.whisper(m) : Engines.qwen3Asr(m);
@@ -518,6 +607,8 @@ final class Studio implements AutoCloseable, ModelListing {
                     "loaded", loaded, "inUse", e != null && e.inUse() && e.loaded() || variantInUse.contains(m.id()), "loading", loadingNow.contains(m.id()),
                     "lastUsed", e == null ? null : e.lastUsed().toString(), "loadSeconds", loadSeconds.get(m.id()),
                     "stub", stubbed(m.kind()), "license", m.license(), "residentBytes", resident.getOrDefault(m.id(), 0L),
+                    // where it runs while loaded, cpu or gpu, as its pool entry says (#1436): for the page's CPU badge
+                    "runsOn", e != null && e.loaded() ? (e.onCpu() ? ModelInfo.CPU : ModelInfo.GPU) : null,
                     // a chat model whose card says it is a text encoder for image models: which presets take it (#758)
                     "textEncoderFor", catalog.textEncoderFor(m),
                     "capabilities", Catalog.wire(Catalog.traits(m, templates)), "takesContext", takesContext(m),

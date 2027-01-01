@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.HfCache;
 import org.fornax4j.api.Capability;
@@ -37,6 +38,7 @@ class ChatTemplatesIT {
     }
 
     @Test
+    @Models("qwen3-0.6b")
     void qwen3CallsToolsAndThinks() {
         Path gguf = cached(LlamaIsolatedIT.REPO, LlamaIsolatedIT.FILE);
         read("qwen3-0.6b (the library's load included)", gguf);
@@ -49,14 +51,15 @@ class ChatTemplatesIT {
 
     /** Under fornax.isolation=process the helper process reads them, and reads them the same. */
     @Test
+    @Models("qwen3-0.6b")
     void theHelperProcessReadsThemTheSame() {
         Path qwen = cached(LlamaIsolatedIT.REPO, LlamaIsolatedIT.FILE);
         try (var helper = new HeaderReader(HeaderService.class.getName(), java.time.Duration.ofMinutes(1),
                 java.time.Duration.ofSeconds(60), org.fornax4j.Worker.Options.DEFAULT)) {
             assertEquals(ChatTemplates.classify(qwen), helper.chatTraits(qwen));
             assertNotEquals(ProcessHandle.current().pid(), helper.pid());
-            assertEquals(LlamaModel.kvCacheBytes(qwen.toString(), 4096), helper.kvBytes(qwen.toString(), 4096));
-            var x = assertThrows(IllegalStateException.class, () -> helper.kvBytes(qwen + ".missing", 4096));
+            assertEquals(LlamaModel.kvCacheBytes(qwen.toString(), 4096), helper.kvBytes(qwen.toString(), 4096, 1, true));
+            var x = assertThrows(IllegalStateException.class, () -> helper.kvBytes(qwen + ".missing", 4096, 1, true));
             assertNotNull(x.getMessage());
             ChatTemplates.Read missing = helper.chatTraits(Path.of(qwen + ".missing"));
             assertEquals(ChatTemplates.classify(Path.of(qwen + ".missing")).bits(), missing.bits());
@@ -64,6 +67,7 @@ class ChatTemplatesIT {
     }
 
     @Test
+    @Models("TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF/tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf")
     void tinyLlamaDoesNeitherSoItsToolsAreGeneric() {
         Path gguf = cached(TINYLLAMA_REPO, TINYLLAMA_FILE);
         ChatTemplates.Read r = read("tinyllama", gguf);

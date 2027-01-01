@@ -1,7 +1,6 @@
 package org.fornax4j.gpu;
 
-import org.fornax4j.api.Priority;
-import org.fornax4j.GpuGate;
+import org.fornax4j.Models;
 import org.fornax4j.acestep.AceStepModel;
 import org.fornax4j.acestep.AceStepProvider;
 import org.fornax4j.api.Fornax;
@@ -19,7 +18,11 @@ import org.fornax4j.sd.DiffusionModel;
 import org.fornax4j.tts.TtsModel;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -40,25 +43,44 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * Kokoro's speech, fed in real time, first alone and then beside renders run back to back until it ends: a video
  * (ltx-2.5-distilled, the one catalogue video set, small and short) and an ACE-Step song (ace-step-turbo). Beside each:
  * <ul>
- *   <li>the Partials' median latency (how long after the audio it covers was fed each came) is at most 1.5 times the
- *       alone run's;</li>
- *   <li>every Final (after its endpoint) comes within the render's longest step, measured in the run, and 1.5 s: a
- *       decode that comes mid-step waits for that step at most, as the render yields only between steps;</li>
+ *   <li>every Partial's wait for the GPU is at most the render's longest step, measured in the same run, and 1.5 s
+ *       ({@link #assertWaitsWithinStep}): a decode that comes mid-step waits for that step at most, as the render
+ *       parks at its next step boundary while live work runs (#1075);</li>
+ *   <li>the Partials' median wait is at most {@link #MEDIAN_WAIT_SHARE} of that step: a decode waits for the few
+ *       submissions in flight (at most four of a Vulkan render's, stable-diffusion.cpp patch 0034, #1091), not the
+ *       rest of the step, so a median that waits out half a step means decodes queue behind the step again;</li>
+ *   <li>every Final (after its endpoint) comes within the render's longest step and 1.5 s, for the same reason;</li>
  *   <li>every render completes, and the gate counts yields.</li>
  * </ul>
  * The video's steps are the pure step times stable-diffusion.cpp tells ({@link DiffusionModel#onProgress}); the song's
  * are the longest run between two of its yield points, not parked, from its turn's figures. Prints each pass's numbers
  * ({@code [949]} lines: p50, p95, max of the Partials, each Final, the renders and their steps), so a run is also the
- * measurement #914's ListenDuringDrawIT made by hand.
+ * measurement #914's ListenDuringDrawIT made by hand. It prints the Partials' median beside against alone's, and the
+ * machine's load average, too, but bounds neither the ratio nor the load: CPU load slows the GPU on a machine whose CPU
+ * and GPU share a power limit, so a busy machine's steps are longer and the Partials wait longer with them (#1075).
+ * Bounding the waits by the same run's step holds on a busy machine and a quiet one alike, as a slower GPU lengthens
+ * both.
+ *
+ * <p>The gate makes no live call wait (a live turn enters at once), so it has no figure for a Partial's wait: that
+ * wait is on the device, for the render's work queued there. It is read from the Partial's latency: how much later than
+ * the alone run's median it came.
  *
  * <p>On a GPU backend only, with whisper-large-v3-turbo and Kokoro in the Hugging Face cache, and each case's set
  * (and ffmpeg, for the video's mp4); skipped otherwise.
  */
+// 55 minutes a test, not the build's 10 (#1290): its waits add up to 50 minutes: two listens of 5, a first step in 10, the renders in 30, and its own message says more than a JUnit timeout.
+@Timeout(value = 55, unit = TimeUnit.MINUTES)
+@Models({"whisper-large-v3-turbo", "kokoro"})
 class LiveDuringRenderIT {
     static final String TRANSCRIPTION = "whisper-large-v3-turbo", VIDEO = "ltx-2.5-distilled", SONG = "ace-step-turbo";
     static final double PIECE = 0.02, PAUSE = 1.5;
-    /** The bounds: Partials' median against the alone run's, and a Final's slack past the longest step. */
-    static final double PARTIAL_RATIO = 1.5, FINAL_SLACK = 1.5;
+    /** A Partial's wait's and a Final's slack past the render's longest step, in seconds. */
+    static final double SLACK = 1.5;
+    /**
+     * The Partials' median wait's share of the render's longest step at most: the nightlies of 12-17 to 12-20 measured
+     * 0.095 at most (Metal's song), 0.072 for a video (Vulkan's, on the busy 12-20), so 0.15 keeps a 1.5 x margin.
+     */
+    static final double MEDIAN_WAIT_SHARE = 0.15;
     static final String[] SAID = {
             "The kiln was hot by morning, and the potters came in early.",
             "Each bowl went in on a shelf of its own.",
@@ -186,14 +208,68 @@ class LiveDuringRenderIT {
         beside.print(String.format(Locale.ROOT, "  | %d %s render(s), longest step %.2f s, %d yields; last: %s",
                 renders.get(), name, step, stats.yields() - yieldsBefore,
                 stats.lastJob() == null ? "none" : stats.lastJob().summary()));
+        System.out.printf(Locale.ROOT, "[949] %s: Partials' p50 %.0f ms beside, %.0f ms alone, %.2f x; longest wait"
+                        + " %.2f s; load average %s%n", name, beside.p50(), alone.p50(), beside.p50() / alone.p50(),
+                waits(beside.partials(), alone.p50()).stream().mapToDouble(Double::doubleValue).max().orElse(Double.NaN),
+                loadAverage());
         assertTrue(stats.yields() > yieldsBefore, name + ": the gate counted no yields: " + stats);
-        assertTrue(beside.p50() <= PARTIAL_RATIO * alone.p50(), String.format(Locale.ROOT,
-                "%s: Partials' p50 %.0f ms beside, over %.1f x alone's %.0f ms", name, beside.p50(), PARTIAL_RATIO,
-                alone.p50()));
+        assertWaitsWithinStep(name, beside.partials(), alone.p50(), step);
         for (double f : beside.finals())
-            assertTrue(f <= step + FINAL_SLACK, String.format(Locale.ROOT,
+            assertTrue(f <= step + SLACK, String.format(Locale.ROOT,
                     "%s: a Final %.2f s after its endpoint, over the longest step %.2f s + %.1f s", name, f, step,
-                    FINAL_SLACK));
+                    SLACK));
+    }
+
+    /**
+     * Each Partial's wait for the GPU, in seconds: how much later than the alone run's median it came. The gate has no
+     * figure of its own for it, as a live call never waits at the gate, only on the device.
+     *
+     * @param partials  the Partials' latencies beside a render, in seconds
+     * @param aloneP50  the alone run's median, in milliseconds (as {@link Pass#p50})
+     */
+    static List<Double> waits(List<Double> partials, double aloneP50) {
+        return partials.stream().map(p -> p - aloneP50 / 1000).toList();
+    }
+
+    /**
+     * Fails unless every Partial's wait ({@link #waits}) is at most the render's longest step, from the same run, and
+     * {@link #SLACK}, and their median at most {@link #MEDIAN_WAIT_SHARE} of that step. Parking at step boundaries
+     * makes a decode that comes mid-step wait for that step at most; a render that never parks makes a Partial wait out
+     * step after step, past it. With at most four of the render's submissions in flight, most decodes wait far less
+     * than the step: passing nights' median waits were under 0.1 s beside 2 to 6.4 s video steps, 0.52 s beside a
+     * 7.3 s step on a busy one, and up to 0.14 s beside a song's 1.5 s steps, while decodes queued behind the rest of
+     * each step wait half a step at the median. A longer step from a slower GPU (a busy CPU sharing its power limit)
+     * lengthens both bounds with the waits, so they hold under load.
+     *
+     * @param partials  the Partials' latencies beside the render, in seconds
+     * @param aloneP50  the alone run's median, in milliseconds
+     * @param step      the render's longest step in the run, in seconds
+     */
+    static void assertWaitsWithinStep(String name, List<Double> partials, double aloneP50, double step) {
+        assertTrue(Double.isFinite(step) && step > 0, name + ": no step time measured: " + step);
+        assertTrue(Double.isFinite(aloneP50), name + ": no alone median: " + aloneP50);
+        List<Double> waits = waits(partials, aloneP50);
+        for (int i = 0; i < waits.size(); i++) {
+            double w = waits.get(i);
+            assertTrue(w <= step + SLACK, String.format(Locale.ROOT,
+                    "%s: Partial %d of %d waited %.2f s for the GPU (%.2f s after its audio, alone's median %.0f ms),"
+                            + " over the longest step %.2f s + %.1f s: the render didn't park at its step boundary",
+                    name, i + 1, waits.size(), w, partials.get(i), aloneP50, step, SLACK));
+        }
+        double median = pct(sorted(waits), 50) / 1000;
+        assertTrue(median <= MEDIAN_WAIT_SHARE * step, String.format(Locale.ROOT,
+                "%s: the Partials' median wait %.2f s, over %.2f of the longest step %.2f s: decodes queue behind the"
+                        + " render's step", name, median, MEDIAN_WAIT_SHARE, step));
+    }
+
+    /** The machine's 1, 5 and 15 minute load averages, from /proc/loadavg; "unknown" where there is none (macOS). */
+    static String loadAverage() {
+        try {
+            String[] f = Files.readString(Path.of("/proc/loadavg")).trim().split("\\s+");
+            return f.length >= 3 ? f[0] + " " + f[1] + " " + f[2] : "unknown";
+        } catch (IOException | RuntimeException e) {
+            return "unknown";
+        }
     }
 
     /** A latch counted down once per render, reset before the run: its first render's first step. */
@@ -208,6 +284,7 @@ class LiveDuringRenderIT {
     }
 
     @Test
+    @Models("ltx-2.5-distilled")
     void liveSpeechBesideAVideoRender() throws Exception {
         assumeTrue(FornaxHub.standard().status(ModelCatalog.require(VIDEO)).available(), "not downloaded: " + VIDEO);
         // small and short: a 256x160 draft (512x320 refined), 17 frames, the distilled recipe's 8 + 3 steps
@@ -250,6 +327,7 @@ class LiveDuringRenderIT {
      * yield points (or from its start to the first), not parked, polled every millisecond.
      */
     @Test
+    @Models("ace-step-turbo")
     void liveSpeechBesideASong() throws Exception {
         assumeTrue(FornaxHub.standard().status(ModelCatalog.require(SONG)).available(), "not downloaded: " + SONG);
         String request = AceStepProvider.request(ModelCatalog.require(SONG), "lo-fi piano, soft drums, warm tape",
@@ -285,7 +363,7 @@ class LiveDuringRenderIT {
             assertTrue(model.generate(request).audio().left().length > 0, "a song");   // loaded, first run's cost paid
             System.out.printf(Locale.ROOT, "[949] song alone (with its load): %.1f s%n", (System.nanoTime() - t0) / 1e9);
             beside("song", fornax, () -> CompletableFuture.supplyAsync(() -> {
-                try (GpuGate.Turn t = gate.enter(Priority.BATCH, "SONG:" + SONG)) {
+                try (GpuGate.Turn t = gate.enter(WorkClass.BATCH, "SONG:" + SONG)) {
                     model.bindTurn(t);
                     turn.set(t);
                     try {

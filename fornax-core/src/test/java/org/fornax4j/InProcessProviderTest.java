@@ -1,5 +1,7 @@
 package org.fornax4j;
 
+import org.fornax4j.gpu.GpuGate;
+import org.fornax4j.gpu.WorkClass;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -64,6 +66,14 @@ class InProcessProviderTest {
         var d = LocalRuntime.Settings.defaults(hub);
         return new LocalRuntime.Settings(hub, d.budgetBytes(), d.idleTimeout(), d.contextSize(), d.parallel(), List.of(models),
                 allowDownloads, Map.of("tiny-embedding", "org/tiny-embedding-GGUF:tiny.gguf"), Map.of(), d.wording(), d.pulls(), d.log());
+    }
+
+    /**
+     * Puts in {@code shared} a runtime of the default settings on a made-up machine with memory to spare, so that a test
+     * that fills the budget isn't held to this machine's free-memory floor, which every load keeps (#733).
+     */
+    void onARoomyMachine() {
+        shared.put(LocalRuntime.class, new LocalRuntime(settings(hub(), true), MadeUp.roomy()));
     }
 
     FornaxHub hub() {
@@ -725,6 +735,13 @@ class InProcessProviderTest {
             assertEquals(path, ((org.fornax4j.api.NotLoadedException) async.getCause()).model());
             assertEquals(List.of(), p.loaded);
 
+            // a model on disk resolves, and is found as resolved, as a call there takes it by name (#1071)
+            Resolved resolved = runtime.resolveForCall(path, Capability.CHAT);
+            Found byResolved = runtime.forCall(resolved);
+            assertEquals(runtime.forCall(path, Capability.CHAT).key(), byResolved.key());
+            assertEquals(Path.of(path).toRealPath(), byResolved.file("gguf"));
+            assertEquals(List.of(), p.loaded, "nothing loaded by resolving or finding it");
+
             runtime.load(runtime.models().findDownloaded(path, Capability.CHAT));
             assertEquals("hi", chat.chat(List.of(Message.user("hi"))).text());
             assertEquals("again", chat.chatAsync(List.of(Message.user("again"))).get(10, TimeUnit.SECONDS).text());
@@ -755,6 +772,22 @@ class InProcessProviderTest {
                     () -> LocalRuntime.in(shared).companionForCall("silero-vad", ModelSet.Kind.VAD));
             assertTrue(vad.getMessage().startsWith("no model silero-vad on disk here: it isn't downloaded")
                     && vad.getMessage().contains("fornax pull silero-vad."), vad.getMessage());
+            // nor is either resolved to a download (#1071)
+            var ref = assertThrows(UnknownModelException.class,
+                    () -> LocalRuntime.in(shared).resolveForCall("org/model-GGUF:Q4_K_M", Capability.CHAT));
+            assertTrue(ref.getMessage().contains("isn't downloaded"), ref.getMessage());
+            assertThrows(UnknownModelException.class,
+                    () -> LocalRuntime.in(shared).resolveCompanionForCall("silero-vad", ModelSet.Kind.VAD));
+            // nor is what was resolved elsewhere, with a file not on disk, downloaded for a call
+            Resolved.File missing = Resolved.File.hub("gguf", "org/model-GGUF", "c".repeat(40), "model-Q4_K_M.gguf",
+                    Resolved.By.SHA256, "a".repeat(64), null, null);
+            Resolved elsewhere = new Resolved("org/model-GGUF:Q4_K_M", Capability.CHAT, List.of(missing),
+                    new LocalModels.Found("CHAT:org/model-GGUF:Q4_K_M", "org/model-GGUF:Q4_K_M", Capability.CHAT, Map.of(),
+                            null), null, false);
+            var resolved = assertThrows(UnknownModelException.class, () -> LocalRuntime.in(shared).forCall(elsewhere));
+            assertTrue(resolved.getMessage().contains("isn't downloaded"), resolved.getMessage());
+            Resolved vadElsewhere = new Resolved("silero-vad", null, List.of(missing.as("model")), null, null, false);
+            assertThrows(UnknownModelException.class, () -> LocalRuntime.in(shared).companionForCall(vadElsewhere));
             assertEquals(List.of(), p.loaded);
         }
     }
@@ -937,6 +970,84 @@ class InProcessProviderTest {
             assertEquals("done", answer);
             assertEquals(1, rewrites.get());
             assertEquals(1, loads.size(), "the listener told the load");
+        }
+    }
+
+    /**
+     * A call that loads its model is told, as the load begins, what the pool unloaded to make room for it, by id, and
+     * about how long the load will take (#733): nothing unloaded where there was room, the model it evicted where there
+     * wasn't, and an estimate from its size until it has loaded before.
+     */
+    @Test
+    void aCallsLoadReportsWhatItUnloaded() throws Exception {
+        onARoomyMachine();
+        try (var p = new Echo(shared, hub())) {
+            String a = chatGguf("a.gguf").toString(), b = chatGguf("b.gguf").toString();
+            List<org.fornax4j.api.LoadReport> reports = new CopyOnWriteArrayList<>();
+            LoadListener reporting = LoadListener.reporting(reports::add, took -> {});
+            p.call(a, Capability.CHAT, reporting, (Engine e) -> null);
+            assertEquals(1, reports.size());
+            assertEquals(a, reports.getFirst().model(), "by id");
+            assertEquals(List.of(), reports.getFirst().unloaded(), "there was room");
+            long aBytes = p.pool().entries().getFirst().sizeBytes();
+            assertEquals(org.fornax4j.internal.LoadEstimate.of(aBytes), reports.getFirst().expectedLoad(),
+                    "never loaded: the estimate from its size");
+
+            // b, its file as large as a's, takes the whole budget: it fits only with a unloaded, and never over it
+            p.extraBytes = p.pool().room("b", 0).budgetBytes() - aBytes;
+            p.call(b, Capability.CHAT, reporting, (Engine e) -> null);
+            assertEquals(2, reports.size());
+            var report = reports.get(1);
+            assertEquals(b, report.model());
+            assertEquals(1, report.unloaded().size(), "" + report);
+            assertEquals(a, report.unloaded().getFirst().model(), "by id, not by pool key");
+            assertEquals(aBytes, report.unloaded().getFirst().bytes());
+            assertNotNull(report.unloaded().getFirst().reload(), "a's load was timed");
+            assertNull(report.unloaded().getFirst().expected(), "no one expects it back yet: it loads on its next use");
+
+            p.call(b, Capability.CHAT, reporting, (Engine e) -> null);
+            assertEquals(2, reports.size(), "loaded already: no load, no report");
+        }
+    }
+
+    /**
+     * A load's report is made only as a listener takes it (#733): one told the load that doesn't take the report asks
+     * nothing of what decides what its caller may know of, so no report is made, and no one is asked, for no one.
+     */
+    @Test
+    void aReportNoListenerTakesIsNeverMade() throws Exception {
+        onARoomyMachine();
+        try (var p = new Echo(shared, hub())) {
+            String a = chatGguf("a.gguf").toString(), b = chatGguf("b.gguf").toString();
+            var asked = new java.util.concurrent.atomic.AtomicInteger();
+            p.runtime().reportsUnloaded(() -> { asked.incrementAndGet(); return key -> true; });
+            p.call(a, Capability.CHAT, LoadListener.NONE, (Engine e) -> null);
+            p.extraBytes = p.pool().room("b", 0).budgetBytes() - p.pool().entries().getFirst().sizeBytes();
+            List<Boolean> told = new CopyOnWriteArrayList<>();
+            LoadListener hearsTheLoadOnly = new LoadListener() {
+                @Override public void loading() { told.add(true); }
+
+                @Override public void loading(java.util.function.Supplier<org.fornax4j.api.LoadReport> report) {
+                    told.add(false);   // given the report, and doesn't take it
+                }
+
+                @Override public void loaded(Duration took) {}
+            };
+            p.call(b, Capability.CHAT, hearsTheLoadOnly, (Engine e) -> null);
+            assertEquals(List.of(false), told, "told the load");
+            assertEquals(0, asked.get(), "asked for a report no one takes");
+
+            // one that takes it twice is given the one report, asked for once
+            p.call(a, Capability.CHAT, new LoadListener() {
+                @Override public void loading() {}
+
+                @Override public void loading(java.util.function.Supplier<org.fornax4j.api.LoadReport> report) {
+                    assertSame(report.get(), report.get());
+                }
+
+                @Override public void loaded(Duration took) {}
+            }, (Engine e) -> null);
+            assertEquals(1, asked.get(), "asked once a report");
         }
     }
 
@@ -1402,6 +1513,30 @@ class InProcessProviderTest {
         }
     }
 
+    /**
+     * A live transcription's reads, run on the stream's own thread, are decided on by a {@link Gate} with the key of
+     * the caller that opened the stream bound ({@link org.fornax4j.internal.CallScope}), as its listen() was.
+     */
+    @Test
+    void aLiveTranscriptionsReadsAreDecidedForItsCaller() throws Exception {
+        String id = whisperFile().toString();
+        try (var p = new Hears(shared, hub())) {
+            var asker = org.fornax4j.internal.CallScope.of("test", "listener");
+            List<Object> keys = new CopyOnWriteArrayList<>();
+            shared.get(LocalRuntime.class, () -> null).gate((model, kind) ->
+                    keys.add(java.util.Objects.requireNonNullElse(org.fornax4j.internal.CallScope.key(), "none")));
+            var vad = new ListeningTest.FakeVad();
+            var s = org.fornax4j.internal.CallScope.call(asker,
+                    () -> ((Hears.Handle) p.open(id)).listen(ListenOptions.of(16000), e -> {}, vad));
+            try (s) {
+                s.feed(oneTurn());
+                s.finish().get(20, TimeUnit.SECONDS);
+            }
+            assertTrue(keys.size() >= 2, "listen() and its read decided: " + keys);
+            assertTrue(keys.stream().allMatch(k -> k == asker), keys.toString());
+        }
+    }
+
     /** Closing the provider (its Fornax) closes its streams, stopping a read under way, and gives back what they hold. */
     @Test
     void closingTheProviderClosesItsStreams() throws Exception {
@@ -1446,6 +1581,7 @@ class InProcessProviderTest {
     void aProviderClosedAsListenTakesItsHoldGivesItBack() throws Exception {
         String other = Files.writeString(dir.resolve("ggml-whisper-base.bin"), "x").toString();
         String id = whisperFile().toString();
+        onARoomyMachine();
         var p = new Hears(shared, hub());
         try {
             var t = (Hears.Handle) p.open(id);
@@ -1462,8 +1598,11 @@ class InProcessProviderTest {
         } finally { p.close(); }
     }
 
+    /** The turn's class, as the Fornax4j class of the same name ({@link GpuClasses#of} the other way). */
+    static Priority classOf(GpuGate.Turn t) { return Priority.valueOf(t.priority().name()); }
+
     /** What {@link Engine#bindings} records for an unbinding (a list can't hold null). */
-    static final GpuGate.Turn NO_TURN = new GpuGate("none", Duration.ZERO, Duration.ZERO).enter(Priority.LIVE, "none");
+    static final GpuGate.Turn NO_TURN = new GpuGate("none", Duration.ZERO, Duration.ZERO).enter(WorkClass.LIVE, "none");
 
     /**
      * Each call runs with a turn of the GPU's gate, bound to its model while it runs and unbound after: a chat's is
@@ -1482,13 +1621,91 @@ class InProcessProviderTest {
                 bound[0] = m.turn;
                 return m;
             });
-            assertEquals(Priority.INTERACTIVE, bound[0].priority());
+            assertEquals(Priority.INTERACTIVE, classOf(bound[0]));
             assertEquals(1, during[0].interactiveRunning());
             assertEquals(before + 1, GpuGate.of("0").stats().interactiveTurns());
             assertEquals(0, GpuGate.of("0").stats().interactiveRunning(), "given back");
             assertEquals(List.of(bound[0], NO_TURN), e.bindings, "bound for the call, unbound after");
             assertEquals(Duration.ZERO, timing[0].gpuWaited(), "interactive work never waits for the GPU");
         }
+    }
+
+    /**
+     * A chat's turn reads its prompt until its first piece: the consumer {@code markingFirstOutput} makes in the call's
+     * work says the call's first output at its first piece, once, whether or not its caller takes the pieces; and a
+     * call that fails or is stopped before its first piece ends its reading as its turn closes. A starved batch step
+     * waits for it meanwhile (#1097).
+     */
+    @Test
+    void aChatsFirstPieceEndsItsReading() throws Exception {
+        String path = chatGguf("model.gguf").toString();
+        var gate = GpuGate.of("0");
+        try (var p = new Echo(shared, hub())) {
+            int before = gate.stats().interactiveReading();
+            List<String> got = new CopyOnWriteArrayList<>();
+            List<String> states = new CopyOnWriteArrayList<>();
+            List<Integer> reading = new CopyOnWriteArrayList<>();
+            p.call(path, Capability.CHAT, (Engine m) -> {
+                Consumer<String> pieces = InProcessProvider.markingFirstOutput(got::add);
+                states.add(org.fornax4j.gpu.GpuGateTesting.state(m.turn));
+                reading.add(gate.stats().interactiveReading() - before);
+                pieces.accept("Hel");   // its first token: from the model's thread, as a stream's pieces may come
+                var other = new Thread(() -> pieces.accept("lo"));
+                other.start();
+                try { other.join(); } catch (InterruptedException e) { throw new AssertionError(e); }
+                states.add(org.fornax4j.gpu.GpuGateTesting.state(m.turn));
+                reading.add(gate.stats().interactiveReading() - before);
+                return m;
+            });
+            assertEquals(List.of("READING", "RUNNING"), states, "reading until its first piece, streaming after");
+            assertEquals(List.of(1, 0), reading);
+            assertEquals(List.of("Hel", "lo"), got, "every piece goes on");
+
+            // a caller that takes no pieces (a whole reply): its first piece still ends its reading
+            states.clear();
+            p.call(path, Capability.CHAT, (Engine m) -> {
+                Consumer<String> mark = InProcessProvider.markingFirstOutput(null);
+                mark.accept("x");
+                states.add(org.fornax4j.gpu.GpuGateTesting.state(m.turn));
+                return m;
+            });
+            assertEquals(List.of("RUNNING"), states);
+
+            // a call made inside another's work: after it, the outer call's turn is its work's again
+            String inner = chatGguf("inner.gguf").toString();
+            states.clear();
+            p.call(path, Capability.CHAT, (Engine m) -> {
+                p.call(inner, Capability.CHAT, (Engine n) -> n);
+                InProcessProvider.markingFirstOutput(null).accept("x");
+                states.add(org.fornax4j.gpu.GpuGateTesting.state(m.turn));
+                return m;
+            });
+            assertEquals(List.of("RUNNING"), states, "the outer call's first output");
+
+            // failed before its first piece: its turn's close ends its reading
+            assertThrows(RuntimeException.class, () -> p.call(path, Capability.CHAT, (Engine m) -> {
+                InProcessProvider.<String>markingFirstOutput(got::add);
+                reading.add(gate.stats().interactiveReading() - before);
+                throw new IllegalStateException("the engine failed");
+            }));
+            assertEquals(1, reading.getLast(), "reading while it ran");
+            assertEquals(before, gate.stats().interactiveReading(), "a failed call reads no more");
+
+            // stopped before its first piece: the same
+            var stop = new org.fornax4j.internal.Stopper();
+            assertThrows(RuntimeException.class, () -> p.call(path, Capability.CHAT, LoadListener.NONE, stop,
+                    (Engine m) -> {
+                        InProcessProvider.<String>markingFirstOutput(got::add);
+                        stop.stop();
+                        throw new java.util.concurrent.CancellationException("stopped");
+                    }));
+            assertEquals(before, gate.stats().interactiveReading(), "a stopped call reads no more");
+            assertEquals(List.of("Hel", "lo"), got);
+        }
+        // outside a call's work, no turn to tell: the pieces as they are
+        Consumer<String> pieces = s -> {};
+        assertSame(pieces, InProcessProvider.markingFirstOutput(pieces));
+        assertNull(InProcessProvider.markingFirstOutput(null));
     }
 
     /**
@@ -1505,10 +1722,14 @@ class InProcessProviderTest {
             long before = GpuGate.of("0").stats().interactiveTurns();
             int[] running = {-1};
             CallTiming[] timing = new CallTiming[1];
+            Consumer<String> pieces = piece -> {};
+            Consumer<?>[] marking = {null};
             p.call(path, Capability.CHAT, LoadListener.also(LoadListener.NONE, t -> timing[0] = t), (Engine m) -> {
                 running[0] = GpuGate.of("0").stats().interactiveRunning();
+                marking[0] = InProcessProvider.markingFirstOutput(pieces);
                 return m;
             });
+            assertSame(pieces, marking[0], "no turn to tell of a first output");
             assertEquals(0, running[0], "no turn while it ran");
             assertEquals(before, GpuGate.of("0").stats().interactiveTurns());
             assertEquals(List.of(), e.bindings, "nothing bound");
@@ -1525,7 +1746,7 @@ class InProcessProviderTest {
             List<Priority> classes = new CopyOnWriteArrayList<>();
             List<Integer> liveRunning = new CopyOnWriteArrayList<>();
             p.onRead = e -> {
-                classes.add(e.turn.priority());
+                classes.add(classOf(e.turn));
                 liveRunning.add(GpuGate.of("0").stats().liveRunning());
             };
             try (var s = ((Hears.Handle) p.open(id)).listen(ListenOptions.of(16000), ev -> {}, vad)) {
@@ -1535,6 +1756,40 @@ class InProcessProviderTest {
             assertFalse(classes.isEmpty());
             assertTrue(classes.stream().allMatch(c -> c == Priority.LIVE), classes.toString());
             assertTrue(liveRunning.stream().allMatch(n -> n >= 1), liveRunning.toString());
+        }
+    }
+
+    /**
+     * An open stream that hears no speech holds no turn of the gate: listen()'s own call (interactive, for the
+     * stream's hold) is given back as it returns, two minutes of silence make no read, and a stream closed in the
+     * middle of a read gives that read's live turn back, so nothing is left running to park batch work (#1045).
+     */
+    @Test
+    void anIdleStreamHoldsNoTurnAndAReadCutShortGivesItsBack() throws Exception {
+        String id = whisperFile().toString();
+        try (var p = new Hears(shared, hub())) {
+            var gate = GpuGate.of("0");
+            long live = gate.stats().liveTurns();
+            var s = ((Hears.Handle) p.open(id)).listen(ListenOptions.of(16000), ev -> {}, new ListeningTest.FakeVad());
+            try {
+                float[] silence = new float[120 * 16000];
+                for (int at = 0; at < silence.length; at += 20 * 16000) {   // 20 s at a time, within its backlog
+                    ListeningTest.feed((Listening) s, java.util.Arrays.copyOfRange(silence, at, at + 20 * 16000), 320);
+                    s.finish().get(20, TimeUnit.SECONDS);
+                }
+                assertEquals(live, gate.stats().liveTurns(), "no read of silence");
+                assertEquals(0, gate.stats().liveRunning());
+                assertEquals(0, gate.stats().interactiveRunning(), "listen()'s own turn given back");
+
+                p.blockUntilStopped = true;
+                s.feed(oneTurn());
+                assertTrue(p.reading.await(20, TimeUnit.SECONDS), "a read started");
+                assertEquals(1, gate.stats().liveRunning(), "the read's turn");
+            } finally { s.close(); }
+            assertTrue(p.loaded.getFirst().stopped, "the read stopped");
+            assertEquals(live + 1, gate.stats().liveTurns());
+            assertEquals(0, gate.stats().liveRunning(), "its turn given back");
+            assertEquals(0, gate.stats().interactiveRunning());
         }
     }
 
@@ -1549,12 +1804,12 @@ class InProcessProviderTest {
         try (var p = new Echo(shared, hub())) {
             long background = GpuGate.of("0").stats().backgroundTurns();
             Priority lowered = Priority.where(Priority.BACKGROUND,
-                    () -> p.call(path, Capability.CHAT, (Engine m) -> m.turn.priority()));
+                    () -> p.call(path, Capability.CHAT, (Engine m) -> classOf(m.turn)));
             assertEquals(Priority.BACKGROUND, lowered);
             assertEquals(background + 1, GpuGate.of("0").stats().backgroundTurns(), "a background turn of the gate");
             assertEquals(Priority.INTERACTIVE, Priority.where(Priority.LIVE,
-                    () -> p.call(path, Capability.CHAT, (Engine m) -> m.turn.priority())), "not raised");
-            assertEquals(Priority.INTERACTIVE, p.call(path, Capability.CHAT, (Engine m) -> m.turn.priority()),
+                    () -> p.call(path, Capability.CHAT, (Engine m) -> classOf(m.turn))), "not raised");
+            assertEquals(Priority.INTERACTIVE, p.call(path, Capability.CHAT, (Engine m) -> classOf(m.turn)),
                     "nothing asked: its own");
         }
     }
@@ -1568,14 +1823,105 @@ class InProcessProviderTest {
         String path = chatGguf("model.gguf").toString();
         try (var p = new Echo(shared, hub())) {
             CompletableFuture<Priority> lowered = Priority.where(Priority.BACKGROUND, () -> p.callAsync(path,
-                    Capability.CHAT, (Engine e, CompletableFuture<Priority> out) -> e.turn.priority()));
+                    Capability.CHAT, (Engine e, CompletableFuture<Priority> out) -> classOf(e.turn)));
             assertEquals(Priority.BACKGROUND, lowered.get(20, TimeUnit.SECONDS));
             CompletableFuture<Priority> plain = p.callAsync(path, Capability.CHAT,
-                    (Engine e, CompletableFuture<Priority> out) -> e.turn.priority());
+                    (Engine e, CompletableFuture<Priority> out) -> classOf(e.turn));
             assertEquals(Priority.INTERACTIVE, plain.get(20, TimeUnit.SECONDS), "none asked: its own");
             CompletableFuture<Priority> raised = Priority.where(Priority.LIVE, () -> p.callAsync(path,
-                    Capability.CHAT, (Engine e, CompletableFuture<Priority> out) -> e.turn.priority()));
+                    Capability.CHAT, (Engine e, CompletableFuture<Priority> out) -> classOf(e.turn)));
             assertEquals(Priority.INTERACTIVE, raised.get(20, TimeUnit.SECONDS), "not raised");
+        }
+    }
+
+    /**
+     * A turn of the gate held for {@code ms} on a thread of its own (so a call on this one doesn't share it), entered by
+     * the time this returns.
+     */
+    static void heldFor(WorkClass c, long ms) throws Exception {
+        var entered = new CompletableFuture<Void>();
+        org.fornax4j.gpu.GpuGateTesting.runOnItsOwn(() -> {
+            try (var t = GpuGate.of("0").enter(c, "a chat elsewhere")) {
+                entered.complete(null);
+                Thread.sleep(ms);
+            } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        });
+        entered.get(5, TimeUnit.SECONDS);
+    }
+
+    /**
+     * Each call adds its turn's parks to the tally of the request it runs for (CallTally), once its turn closes: a
+     * background call parked at its start and at a step for interactive work elsewhere counts both parks and their
+     * time; a call made inside its work shares its turn, and so adds its class but not the parks again; a call that
+     * never parks adds its class alone; and an async call adds to the tally bound where it was made (#1086).
+     */
+    @Test
+    void aCallsParksAddUpInItsRequestsTally() throws Exception {
+        String path = chatGguf("model.gguf").toString(), inner = chatGguf("inner.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            var tally = new org.fornax4j.internal.CallTally();
+            heldFor(WorkClass.INTERACTIVE, 100);   // parks the call at its start
+            org.fornax4j.internal.CallTally.call(tally, () -> Priority.where(Priority.BACKGROUND,
+                    () -> p.call(path, Capability.CHAT, (Engine m) -> {
+                        try { heldFor(WorkClass.INTERACTIVE, 100); }
+                        catch (Exception e) { throw new AssertionError(e); }
+                        m.turn.yieldPoint(() -> false);   // parks at its step
+                        p.call(inner, Capability.CHAT, (Engine n) -> n);   // shares its turn
+                        return m;
+                    })));
+            assertEquals(2, tally.calls());
+            assertEquals(Priority.BACKGROUND, tally.priority());
+            assertEquals(2, tally.parks(), "at its start and at its step, counted once: " + tally);
+            // each park lasts until the linger after the chat elsewhere closed, 100 ms in
+            assertTrue(tally.parked().toMillis() >= 2 * 100, tally.toString());
+            assertEquals(0, tally.starvedSteps());
+
+            var plain = new org.fornax4j.internal.CallTally();
+            org.fornax4j.internal.CallTally.call(plain, () -> p.call(path, Capability.CHAT, (Engine m) -> m));
+            assertEquals(Priority.INTERACTIVE, plain.priority());
+            assertEquals(0, plain.parks(), "interactive work never parks");
+            assertEquals(Duration.ZERO, plain.parked());
+
+            var async = new org.fornax4j.internal.CallTally();
+            CompletableFuture<Engine> f = org.fornax4j.internal.CallTally.call(async, () -> Priority.where(
+                    Priority.BATCH, () -> p.callAsync(path, Capability.CHAT, (Engine e, CompletableFuture<Engine> out) -> e)));
+            f.get(20, TimeUnit.SECONDS);
+            assertEquals(1, async.calls(), "added on the pool's thread, to the tally bound where it was made");
+            assertEquals(Priority.BATCH, async.priority());
+            assertEquals(1, plain.calls(), "nothing added to another request's");
+        }
+    }
+
+    /**
+     * A call tells its request's tally when its work starts, after its waits, and when it gives its first output, the
+     * first of each kept: what a server's chat line and timings are made of. On the CPU too, where it has no turn (#1086).
+     */
+    @Test
+    void aCallTellsItsRequestsTallyWhenItsWorkStartsAndItsFirstOutput() throws Exception {
+        String path = chatGguf("model.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            for (boolean onGpu : List.of(true, false)) {
+                Engine e = p.call(path, Capability.CHAT, (Engine m) -> m);
+                e.onGpu = onGpu;
+                var tally = new org.fornax4j.internal.CallTally();
+                long[] seen = new long[3];
+                long before = System.nanoTime();
+                org.fornax4j.internal.CallTally.call(tally, () -> p.call(path, Capability.CHAT, (Engine m) -> {
+                    seen[0] = tally.startedAt();
+                    seen[1] = tally.firstOutputAt();
+                    Consumer<String> pieces = InProcessProvider.markingFirstOutput(null);
+                    pieces.accept("Hel");
+                    seen[2] = tally.firstOutputAt();
+                    pieces.accept("lo");
+                    return m;
+                }));
+                assertTrue(seen[0] >= before, "started as its work began, gpu " + onGpu);
+                assertEquals(-1, seen[1], "no output yet");
+                assertTrue(seen[2] >= seen[0], "its first piece");
+                assertEquals(seen[2], tally.firstOutputAt(), "the first kept");
+                assertEquals(Duration.ZERO, tally.loaded(), "loaded already");
+                assertTrue(tally.queued().compareTo(Duration.ofSeconds(5)) < 0, tally.toString());
+            }
         }
     }
 
@@ -1589,7 +1935,7 @@ class InProcessProviderTest {
         try (var p = new Hears(shared, hub())) {
             var vad = new ListeningTest.FakeVad();
             List<Priority> classes = new CopyOnWriteArrayList<>();
-            p.onRead = e -> classes.add(e.turn.priority());
+            p.onRead = e -> classes.add(classOf(e.turn));
             try (var s = Priority.where(Priority.BATCH,
                     () -> ((Hears.Handle) p.open(id)).listen(ListenOptions.of(16000), ev -> {}, vad))) {
                 s.feed(oneTurn());

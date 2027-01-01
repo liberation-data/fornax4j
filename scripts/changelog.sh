@@ -4,7 +4,11 @@
 #
 #   changelog.sh section                  prints the section the fragments make, without a heading
 #   changelog.sh release VERSION [DATE]   writes "## VERSION (DATE)" with that section into CHANGELOG.md, above the last
-#                                         release, and deletes the fragments (git rm): the release commit's step
+#                                         release, and deletes the fragments (git rm): the release commit's step. Then
+#                                         makes the docs name VERSION where they named the last release, printing each
+#                                         change and then every mention of the last release left, for a human to read,
+#                                         and fails naming what is left to do by hand (website/scripts/
+#                                         docs-markdown.ts version --fix; RELEASING.md step 1)
 #   changelog.sh check BASE               for a pull request: fails when it changes shipped code and adds no fragment, or
 #                                         edits CHANGELOG.md's releases, or has a fragment that isn't well formed
 #
@@ -76,6 +80,17 @@ release() {
     if git -C "$root" ls-files --error-unmatch "$f" >/dev/null 2>&1; then git -C "$root" rm -q -f "$f"; else rm "$f"; fi
   done
   echo "CHANGELOG.md has $version ($date); the fragments are deleted"
+  local ok=0
+  (cd "$root/website" && node scripts/docs-markdown.ts version --fix) || ok=$?
+  # The check reads versions as history by their wording; a human reads what is left of the last release, which the
+  # check lets through as history or can't see (RELEASING.md step 1)
+  local last
+  last=$(sed -n 's/^## \([0-9][0-9.]*\) .*/\1/p' "$file" | sed -n 2p)
+  if [ -n "$last" ]; then
+    echo "Read these: the docs' mentions of $last, the last release, left after the fix. Each should be history:"
+    (cd "$root/website" && grep -rnF -- "$last" src/content/docs src/data || echo "  (none)")
+  fi
+  [ "$ok" = 0 ] || die "the docs aren't $version's yet: fix by hand the lines the check named, above the list to read, then run (in website/) node scripts/docs-markdown.ts version"
 }
 
 # Whether a path is code that ships: an engine or library module's main sources, its native shim or the CLI's launchers

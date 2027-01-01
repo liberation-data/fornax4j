@@ -113,6 +113,9 @@ models, so they don't agree exactly.
 stems.cpp GGUF (`-m thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32.gguf`) answers with each stem as a base64 WAV, in
 the model's order, separated with the default options.
 
+Fornax4j Studio's backend splits a WAV through that route when it runs with a Fornax4j Server, its own or one set in
+Settings (`POST /api/stems`), writing each stem to its outputs as a WAV. With no server it refuses, saying what runs it.
+
 ## Try it
 
 ```sh

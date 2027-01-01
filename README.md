@@ -101,7 +101,7 @@ try (var llm = new JitLlmModel("unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M")) { 
 }
 ```
 
-It needs a TornadoVM SDK for your JDK and GPU (`TORNADOVM_HOME`, 8.2.0 or newer). A JVM started with the SDK's
+It needs a TornadoVM SDK for your JDK and GPU (`TORNADOVM_HOME`, 8.3.1 or newer). A JVM started with the SDK's
 `tornado-argfile`, `--add-modules jdk.incubator.vector`, `-Duse.tornadovm=true` and
 `-Dtornado.tvm.maxbytecodesize=65536` runs the model in-process; any other JVM runs it in a
 [worker process](https://fornax4j.org/docs/guides/isolation/) that Fornax starts with those options, so a plain `java`
@@ -138,7 +138,8 @@ No Windows natives jar yet: `native/build.sh` builds the engines in MSYS2's UCRT
 
 On Linux, the GPU's Vulkan driver must be installed (it usually is; if not, see
 [Installing GPU drivers](https://fornax4j.org/docs/gpu-drivers/)). With no GPU, Fornax stops rather than run on the CPU
-(on Linux, and for a Vulkan build on Windows), unless `-Dfornax.allowCpu=true` (or `FORNAX_ALLOW_CPU=true`).
+(on Linux, and for a Vulkan build on Windows), unless `-Dfornax.allowCpu=true` (or `FORNAX_ALLOW_CPU=true`). The
+exception is an embedding model or reranker of at most 1 GB, which loads on the CPU and says so.
 
 Maven: import the BOM, then add modules without versions. `fornax-natives` brings in the natives jar for the machine
 that builds (Maven activates its profiles by OS and arch):
@@ -149,7 +150,7 @@ that builds (Maven activates its profiles by OS and arch):
         <dependency>
             <groupId>org.fornax4j</groupId>
             <artifactId>fornax-bom</artifactId>
-            <version>0.4.3</version>
+            <version>0.4.14</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -177,7 +178,7 @@ val fornaxNatives =
     if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64-metal" else "linux-x86_64-vulkan"
 
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.4.3"))
+    implementation(platform("org.fornax4j:fornax-bom:0.4.14"))
     implementation("org.fornax4j:fornax-llama")
     runtimeOnly("org.fornax4j:fornax-natives-$fornaxNatives")
 }
@@ -291,8 +292,9 @@ costs about 15 µs a call and a microsecond a streamed token. See [Isolation](ht
 
 `ModelPool` keeps models resident between uses, the way ComfyUI does: it unloads idle models least recently used
 first to stay within a memory budget, optionally unloads after an idle timeout, and gives each model one user at a
-time (or as many as its slots). Pinned models stay loaded, and a load that doesn't fit goes over the budget only while
-the machine keeps a free-memory floor; otherwise it is refused, saying which models hold the memory.
+time (or as many as its slots). Pinned models stay loaded, every load keeps a free-memory floor (on a Mac, only one over
+the budget), idle models unloaded for it too, and a load that doesn't fit goes over the budget only while the floor holds; otherwise it is refused,
+saying which models hold the memory.
 
 For servers, `Dispatch` serves many models from a few worker processes: it routes each request to the worker that
 already has its model loaded, loads models on demand within one memory budget (least recently used out first), queues
@@ -381,20 +383,21 @@ fornax list                 # every alias, what is downloaded, and other GGUF mo
 
 The aliases are Fornax's model catalogue (`ModelCatalog`), with their sizes and licenses on the [Models
 page](https://fornax4j.org/docs/models/): `qwen3-0.6b`, `qwen3-4b`, `gpt-oss-20b`, `qwen3-coder-30b`, `hy-mt3-1.8b`,
-`hy-mt3-7b`, `deepseek-r1-8b`, `deepseek-r1-14b`, `deepseek-r1-32b`, `gpt-oss-120b`, `qwen3-vl-4b`, `paddleocr-vl`,
-`glm-ocr`, `lightonocr-2-1b`, `medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-e4b`, `gemma4-26b`,
-`qwen3.8-27b`, `inkling-2-mini`, `all-minilm-l6-v2`, `bge-small-en-v1.5`, `nomic-embed-text-v1.5`,
-`qwen3-embedding-0.6b`, `bge-m3`, `qwen3-reranker-0.6b`, `kokoro`, `zonos3-mini`, `voxcpm2`, `lfm3-audio`,
-`whisper-large-v3-turbo`, `whisper-base.en`, `qwen3-asr-0.6b`, `qwen3-asr-1.7b`, `lfm3-audio-asr`, `flux2-klein`,
-`flux3-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`, `ace-step-turbo`, `ace-step`,
-`ace-step-xl-turbo`, `ace-step-xl`, `yue2`, `ltx-2.5-distilled`, `ltx-2.5-dev`, `grounding-dino-tiny`, `sam2.1-tiny`,
-`sam2.1-small`, `florence-2-base` and `silero-vad`.
+`hy-mt3-7b`, `deepseek-r1-8b`, `deepseek-r1-14b`, `deepseek-r1-32b`, `granite-4.2-8b`, `gpt-oss-120b`, `gemma4-e4b-q4`,
+`qwen3-vl-4b`, `paddleocr-vl`, `glm-ocr`, `lightonocr-2-1b`, `medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`,
+`gemma4-e4b`, `gemma4-26b`, `qwen3.8-27b`, `inkling-2-mini`, `qwen4-35b`, `all-minilm-l6-v2`, `bge-small-en-v1.5`,
+`nomic-embed-text-v1.5`, `qwen3-embedding-0.6b`, `bge-m3`, `qwen3-reranker-0.6b`, `kokoro`, `zonos3-mini`, `voxcpm2`,
+`lfm3-audio`, `whisper-large-v3-turbo`, `whisper-base.en`, `qwen3-asr-0.6b`, `qwen3-asr-1.7b`, `lfm3-audio-asr`,
+`flux2-klein`, `flux3-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`, `ace-step-turbo`,
+`ace-step`, `ace-step-xl-turbo`, `ace-step-xl`, `yue2`, `ltx-2.5-distilled`, `ltx-2.5-dev`, `grounding-dino-tiny`,
+`sam2.1-tiny`, `sam2.1-small`, `florence-2-base` and `silero-vad`.
 
 <!-- /catalogue:aliases -->
 `fornax pull` also takes a repo (`fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M`, or file names and globs).
 
-Files go to the Hugging Face cache (`HF_HUB_CACHE`, `HF_HOME/hub` or `~/.cache/huggingface/hub`), in the layout
-`hf download` uses. There is one cache: `fornax`, `hf`, Fornax4j Studio and your own app all see the same files, and nothing
+Files go to the shared server's Hugging Face cache (the `model-cache` a `shared-server.properties` names, else
+`~/.cache/huggingface/hub`; `HF_HOME` and `HF_HUB_CACHE` don't move it, and `fornax` warns when they name another), in
+the layout `hf download` uses. There is one cache: `fornax`, `hf`, Fornax4j Studio and your own app all see the same files, and nothing
 is downloaded twice. Fornax also finds weights in a ComfyUI models folder (`FORNAX_MODEL_DIRS`).
 
 From Java, the same thing is `FornaxHub`, in `fornax-core`: `FornaxHub.standard().pull(ModelCatalog.require("flux2-klein"),
@@ -458,14 +461,14 @@ Or build it from source: it needs JDK 25 to build and Java 22 or newer to run (`
 `PATH`).
 
 ```sh
-native/build.sh vulkan                          # the engines (or -Pfornax.cli.nativesVersion=0.4.3, below)
+native/build.sh vulkan                          # the engines (or -Pfornax.cli.nativesVersion=0.4.12, below)
 ./gradlew :fornax-cli:installDist                 # -> fornax-cli/build/install/fornax-cli/{bin,lib}
 export PATH="$PWD/fornax-cli/build/install/fornax-cli/bin:$PATH"
 ```
 
 The distribution's `lib/` holds the natives jar of each platform built in `build/native/`; with
-`-Pfornax.cli.nativesVersion=0.4.3` it takes this platform's from Maven Central instead. `FORNAX_LIBRARY_PATH` points it
-at other native libraries. The launcher, `bin/fornax`, takes its Java, its jars and its natives from `FORNAX_JAVA`,
+`-Pfornax.cli.nativesVersion=0.4.12` it takes this platform's from Maven Central instead. `FORNAX_LIBRARY_PATH` points
+it at other native libraries. The launcher, `bin/fornax`, takes its Java, its jars and its natives from `FORNAX_JAVA`,
 `FORNAX_CLI_LIB` and `FORNAX_LIBRARY_PATH`, or from placeholders an installer fills in; see
 [The fornax command](https://fornax4j.org/docs/guides/cli/).
 
@@ -571,7 +574,8 @@ models in a `ModelPool`, and serves chat (with a tool-calling demo through `chat
 YuE2), video clips with sound (LTX-2.5, whose .mp4 needs ffmpeg) and questions about an image for a vision model
 (Qwen3-VL, PaddleOCR-VL, MedGemma, OCRia-1), as text or held to a JSON schema. It transcribes a WAV too, with Whisper
 large-v3-turbo by default (each word's times on request) or base.en, or with Qwen3-ASR 0.6B or 1.7B, faster but text
-alone, as `fornax transcribe` does. The app starts it; to run it on its own:
+alone, as `fornax transcribe` does. With a Fornax4j Server, it splits a WAV into its stems there too (`POST /api/stems`);
+with none it refuses that, as Studio's own pool has no stems engine yet. The app starts it; to run it on its own:
 
 ```sh
 ./gradlew studioServer                    # http://127.0.0.1:5191; -Pport=, -Pbudget=<GB>, -Pstub=image,song,video
@@ -601,12 +605,13 @@ short or damaged) is no model, and is listed under `unreadable` with its `repo`,
 with a server; [#715](https://github.com/liberation-data/fornax4j/issues/715)). With a server, `GET /api/models` lists the server's
 models (its `GET /v1/models`), not this computer's cache (fornax-studio#90): each it serves for chat as `chat:<name>`,
 and each that also sees, as `vision:<name>` too, and each it serves for embeddings as `embedding:<name>`
-(fornax-studio#102), and each it serves for images (drawing or editing), songs, speech, transcription, stems or
-reranking as `image:`, `song:`, `speech:`, `transcription:`, `stems:` or `rerank:<name>`
-([#558](https://github.com/liberation-data/fornax4j/issues/558); not video, which Studio makes on its own computer), where `<name>` is the id of
+(fornax-studio#102), and each it serves for images (drawing or editing), songs, video, speech, transcription, stems or
+reranking as `image:`, `song:`, `video:`, `speech:`, `transcription:`, `stems:` or `rerank:<name>`
+([#558](https://github.com/liberation-data/fornax4j/issues/558)), where `<name>` is the id of
 Studio's preset or the catalogue's set it serves (`qwen3-4b`, `qwen3-vl-4b`, `qwen-image-2512`, `whisper-base.en`,
 whatever its spelling) and else the server's own name; `"server"` is set and `cacheRoot` null. Studio runs chat,
-vision, image, song and transcription models there (fornax-studio#143: `/api/image`, `/api/song` and `/api/transcribe`
+vision, image, song, video and transcription models there (`/api/video` as a job on the server's `/v1/videos`,
+[#1206](https://github.com/liberation-data/fornax4j/issues/1206); fornax-studio#143: `/api/image`, `/api/song` and `/api/transcribe`
 go to the server's `/v1/images/generations`, `/v1/images/edits`, `/v1/audio/songs` and `/v1/audio/transcriptions`
 through fornax-api, and write their results to Studio's outputs as a run here does, `ranOn` saying where); the rest
 (speech, stems, rerank) it loads, unloads and pins there for the server's other clients. A run on a server streams no
@@ -634,10 +639,11 @@ model is listed with `takesContext`, `contextLength` (what it has, or a load wit
 `maxContextLength` (its trained window), `/api/models/load` and `/pin` take an optional `contextLength`, and `POST
 /api/models/estimate` (`{"id", "contextLengths": [...]}`, up to 16) says what each size would take and whether it
 fits now; with a server, also whether a pin would (`pinFits`, `pinReason` such as `pin_cap_exceeded`, `pinCapBytes`
-and `pinnedBytes`). A size past the window is a `400 context_too_large` with `maxContextLength`, one for a model that takes
+and `pinnedBytes`), each of the server's totals left out where it didn't say it. A size past the window is a `400 context_too_large` with `maxContextLength`, one for a model that takes
 none (or for a server older than context sizes, before anything is sent) a `400 context_length_unsupported`, one
 other than the model has a `409 context_mismatch` with its `contextLength`; with a server, its `insufficient_memory`
-409 carries its figures, `pinCapBytes` among them for a pin refused for the server's pin cap. A prompt longer than the model's context ends a chat's stream with an `error` event whose
+409 carries its figures, `pinCapBytes` among them for a pin refused for the server's pin cap, and `limit` (`budget` or
+`pin_cap`), which tells the two apart when the server leaves its totals out; a figure it didn't say is left out. A prompt longer than the model's context ends a chat's stream with an `error` event whose
 `code` is `context_length_exceeded`, here or on a server, for the page to offer a larger context. A model downloading there is listed with `"download": {"state": "downloading", "progress"}` (the progress while Studio follows the download, else
 null), one whose last download failed with `{"state": "failed", "code", "message"}`, the server's, and neither is
 `available`; chat and Inspect refuse them (`409`, `model_not_served`, saying which). A model the server has and this
@@ -648,14 +654,13 @@ whatever `FORNAX_LOCAL` says: a model the server doesn't serve is refused, namin
 its JSON schema is the first vision model the server serves, downloaded here or not (with no server, the first one
 downloaded here), and a server that serves none is the same 409. A server that can't be reached, or that refuses the key, is the request's error, naming the
 server, and nothing runs here instead. Without a server, `FORNAX_LOCAL=off` refuses every model (a 400). With a server
-(provided, or set in Settings, usable or not), what has no remote path yet (video, which a server serves now but Studio doesn't send there
-yet, and setting the Hugging Face token, except with the server in Studio's backend (`FORNAX_STUDIO_ENGINE=server`),
+(provided, or set in Settings, usable or not), what has no remote path (setting the Hugging Face token, except with the server in Studio's backend (`FORNAX_STUDIO_ENGINE=server`),
 whose downloads use the token the app sets ([#797](https://github.com/liberation-data/fornax4j/issues/797))) isn't supported: its route
 answers `409 {"error": "Not supported in server mode yet", "code": "not_supported_in_server_mode", "feature": "<key>"}`
 before reading the request, and it never runs on this computer instead. Getting models goes to the server's disk
 through its download route (`POST /v1/models/{id}/download`), and nothing downloads to this computer: `/api/catalogue`
-lists the sets of every kind the server serves (chat, vision, image, song, speech and transcription, each with its
-`kind`, Qwen3-ASR's among them; not video) as the server has them
+lists the sets of every kind the server serves (chat, vision, image, song, video, speech and transcription, each with its
+`kind`, Qwen3-ASR's among them) as the server has them
 ([#560](https://github.com/liberation-data/fornax4j/issues/560)), `/api/models/pull` takes one of those sets' ids or
 aliases or a Hugging Face reference (`org/name[@revision][:TAG]`, never a URL or a path; an embedding, stems or rerank
 model, which the catalogue has no sets of, goes by its reference) and streams the server's progress, a set of several
@@ -665,7 +670,8 @@ the download there (which deletes its partial files), and a refusal's `reason` (
 `SERVER_ACCESS` for a repo the server's own Hugging Face access can't read, `INVALID` or `SERVER`) comes with a
 message that names the server. A server whose `/health` says `"downloads": false`
 (`--no-download-route`), or doesn't say (one older than the route), turns this off: `pull` is `off`, and its routes
-answer `409` with `"code": "off_on_server"`. `GET /api/placement`'s `features` says, for
+answer `409` with `"code": "off_on_server"`. A server whose `/health` says `"video": false` (it has no ffmpeg) turns
+`video` `off` the same way: a clip, and a video model's load or pin, is that 409. `GET /api/placement`'s `features` says, for
 each of `chat`, `tools`, `inspect`, `image`, `song`, `video`, `transcription`, `load`, `pull` and `hubToken`, whether
 it runs on the `server`, runs `local`ly, is `unsupported`, or is `off` on the server; the page goes by it rather than
 deciding for itself. Where the server's `/health` says its idle timeout (`idle_minutes`,
@@ -744,7 +750,10 @@ unread for a repo whose card gives a model's architecture), and a tag that match
 Under `HF_HUB_OFFLINE` it asks the Hub nothing and answers `503` (`reason` `OFFLINE`), as `/api/models/plan` does for a
 model not on disk ([#682](https://github.com/liberation-data/fornax4j/issues/682)). The card
 is read without the token. `/api/models/plan` and `/api/models/pull` take the same reference, here or on a server, and
-`/api/catalogue`'s `following` lists the references being downloaded, so a page that opens again watches them.
+`/api/catalogue`'s `following` lists the references being downloaded, so a page that opens again watches them. On this
+computer they also take `with`, a catalogue set's optional groups to get with it, as `fornax pull <set> --with` does
+(`{"id": "flux3-klein", "with": ["pup"]}`, its prompt upsampler, which `/api/image` uses with `"upsample": true`): a
+group the set hasn't, an id that is no set, or a server is a 400.
 
 On Linux, as with every Fornax engine, a GPU build refuses to load a model on a machine with no usable GPU (the request's
 error says what to install) unless `FORNAX_ALLOW_CPU=true` is set in the server's environment.

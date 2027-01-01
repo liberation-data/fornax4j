@@ -6,10 +6,11 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * {@link ModelPool} won't load a model: it doesn't fit, and making room would mean unloading a model it may not unload
- * (one in use, or pinned), or going over the budget would leave the machine less free memory than the pool's floor. Or,
- * for a pin, the pinned models would be over the pool's pin cap. Nothing was unloaded for it, unless unloading idle
- * models gave the machine back less memory than the pool counted on, which it checks once they are gone.
+ * {@link ModelPool} won't load a model: making room would mean unloading a model it may not unload (one in use, or
+ * pinned), as loading it would leave the machine less free memory than the pool's floor, within the budget or over it (on a Mac, only over it),
+ * or go over the budget where it may not. Or, for a pin, the pinned models would be over the pool's pin cap. Nothing
+ * was unloaded for it, unless unloading idle models gave the machine back less memory than the pool counted on, which
+ * it checks once they are gone.
  * <p>
  * It isn't a failure of the model or the request: the same request goes through once memory is freed, by unloading or
  * unpinning a model, or by raising the budget. So its message says how much is needed, how much is free and which models
@@ -94,9 +95,9 @@ public final class NoRoomException extends org.fornax4j.api.NoRoomException {
 
     /**
      * Bytes as the message says them, in GiB as {@code --budget-gb} counts them, so that a 24 GB budget reads "24 GB":
-     * one decimal, none when it is whole.
+     * one decimal, none when it is whole. Public for a server's own words about such a refusal.
      */
-    static String gb(long bytes) {
+    public static String gb(long bytes) {
         String s = String.format(Locale.ROOT, "%.1f", bytes / (double) (1L << 30));
         return (s.endsWith(".0") ? s.substring(0, s.length() - 2) : s) + " GB";
     }
@@ -106,8 +107,11 @@ public final class NoRoomException extends org.fornax4j.api.NoRoomException {
         return h.id() + " (" + (h.pinned() ? "pinned" : h.inUse() ? "in use" : "loaded") + ", " + gb(h.bytes()) + ")";
     }
 
-    /** "a (pinned, 9 GB), b (loaded, 8.9 GB) hold it", or "" when nothing does. */
-    static String held(List<Holder> holders) {
+    /**
+     * "a (pinned, 9 GB), b (loaded, 8.9 GB) hold it", or "" when nothing does. Public so that a host that names fewer
+     * holders than the pool did (a server leaving out models its caller may not know of) finds the part to say again.
+     */
+    public static String held(List<Holder> holders) {
         if (holders.isEmpty()) return "";
         return ": " + String.join(", ", holders.stream().map(NoRoomException::said).toList())
                 + (holders.size() == 1 ? " holds it" : " hold it");

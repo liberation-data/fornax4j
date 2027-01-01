@@ -332,7 +332,7 @@ const replaceExpressions = (md: string, replace: (expr: string) => string): stri
 
 /** The few HTML elements the pages use, as Markdown; any other is an error. */
 const html = (md: string, pageUrl: string): string => {
-    const attr = (attrs: string, name: string) => new RegExp(String.raw`\b${name}\s*=\s*"([^"]*)"`).exec(attrs)?.[1];
+    const attr = (attrs: string, name: string) => new RegExp(String.raw`(?:^|\s)${name}\s*=\s*"([^"]*)"`).exec(attrs)?.[1];
     md = md
         .replace(/<code>([\s\S]*?)<\/code>/g, (_, c: string) => `\`${c}\``)
         .replace(/<\/?(?:strong|b)>/g, '**')
@@ -350,8 +350,14 @@ const html = (md: string, pageUrl: string): string => {
             }
             return `[${kind === 'audio' ? 'Listen' : 'Watch'}](${absolute(src, pageUrl)})`;
         })
+        // A screenshot shown in both themes is a pair of <img>, one hidden in each (Starlight's light:sl-hidden and
+        // dark:sl-hidden): the light one stands for both, so the dark one, hidden in the light theme, is dropped. A dark
+        // image is only ever written as half of such a pair; the blank lines it leaves are collapsed with the rest.
         .replace(/<img((?:\s[^>]*)?)\/?>/g, (_, attrs: string) => {
             const src = attr(attrs, 'src');
+            if ((attr(attrs, 'class') ?? '').split(/\s+/).includes('light:sl-hidden')) {
+                return '';
+            }
             return src ? `![${attr(attrs, 'alt') ?? ''}](${src})` : '';
         });
     const left = /<\/?[a-z][a-z0-9]*(?=[\s/>])[^>\n]{0,50}>?/.exec(md);
@@ -407,16 +413,25 @@ const quoteAsides = (md: string): string => {
 
 export interface Section { label: string; urls: string[] }
 
+/** The docs sidebar's file, relative to website/: its own, so it can come with the docs pages (#1083). */
+export const SIDEBAR = 'src/sidebar.mjs';
+
+/** Where the sidebar's array starts in its file's text: `sidebar = [`, or `sidebar: [` in a config object. */
+const sidebarStart = (text: string): number => {
+    const m = /\bsidebar\s*[:=]\s*\[/.exec(text);
+    if (!m) {
+        throw new FlattenError(`${SIDEBAR} has no sidebar`);
+    }
+    return m.index;
+};
+
 /**
- * The docs sidebar's sections and their pages' URL paths, in order, read from astro.config.mjs's text (the config
- * imports Astro, which this pipeline doesn't need): `label: '...'` followed by `items`, then each `link: '/docs/...'`,
- * `slug: 'docs/...'` or bare `'docs/...'` entry.
+ * The docs sidebar's sections and their pages' URL paths, in order, read from the text of src/sidebar.mjs (SIDEBAR),
+ * which astro.config.mjs imports, from `sidebar = [` (or `sidebar: [`) on: `label: '...'` followed by `items`, then
+ * each `link: '/docs/...'`, `slug: 'docs/...'` or bare `'docs/...'` entry. Read as text, so this pipeline needs no Astro.
  */
 export const sidebarOf = (config: string): Section[] => {
-    const start = config.indexOf('sidebar:');
-    if (start < 0) {
-        throw new FlattenError('astro.config.mjs has no sidebar');
-    }
+    const start = sidebarStart(config);
     const sections: Section[] = [];
     const re = /label:\s*'([^']+)',\s*items|link:\s*'(\/docs\/[^']*)'|slug:\s*'(docs\/[^']*)'|'(docs\/[^']*)'/g;
     for (const m of config.slice(start).matchAll(re)) {
@@ -431,14 +446,11 @@ export const sidebarOf = (config: string): Section[] => {
 };
 
 /**
- * The URL paths of the pages the sidebar badges Next, read from astro.config.mjs's text as sidebarOf reads it: an item
+ * The URL paths of the pages the sidebar badges Next, read from src/sidebar.mjs's text as sidebarOf reads it: an item
  * `{ slug: 'docs/...', badge: { text: 'Next', ... } }` or `badge: 'Next'` (or `link: '/docs/...'`), its keys in any order.
  */
 export const nextPagesOf = (config: string): Set<string> => {
-    const start = config.indexOf('sidebar:');
-    if (start < 0) {
-        throw new FlattenError('astro.config.mjs has no sidebar');
-    }
+    const start = sidebarStart(config);
     const urls = new Set<string>();
     // `badge: { text: 'Next', ... }`, or Starlight's shorthand, `badge: 'Next'`.
     for (const m of config.slice(start).matchAll(/\{([^{}]*)badge:\s*(?:\{([^{}]*)\}|'([^']*)')([^{}]*)\}/g)) {
@@ -734,12 +746,14 @@ export const isVersion = (v: string): boolean => VERSION.test(v);
 
 /**
  * The Fornax4j release the docs pages document: the version in every `org.fornax4j:fornax-<module>:<version>` they
- * name, which release step 10 (RELEASING.md) sets right after a release, as it does in the README and the samples.
- * The platform natives jars (fornax-natives-<platform>, fornax-onnxruntime-<os>-<arch>, fornax-ffmpeg-<os>-<arch>) are
- * left out: they have a version of their own (RELEASING.md). The selector POM fornax-natives is at the release's.
- * Docs naming no version, two versions, or a -SNAPSHOT are an error naming the pages: `npm test` runs it over the real
- * docs, so a half-done step 10 fails. The site's /docs.zip and /fornax4j-docs.md don't use it: they are the latest
- * release's own, labelled by that release (docs-release.ts).
+ * name, which a release's freeze (RELEASING.md step 1) sets to the release's, so its tag's docs, the ones the site
+ * serves (scripts/docs-from-release.sh), name it. The platform natives jars (fornax-natives-<platform>,
+ * fornax-onnxruntime-<os>-<arch>, fornax-ffmpeg-<os>-<arch>) are left out: they have a version of their own
+ * (RELEASING.md). The selector POM fornax-natives is at the release's. Docs naming no version, two versions, or a
+ * -SNAPSHOT are an error naming the pages: `npm test` runs it over the real docs, so a half-done freeze fails, and
+ * `docs-markdown.ts coordinates` prints it: the release workflow fails unless it is the release's version, and
+ * docs-from-release.sh warns unless a tag's docs name the tag's. The site's /docs.zip and /fornax4j-docs.md don't use
+ * it: they are the latest release's own, labelled by that release (docs-release.ts).
  */
 export const releasedVersionOf = (sources: { file: string; text: string }[]): string => {
     const found = new Map<string, Set<string>>();
@@ -757,4 +771,163 @@ export const releasedVersionOf = (sources: { file: string; text: string }[]): st
         throw new FlattenError(`the docs name ${version}, not a release's version: ${where}`);
     }
     return version;
+};
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The freeze: the docs are the release's
+
+/** A file the freeze checks: a docs page (.md, .mdx) or a data file (src/data/*.json), by its path and text. */
+export interface Source { file: string; text: string }
+
+/**
+ * Fornax4j's released versions, newest first: CHANGELOG.md's `## X.Y.Z` headings. The first is the current release,
+ * which the freeze (RELEASING.md step 1, `scripts/changelog.sh release`) writes; the second the one before it.
+ */
+export const knownVersionsOf = (changelog: string): string[] => {
+    const versions = [...changelog.matchAll(/^## ([0-9]+\.[0-9]+\.[0-9]+)(?=\s|$)/gm)].map((m) => m[1]);
+    if (!versions.length) {
+        throw new FlattenError('CHANGELOG.md has no release heading (## X.Y.Z)');
+    }
+    return versions;
+};
+
+/** A line's trailing marker that says it is history, by file kind; a .json file can't carry one. */
+const MARKERS: Record<string, RegExp> = {
+    md: /<!--\s*version-history\s*-->\s*$/,
+    // An HTML comment is a syntax error in MDX.
+    mdx: /\{\/\*\s*version-history\s*\*\/\}\s*$/,
+};
+const ANY_MARKER = /<!--\s*version-history\s*-->|\{\/\*\s*version-history\s*\*\/\}/;
+// What makes a mention history: "since 0.4.3" (or from, up to, until, before, after, on), "0.4.3 or later" (or newer,
+// earlier, older).
+const HISTORY_BEFORE = /\b(?:since|from|up to|until|before|after|on)\s+$/i;
+const HISTORY_AFTER = /^\s+or\s+(?:later|newer|earlier|older)\b/i;
+
+interface Mention { file: string; line: number; at: number; text: string; version: string; marked: boolean; allowed: boolean; next: boolean }
+
+/**
+ * Every mention of a released version in the sources, line by line: 0.4.3, v0.4.3 or 0.4.3-SNAPSHOT, in a file name
+ * too (fornax-studio_0.4.3_amd64.deb) and a range (v0.4.2...v0.4.3), never part of a longer number (127.0.4.3, 0.4.30) or a pre-release (0.4.3-rc.1). `allowed` when an allow-phrase covers it; `marked` when a marker covers its line:
+ * the line's own trailing marker, or a marker on a line of its own just before a fenced code block, which covers that
+ * block. `next` is whether its line says next, any case. A marker inside a fenced code block is an error: the code is
+ * published as written, so the marker would show.
+ */
+const mentionsOf = (sources: Source[], versions: string[]): { mentions: Mention[]; problems: string[] } => {
+    const alternatives = [...versions].sort((a, b) => b.length - a.length).map((v) => v.replace(/\./g, '\\.')).join('|');
+    // A file name's _ or - around it doesn't make it part of something longer (fornax-studio_0.4.4_amd64.deb,
+    // 0.4.3-0.4.4), nor a range's .. (v0.4.3...v0.4.4); a number's digit and dot before it (127.0.4.4) and a
+    // pre-release's suffix (0.5.0-rc.1) do: that is another version.
+    const re = new RegExp(String.raw`(?<![A-Za-z0-9]|[0-9]\.)v?(${alternatives})(?:-SNAPSHOT)?(?![A-Za-z0-9]|\.[0-9]|-(?:rc|alpha|beta|m)\.?[0-9])`, 'gi');
+    const mentions: Mention[] = [];
+    const problems: string[] = [];
+    for (const { file, text } of sources) {
+        const marker = MARKERS[file.replace(/^.*\./, '')];
+        let fence: { char: string; length: number } | undefined;
+        let covered = false; // the fenced block a marker covers
+        let pending = false; // the line before was a marker of its own
+        text.split(/\r?\n/).forEach((line, i) => {
+            const f = /^\s*(`{3,}|~{3,})/.exec(line);
+            const opens = !fence && f !== null;
+            if (opens) {
+                fence = { char: f[1][0], length: f[1].length };
+                covered = pending;
+            } else if (fence && ANY_MARKER.test(line)) {
+                problems.push(`${file}:${i + 1} has a version-history marker inside a code block, where it would show: `
+                    + 'put it on a line of its own just before the block');
+            }
+            const marked = marker !== undefined && marker.test(line);
+            const coveredLine = (fence !== undefined && covered) || marked;
+            const next = /\bnext\b/i.test(line);
+            for (const m of line.matchAll(re)) {
+                const at = m.index!;
+                mentions.push({
+                    file, line: i + 1, at, text: m[0], version: m[1], next, marked: coveredLine,
+                    allowed: HISTORY_BEFORE.test(line.slice(0, at)) || HISTORY_AFTER.test(line.slice(at + m[0].length)),
+                });
+            }
+            pending = marked && line.trim().replace(marker!, '') === '';
+            if (fence && !opens) {
+                const close = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+                if (close && close[1][0] === fence.char && close[1].length >= fence.length) {
+                    fence = undefined;
+                    covered = false;
+                }
+            }
+        });
+    }
+    return { mentions, problems };
+};
+
+const quoted = (line: string): string => {
+    const t = line.trim();
+    return JSON.stringify(t.length > 100 ? `${t.slice(0, 97)}...` : t);
+};
+
+/**
+ * What keeps the docs from being the current release's (CHANGELOG.md's top heading), each naming its file and line:
+ *  - a docs page or data file names another released version (CHANGELOG.md's headings), unless the mention is history:
+ *    "since 0.4.3" (from, up to, until, before, after, on), "0.4.3 or later" (newer, earlier, older), or its line ends in
+ *    a version-history marker (`<!-- version-history -->` in .md, `{/* version-history *\/}` in .mdx), or a marker on a
+ *    line of its own covers the fenced code block just after it;
+ *  - a line says next, any case, with a released version, unless a marker covers it: a "Next: 0.4.6" note its release
+ *    has made stale;
+ *  - with the sidebar's text, a page it still badges Next.
+ * `npm test` runs it over the real docs, without the sidebar (between releases main's sidebar badges the next one's
+ * pages); `docs-markdown.ts version` runs it with the sidebar, at the freeze and in the release workflow.
+ */
+export const freezeProblemsOf = (sources: Source[], changelog: string, sidebar?: string): string[] => {
+    const [current] = knownVersionsOf(changelog);
+    const { mentions, problems } = mentionsOf(sources, knownVersionsOf(changelog));
+    const lines = new Map(sources.map((s) => [s.file, s.text.split(/\r?\n/)]));
+    const said = new Set<string>();
+    for (const m of mentions) {
+        const where = `${m.file}:${m.line}`;
+        const line = lines.get(m.file)![m.line - 1];
+        if (m.next && !m.marked && !said.has(where)) {
+            said.add(where);
+            problems.push(`${where} is a Next note for a released version (${m.text}): ${quoted(line)}`);
+        }
+        if (m.version !== current && !m.marked && !m.allowed) {
+            problems.push(`${where} names ${m.text}, not ${current}: ${quoted(line)}`);
+        }
+    }
+    if (sidebar !== undefined) {
+        const next = [...nextPagesOf(sidebar)];
+        if (next.length) {
+            problems.push(`${SIDEBAR} still badges ${next.length} page${next.length > 1 ? 's' : ''} Next: ${next.join(', ')}`);
+        }
+    }
+    return problems;
+};
+
+/**
+ * The freeze's fix: each mention freezeProblemsOf flags that names the previous release (CHANGELOG.md's second
+ * heading) made the current one, keeping its v and -SNAPSHOT, and nothing else: a history line ("since 0.4.5") and any
+ * other version are left as they are. Returns the sources changed, and each change by file and line, old and new.
+ */
+export const fixVersions = (sources: Source[], changelog: string): { fixed: Source[]; changes: string[] } => {
+    const [current, previous] = knownVersionsOf(changelog);
+    if (previous === undefined) {
+        return { fixed: [], changes: [] };
+    }
+    const { mentions } = mentionsOf(sources, [current, previous]);
+    const fixed: Source[] = [];
+    const changes: string[] = [];
+    for (const source of sources) {
+        const lines = source.text.split('\n');
+        const stale = mentions.filter((m) => m.file === source.file && m.version === previous && !m.marked && !m.allowed);
+        // From the end of each line, so the earlier mentions' offsets hold.
+        for (const m of [...stale].sort((a, b) => b.line - a.line || b.at - a.at)) {
+            const old = lines[m.line - 1];
+            const text = m.text.replace(m.version, current);
+            lines[m.line - 1] = old.slice(0, m.at) + text + old.slice(m.at + m.text.length);
+        }
+        for (const n of [...new Set(stale.map((m) => m.line))].sort((a, b) => a - b)) {
+            changes.push(`${source.file}:${n}: ${source.text.split('\n')[n - 1].trim()} -> ${lines[n - 1].trim()}`);
+        }
+        if (stale.length) {
+            fixed.push({ file: source.file, text: lines.join('\n') });
+        }
+    }
+    return { fixed, changes };
 };

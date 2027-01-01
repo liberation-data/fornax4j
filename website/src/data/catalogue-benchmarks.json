@@ -1534,6 +1534,34 @@
         }
       }
     },
+    "gemma4-e4b-q4": {
+      "kind": "CHAT",
+      "results": {
+        "strix-halo-128gb": {
+          "vulkan": {
+            "date": "2026-12-29",
+            "fornaxCommit": "4c79aa7f",
+            "peakRssGiB": 0.34,
+            "peakGpuGiB": 6.18,
+            "loadSeconds": 1.1,
+            "chat": {
+              "shortTokPerSec": 57.9,
+              "shortGenTokens": 256,
+              "longTokPerSec": 51.3,
+              "longGenTokens": 256,
+              "longPromptTokens": 8570,
+              "longFirstTokenSeconds": 3.1,
+              "prefill8kTokPerSec": 2765
+            },
+            "cpuLoad": {
+              "short": 3.47,
+              "long": 4.96
+            },
+            "caveats": []
+          }
+        }
+      }
+    },
     "ace-step-xl": {
       "kind": "SONG",
       "results": {
@@ -1573,6 +1601,34 @@
             "caveats": [
               "lazy-load"
             ]
+          }
+        }
+      }
+    },
+    "granite-4.2-8b": {
+      "kind": "CHAT",
+      "results": {
+        "strix-halo-128gb": {
+          "vulkan": {
+            "date": "2026-12-29",
+            "fornaxCommit": "1e87164b",
+            "peakRssGiB": 0.24,
+            "peakGpuGiB": 6.87,
+            "loadSeconds": 0.7,
+            "chat": {
+              "shortTokPerSec": 39.1,
+              "shortGenTokens": 256,
+              "longTokPerSec": 30.9,
+              "longGenTokens": 256,
+              "longPromptTokens": 8503,
+              "longFirstTokenSeconds": 11.8,
+              "prefill8kTokPerSec": 721
+            },
+            "cpuLoad": {
+              "short": 4.27,
+              "long": 3.77
+            },
+            "caveats": []
           }
         }
       }

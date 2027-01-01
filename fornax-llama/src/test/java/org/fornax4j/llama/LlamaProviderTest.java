@@ -25,6 +25,7 @@ import org.fornax4j.api.internal.SharedState;
 import org.fornax4j.api.spi.LocalProvider;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.GgufHeaderTest;
+import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelFolders;
 import org.fornax4j.internal.LoadListener;
 import org.fornax4j.internal.Stopper;
@@ -88,7 +89,7 @@ class LlamaProviderTest {
     /** Over templates read by a stand-in: a file named qwen3* calls tools and thinks, broken* can't be read, any other neither. */
     LlamaProvider provider(ChatTemplates templates) {
         runtime();
-        return new LlamaProvider(shared, LlamaModel::kvCacheBytes, templates);
+        return new LlamaProvider(shared, (ChatSlots.KvBytes) LlamaModel::kvCacheBytes, templates);
     }
 
     static final ChatTemplates STAND_IN = new ChatTemplates(gguf -> {
@@ -637,6 +638,29 @@ class LlamaProviderTest {
     }
 
     /**
+     * Without a full window cache in the runtime's settings ({@code fornax server --no-full-window-cache}), a chat
+     * model's KV cache is asked for with it off, and its slots: what the model is loaded with (#1043).
+     */
+    @Test
+    void theRuntimesWindowCacheSettingSizesTheKvCache() throws Exception {
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
+        var d = LocalRuntime.Settings.defaults(hub);
+        shared.put(LocalRuntime.class, new LocalRuntime(new LocalRuntime.Settings(hub, d.budgetBytes(), d.pinCapBytes(),
+                d.idleTimeout(), 2048, 2, false, List.of(), true, d.loading(), d.embeddings(), d.embeddingSha256(), d.wording(),
+                d.pulls(), d.log())));
+        var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        try (var p = new LlamaProvider(shared, (gguf, tokens, sequences, full) -> {
+            asked.add(tokens + "/" + sequences + (full ? " full" : " window"));
+            return 1000L * tokens;
+        }, STAND_IN)) {
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
+            var f = LocalRuntime.in(shared).models().find(chat, Capability.CHAT, false);
+            assertEquals(1000L * 2048 * 2, p.extraBytes(f));
+            assertEquals(List.of(2048 * 2 + "/2 window"), asked);
+        }
+    }
+
+    /**
      * With the runtime's parallel, a chat model has that many slots and their KV cache counted (each slot the
      * runtime's context), as the server counts them; a vision model one slot (its KV cache counted as any chat
      * model's, {@link #theKvCacheIsCountedOnOneSlotAndOnlyAChatModelTakesASize}), and an embedding model one slot and
@@ -660,6 +684,25 @@ class LlamaProviderTest {
             assertEquals(1, p.slots(e));
             assertEquals(0, p.extraBytes(e));
             assertEquals(1, asked.size());
+        }
+    }
+
+    /**
+     * Under a gate, a decision's call is decided on first: refused, it is the gate's refusal of the call, before its
+     * model is looked at (its slots, its header), with nothing else decided on.
+     */
+    @Test
+    void aDecisionUnderAGateIsDecidedOnFirst() throws Exception {
+        try (var p = provider(2048, 4, new java.util.concurrent.CopyOnWriteArrayList<>())) {
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
+            List<org.fornax4j.Gate.Kind> kinds = new java.util.concurrent.CopyOnWriteArrayList<>();
+            LocalRuntime.in(shared).gate((model, kind) -> {
+                kinds.add(kind);
+                throw new org.fornax4j.GateRefusedException(model, kind, "no");
+            });
+            var e = assertThrows(org.fornax4j.GateRefusedException.class, () -> p.decideJson(chat, "{}"));
+            assertEquals(org.fornax4j.Gate.Kind.RUN, e.kind());
+            assertEquals(List.of(org.fornax4j.Gate.Kind.RUN), kinds);
         }
     }
 
@@ -761,7 +804,8 @@ class LlamaProviderTest {
                     e.get(1).budgetBytes(), e.get(1).availableBytes(),
                     org.fornax4j.api.ContextEstimate.Reason.CONTEXT_TOO_LARGE, false,
                     org.fornax4j.api.ContextEstimate.Reason.CONTEXT_TOO_LARGE, e.get(1).pinCapBytes(),
-                    e.get(1).pinnedBytes()), e.get(1));
+                    e.get(1).pinnedBytes(), org.fornax4j.api.ContextEstimate.Sizing.FILES, 0,
+                    e.get(1).diskFreeBytes(), true), e.get(1));
             assertTrue(e.get(0).fits(), e.toString());
             assertEquals(32768, assertThrows(org.fornax4j.api.ContextLengthException.class,
                     () -> p.manage(chat, org.fornax4j.api.spi.LocalProvider.Action.LOAD, Integer.MAX_VALUE))
@@ -892,6 +936,39 @@ class LlamaProviderTest {
     }
 
     /**
+     * MedGemma's catalogue default, a frequency penalty of 0.3 (#835), reaches a request for free text that sets none,
+     * on the server's path (chatJson) and chat(messages)'s alike; not one with a schema or tools to call, and never over
+     * an explicit value, 0 meaning off. A model with none, and a GGUF outside the catalogue, are sent the request as it is.
+     */
+    @Test void medgemmaIsSentItsFrequencyPenaltyForFreeTextAlone() throws Exception {
+        var free = ChatRequest.of(List.of(Message.user("Describe this X-ray.")));
+        String plain = LlamaProvider.request(free);
+        assertEquals(ModelCatalog.MEDGEMMA_FREQUENCY_PENALTY,
+                Json.get(Json.parse(LlamaProvider.forCatalogue("medgemma-4b", plain)), "frequency_penalty"));
+        assertEquals(ModelCatalog.MEDGEMMA_FREQUENCY_PENALTY,
+                Json.get(Json.parse(LlamaProvider.forCatalogue("vision:medgemma-4b", plain)), "frequency_penalty"), "by its alias");
+        assertEquals("Describe this X-ray.",
+                Json.get(Json.parse(LlamaProvider.forCatalogue("medgemma-4b", plain)), "messages", 0, "content"));
+        String schema = LlamaProvider.request(free.withResponseSchema("{\"type\":\"object\"}"));
+        assertNull(Json.get(Json.parse(LlamaProvider.forCatalogue("medgemma-4b", schema)), "frequency_penalty"), "a schema");
+        String tools = LlamaProvider.request(free.withTools(List.of(new Tool("weather", "The weather.", "{\"type\":\"object\"}"))));
+        assertNull(Json.get(Json.parse(LlamaProvider.forCatalogue("medgemma-4b", tools)), "frequency_penalty"), "tools");
+        for (double asked : new double[] {0, 0.5}) {
+            String explicit = LlamaProvider.request(free.withFrequencyPenalty(asked));
+            assertEquals(asked, ((Number) Json.get(Json.parse(LlamaProvider.forCatalogue("medgemma-4b", explicit)),
+                    "frequency_penalty")).doubleValue(), "explicit " + asked);
+        }
+        assertEquals(plain, LlamaProvider.forCatalogue("qwen3-0.6b", plain), "a model with no default");
+        assertNull(Json.get(Json.parse(LlamaProvider.forCatalogue("qwen3-vl-4b", plain)), "frequency_penalty"),
+                "nor one sent thinks: false");
+        assertEquals(plain, LlamaProvider.forCatalogue("/models/medgemma-1.5-4b-it-Q4_K_M.gguf", plain), "outside the catalogue");
+        try (var p = provider(STAND_IN)) {
+            assertEquals(ModelCatalog.MEDGEMMA_FREQUENCY_PENALTY,
+                    Json.get(Json.parse(p.withHistory("medgemma-4b", plain)), "frequency_penalty"), "chat(messages)");
+        }
+    }
+
+    /**
      * A generic reply cut off before its call or answer is complete fails in-process with an IllegalArgumentException
      * that says so, as a server's 400 does, rather than giving the JSON written so far as the answer.
      */
@@ -903,6 +980,17 @@ class LlamaProviderTest {
         assertEquals("the reply was cut off at max_tokens (finish_reason \"length\") before its tool call or answer was "
                 + "complete: raise max_tokens", x.getMessage());
         assertTrue(deltas.stream().noneMatch(d -> d.kind() == ChatDelta.Kind.TEXT), deltas.toString());
+    }
+
+    /**
+     * A generic reply that ended before its call or answer was complete for another reason than max_tokens is the
+     * model's failure (#1059): in-process the engine's IllegalStateException, never the request's IllegalArgumentException.
+     */
+    @Test void aGenericReplyThatEndsIncompleteIsTheModelsFailure() {
+        String stopped = "{\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"answ\"},\"finish_reason\":\"stop\"}";
+        var x = assertThrows(IllegalStateException.class,
+                () -> LlamaProvider.streamed(new ChatAssembly(d -> {}), false, onContent -> GenericTools.reply(stopped, onContent, false)));
+        assertTrue(EngineFailure.replyUnreadable(x), x.getMessage());
     }
 
     /** Images only to a vision model, refused before anything is loaded, as the server's 400 on messages words it. */
@@ -974,5 +1062,56 @@ class LlamaProviderTest {
         try (var p = provider(2048, 1, new java.util.ArrayList<>())) {
             assertEquals(Set.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK), LocalRuntime.in(shared).leasable(), p.toString());
         }
+    }
+
+    /**
+     * Each model it loads in a worker ({@code fornax.isolation=process}), a chat model, an embedding model, a reranker,
+     * and a chat model with slots, has the worker started with the options the provider hands it, which carry the
+     * runtime's environment ({@code LocalRuntime.workerEnvironment}, #1273). The runtime's edit stops each start there,
+     * after its environment is made and before any process, so no engine or model is needed.
+     */
+    @Test
+    void itsWorkersAreGivenTheRuntimesEnvironment() throws Exception {
+        assertEquals(List.of("the runtime's", "the runtime's", "the runtime's"),
+                workersGiven(1, Capability.CHAT, Capability.EMBEDDING, Capability.RERANK));
+    }
+
+    @Test
+    void aModelWithSlotsWorkerIsGivenTheRuntimesEnvironment() throws Exception {
+        assertEquals(List.of("the runtime's"), workersGiven(2, Capability.CHAT));
+    }
+
+    /** What the runtime's edit was given, a load in a worker for each use, on a runtime of {@code parallel}. */
+    private List<String> workersGiven(int parallel, Capability... uses) throws Exception {
+        String isolation = System.setProperty("fornax.isolation", "process");
+        try (var p = provider(2048, parallel, new CopyOnWriteArrayList<>())) {
+            var runtime = LocalRuntime.in(shared);
+            var given = new CopyOnWriteArrayList<String>();
+            runtime.workerEnvironment(env -> {
+                given.add("the runtime's");
+                throw new IllegalStateException(STOPPED);
+            });
+            String gguf = gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
+            for (Capability use : uses) {
+                var f = new org.fornax4j.LocalModels.Found(use + ":" + gguf, gguf, use, java.util.Map.of("gguf",
+                        Path.of(gguf)), null);
+                if (use == Capability.CHAT) assertEquals(parallel, p.slots(f));
+                stoppedAtTheWorker(() -> p.load(f, new LocalRuntime.Context(512)));
+            }
+            return given;
+        } finally {
+            if (isolation == null) System.clearProperty("fornax.isolation");
+            else System.setProperty("fornax.isolation", isolation);
+        }
+    }
+
+    /** What the runtime's edit stops a worker's start with, in these tests. */
+    static final String STOPPED = "stopped as the worker starts (#1273)";
+
+    /** That {@code load} failed with {@link #STOPPED}, as the runtime's edit stops a worker's start. */
+    static void stoppedAtTheWorker(org.junit.jupiter.api.function.Executable load) {
+        Throwable t = assertThrows(Throwable.class, load);
+        for (Throwable c = t; c != null; c = c.getCause()) if (STOPPED.equals(c.getMessage())) return;
+        fail(t);
     }
 }

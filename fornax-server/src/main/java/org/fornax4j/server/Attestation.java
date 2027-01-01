@@ -23,7 +23,10 @@ import javax.crypto.spec.SecretKeySpec;
  * on every response to that request. The labels keep the two MACs apart, so an answer is never taken for a challenge,
  * and apart from Desk's own ({@code desk-challenge.v1.}, {@code desk-attest.v1.}), so a Desk secret's MACs mean
  * nothing here. The answer proves something only to a holder of a key; it lets no one in ({@link Guard} still needs the
- * bearer token), and anything wrong with the challenge gets no answer, never an error.
+ * bearer token), and anything wrong with the challenge gets no answer, never an error. The discovery file's token is
+ * such a key too, keys or not ({@link Discovery#attesting}): fornax-api's {@code ServerDiscovery} challenges the server
+ * a file names before it sends the token, and holds its own copy of these names and labels, as a client in another
+ * language would.
  */
 final class Attestation {
     private Attestation() {}

@@ -1,5 +1,6 @@
 package org.fornax4j;
 
+import org.fornax4j.internal.CatalogueFigures;
 import org.fornax4j.internal.LoadListener;
 import org.fornax4j.internal.WarmListener;
 
@@ -14,6 +15,7 @@ import org.fornax4j.api.spi.LocalProvider;
 import org.fornax4j.hub.FineTuneRef;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.HubException;
+import org.fornax4j.hub.ImportResult;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelFacts;
 import org.fornax4j.hub.ModelRef;
@@ -31,6 +33,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -49,6 +53,9 @@ import java.util.function.Consumer;
  * downloads, its wording), so it makes one, puts it in a fresh {@code SharedState} before any provider is made
  * ({@code SharedState.put}), and makes the providers from their factories over that state: they then find models, and
  * keep them, as the server's own routes do.
+ *
+ * <p>Whoever embeds it may set a {@link Gate} ({@link #gate(Gate)}), which then decides on every model before it is
+ * downloaded, leased or described through this API; each lease is checked against its decision. None by default.
  *
  * <p>Internal plumbing for Fornax4j's own modules (the engine providers and the server), public only because they are
  * other modules; not an API for applications, and it may change in any release.
@@ -115,11 +122,17 @@ public final class LocalRuntime implements AutoCloseable {
      *                       budget; half of it unless given
      * @param idleTimeout    how long an unused model stays loaded; null to keep it until the budget needs the room
      * @param contextSize    a language model's context in tokens, each slot's when it has several; 0 for the model's own.
-     *                       A load or pin may ask for another ({@link #manage(String, LocalProvider.Action, int,
-     *                       Consumer)}), and a host's saved pin may have its own ({@link #savedPins(java.util.function.Predicate,
+     *                       A load or pin may ask for another ({@link #manage(String, LocalProvider.Action, int)}),
+     *                       and a host's saved pin may have its own ({@link #savedPins(java.util.function.Predicate,
      *                       java.util.function.ToIntFunction)}); either way capped at the model's trained window
      *                       ({@link #context})
      * @param parallel       chat requests a language model takes at once: its slots, each with contextSize tokens
+     * @param fullWindowCache whether a sliding-window language model (gpt-oss, Gemma 2 to 4) is loaded with its window
+     *                       cache as large as its context, as other layers' are, so that a chat keeps the start of its
+     *                       prompt the last one shared and reads only the rest: true unless given. False gives it the
+     *                       window's size, as llama-server's default: less memory (about 1.6 GB less for gpt-oss-20b at
+     *                       64K tokens), and every prompt read whole. The budget counts either. Other models are the
+     *                       same either way
      * @param models         the models it was started with ({@code -m}), which may be named whether or not they are
      *                       downloaded, and which {@link #warm} loads
      * @param allowDownloads whether a name not among them, and not downloaded, may be: it is downloaded on first use
@@ -132,8 +145,8 @@ public final class LocalRuntime implements AutoCloseable {
      * @param log            where "downloading ...", "loading ..." and "loaded ..." go
      */
     public record Settings(FornaxHub hub, long budgetBytes, long pinCapBytes, Duration idleTimeout, int contextSize,
-                           int parallel, List<String> models, boolean allowDownloads, Loading loading,
-                           Map<String, String> embeddings, Map<String, String> embeddingSha256,
+                           int parallel, boolean fullWindowCache, List<String> models, boolean allowDownloads,
+                           Loading loading, Map<String, String> embeddings, Map<String, String> embeddingSha256,
                            LocalModels.Wording wording, PullListener pulls, Consumer<String> log) {
 
         /** The context a language model gets by default: llama.cpp's chat default, as Fornax4j Server's. */
@@ -170,6 +183,15 @@ public final class LocalRuntime implements AutoCloseable {
             models = List.copyOf(models);
             embeddings = Collections.unmodifiableMap(new LinkedHashMap<>(embeddings));
             embeddingSha256 = Map.copyOf(embeddingSha256);
+        }
+
+        /** These settings with a sliding-window model's window cache as large as its context ({@link #fullWindowCache}). */
+        public Settings(FornaxHub hub, long budgetBytes, long pinCapBytes, Duration idleTimeout, int contextSize,
+                        int parallel, List<String> models, boolean allowDownloads, Loading loading,
+                        Map<String, String> embeddings, Map<String, String> embeddingSha256,
+                        LocalModels.Wording wording, PullListener pulls, Consumer<String> log) {
+            this(hub, budgetBytes, pinCapBytes, idleTimeout, contextSize, parallel, true, models, allowDownloads, loading,
+                    embeddings, embeddingSha256, wording, pulls, log);
         }
 
         /**
@@ -233,6 +255,11 @@ public final class LocalRuntime implements AutoCloseable {
     /** The downloads asked for ({@link #download}), into its hub's cache. */
     private final Downloads downloads = new Downloads(Downloads.DEFAULT_AT_ONCE);
     /**
+     * What each set's last download started with a gate was decided on, by the set's id: what the download fetches, which
+     * a cancel of it is decided on by the gate. Kept while {@link #downloads} keeps the download (under way, or failed).
+     */
+    private final Map<String, Resolved> downloading = new ConcurrentHashMap<>();
+    /**
      * Platform threads: one waits for a lease (the model may be loading, or in another call) and then for the engine,
      * and on JDK 22 and 23 a virtual thread waiting on a monitor pins its carrier.
      */
@@ -245,6 +272,32 @@ public final class LocalRuntime implements AutoCloseable {
     private volatile java.util.function.Predicate<String> savedPinned = id -> false;
     /** The context each model its host keeps pinned was pinned with ({@link #savedPins}), by id; 0 for none. */
     private volatile java.util.function.ToIntFunction<String> savedContext = id -> 0;
+    /** How a call's pin of such a model is decided ({@link #savedPins}): by default as the call's own, and so pinned. */
+    private volatile java.util.function.BiPredicate<String, Runnable> savedPinDecided = (id, decision) -> {
+        decision.run();
+        return true;
+    };
+    /**
+     * What decides on each model before it is used ({@link #gate(Gate)}): {@link #UNSET} until it is set or the runtime
+     * is first asked anything, then the gate set, or {@link #NONE}, for good. Read through {@link #gating()}.
+     */
+    private final java.util.concurrent.atomic.AtomicReference<Gating> gating = new java.util.concurrent.atomic.AtomicReference<>(UNSET);
+    /**
+     * With a gate: each model found for a decision that lets it be leased (to run, load or pin it), with what was
+     * decided, which {@link #admit} checks a lease against, the least recently used first ({@link #prune}). By value:
+     * the same files under the same key are the same model. Its lock guards the maps below too.
+     */
+    private final Map<Found, Decided> decided = new LinkedHashMap<>(16, 0.75f, true);
+    /**
+     * With a gate: the pool key of each model by its contents ({@link #keyed}), the contents of each key, and the key
+     * a name's own key leads to where that is another's ({@link #poolKey}).
+     */
+    private final Map<String, String> keys = new java.util.HashMap<>(), identities = new java.util.HashMap<>(),
+            shared = new java.util.HashMap<>();
+    /** How many decisions no pooled model holds are kept at most ({@link #prune}). */
+    volatile int decisionsKept = 256;
+    /** Numbers the keys of a name's models resolved to other content than the first ({@link #keyed}). */
+    private final java.util.concurrent.atomic.AtomicInteger contents = new java.util.concurrent.atomic.AtomicInteger();
     /** Told of each model served as requested ({@link #requested}): nothing unless its host says. */
     private volatile Consumer<String> onRequested = id -> {};
     /**
@@ -278,7 +331,10 @@ public final class LocalRuntime implements AutoCloseable {
          */
         ModelPool.Lease<?> lease(Found f, ModelPool.Admission admission, LoadListener loads);
 
-        /** Pins the model ({@link ModelPool#pin}), loading it strictly first if it isn't; {@code loads} as for a lease. */
+        /**
+         * Pins the model ({@link ModelPool#pin}), loading it first if it isn't, making room as a lease does;
+         * {@code loads} as for a lease.
+         */
         void pin(Found f, LoadListener loads);
 
         /**
@@ -291,7 +347,7 @@ public final class LocalRuntime implements AutoCloseable {
 
         /**
          * Whether a load or pin of the model may ask for a context size of its own ({@link #manage(String,
-         * LocalProvider.Action, int, Consumer)}): a language model's, which its engine loads with that context. False
+         * LocalProvider.Action, int)}): a language model's, which its engine loads with that context. False
          * by default, for an engine where a size means nothing (an image model), or where the context isn't the
          * caller's to choose.
          */
@@ -400,6 +456,10 @@ public final class LocalRuntime implements AutoCloseable {
             close();
             throw e;
         }
+        // every lease and pin through its models, the runtime's own or a host's, is a use (admit); reading a header is
+        // none, and reads as LocalModels does with no gate until one is set (readable)
+        models.admit = this::admit;
+        models.readable = this::readable;
     }
 
     /**
@@ -417,6 +477,49 @@ public final class LocalRuntime implements AutoCloseable {
 
     /** Its providers' models by name: one, so the server's routes and its providers find a name alike, once. */
     public LocalModels models() { return models; }
+
+    /**
+     * Has {@code gate} decide on every model before it is used through this runtime's API, for the rest of its life.
+     * With none set (the default) nothing is decided, resolved, hashed or asked of the Hub for it, and the runtime works
+     * as it did before there was a gate. Set once, by whoever embeds the runtime, before its first call: it is never
+     * replaced or removed (a runtime with another gate, or none, is another runtime), and once anything has been asked
+     * of the runtime with no gate (a lease or pin through {@link #models()} among what is asked), none is set, so that
+     * nothing found, decided or loaded without a gate is ever used under one. Reading what a model's header says
+     * ({@link #facts}, {@link LocalModels#gguf}, a model opened, sizes for a use no provider here runs) asks nothing of
+     * it: a gate set after decides on the model before it is read again.
+     * See {@link Gate} for what it covers.
+     *
+     * @throws NullPointerException  for no gate
+     * @throws IllegalStateException for a gate set already, or a runtime used already with none
+     */
+    public void gate(Gate gate) {
+        Objects.requireNonNull(gate, "gate");
+        synchronized (decided) {   // one gate() at a time: a second sees the first's gate
+            // one step from unset to set, which no use can come between: a use that saw none set made it none first
+            if (!gating.compareAndSet(UNSET, new Gating(gate))) throw notSet();
+        }
+    }
+
+    /** Why a gate isn't set: one set already, or a runtime used with none ({@link #gate(Gate)}). */
+    private IllegalStateException notSet() {
+        return new IllegalStateException(gating.get().gate() != null ? "this runtime's gate is set already: it is set once"
+                : "this runtime has been used with no gate: a gate is set before its first call");
+    }
+
+    /**
+     * The gate set, read by everything the runtime is asked: a runtime asked anything with none set is one with no gate
+     * from then on ({@link #gate(Gate)}). Nothing changes it after.
+     */
+    private Gating gating() {
+        if (loadable.get() == UNCHECKED) loadable.compareAndSet(UNCHECKED, NO_CHECK);   // a use: no host's check is set after
+        Gating g = gating.get();
+        if (g != UNSET) return g;
+        gating.compareAndSet(UNSET, NONE);
+        return gating.get();
+    }
+
+    /** Whether a gate is set ({@link #gate(Gate)}). */
+    boolean gated() { return gating().gate() != null; }
 
     /** The threads async calls run on. */
     ExecutorService executor() { return executor; }
@@ -485,19 +588,19 @@ public final class LocalRuntime implements AutoCloseable {
             Capability use = models.use(name);
             leases(name, use);   // before the download: a model nothing here runs isn't fetched only to be refused
             Found f;
-            try { f = models.find(name, use, true); }
+            try { f = warmFind(name, use); }
             catch (IllegalArgumentException e) {
                 // a reranker its name didn't say was one, refused for chat once fetched, or a model its name called a
                 // reranker, refused for reranking: its header, read then, says what it is for
                 Capability now = models.use(name);
                 if (now == use) throw e;
-                f = models.find(name, use = now, true);
+                f = warmFind(name, use = now);
             }
             // read from the file found, as the cache alone can't say which file a branch or tag (@main) names
             Path gguf = f.set() == null ? f.files().get("gguf") : null;
             if (gguf != null) {
                 Capability now = models.reread(name, gguf);
-                if (now != use) f = models.find(name, use = now, true);
+                if (now != use) f = warmFind(name, use = now);
             }
             var lease = leases(name, use);
             String key = f.key();
@@ -510,16 +613,21 @@ public final class LocalRuntime implements AutoCloseable {
     }
 
     /**
-     * Loads the model found unless it is loaded, as an explicit load ({@link ModelPool.Admission#STRICT}: nothing is
-     * unloaded to make room for it), through its use's provider, and leaves it in the pool, logging "loaded ... in ...s"
-     * if it loaded it. A load under way is waited for; a model loaded already isn't leased, so the requests running on
-     * it aren't waited for. The model must be found with its files: this downloads nothing.
+     * Loads the model found unless it is loaded, through its use's provider, making room as a request's load does
+     * ({@link ModelPool.Admission#ON_DEMAND}: idle unpinned models are unloaded for it, least recently used first, never
+     * one in use), and leaves it in the pool, logging "unloaded ... to make room for ..." for each model it unloaded and
+     * "loaded ... in ...s" if it loaded it. A load under way is waited for; a model loaded already isn't leased, so the
+     * requests running on it aren't waited for. The model must be found with its files: this downloads nothing.
      *
-     * @throws NoRoomException       if it doesn't fit in the budget, or would break the free-memory floor, as things are
+     * @throws NoRoomException       as a request's load is refused: if, even with the idle unpinned models unloaded, it
+     *                               would break the free-memory floor, within the budget or over it (on a Mac, only over it)
      * @throws IllegalStateException for a model whose use no provider here runs
      * @throws RuntimeException      as the provider's load throws
      */
-    public void load(Found f) { load(f, context(f, 0), false); }
+    public void load(Found f) {
+        decideFor(f, Gate.Kind.LOAD);
+        load(f, context(f, 0), false);
+    }
 
     /**
      * {@link #load(Found)} with this context, if it loads it ({@link #context}); with {@code exact}, refused for a model
@@ -528,27 +636,83 @@ public final class LocalRuntime implements AutoCloseable {
     void load(Found f, Context context, boolean exact) {
         var leases = leases(f.id(), f.use());
         if (pool.touchIfLoaded(f.key(), context, exact)) return;
-        leases.lease(f, context, exact, ModelPool.Admission.STRICT, loadedLog(f)).close();
+        leases.lease(f, context, exact, ModelPool.Admission.ON_DEMAND, loadedLog(f)).close();
     }
 
     /**
-     * Pins the model found ({@link ModelPool#pin}), loading it first as {@link #load} does unless it is loaded: it stays
-     * loaded until it is unpinned or unloaded. Pinning a pinned model does nothing.
+     * Pins the model found ({@link ModelPool#pin}), loading it first as {@link #load} does unless it is loaded, making
+     * room as it does: it stays loaded until it is unpinned or unloaded. Pinning a pinned model does nothing.
      *
      * @throws NoRoomException       as {@link #load} throws it, or if the pinned models with it would be over the pin cap
      * @throws IllegalStateException for a model whose use no provider here runs
      */
-    public void pin(Found f) { pin(f, context(f, 0), false); }
+    public void pin(Found f) {
+        decideFor(f, Gate.Kind.PIN);
+        pin(f, context(f, 0), false);
+    }
 
     /** {@link #pin(Found)} with this context, if it loads it, and {@code exact} as {@link #load(Found, Context, boolean)}. */
     void pin(Found f, Context context, boolean exact) { leases(f.id(), f.use()).pin(f, context, exact, loadedLog(f)); }
+
+    /** No host's check set yet ({@link #loadable}), and the runtime not used. */
+    private static final Consumer<Found> UNCHECKED = f -> {};
+    /** No host's check, for good: the runtime was used with none set ({@link #gating()}). */
+    private static final Consumer<Found> NO_CHECK = f -> {};
+    /**
+     * What a host refuses a load, pin or estimate of ({@link #loadable(Consumer)}): {@link #UNCHECKED} until it is set or
+     * the runtime is first used, then the check set, or {@link #NO_CHECK}, for good, as the gate is.
+     */
+    private final java.util.concurrent.atomic.AtomicReference<Consumer<Found>> loadable =
+            new java.util.concurrent.atomic.AtomicReference<>(UNCHECKED);
+
+    /**
+     * Has {@code check} refuse, in its host's words, a model a load, pin or estimate ({@link #manage},
+     * {@link #estimate}) finds, by throwing, before the runtime's own check: a server's refusal of one no route of its
+     * runs. Asked once the model is decided on, where there is a gate. Set once, by whoever embeds the runtime, before
+     * its first use, as {@link #gate(Gate)} is: it is never replaced, and once the runtime has been used with none, none
+     * is set.
+     *
+     * @throws NullPointerException  for no check
+     * @throws IllegalStateException for a check set already, or a runtime used already
+     */
+    public void loadable(Consumer<Found> check) {
+        Objects.requireNonNull(check, "check");
+        if (!loadable.compareAndSet(UNCHECKED, check))
+            throw new IllegalStateException(loadable.get() != NO_CHECK ? "this runtime's load check is set already: it is set once"
+                    : "this runtime has been used already: its load check is set before its first call");
+    }
+
+    /**
+     * What makes the environment of each {@link Worker} a load of this runtime's starts its own; null for nothing.
+     * Set by its host ({@link #workerEnvironment}).
+     */
+    private volatile Consumer<Map<String, String>> workerEnvironment;
+
+    /**
+     * Has each worker process one of this runtime's loads starts (an engine's, run in a {@link Worker} as
+     * {@code fornax.isolation=process} asks) given {@code edit} of its environment, after the variables every worker
+     * is given and before its engine's own ({@link Worker.Options#environmentEdit}): how the shared server gives its
+     * workers its model cache and model folders, and none of its caller's cache, Hub or folder variables, rather than
+     * the environment of whatever started it (#1273). Its providers hand it to each engine they load
+     * ({@code InProcessProvider.workerOptions}), so only this runtime's: an app's own runtime in the same JVM gives its
+     * workers its own, and a worker the JVM shares (the GGUF header reader's, the audio decoder's) none. Set by whoever
+     * embeds the runtime, before its first load; null for nothing (the default).
+     */
+    public void workerEnvironment(Consumer<Map<String, String>> edit) { this.workerEnvironment = edit; }
+
+    /**
+     * The options each worker one of this runtime's loads starts begins from: the defaults, with
+     * {@link #workerEnvironment} as their {@link Worker.Options#environmentEdit}.
+     */
+    Worker.Options workerOptions() { return Worker.Options.DEFAULT.withEnvironmentEdit(workerEnvironment); }
 
     /**
      * Does {@code action} to the model by this name, as a Fornax4j Server's model routes and fornax-api's
      * {@code Fornax.load}, {@code unload}, {@code pin} and {@code unpin} in-process all do, so the two can't differ: a
      * load or pin takes only a model already downloaded ({@link LocalModels#findDownloaded}) that something can be asked
-     * of here, checked by {@code check} first (a server's refusal of one no route of its runs, in its words), and goes
-     * through {@link #load} or {@link #pin}, strictly; an
+     * of here, checked by the host's check first ({@link #loadable}: a server's refusal of one no route of its runs, in
+     * its words), and goes
+     * through {@link #load} or {@link #pin}, which make room as a request's load does; an
      * unload or unpin takes one in memory as well, and goes to the pool ({@link ModelPool#unload}, which waits for the
      * model's calls to finish, and {@link ModelPool#unpin}); an unload takes the model's variants with it
      * ({@link LocalModels.Found#withFile}). Nothing is downloaded.
@@ -560,16 +724,17 @@ public final class LocalRuntime implements AutoCloseable {
      *                                provider's load refuses (another kind, a file that isn't a GGUF, an architecture
      *                                the engine doesn't run): an {@link IllegalArgumentException} from either, as a
      *                                call's lease takes it
-     * @throws NoRoomException        for a load or pin that doesn't fit as things are, or a pin over the pin cap
+     * @throws NoRoomException        for a load or pin that doesn't fit even with the idle unpinned models unloaded
+     *                                ({@link #load}), or a pin over the pin cap
      * @throws IllegalStateException  for a model whose use no provider here runs
-     * @throws RuntimeException       as {@code check} throws, and as the provider's load throws
+     * @throws RuntimeException       as the host's check throws ({@link #loadable}), and as the provider's load throws
      */
-    public Found manage(String name, LocalProvider.Action action, Consumer<Found> check) {
-        return manage(name, action, 0, check);
+    public Found manage(String name, LocalProvider.Action action) {
+        return manage(name, action, 0);
     }
 
     /**
-     * {@link #manage(String, LocalProvider.Action, Consumer)}, a load or a pin with a context of {@code contextSize}
+     * {@link #manage(String, LocalProvider.Action)}, a load or a pin with a context of {@code contextSize}
      * tokens (each slot's), or with the default for 0 ({@link #context}): only a model whose provider takes a size
      * ({@link Leases#takesContextSize}), and at most its trained window. A model loaded already (or loading) with that
      * size is left as it is, as a load of a loaded model is; one loaded with another size is refused (unless it has
@@ -585,20 +750,22 @@ public final class LocalRuntime implements AutoCloseable {
      * @throws ContextMismatchException for a size other than the one the model is loaded, or loading, with
      * @throws IllegalArgumentException for a negative size, or a size with an unload or unpin
      */
-    public Found manage(String name, LocalProvider.Action action, int contextSize, Consumer<Found> check) {
+    public Found manage(String name, LocalProvider.Action action, int contextSize) {
         Objects.requireNonNull(action, "action");
         if (contextSize < 0) throw new IllegalArgumentException("contextSize can't be negative: " + contextSize);
         if (contextSize > 0 && (action == LocalProvider.Action.UNLOAD || action == LocalProvider.Action.UNPIN))
             throw new IllegalArgumentException("only a load or a pin takes a context size, not " + action);
         Capability use = models.use(name);
+        Gating g = gating();
         try {
             Found f = switch (action) {
-                case LOAD, PIN -> models.findDownloaded(name, use);
-                case UNLOAD, UNPIN -> inMemoryOrDownloaded(name, use);
+                case LOAD, PIN -> g.gate() == null ? models.findDownloaded(name, use) : decideAndFind(g,
+                        models.resolve(name, use, false), action == LocalProvider.Action.LOAD ? Gate.Kind.LOAD : Gate.Kind.PIN, true);
+                case UNLOAD, UNPIN -> g.gate() == null ? inMemoryOrDownloaded(name, use) : releasing(g, name, use, action);
             };
             switch (action) {
                 case LOAD, PIN -> {
-                    runnable(f, check);
+                    runnable(f, loadable.get());
                     Context c = asked(f, contextSize);
                     boolean exact = contextSize > 0;
                     // at once, rather than once the load under way is done: the pool's check below is the one that holds.
@@ -615,20 +782,27 @@ public final class LocalRuntime implements AutoCloseable {
                     }
                 }
                 case UNLOAD -> {
-                    pool.unload(f.key());
-                    // and its variants (LocalModels.VARIANT: an image set with another text encoder), which no listing
-                    // names and so nothing else unloads: an unload is how a host gets the model's memory back
-                    for (ModelPool.Entry e : pool.entries())
-                        if (!e.key().equals(f.key()) && LocalModels.variantOf(e.key()).equals(f.key())) pool.unload(e.key());
+                    // with a gate, the model its name loaded and the one its contents now share with another name
+                    // (poolKey): names that share a model unload it alike
+                    for (String k : new java.util.LinkedHashSet<>(List.of(f.key(), poolKey(f.key())))) {
+                        pool.unload(k);
+                        // and its variants (LocalModels.VARIANT: an image set with another text encoder), which no listing
+                        // names and so nothing else unloads: an unload is how a host gets the model's memory back
+                        for (ModelPool.Entry e : pool.entries())
+                            if (!e.key().equals(k) && LocalModels.variantOf(e.key()).equals(k)) pool.unload(e.key());
+                    }
                 }
-                case UNPIN -> pool.unpin(f.key());
+                case UNPIN -> {
+                    pool.unpin(f.key());
+                    if (!poolKey(f.key()).equals(f.key())) pool.unpin(poolKey(f.key()));
+                }
             }
             return f;
         } catch (IllegalArgumentException e) { throw refused(e); }
     }
 
     /**
-     * What {@link #manage(String, LocalProvider.Action, int, Consumer)} and {@link #estimate} throw for a refusal of
+     * What {@link #manage(String, LocalProvider.Action, int)} and {@link #estimate} throw for a refusal of
      * the model's lookup, its check or its load: as it is where it already says why (no such model, a model refused, a
      * context size it can't have), else a {@link ModelRefusedException} of it.
      */
@@ -640,7 +814,7 @@ public final class LocalRuntime implements AutoCloseable {
 
     /**
      * The context a load or pin of the model gets for {@code contextSize} asked (0 for none), checked as
-     * {@link #manage(String, LocalProvider.Action, int, Consumer)} says: a size for a model that takes none, or past its
+     * {@link #manage(String, LocalProvider.Action, int)} says: a size for a model that takes none, or past its
      * window, refused.
      */
     private Context asked(Found f, int contextSize) {
@@ -714,7 +888,7 @@ public final class LocalRuntime implements AutoCloseable {
      */
     public ModelFacts facts(String id, Capability use) {
         if (!CONTEXT_USES.contains(use)) return ModelFacts.NONE;
-        return models.gguf(id, use).map(p -> facts(p, use)).orElse(ModelFacts.NONE);
+        return models.gguf(id, use).map(p -> facts(p, use)).orElse(ModelFacts.NONE);   // INFO decided first (LocalModels#gguf)
     }
 
     private ModelFacts facts(Path gguf, Capability use) {
@@ -739,35 +913,67 @@ public final class LocalRuntime implements AutoCloseable {
 
     /**
      * What loading the model by this name with each context size would claim of the budget, and whether each would be
-     * let in now, as a load and as a pin, as {@link #manage(String, LocalProvider.Action, int, Consumer)} would load,
+     * let in now, as a load and as a pin, as {@link #manage(String, LocalProvider.Action, int)} would load,
      * pin or refuse it: sized by the provider a load goes to ({@link Leases#sizeBytes(Found, Context)}) and weighed by
-     * the pool as a strict load and a pin are ({@link ModelPool#room}), the model's own memory counted as free if it is
-     * loaded, and its own pin if it is pinned. A size past its window doesn't fit, for that reason. Only a model on
-     * disk that something here runs ({@code check} first, as for a load); nothing is loaded or downloaded.
+     * the pool as a load and a pin are ({@link ModelPool#room}: the idle unpinned models they would unload counted
+     * free), the model's own memory counted as free if it is loaded, and its own pin if it is pinned. A size past its
+     * window doesn't fit, for that reason. Only a model that something here runs (the host's check first, as for a
+     * load); nothing is loaded or downloaded.
      *
-     * @throws UnknownModelException  for a name that names nothing here, or a model not on disk
-     * @throws ModelRefusedException  as {@link #manage(String, LocalProvider.Action, int, Consumer)} refuses a model, and
+     * <p>A catalogue model not wholly on disk is sized from the catalogue instead ({@link CatalogueFigures}: its
+     * measured peak, else its estimate), whether or not this runtime would download it, and weighed as one on disk is;
+     * with a gate, decided on as the files its download would fetch, as the catalogue pins them, the Hub asked nothing
+     * ({@link LocalModels#resolvePinned}). That figure covers up to
+     * {@link CatalogueFigures#CONTEXT} tokens over all of the model's slots, so a size past that is answered as one too
+     * large to size ({@code memoryBytes} -1, {@link ContextEstimate.Reason#CONTEXT_TOO_LARGE}). Each estimate says how
+     * it was sized ({@link ContextEstimate#sized}), and what its download still takes of the hub's disk and whether that
+     * has room ({@link FornaxHub#toDownload}, {@link FornaxHub#hasRoom}).
+     *
+     * @throws UnknownModelException  for a name that names nothing here, or a model not on disk that isn't a catalogue
+     *                                language model the catalogue has figures for
+     * @throws ModelRefusedException  as {@link #manage(String, LocalProvider.Action, int)} refuses a model, and
      *                                for one whose files can't be sized (a header its engine can't read)
      * @throws ContextLengthException for a model that takes no context size
      */
-    public List<ContextEstimate> estimate(String name, List<Integer> contextSizes, Consumer<Found> check) {
+    public List<ContextEstimate> estimate(String name, List<Integer> contextSizes) {
         Capability use = models.use(name);
         Found f;
+        Gating g = gating();
+        CatalogueFigures.Memory catalogue = null;
+        long download = 0;
         try {
-            f = models.findDownloaded(name, use);
-            runnable(f, check);
+            try {
+                f = g.gate() == null ? models.findDownloaded(name, use)
+                        : decideAndFind(g, models.resolve(name, use, false), Gate.Kind.ESTIMATE, false);
+            } catch (org.fornax4j.api.UnknownModelException e) {   // not on disk: a catalogue model, by the catalogue
+                f = models.notDownloaded(name, use).orElseThrow(() -> e);
+                OptionalLong toDownload = settings.hub().toDownload(f.set());
+                catalogue = CatalogueFigures.memory(f.id()).orElse(null);
+                if (catalogue == null || toDownload.isEmpty()) throw e;
+                download = toDownload.getAsLong();
+                if (g.gate() != null)   // decided on as the files its download would fetch, as the catalogue pins them
+                    decide(g.gate(), models.resolvePinned(f.set(), use).orElseThrow(() -> e), Gate.Kind.ESTIMATE);
+            }
+            runnable(f, loadable.get());
         } catch (IllegalArgumentException e) { throw refused(e); }
         Leases leases = leases(f.id(), use);
         if (!leases.takesContextSize(f))
             throw new ContextLengthException(f.id() + " takes no context size: only a language model's memory depends on "
                     + "one", ContextLengthException.Reason.CONTEXT_LENGTH_UNSUPPORTED, -1);
+        ContextEstimate.Sizing sized = catalogue == null ? ContextEstimate.Sizing.FILES
+                : catalogue.measured() ? ContextEstimate.Sizing.MEASURED : ContextEstimate.Sizing.ESTIMATED;
+        long diskFree = settings.hub().freeBytes();
+        boolean diskFits = settings.hub().hasRoom(download);
         int window = window(f);
         List<ContextEstimate> out = new ArrayList<>();
         for (int n : contextSizes) {
             if (n < 1) throw new IllegalArgumentException("a context size must be 1 or more, not " + n);
-            boolean tooLarge = window > 0 && n > window;
+            // the catalogue's figure covers so many tokens over all the slots, and no more
+            boolean tooLarge = catalogue != null ? (long) n * settings.parallel() > CatalogueFigures.CONTEXT
+                    : window > 0 && n > window;
             long bytes;
-            try { bytes = leases.sizeBytes(f, new Context(n)); }
+            if (catalogue != null) bytes = tooLarge ? -1 : catalogue.bytes();
+            else try { bytes = leases.sizeBytes(f, new Context(n)); }
             catch (RuntimeException e) {   // a file gone, a header the engine can't size a KV cache from
                 // past the window, so many tokens in all its slots that no engine takes them: not a fault of the model's,
                 // and refused for its size alone
@@ -783,7 +989,7 @@ public final class LocalRuntime implements AutoCloseable {
                     : !room.inPinCap() ? ContextEstimate.Reason.PIN_CAP_EXCEEDED
                     : room.fits() ? null : ContextEstimate.Reason.INSUFFICIENT_MEMORY;
             out.add(new ContextEstimate(n, bytes, why == null, room.budgetBytes(), room.freeBytes(), why,
-                    pinWhy == null, pinWhy, room.pinCapBytes(), room.pinnedBytes()));
+                    pinWhy == null, pinWhy, room.pinCapBytes(), room.pinnedBytes(), sized, download, diskFree, diskFits));
         }
         return List.copyOf(out);
     }
@@ -794,6 +1000,7 @@ public final class LocalRuntime implements AutoCloseable {
      * it.
      */
     private static void runnable(Found f, Consumer<Found> check) {
+        // after the decision on it, where there is a gate: the host's check reads what the model's files say
         check.accept(f);
         if (LocalModels.traits(f.use(), f.set()).isEmpty())
             throw new IllegalArgumentException(f.id() + " can't be asked for anything here, so loading it would only hold memory");
@@ -808,7 +1015,8 @@ public final class LocalRuntime implements AutoCloseable {
 
     /** The pool's entry for this key, or null if it isn't there (not loaded). */
     private ModelPool.Entry entry(String key) {
-        return pool.entries().stream().filter(e -> e.key().equals(key)).findFirst().orElse(null);
+        String k = poolKey(key);
+        return pool.entries().stream().filter(e -> e.key().equals(k)).findFirst().orElse(null);
     }
 
     /**
@@ -867,13 +1075,26 @@ public final class LocalRuntime implements AutoCloseable {
                 : e.loading() ? ModelInfo.State.LOADING : ModelInfo.State.NOT_LOADED;
         return new ModelInfo(id, traits, state, state == ModelInfo.State.NOT_LOADED ? 0 : e.sizeBytes(),
                 sizes.sizeBytes(), sizes.diskBytes(), e != null && e.pinned(), null, contexts.contextLength(),
-                contexts.maxContextLength(), kind, title, voices);
+                contexts.maxContextLength(), kind, title, voices, runsOn(e));
     }
 
-    /** Logs "loaded ... in ...s" once a load it is told of is done, as {@link #warm} logs each. */
+    /** Where a loaded model runs ({@link ModelInfo#runsOn}): null for one not loaded, or still loading. */
+    static String runsOn(ModelPool.Entry e) {
+        if (e == null || !e.loaded()) return null;
+        return e.onCpu() ? ModelInfo.CPU : ModelInfo.GPU;
+    }
+
+    /**
+     * Logs "unloaded ... to make room for ..." for each model its load's report names ({@link #report}: those the call
+     * may know of), as the load begins, and "loaded ... in ...s" once it is done, as {@link #warm} logs each: what an
+     * explicit load or pin says of itself.
+     */
     private LoadListener loadedLog(Found f) {
-        return LoadListener.of(() -> {}, took -> settings.log().accept(
-                String.format(Locale.ROOT, "loaded %s in %.1fs", f.id(), took.toNanos() / 1e9)));
+        return LoadListener.reporting(report -> {
+            if (report != null)
+                for (var u : report.unloaded())
+                    settings.log().accept("unloaded " + u.model() + " to make room for " + f.id());
+        }, took -> settings.log().accept(String.format(Locale.ROOT, "loaded %s in %.1fs", f.id(), took.toNanos() / 1e9)));
     }
 
     /**
@@ -886,6 +1107,7 @@ public final class LocalRuntime implements AutoCloseable {
      * @throws IllegalArgumentException as {@link LocalModels#find} throws it
      */
     public Found forCall(String name, Capability use) {
+        if (gating().gate() != null) return forCall(resolveForCall(name, use));
         return settings.loading() == Loading.EXPLICIT ? models.findDownloaded(name, use) : models.find(name, use, true);
     }
 
@@ -897,7 +1119,144 @@ public final class LocalRuntime implements AutoCloseable {
      * @throws UnknownModelException as {@link LocalModels#companion} throws it
      */
     public Map<String, Path> companionForCall(String id, ModelSet.Kind kind) {
+        if (gating().gate() != null) return companionForCall(resolveCompanionForCall(id, kind));
         return models.companion(id, kind, settings.loading() != Loading.EXPLICIT);
+    }
+
+    /**
+     * The model a call names, for use, resolved to its files ({@link LocalModels#resolve}) before anything is
+     * downloaded or loaded: what a caller that decides on a model, whatever name it is given by, decides on; then
+     * {@link #forCall(Resolved)} finds it. Refused as {@link #forCall(String, Capability)} refuses the name, and, when
+     * models load only when told to ({@link Loading#EXPLICIT}), resolved only if it is on disk already.
+     *
+     * @throws UnknownModelException    as {@link LocalModels#resolve} throws it
+     * @throws IllegalArgumentException as {@link LocalModels#resolve} throws it
+     */
+    public Resolved resolveForCall(String name, Capability use) {
+        return models.resolve(name, use, settings.loading() != Loading.EXPLICIT);
+    }
+
+    /**
+     * The model {@link #resolveForCall} resolved, as the call takes it: with the files it was resolved to, those not on
+     * disk downloaded first and checked against what was resolved ({@link LocalModels#find(Resolved)}); or, when models
+     * load only when told to ({@link Loading#EXPLICIT}), only if every file is on disk already, as such a call downloads
+     * nothing, whatever resolved it. The {@link Found} carries the files resolved, but its key in the pool is the one
+     * its name has ({@link LocalModels#find(Resolved)}): without a gate the pool keys models by name, not by what was
+     * resolved, so a lease of it may share a model loaded by that name from other files (at an older commit). With a
+     * {@link Gate} ({@link #gate(Gate)}), it is decided on as a run first, and keyed by what it resolved to: the same
+     * files share one loaded model whatever named them, and other files never lease another's load.
+     *
+     * @throws UnknownModelException    when models load only when told to, for a model not wholly on disk
+     * @throws IllegalArgumentException as {@link LocalModels#find(Resolved)} throws it
+     * @throws GateRefusedException     as the gate refuses it
+     */
+    public Found forCall(Resolved model) {
+        Gating g = gating();
+        return g.gate() == null ? models.find(fetchable(model)) : decideAndFind(g, fetchable(model), Gate.Kind.RUN, true);
+    }
+
+    /**
+     * The files of a catalogue set a call runs beside its model, resolved ({@link LocalModels#resolveCompanion}) as
+     * {@link #resolveForCall} resolves a model, and as {@link #companionForCall(String, ModelSet.Kind)} finds them.
+     *
+     * @throws UnknownModelException as {@link LocalModels#resolveCompanion} throws it
+     */
+    public Resolved resolveCompanionForCall(String id, ModelSet.Kind kind) {
+        return models.resolveCompanion(id, kind, settings.loading() != Loading.EXPLICIT);
+    }
+
+    /**
+     * The files {@link #resolveCompanionForCall} resolved, by role, those not on disk downloaded first and checked
+     * against what was resolved ({@link LocalModels#files(Resolved)}); when models load only when told to, only if they
+     * are on disk already, as {@link #forCall(Resolved)} finds a model.
+     *
+     * @throws UnknownModelException when models load only when told to, for files not all on disk
+     */
+    public Map<String, Path> companionForCall(Resolved companion) {
+        Gating g = gating();
+        if (g.gate() == null) return models.files(fetchable(companion));
+        Map<Path, Pinned> before = before(fetchable(companion));
+        decide(g.gate(), companion, Gate.Kind.RUN);
+        Map<String, Path> files = models.files(companion);
+        Resolved on = onDisk(g.gate(), companion, Gate.Kind.RUN, files);
+        same(on, before, pins(on, files));   // what is given is what was decided on
+        return files;
+    }
+
+    /**
+     * Files a call runs beside its model, as {@link #groupForCall} gives them: by role, and {@code check}, which its
+     * caller runs just before its engine opens them, refusing ({@link GateRefusedException}) a file that isn't the one
+     * decided on any more; nothing without a gate.
+     */
+    public record Beside(Map<String, Path> files, Runnable check) {}
+
+    /**
+     * The files of a catalogue set's optional group that a call runs beside its model ({@link ModelSet#group}: an
+     * image set's prompt upsampler), which its caller found on disk ({@code found}, by role): never downloaded for a
+     * call. Without a gate, {@code found} as it is, with nothing to check. With one, the group resolved from the disk
+     * ({@link LocalModels#resolveGroup}), decided on as files run beside a model ({@link Gate.Kind#RUN}, no use), each
+     * pinned to its contents, and given as decided on, with a check that each is still the file decided on, as a lease
+     * checks a model's files.
+     *
+     * @throws GateRefusedException     as the gate refuses them, or for a file changed while they were decided on
+     * @throws UnknownModelException    with a gate, for a group not all on disk
+     * @throws IllegalArgumentException with a gate, for an id that is no catalogue set with the group
+     */
+    public Beside groupForCall(String id, String group, Map<String, Path> found) {
+        Gating g = gating();
+        if (g.gate() == null) return new Beside(found, () -> {});
+        Resolved r = models.resolveGroup(id, group);
+        Map<Path, Pinned> before = before(r);
+        decide(g.gate(), r, Gate.Kind.RUN);
+        Map<String, Path> files = models.files(r);   // all on disk: nothing downloads
+        Decided d = new Decided(r, same(r, before, pins(r, files)));
+        return new Beside(files, () -> check(d));
+    }
+
+    /**
+     * {@code f}, found for a call ({@link #forCall}), with {@code file} in {@code role} in place of its own
+     * ({@link Found#withFile}: an image set with another text encoder). Without a gate, as {@link Found#withFile} gives
+     * it. With one, the file is decided on first, as a file run beside the model ({@link Gate.Kind#RUN}, no use), before
+     * anything reads it, and pinned to its contents with the model's other files: its key in the pool has its contents
+     * as well as its path ({@link LocalModels#variantKey(String, String, Path, String)}), so the file rewritten where it
+     * is loads anew, and its lease is checked against what was decided here.
+     *
+     * @throws GateRefusedException  as the gate refuses the file, for a model no decision found, or for a file changed
+     *                               while it was decided on
+     * @throws IllegalStateException for a role this model has no file in
+     * @throws java.io.UncheckedIOException when the file's real path can't be read (it is gone)
+     */
+    public Found withFile(Found f, String role, Path file) {
+        Gating g = gating();
+        Found v = f.withFile(role, file);
+        if (g.gate() == null) return v;
+        Decided base;
+        synchronized (decided) { base = decided.get(f); }
+        if (base == null) throw notDecided(f);
+        Path real = v.files().get(role);
+        Resolved beside = models.resolveFile(role, real);
+        Map<Path, Pinned> before = before(beside);
+        decide(g.gate(), beside, Gate.Kind.RUN);
+        Map<Path, Pinned> pinned = same(beside, before, pins(beside, Map.of(role, real)));
+        Pinned p = pinned.get(real);
+        Found keyed = new Found(LocalModels.variantKey(f.key(), role, p.real(), p.sha256()), v.id(), v.use(), v.files(),
+                v.set());
+        synchronized (decided) {   // kept only with the model's own decision still held
+            Decided now = decided.get(f);
+            if (now == null) throw notDecided(f);   // pruned meanwhile: a call finds it again
+            Map<Path, Pinned> files = new LinkedHashMap<>(now.files());
+            files.remove(f.files().get(role));
+            files.putAll(pinned);
+            decided.put(keyed, new Decided(now.model(), files));
+            prune();
+            return keyed;
+        }
+    }
+
+    /** What was resolved, refused when models load only when told to and it isn't wholly on disk: a call downloads nothing then. */
+    private Resolved fetchable(Resolved r) {
+        if (settings.loading() == Loading.EXPLICIT) models.requireOnDisk(r);
+        return r;
     }
 
     /**
@@ -913,7 +1272,9 @@ public final class LocalRuntime implements AutoCloseable {
      * The models its host keeps pinned, by id ({@link Found#id}), even when not pinned now: Fornax4j Server's saved
      * pins, one kept from a start that couldn't honour it. A call that leases one, where calls load models
      * ({@link Loading#ON_REQUEST}), pins it first ({@link #pinsOnCall}), downloaded first if need be: its load is a pin,
-     * held to the pin cap and the strict budget, and a pin that fails fails the call. None unless set (in-process).
+     * held to the pin cap and the budget, making room as any load does, and a pin that fails those fails the call. With a gate, the pin is
+     * decided as the call's own unless its host decides it otherwise ({@link #savedPins(java.util.function.Predicate,
+     * java.util.function.ToIntFunction, java.util.function.BiPredicate)}). None unless set (in-process).
      */
     public void savedPins(java.util.function.Predicate<String> saved) { savedPins(saved, id -> 0); }
 
@@ -929,11 +1290,37 @@ public final class LocalRuntime implements AutoCloseable {
     }
 
     /**
+     * {@link #savedPins(java.util.function.Predicate, java.util.function.ToIntFunction)}, with how a call's pin of such
+     * a model is decided ({@link #pinsOnCall}): the pin is its host's setting being carried out, not the caller's choice,
+     * so the host may decide it as its own work. {@code decided} is given the model's id ({@link Found#id}) and the
+     * decision ({@link Gate.Kind#PIN} on the model, by the gate) on the call's thread, to run as it likes (with its own {@link org.fornax4j.internal.CallScope}
+     * bound, say), and answers whether the model is pinned: true once the decision has let it through, false for a pin
+     * not applied (one the gate refused), when the call loads the model without pinning it. What it throws fails the call. The
+     * call's own use of the model is decided as the caller's, as ever. By default the decision is the call's own, and
+     * a refusal fails the call.
+     */
+    public void savedPins(java.util.function.Predicate<String> saved,
+            java.util.function.ToIntFunction<String> contextSize,
+            java.util.function.BiPredicate<String, Runnable> decided) {
+        Objects.requireNonNull(saved, "saved");
+        Objects.requireNonNull(contextSize, "contextSize");
+        this.savedPinDecided = Objects.requireNonNull(decided, "decided");
+        savedPins(saved, contextSize);
+    }
+
+    /**
      * Whether a call pins the model {@link #forCall} gave it before it leases it ({@link #savedPins}): the one place
-     * a call's load becomes a pin, so that every call, whatever it is for, loads such a model alike.
+     * a call's load becomes a pin, so that every call, whatever it is for, loads such a model alike. Decided on each
+     * such call that would pin it, as its host has it decided ({@link #savedPins(java.util.function.Predicate,
+     * java.util.function.ToIntFunction, java.util.function.BiPredicate)}): false for a pin not applied, which the call's
+     * load is then not, and which the next such call decides again; and false, with nothing decided, for a model
+     * pinned, loaded and well already, which a pin would leave as it is.
      */
     public boolean pinsOnCall(Found f) {
-        return settings.loading() == Loading.ON_REQUEST && savedPinned.test(f.id());
+        if (settings.loading() != Loading.ON_REQUEST || !savedPinned.test(f.id())) return false;
+        ModelPool.Entry e = entry(f.key());
+        if (e != null && e.pinned() && e.loaded() && !pool.failed(poolKey(f.key()))) return false;
+        return savedPinDecided.test(f.id(), () -> decideFor(f, Gate.Kind.PIN));
     }
 
     /**
@@ -963,10 +1350,11 @@ public final class LocalRuntime implements AutoCloseable {
     public Sizes sizes(String id, Capability use) {
         if (!leases.containsKey(use)) return Sizes.UNKNOWN;
         try {
-            Found f = models.onDiskWithFiles(id, use).orElse(null);
+            Found f = informed(id, use);
             // by the provider a load goes to: for a catalogue set, the one that runs its engine ({@link #leases})
             return f == null ? Sizes.UNKNOWN
                     : new Sizes(leases(f.id(), use).sizeBytes(f, contextNow(f)), LocalModels.diskBytes(f));
+        } catch (GateRefusedException e) { throw e;   // refused: not "not known"
         } catch (RuntimeException | LinkageError e) {   // LinkageError: the engine's library, for a header, isn't here
             return Sizes.UNKNOWN;
         }
@@ -982,8 +1370,9 @@ public final class LocalRuntime implements AutoCloseable {
     public List<Voice> voices(String id, Capability use) {
         if (!leases.containsKey(use)) return List.of();
         try {
-            Found f = models.onDiskWithFiles(id, use).orElse(null);
+            Found f = informed(id, use);
             return f == null ? List.of() : List.copyOf(leases(f.id(), use).voices(f));
+        } catch (GateRefusedException e) { throw e;   // refused: not "none"
         } catch (RuntimeException | LinkageError e) {   // as sizes: what can't be read is not known
             return List.of();
         }
@@ -1010,14 +1399,455 @@ public final class LocalRuntime implements AutoCloseable {
     private Contexts contexts(String id, Capability use, java.util.function.Function<Found, Context> context) {
         if (!CONTEXT_USES.contains(use) || !leases.containsKey(use)) return Contexts.UNKNOWN;
         try {
-            Found f = models.onDiskWithFiles(id, use).orElse(null);
+            Found f = informed(id, use);
             if (f == null) return Contexts.UNKNOWN;
             int window = window(f), size = context.apply(f).size();
             int has = size > 0 ? leases(f.id(), use).contextLength(f, size) : 0;
             return new Contexts(has > 0 ? has : -1, window > 0 ? window : -1);
+        } catch (GateRefusedException e) { throw e;   // refused: not "not known"
         } catch (RuntimeException e) {
             return Contexts.UNKNOWN;
         }
+    }
+
+    // ---- the gate ----
+
+    /** How many decisions are kept now: for tests. */
+    int decisionsHeld() { synchronized (decided) { return decided.size(); } }
+
+    /** How many keys by contents, contents by key, and names sharing a key are kept ({@link #keyed}): for tests. */
+    List<Integer> keysHeld() { synchronized (decided) { return List.of(keys.size(), identities.size(), shared.size()); } }
+
+    /** How many downloads' decisions are kept ({@link #downloading}): for tests. */
+    int downloadDecisionsHeld() { return downloading.size(); }
+
+    /**
+     * What a decision let be leased: the model decided on, and each file that loads for it (a split GGUF's later files
+     * among them) by the path it is opened by, with what {@link #admit} checks it against.
+     */
+    private record Decided(Resolved model, Map<Path, Pinned> files) {}
+
+    /** The gate set ({@link #gate(Gate)}), null for none. */
+    private record Gating(Gate gate) {}
+
+    /** No gate set, and nothing asked of the runtime yet: a gate may still be set. Told apart from {@link #NONE} by identity. */
+    private static final Gating UNSET = new Gating(null);
+    /** No gate, for good: the runtime was asked something before one was set. */
+    private static final Gating NONE = new Gating(null);
+
+    /**
+     * A file as it was decided on: its real path then, and the SHA-256 it has ({@link Resolved.File#contentId()});
+     * {@code always}, hashed again at every lease (kept by {@link FileHashes} while the file is unchanged), for any file
+     * but a blob of the Hub cache, named for its SHA-256, which is checked by where its path leads.
+     */
+    private record Pinned(Path real, String sha256, boolean always) {}
+
+    /** {@code kind} decided on {@code model} by {@code g}, any failure of its a refusal. */
+    private static void decide(Gate g, Resolved model, Gate.Kind kind) {
+        try { g.check(model, kind); }
+        catch (GateRefusedException e) { throw e; }
+        catch (RuntimeException e) { throw new GateRefusedException(model, kind, e); }
+    }
+
+    /**
+     * {@code kind} decided on {@code r}, then the model found with the files resolved ({@link LocalModels#find(Resolved)},
+     * downloading those not on disk; decided on again once on disk where a file had no SHA-256 before: {@link #onDisk}),
+     * each file that loads pinned to its contents ({@link #pins}: those on disk already, before the decision, so that
+     * what the gate decided on is what is pinned, {@link #same}), under its contents' key ({@link #keyed}); and, if a
+     * lease follows, kept as what was decided ({@link #decided}).
+     */
+    private Found decideAndFind(Gating g, Resolved r, Gate.Kind kind, boolean leases) {
+        Map<Path, Pinned> before = before(r);
+        decide(g.gate(), r, kind);
+        Found f = models.find(r);
+        Map<String, Path> at = loadsFrom(f, r);
+        Resolved on = onDisk(g.gate(), r, kind, at);
+        Map<Path, Pinned> pins = same(on, before, pins(on, at));
+        StringBuilder identity = new StringBuilder(f.use().toString());
+        on.files().forEach(x -> identity.append(' ').append(x.role()).append('=').append(pins.get(at.get(x.role())).sha256()));
+        synchronized (decided) {
+            Found k = keyed(f, identity.toString(), leases);
+            if (leases) {
+                decided.put(k, new Decided(on, pins));
+                prune();
+            }
+            return k;
+        }
+    }
+
+    /** {@code r}'s files pinned ({@link #pins}) before the decision on it, if all are on disk; else none. */
+    private Map<Path, Pinned> before(Resolved r) {
+        if (!r.onDisk()) return Map.of();
+        Map<String, Path> at = new LinkedHashMap<>();
+        r.files().forEach(x -> at.put(x.role(), x.onDisk().orElseThrow()));
+        return pins(r, at);
+    }
+
+    /**
+     * {@code after}, once each file pinned {@code before} the decision has the SHA-256 it had then: a file rewritten
+     * while it was decided on is refused, not pinned to contents no decision saw.
+     */
+    private static Map<Path, Pinned> same(Resolved r, Map<Path, Pinned> before, Map<Path, Pinned> after) {
+        before.forEach((p, pin) -> {
+            Pinned now = after.get(p);
+            if (now == null || !now.sha256().equals(pin.sha256())) throw changed(r, p);
+        });
+        return after;
+    }
+
+    /**
+     * Where each file of {@code r} loads from, by role: the model found's own files, and a split GGUF's later files
+     * beside its first, by name, where its engine opens them.
+     */
+    private static Map<String, Path> loadsFrom(Found f, Resolved r) {
+        Map<String, Path> at = new LinkedHashMap<>();
+        Path main = f.files().get(r.files().getFirst().role());
+        for (Resolved.File file : r.files()) {
+            Path p = f.files().get(file.role());
+            at.put(file.role(), p != null ? p : main.resolveSibling(Path.of(file.path().orElse(file.role())).getFileName()));
+        }
+        return at;
+    }
+
+    /**
+     * {@code r} with each file downloaded since it was resolved on disk, where {@code at} has it; decided on again, before
+     * any is opened, when one of them had no SHA-256 until then (a file the Hub keeps in git: decided on before by its
+     * repo, commit and path), so that a rule on contents ({@link Resolved.File#contentId()}) holds for it too.
+     */
+    private static Resolved onDisk(Gate g, Resolved r, Gate.Kind kind, Map<String, Path> at) {
+        if (r.onDisk()) return r;
+        Resolved now = r.downloaded(at);
+        if (r.files().stream().anyMatch(x -> x.contentId().isEmpty())) decide(g, now, kind);
+        return now;
+    }
+
+    /**
+     * Each file of {@code r}, all on disk, by the path it loads from: its contents' SHA-256 ({@link Resolved.File#sha256()},
+     * which checks a git-kept file's git hash, and a copy's bytes against its id, in the read), and, for a file whose
+     * SHA-256 was known without reading it but that isn't the blob named for it, its bytes checked against that SHA-256.
+     *
+     * @throws GateRefusedException for a file that isn't what was resolved: changed since
+     */
+    private Map<Path, Pinned> pins(Resolved r, Map<String, Path> at) {
+        Map<Path, Pinned> out = new LinkedHashMap<>();
+        for (Resolved.File file : r.files()) {
+            Path p = at.get(file.role());
+            String sha;
+            try { sha = file.sha256().orElseThrow(); }
+            catch (java.io.UncheckedIOException e) {
+                if (e.getCause() instanceof HubException h && h.reason() == HubException.Reason.CHECKSUM_MISMATCH)
+                    throw changed(r, p);
+                throw e;
+            }
+            Path real = real(p);
+            boolean blob = sha.equals(file.knownSha256()) && real.getFileName().toString().equals(sha);
+            if (!blob && !models.hashes().sha256(p).equals(sha)) throw changed(r, p);
+            out.put(p, new Pinned(real, sha, !blob));
+        }
+        return out;
+    }
+
+    /** {@link #warm}'s find of a model it was started with: decided on as a load first, where there is a gate. */
+    private Found warmFind(String name, Capability use) {
+        Gating g = gating();
+        return g.gate() == null ? models.find(name, use, true)
+                : decideAndFind(g, models.resolve(name, use, true), Gate.Kind.LOAD, true);
+    }
+
+    /**
+     * With a gate, {@code kind} decided again on what the model found was decided on when it was found: a host's
+     * {@link #load(Found)} and {@link #pin(Found)}, and a call's pin ({@link #pinsOnCall}). A model no decision found
+     * is refused.
+     */
+    private void decideFor(Found f, Gate.Kind kind) {
+        Gate g = gating().gate();
+        if (g == null) return;
+        Decided d;
+        synchronized (decided) { d = decided.get(f); }
+        if (d == null) throw notDecided(f);
+        decide(g, d.model(), kind);
+    }
+
+    /**
+     * The model by this name, with its files, if they are on disk, for what they say of it to be read (its sizes, voices,
+     * contexts, facts, its GGUF's header): without a gate, as {@link LocalModels#onDiskWithFiles} finds it; with one,
+     * resolved, INFO decided on it, and found with exactly the files decided on, each checked as a lease checks it
+     * ({@link #same}): null where it can't be resolved, or isn't wholly on disk, and so has nothing to say of it.
+     *
+     * @throws GateRefusedException as the gate refuses it, or for a file changed while it was decided on
+     */
+    private Found informed(String id, Capability use) {
+        Gating g = gating();
+        if (g.gate() == null) return models.onDiskWithFiles(id, use).orElse(null);
+        Resolved r;
+        Map<Path, Pinned> before;
+        try {
+            r = models.resolve(id, use, false);
+            if (!r.onDisk()) return null;
+            before = before(r);
+        } catch (GateRefusedException e) { throw e;
+        } catch (RuntimeException e) { return null; }
+        decide(g.gate(), r, Gate.Kind.INFO);
+        same(r, before, before(r));
+        return models.foundOnDisk(r);
+    }
+
+    /**
+     * Whether what the pool holds under this pool key may be told of: with a gate, INFO decided on the model as it was
+     * decided on when it was found (the model kept for the key, as it was resolved, by the name the key is told by,
+     * {@link NoRoomException#told}), so that the answer doesn't hang on its files still being there; true without a
+     * gate. For a host that names the pool's models to a caller beyond what it asked for (a refusal's holders): false
+     * where no model is kept for the key, so that a model is told of only when the gate has said it may be.
+     *
+     * @throws GateRefusedException as the gate refuses it, or fails to decide
+     */
+    public boolean mayInform(String poolKey) {
+        Gate g = gating().gate();
+        if (g == null) return true;
+        String id = NoRoomException.id(LocalModels.variantOf(poolKey));
+        Resolved r;
+        synchronized (decided) {
+            r = decided.entrySet().stream().filter(d -> d.getKey().key().equals(poolKey) && d.getKey().id().equals(id))
+                    .map(d -> d.getValue().model()).findFirst().orElse(null);
+        }
+        if (r == null) return false;
+        decide(g, r, Gate.Kind.INFO);
+        return true;
+    }
+
+    /**
+     * What gives, for each load's report, what tells whether it may name a model the load unloaded to the call's
+     * caller, by its pool key: by default, {@link #mayInform}, a gate's refusal or failure to decide a no
+     * ({@link #reportsUnloaded}).
+     */
+    private volatile java.util.function.Supplier<? extends java.util.function.Predicate<String>> tellsUnloaded =
+            () -> this::mayInform;
+
+    /**
+     * Sets what gives, for each load's report ({@link #report}), what tells whether it may name a model the load
+     * unloaded to the caller of the call bound on the thread, by its pool key: a host that keeps its own account of what
+     * its callers may know of (Fornax4j Server, as its errors name holders), so that a report names the models a refusal
+     * would. Asked once a report, on the call's thread, and only for a load that unloaded something; the predicate it
+     * gives is asked of each model in the order unloaded, so that one that stops deciding after a failure (a policy that
+     * is down) holds the load up once, not once a model. A model it says no to is left out; once it throws, so are the
+     * rest, unasked. By default {@link #mayInform}: every model without a gate.
+     */
+    public void reportsUnloaded(java.util.function.Supplier<? extends java.util.function.Predicate<String>> perReport) {
+        this.tellsUnloaded = Objects.requireNonNull(perReport, "perReport");
+    }
+
+    /**
+     * The report of a load the pool has begun for the model {@code id} ({@link ModelPool.Loading}), as fornax-api's
+     * callers are told it, in-process and by a server alike: the models it unloaded by id ({@link NoRoomException#told}
+     * names them so), a variant by the model it is a variant of, and two of the same model as one, its bytes summed;
+     * those its caller may not know of left out ({@link #reportsUnloaded}). The one place a pool's load becomes a
+     * {@link org.fornax4j.api.LoadReport}, for every request that loads.
+     */
+    public org.fornax4j.api.LoadReport report(String id, ModelPool.Loading loading) {
+        Map<String, org.fornax4j.api.LoadReport.Unloaded> byId = new LinkedHashMap<>();
+        java.util.function.Predicate<String> tells = null;
+        for (ModelPool.Unloaded u : loading.unloaded()) {
+            boolean told;
+            try {
+                if (tells == null) tells = tellsUnloaded.get();
+                told = tells.test(u.key());
+            } catch (RuntimeException e) {
+                break;   // what can't be decided isn't told, nor anything after it: each would wait as long
+            }
+            if (!told) continue;
+            String model = NoRoomException.id(LocalModels.variantOf(u.key()));
+            byId.merge(model, new org.fornax4j.api.LoadReport.Unloaded(model, u.bytes(), u.lastLoad()),
+                    (a, b) -> new org.fornax4j.api.LoadReport.Unloaded(model, a.bytes() + b.bytes(),
+                            a.reload() != null ? a.reload() : b.reload()));
+        }
+        return new org.fornax4j.api.LoadReport(id, List.copyOf(byId.values()), loading.expectedLoad());
+    }
+
+    /** {@link LocalModels#gguf} with a gate: the GGUF of the files {@link #informed} decided on, or empty. */
+    private Optional<Path> readable(String id, Capability use) {
+        if (gating.get().gate() == null) return models.onDiskGguf(id, use);   // no gate (yet): no use, as without one
+        Found f = informed(id, use);
+        if (f == null) return Optional.empty();
+        return Optional.ofNullable(f.set() == null ? f.files().values().iterator().next() : f.files().get("gguf"));
+    }
+
+    /**
+     * The model to unload or unpin, decided on as what it resolves to on disk; or, gone from disk while in memory, as
+     * what it was decided on when it was found. Keyed by its name, as the unload takes every model of the name.
+     */
+    private Found releasing(Gating g, String name, Capability use, LocalProvider.Action action) {
+        Found f = inMemoryOrDownloaded(name, use);
+        Resolved r;
+        try { r = models.resolve(name, use, false); }
+        catch (RuntimeException e) {
+            String key = poolKey(f.key());
+            synchronized (decided) {
+                r = decided.entrySet().stream().filter(d -> d.getKey().key().equals(key)).map(d -> d.getValue().model())
+                        .findFirst().orElseThrow(() -> e);
+            }
+        }
+        Gate.Kind kind = action == LocalProvider.Action.UNLOAD ? Gate.Kind.UNLOAD : Gate.Kind.UNPIN;
+        decide(g.gate(), r, kind);
+        return f;
+    }
+
+    /**
+     * The model found, under the pool key of its contents ({@code identity}: its use and each file's SHA-256): the key
+     * of the first name it was found by, so that two names for the same files share one loaded model (the other name
+     * then lists and unloads it by that key: {@link #poolKey}); and for a name found before for other contents (a new
+     * commit, a file rewritten), a key of its own after the name's ({@link LocalModels#VARIANT}), so that it never
+     * leases the older load. Only with a gate: without, a model is keyed by its name, as it always was. Kept only if
+     * {@code keep} (a lease follows): else the keys are looked up, and a key not there yet is worked out as it would be
+     * and not kept, the key the name leads to left as it is (an estimate's, which leases nothing). Under
+     * {@link #decided}'s lock.
+     */
+    private Found keyed(Found f, String identity, boolean keep) {
+        String key;
+        if (keep) {
+            key = keys.computeIfAbsent(identity, i -> {
+                String k = identities.putIfAbsent(f.key(), i) == null ? f.key()
+                        : f.key() + LocalModels.VARIANT + "content " + contents.incrementAndGet() + ")";
+                identities.putIfAbsent(k, i);
+                return k;
+            });
+            if (key.equals(f.key())) shared.remove(f.key());
+            else shared.put(f.key(), key);
+        } else {
+            key = keys.get(identity);
+            if (key == null)   // contents no key has: the name's own key if no contents have it, else one nothing has
+                key = !identities.containsKey(f.key()) ? f.key() : f.key() + LocalModels.VARIANT + "content not kept)";
+        }
+        return key.equals(f.key()) ? f : new Found(key, f.id(), f.use(), f.files(), f.set());
+    }
+
+    /**
+     * The pool key a model's own key ({@link LocalModels#key}) leads to: with a gate, the key of the contents its name
+     * was last found with ({@link #keyed}), which another name may have loaded; else, and without a gate, the key itself.
+     * What a host looks a model up in the pool by ({@link ModelPool#entries}), to find the one its name shares.
+     */
+    public String poolKey(String key) {
+        synchronized (decided) { return shared.getOrDefault(key, key); }
+    }
+
+    /**
+     * Keeps what is kept of decisions bounded, under {@link #decided}'s lock: past {@link #decisionsKept}, those of
+     * models not in the pool go first, the least recently used first (a model found and not leased since is found again
+     * by its next call); past twice as many, any. The keys, and names sharing them, go with the last decision and pool
+     * entry that holds them.
+     */
+    private void prune() {
+        if (decided.size() <= decisionsKept) return;
+        Set<String> live = new java.util.HashSet<>();
+        pool.entries().forEach(e -> live.add(e.key()));
+        for (var it = decided.keySet().iterator(); decided.size() > decisionsKept && it.hasNext(); )
+            if (!live.contains(it.next().key())) it.remove();
+        for (var it = decided.keySet().iterator(); decided.size() > 2 * decisionsKept && it.hasNext(); ) {
+            it.next();
+            it.remove();
+        }
+        Set<String> names = new java.util.HashSet<>();
+        decided.keySet().forEach(x -> {
+            live.add(x.key());
+            names.add(LocalModels.key(x.use(), x.id()));
+        });
+        identities.keySet().retainAll(live);
+        keys.values().retainAll(live);
+        shared.values().retainAll(live);
+        shared.keySet().retainAll(names);
+    }
+
+    /**
+     * The lease's check ({@link LocalModels#admit}), of every lease and pin through {@link #models()}: a use, so that no
+     * gate is set after it ({@link #gating()}). With a gate, the model was found for a decision here, or is a variant of
+     * one ({@link #variant}), and each file that loads is the one decided on ({@link #check}); with none, nothing.
+     *
+     * @throws GateRefusedException for a model no decision found, or a file that isn't the one decided on
+     */
+    private Found admit(Found f) {
+        Gate g = gating().gate();
+        if (g == null) return f;
+        Decided d;
+        synchronized (decided) { d = decided.get(f); }
+        Found leased = f;
+        if (d == null) {
+            Variant v = variant(g, f);
+            if (v != null) {
+                d = v.decided();
+                leased = v.found();
+            }
+        }
+        if (d == null) throw notDecided(f);
+        check(d);
+        return leased;
+    }
+
+    /**
+     * Each file decided on is the one decided on still: by where its path leads, for a blob of the Hub cache, and by its
+     * SHA-256 for any other, hashed again only if it has changed since (as {@link FileHashes} tells), as for a blob
+     * whose path now leads elsewhere.
+     */
+    private void check(Decided d) {
+        for (var e : d.files().entrySet()) {
+            Pinned p = e.getValue();
+            if (!p.always() && real(e.getKey()).equals(p.real())) continue;
+            if (!models.hashes().sha256(e.getKey()).equals(p.sha256())) throw changed(d.model(), e.getKey());
+        }
+    }
+
+    /** What {@link #variant} decided: the variant's files as pinned, and the variant as it is leased. */
+    private record Variant(Decided decided, Found found) {}
+
+    /**
+     * What was decided for a variant of a model decided on ({@link Found#withFile}: an image set with another text
+     * encoder): the file in place of the model's own decided on now by {@code g}, at this lease, as a file run beside the
+     * model ({@link Gate.Kind#RUN}, no use), and pinned to its contents with the model's other files; with the variant
+     * keyed by those contents too ({@link LocalModels#variantKey(String, String, Path, String)}), so that the file
+     * rewritten where it is loads anew rather than lease the load of what it was. Null for no such model.
+     */
+    private Variant variant(Gate g, Found f) {
+        int at = f.key().lastIndexOf(LocalModels.VARIANT);
+        if (at < 0) return null;
+        String base = f.key().substring(0, at);
+        Found of = null;
+        Decided d = null;
+        synchronized (decided) {
+            for (var e : decided.entrySet()) {
+                Found b = e.getKey();
+                if (b.key().equals(base) && b.id().equals(f.id()) && b.files().keySet().equals(f.files().keySet())
+                        && b.files().entrySet().stream().filter(x -> !x.getValue().equals(f.files().get(x.getKey()))).count() == 1) {
+                    of = b;
+                    d = e.getValue();
+                    break;
+                }
+            }
+        }
+        if (d == null) return null;
+        Found model = of;
+        String role = f.files().keySet().stream().filter(k -> !model.files().get(k).equals(f.files().get(k))).findFirst().orElseThrow();
+        Path file = f.files().get(role);
+        Resolved beside = models.resolveFile(role, file);
+        decide(g, beside, Gate.Kind.RUN);
+        Map<Path, Pinned> pinned = pins(beside, Map.of(role, file));
+        Map<Path, Pinned> files = new LinkedHashMap<>(d.files());
+        files.remove(model.files().get(role));
+        files.putAll(pinned);
+        Pinned p = pinned.get(file);
+        return new Variant(new Decided(d.model(), files), new Found(LocalModels.variantKey(base, role, p.real(), p.sha256()),
+                f.id(), f.use(), f.files(), f.set()));
+    }
+
+    private static GateRefusedException notDecided(Found f) {
+        return new GateRefusedException(null, null, f.id() + " wasn't found for a decision here: find it through the "
+                + "runtime (a call, forCall, manage) before it is leased");
+    }
+
+    private static GateRefusedException changed(Resolved r, Path file) {
+        return new GateRefusedException(r, null, r.name() + ": " + file + " isn't the file decided on: it has changed since");
+    }
+
+    private static Path real(Path p) {
+        try { return p.toRealPath(); }
+        catch (IOException e) { throw new java.io.UncheckedIOException(p + ": " + e.getMessage(), e); }
     }
 
     /** Unloads every model, once the calls holding them (which their providers stopped) give them back. */
@@ -1046,19 +1876,37 @@ public final class LocalRuntime implements AutoCloseable {
      * a catalogue alias, an embedding model known by name, or an {@code org/name[@revision][:TAG]} reference, by
      * {@code fornax pull}'s rules ({@link LocalModels#downloadable}); or joins its download under way. Once on disk, the
      * model is served as if this were started with it ({@link LocalModels#requested}), downloads allowed or not: asking
-     * is the consent a request that quietly fetched a model wouldn't have.
+     * is the consent a request that quietly fetched a model wouldn't have. With a {@link Gate}, decided on first, and
+     * downloaded at the commit and files decided on ({@link LocalModels#pinned}): a file the Hub gives with another hash
+     * by then is refused ({@link HubException} of {@code CHECKSUM_MISMATCH}), as is a download under way of other files.
      *
      * @return the download, or null when the model is on disk already (and is served from now on)
      * @throws IllegalArgumentException for a path or a URL
      * @throws UnknownModelException    for a name that names no model, or a reference that isn't on the Hub
      * @throws IOException              as the hub's plan throws: {@link HubException} for too little disk
      *                                  ({@code DISK_SPACE}), a gated repo, offline
+     * @throws java.io.UncheckedIOException with a gate, when the Hub or the disk fails resolving it for the gate
+     * @throws GateRefusedException     as the gate refuses it
      */
     public Downloads.Download download(String name) throws IOException {
         ModelSet set = models.downloadable(name);
+        Gate g = gating().gate();
+        Resolved r = null;
+        if (g != null) {
+            r = models.resolveDownload(set, models.use(name));
+            decide(g, r, Gate.Kind.DOWNLOAD);
+            set = models.pinned(r);   // the commit and files decided on, however the name's revision moves since
+        }
         // served once on disk, before the download ends: a client following it never finds the model gone in between
         Downloads.Download d = downloads.start(set, settings.hub(), s -> requested(s.id()));
         if (d == null) requested(set.id());
+        else if (g != null && !d.set().equals(set))   // joined one under way, of other files than those decided on
+            throw new GateRefusedException(r, Gate.Kind.DOWNLOAD, name + " is being downloaded already, at other files "
+                    + "than those decided on");
+        if (g != null && d != null) {   // kept while Downloads keeps the download: under way, or failed
+            downloading.keySet().removeIf(id -> downloads.status(id).isEmpty());
+            downloading.put(set.id(), r);
+        }
         return d;
     }
 
@@ -1094,6 +1942,60 @@ public final class LocalRuntime implements AutoCloseable {
         return ModelRef.tryParse(n).map(ModelRef::toString).orElse(n);
     }
 
+    /**
+     * Cancels the download of this id under way ({@link Downloads#cancel}), as a host's cancel and fornax-api's
+     * {@code Download.cancel} ask; with a gate, decided on first, as what a download of the id fetches: what its
+     * {@link #download} was decided on, without asking the Hub; else (a download it no longer keeps) what the id names
+     * now, resolved as {@link #download} resolves it.
+     *
+     * @return the download cancelled; empty for none under way
+     * @throws IOException as {@link #download} throws it, resolving what the id names for the gate; an
+     *                     {@link java.io.UncheckedIOException} for the Hub or the disk failing then, as there
+     */
+    public Optional<Downloads.Download> cancel(String id, boolean discardPartial) throws IOException {
+        Gating g = gating();
+        if (g.gate() != null) {
+            Resolved r = downloading.get(id);   // before whether it is under way: one ending meanwhile is decided on so
+            var active = downloads.active(id);
+            if (r == null || active.isPresent() && !active.get().set().equals(models.pinned(r))) {
+                ModelSet set = active.isPresent() ? active.get().set() : models.downloadable(id);
+                r = models.resolveDownload(set, models.use(id), true);   // a cancel fetches nothing: the pins, not the Hub
+            }
+            decide(g.gate(), r, Gate.Kind.CANCEL);
+        }
+        return downloads.cancel(id, discardPartial);
+    }
+
     /** The downloads asked for here: those under way, and the last failure of each that failed. */
     public Downloads downloads() { return downloads; }
+
+    // ---- imports ----
+
+    /**
+     * Imports a model file the caller has on disk into its hub's cache ({@link FornaxHub#importFile}): a catalogue id,
+     * or a pinned reference to one of the catalogue's files ({@link FornaxHub#importable}), whose pin alone says what
+     * the file must be. Listed as the model's download while it places bytes, its failure kept as a download's is
+     * ({@link Downloads#importing}). Once the cache has the model ({@code WRITTEN} or {@code PRESENT}), it is served as
+     * one downloaded here is ({@link #requested}). With a {@link Gate}, decided on first, before the file is looked at,
+     * as a download of it is ({@link Gate.Kind#DOWNLOAD}): it fills the cache as one does. Decided on the catalogue's
+     * pins alone, never asking the Hub, so an offline machine imports too. Nothing is loaded.
+     *
+     * @throws IllegalArgumentException as {@link FornaxHub#importable} and {@link FornaxHub#importFile} refuse a name or
+     *                                  a file
+     * @throws IOException              as {@link FornaxHub#importFile} throws: {@link HubException} for bytes that
+     *                                  aren't the catalogue's, a linked folder in the cache, or too little disk
+     * @throws GateRefusedException     as the gate refuses it
+     */
+    public ImportResult importModel(String name, Path file) throws IOException {
+        ModelSet set = settings.hub().importable(name);
+        Gate g = gating().gate();
+        if (g != null) decide(g, models.resolveDownload(set, models.use(set.id()), true), Gate.Kind.DOWNLOAD);   // the pins alone
+        long size = -1;
+        try { if (file != null && file.isAbsolute()) size = java.nio.file.Files.size(file); }
+        catch (IOException e) { /* the import says what is wrong with it */ }
+        ImportResult r = downloads.importing(set, settings.hub(), size, placed -> settings.hub().importFile(set, file, placed));
+        if (r.outcome() == org.fornax4j.api.ModelImport.Outcome.WRITTEN || r.outcome() == org.fornax4j.api.ModelImport.Outcome.PRESENT)
+            requested(set.id());
+        return r;
+    }
 }

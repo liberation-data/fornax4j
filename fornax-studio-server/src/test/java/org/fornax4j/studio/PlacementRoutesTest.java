@@ -87,8 +87,7 @@ class PlacementRoutesTest {
      * shows, and nothing runs here instead (fornax4j#417); what only reads stays open.
      */
     @Test void withAServerWhatHasNoRemotePathIsRefusedBeforeItsBodyIsRead() throws Exception {
-        String[][] refused = {{"/api/video", "video"}, {"/api/hub/token", "hubToken"}};
-        for (String[] r : refused) assertNotSupported("POST", r[0], "not json", r[1]);
+        assertNotSupported("POST", "/api/hub/token", "not json", "hubToken");
         assertNotSupported("POST", "/api/hub/token", "{\"token\": \"hf_x\"}", "hubToken");
         assertEquals(Json.obj("tokenSet", false), Json.object(call("GET", "/api/hub", null).body()), "no token was set");
         assertEquals(200, call("GET", "/api/models", null).statusCode());
@@ -273,6 +272,21 @@ class PlacementRoutesTest {
         assertEquals(400, off.statusCode(), off.body());
     }
 
+    /**
+     * With no server, splitting a track into stems is refused, in words that say what runs it (fornax4j#1031): Studio's
+     * own pool has no stems engine yet.
+     */
+    @Test void withNoServerStemsAreRefusedSayingWhatRunsThem() throws Exception {
+        serve(Placement.here());
+        var r = call("POST", "/api/stems", "{\"model\": \"stems:htdemucs\", \"audio\": \"\"}");
+        assertEquals(409, r.statusCode(), r.body());
+        var refusal = Json.object(r.body());
+        assertEquals(Features.NEEDS_SERVER_CODE, refusal.get("code"));
+        assertEquals("stems", refusal.get("feature"));
+        assertTrue(String.valueOf(refusal.get("error")).contains("Settings → Other apps"), r.body());
+        assertEquals(0, remote.requests.get(), "no server was asked");
+    }
+
     /** With no server, models here off refuse every model, a 400 rather than a feature not supported. */
     @Test void withNoServerAndLocalOffEveryModelIsRefused() throws Exception {
         serve(new Placement(null, null, false, false));
@@ -283,6 +297,10 @@ class PlacementRoutesTest {
         assertEquals(400, call("POST", "/api/models/load", "{\"id\": \"" + OTHER + "\"}").statusCode());
         String image = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1}").body();
         assertTrue(event(image, "error").get("message").toString().contains("FORNAX_LOCAL=off"), image);
+        // with upsample it is refused before the stream, and ahead of the upsampler's files (flux2-klein has none)
+        var upsampled = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"upsample\": true}");
+        assertEquals(400, upsampled.statusCode(), upsampled.body());
+        assertTrue(String.valueOf(Json.object(upsampled.body()).get("error")).contains("FORNAX_LOCAL=off"), upsampled.body());
         assertFalse(studio.isLoaded(OTHER));
         assertEquals(0, remote.requests.get(), "no server was asked");
     }
@@ -318,8 +336,8 @@ class PlacementRoutesTest {
         assertEquals(Catalog.MEDGEMMA_FREQUENCY_PENALTY, remote.chats.getFirst().get("frequency_penalty"));
     }
 
-    /** With a schema the JSON is constrained, and a count-based penalty would shift its repeated digits: none is sent. */
-    @Test void inspectWithASchemaSendsNoFrequencyPenalty() throws Exception {
+    /** With a schema the JSON is constrained, and a count-based penalty would shift its repeated digits: 0 is sent. */
+    @Test void inspectWithASchemaSendsAFrequencyPenaltyOfZero() throws Exception {
         remote.served = Map.of("medgemma-4b", List.of("chat", "vision"));
         remote.pieces = List.of("{\"total\": 1}");
         var png = new ByteArrayOutputStream();
@@ -328,7 +346,7 @@ class PlacementRoutesTest {
         call("POST", "/api/inspect", "{\"model\": \"vision:medgemma-4b\", \"prompt\": \"Read it.\","
                 + "\"schema\": {\"type\": \"object\", \"properties\": {\"total\": {\"type\": \"number\"}}},\"image\": \"" + url + "\"}");
         assertNotNull(remote.chats.getFirst().get("response_format"));
-        assertNull(remote.chats.getFirst().get("frequency_penalty"));
+        assertEquals(0.0, ((Number) remote.chats.getFirst().get("frequency_penalty")).doubleValue());
     }
 
     /** An OCR read and a schema filled from it, both on the server, each step saying where it ran. */
@@ -549,6 +567,31 @@ class PlacementRoutesTest {
         assertNotNull(plain.get("warning"), plain.toString());
         assertEquals(400, call("POST", "/api/placement/check", "{\"url\": 7}").statusCode());
         assertEquals(400, call("POST", "/api/placement/check", "{\"url\": \"ftp://x\", \"key\": \"fxk_k\"}").statusCode());
+    }
+
+    /**
+     * The check asks a server on this machine directly, the JVM's proxy selector never asked about it, as fornax-api's
+     * client never asks it of such a server; a server elsewhere it asks through the selector as it is at each check,
+     * as Settings may name either to the one client. The first selector is set before the route's client is made, as
+     * that client would otherwise take it as its own.
+     */
+    @Test void theCheckRouteAsksAServerOnThisMachineDirectlyAndOneElsewhereThroughTheProxySelector() throws Exception {
+        Duration before = Placement.checkTimeout;
+        Placement.checkTimeout = Duration.ofMillis(300);   // the route's client connects within it: made by serve
+        try {
+            var said = new String[1];
+            var here = RecordingProxySelector.during(() -> {
+                serveSettings();
+                return said[0] = call("POST", "/api/placement/check", "{\"url\": \"" + remote.url() + "\"}").body();
+            });
+            assertEquals("ok", Json.object(said[0]).get("status"), said[0]);
+            assertFalse(here.askedAbout(URI.create(remote.url()).getPort()), here.asked.toString());
+            var elsewhere = RecordingProxySelector.during(() -> call("POST", "/api/placement/check",
+                    "{\"url\": \"http://192.0.2.1:9\"}"));   // TEST-NET: nothing answers
+            assertTrue(elsewhere.askedAbout(9), elsewhere.asked.toString());
+        } finally {
+            Placement.checkTimeout = before;
+        }
     }
 
     /** Of a server's answer that isn't a list of models, only its status is said: never its body, error or not. */

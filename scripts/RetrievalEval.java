@@ -17,9 +17,9 @@ import java.util.stream.Stream;
  * numbers in the embeddings guide come from it.
  *
  * <pre>
- * ./gradlew :fornax-api:jar :fornax-core:jar :fornax-llama:jar
+ * ./gradlew :fornax-api:jar :fornax-gpu-arbiter:jar :fornax-core:jar :fornax-llama:jar
  * java --enable-native-access=ALL-UNNAMED -Dfornax.library.path=$PWD/build/native/linux-x86_64-vulkan \
- *     -cp fornax-api/build/libs/fornax-api-VERSION.jar:fornax-core/build/libs/fornax-core-VERSION.jar:fornax-llama/build/libs/fornax-llama-VERSION.jar \
+ *     -cp fornax-api/build/libs/fornax-api-VERSION.jar:fornax-gpu-arbiter/build/libs/fornax-gpu-arbiter-VERSION.jar:fornax-core/build/libs/fornax-core-VERSION.jar:fornax-llama/build/libs/fornax-llama-VERSION.jar \
  *     scripts/RetrievalEval.java embed qwen3|gemma MODEL.gguf
  * java ... scripts/RetrievalEval.java rerank QWEN3_EMBEDDING.gguf RERANKER.gguf...
  * </pre>

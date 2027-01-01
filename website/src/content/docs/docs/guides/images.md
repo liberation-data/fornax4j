@@ -110,6 +110,19 @@ server's `revised_prompt`). The upsampler must be on disk already: a request nev
 flux3-klein --with pup` first; one that isn't there is refused as an unknown model, and a model without an upsampler
 refuses the request.
 
+Fornax4j Studio's backend takes it as `"upsample": true` on `POST /api/image`, here or on a server. Its model list gives
+a preset whose set has an upsampler the default `upsampler`: `onDisk`, `sizeBytes` (its files', once each is on disk or
+part-downloaded, else null), `pull` (the body `POST /api/models/pull` takes to get it, `{"id": "flux3-klein", "with":
+["pup"]}`), `command` (`fornax pull flux3-klein --with pup`), and its `title` and `license`, to show before it
+downloads; with a server, `onDisk`, `sizeBytes` and `pull` are null, as Studio can't read the server's disk. On this
+computer a model without an upsampler is a 400 and an upsampler not on disk a 404 before anything loads; the stream then
+sends a status `upsampling`, and `done` has `revisedPrompt`, the caption drawn from, as the model wrote it (null when
+not upsampled). Requests upsample one at a time, the others waiting their turn in the order they asked, and the
+upsampler's memory is refused, not waited for, when the budget can't make room for it beside a model in use. A page
+that leaves while its request waits gives up its turn, and one that leaves while the upsampler runs, which can't be
+stopped once begun, has no image model loaded for it once the upsampler answers: on Linux and macOS a closed connection
+is seen within about a tenth of a second; elsewhere only once a keep-alive to it fails, up to half a minute later.
+
 From Java, `PromptUpsampler` (fornax-sd) asks it through any vision chat, such as a `LlamaModel` loaded with its GGUF and
 projector, or loads, asks and frees it in one call (`PromptUpsampler.upsample(files, request, references, loader)`,
 with `PromptUpsampler.files(set, hub)` finding its files on disk and `PromptUpsampler.LLAMA` loading it in llama.cpp);

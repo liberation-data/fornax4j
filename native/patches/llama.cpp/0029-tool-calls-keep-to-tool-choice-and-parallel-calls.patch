@@ -11,7 +11,7 @@ mandatory but let any text come before them, up to the first call's marker. A mo
 its end of turn refused by the grammar, until max_tokens, and never called anything: Qwen3 4B asked to say hello with
 two tools required wrote a greeting and then a made-up next turn. A required call now comes first, after any reasoning.
 
-Upstream master (2026-12-09) has both as they were here. Tested by fornax/src/test/.../ChatContract (in-process and
+Upstream master (2026-12-18) has both as they were here. Tested by fornax/src/test/.../ChatContract (in-process and
 remote, Qwen3 4B) and native/test/tool_grammar.sh, on llama.cpp's copy of Qwen3's template, with no model.
 
 --- a/common/chat-auto-parser-generator.cpp
@@ -19,7 +19,7 @@ remote, Qwen3 4B) and native/test/tool_grammar.sh, on llama.cpp's copy of Qwen3'
 @@ -226,7 +226,9 @@
              format.per_call_start, format.per_call_end, inputs.tools, inputs.parallel_tool_calls,
              inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED, name_field, args_field, format.tools_array_wrapped,
-             format.fun_name_is_key, format.id_field, format.gen_id_field, format.parameter_order, format.openai_wrapper_trigger);
+             format.fun_name_is_key, format.id_field, format.gen_id_field, format.parameter_order, format.openai_wrapper_trigger, inputs.tool_choice);
 -        tools_parser = p.trigger_rule("tool-calls", p.one_or_more(single_tool_parser + p.space()));
 +        // Fornax: one call a turn unless parallel calls are allowed, as standard_json_tools keeps to within a section
 +        tools_parser = p.trigger_rule("tool-calls", inputs.parallel_tool_calls ? p.one_or_more(single_tool_parser + p.space())

@@ -8,21 +8,35 @@ for a small model on a borderline input (#875). llama-server's prompt cache does
 
 The cache now keeps a bit per cell: whether its V is known to be zero, as a buffer is when allocated. Writing a cell
 clears it; however a cell is then freed (seq_rm, seq_keep, clear(false), a sliding-window purge), the next graph that
-reads it (inside n_kv) zeroes its V with a set_rows from a filled tensor, after the one that writes the ubatch's V
-(which backends fuse with the op making V, so it must stay as it is): the v_idxs input gets the cells to zero after the
-ubatch's, and a graph is reused only with as many. So a batch reads the same masked contents as a fresh cache and a
+reads it (inside n_kv) zeroes its V with a set_rows from a graph input of zeros, after the one that writes the ubatch's
+V (which backends fuse with the op making V, so it must stay as it is): the v_idxs input gets the cells to zero after
+the ubatch's, and a graph is reused only with as many. So a batch reads the same masked contents as a fresh cache and a
 request scores alike either way, on every backend. The zeroing runs in the graph, in order with the decode on the
-device; its zeros are a tensor in the graph's compute buffer, a row for each cell it zeroes (not reserved: the buffer
-grows when a graph zeroes many). K needs nothing: a masked cell's score is -inf before the softmax. Decide's batch costs
-1-3% more for it. Upstream could take this as an option of the memory, for results that don't depend on what the cache
-held. Tested on the CPU, on a made-up model, by native/test/zeroed_cells.sh (a V of inf in the freed cells, which the
-CPU makes NaN when they aren't zeroed); native/test/wmma_zero_operand.sh shows the rounding itself on an RDNA GPU.
+device; its zeros are an input, set to zero on the host with the indices, n_embd_v_gqa_max floats for each cell it
+zeroes and shared by the cache's layers (not reserved: the buffer grows when a graph zeroes many). K needs nothing: a
+masked cell's score is -inf before the softmax. Decide's batch costs 1-3% more for it. Upstream could take this as an
+option of the memory, for results that don't depend on what the cache held. Tested on the CPU, on a made-up model, by
+native/test/zeroed_cells.sh (a V of inf in the freed cells, which the CPU makes NaN when they aren't zeroed);
+native/test/wmma_zero_operand.sh shows the rounding itself on an RDNA GPU.
+
+The zeros are an input rather than an op that makes them (a GGML_OP_FILL on a new tensor, at first), because such an
+op depends on nothing in the graph and a backend's reordering is free to move it. Vulkan's graph_optimize
+(ggml-vulkan.cpp:17402 at the pin, its first pass: any node independent of those still to run, within the next 20, is
+pulled forward) put each layer's fill between the previous layer's last ADD and the RMS_NORM of it. ggml_vk_build_graph
+fuses that ADD and RMS_NORM (ADD_RMS_NORM_PARTIALS, ggml-vulkan.cpp:14579) only when the RMS_NORM is the next node and
+has one row, as in a graph of one token; apart, the RMS_NORM sums its squares in another order. So a token decoded with
+cells to zero rounded unlike the same token without (gpt-oss-20b, a kept prompt after two or more freed cells: logits
+apart by 0.19, fornax4j#1138), whatever the freed cells held: a V of 0, 30000, inf or NaN there gave the same logits to
+the last bit, and GGML_VK_DISABLE_FUSION=1 or GGML_VK_DISABLE_GRAPH_OPTIMIZE=1 made them the same as a whole read's.
+The optimizer's second pass keeps a view out from between an ADD and its RMS_NORM (ggml-vulkan.cpp:17581), but its first
+pass doesn't keep other nodes out. An input is no node, so the graph's nodes are in the order they would be without the
+zeroing, apart from the set_rows that zeroes.
 
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 5fef4c4..bf2744c 100644
+index 1db3be8..b167d5e 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -728,6 +728,8 @@ bool llm_graph_input_attn_kv::can_reuse(const llm_graph_params & params) {
+@@ -775,6 +775,8 @@ bool llm_graph_input_attn_kv::can_reuse(const llm_graph_params & params) {
  
      res &= self_k_idxs->ne[0] == params.ubatch.n_tokens;
    //res &= self_v_idxs->ne[0] == params.ubatch.n_tokens; // TODO: need to move this to the unified cache and check there
@@ -31,7 +45,7 @@ index 5fef4c4..bf2744c 100644
  
      res &= can_reuse_attn_mask(self_attn_mask, mctx, params.ubatch, params.cparams);
  
-@@ -784,6 +786,8 @@ bool llm_graph_input_attn_kv_msa::can_reuse(const llm_graph_params & params) {
+@@ -831,6 +833,8 @@ bool llm_graph_input_attn_kv_msa::can_reuse(const llm_graph_params & params) {
      if (self_k_idxs_idx) {
          res &= self_k_idxs_idx->ne[0] == params.ubatch.n_tokens;
      }
@@ -40,7 +54,7 @@ index 5fef4c4..bf2744c 100644
  
      res &= can_reuse_attn_mask(self_attn_mask, this->mctx, params.ubatch, params.cparams);
  
-@@ -874,6 +878,8 @@ bool llm_graph_input_attn_kv_iswa::can_reuse(const llm_graph_params & params) {
+@@ -921,6 +925,8 @@ bool llm_graph_input_attn_kv_iswa::can_reuse(const llm_graph_params & params) {
      if (self_k_idxs && self_k_idxs->buffer) {
          res &= self_k_idxs->ne[0] == params.ubatch.n_tokens;
        //res &= self_v_idxs->ne[0] == params.ubatch.n_tokens; // TODO: need to move this to the unified cache and check there
@@ -49,7 +63,7 @@ index 5fef4c4..bf2744c 100644
      }
  
      if (self_attn_mask.raw && self_attn_mask.raw->buffer) {
-@@ -884,6 +890,8 @@ bool llm_graph_input_attn_kv_iswa::can_reuse(const llm_graph_params & params) {
+@@ -931,6 +937,8 @@ bool llm_graph_input_attn_kv_iswa::can_reuse(const llm_graph_params & params) {
      if (self_k_idxs_swa && self_k_idxs_swa->buffer) {
          res &= self_k_idxs_swa->ne[0] == params.ubatch.n_tokens;
        //res &= self_v_idxs_swa->ne[0] == params.ubatch.n_tokens; // TODO: need to move this to the unified cache and check there
@@ -58,7 +72,7 @@ index 5fef4c4..bf2744c 100644
      }
  
      if (self_attn_mask_swa.raw && self_attn_mask_swa.raw->buffer) {
-@@ -1300,6 +1308,8 @@ bool llm_graph_input_mem_hybrid::can_reuse(const llm_graph_params & params) {
+@@ -1347,6 +1355,8 @@ bool llm_graph_input_mem_hybrid::can_reuse(const llm_graph_params & params) {
  
      res &= inp_attn->self_k_idxs->ne[0] == params.ubatch.n_tokens;
    //res &= inp_attn->self_v_idxs->ne[0] == params.ubatch.n_tokens; // TODO: need to move this to the unified cache and check there
@@ -67,7 +81,7 @@ index 5fef4c4..bf2744c 100644
  
      res &= can_reuse_attn_mask(inp_attn->self_attn_mask, mctx->get_attn(), params.ubatch, params.cparams);
  
-@@ -1411,6 +1421,9 @@ bool llm_graph_input_mem_hybrid_iswa::can_reuse(const llm_graph_params & params)
+@@ -1460,6 +1470,9 @@ bool llm_graph_input_mem_hybrid_iswa::can_reuse(const llm_graph_params & params)
      if (inp_attn->self_k_idxs && inp_attn->self_k_idxs->buffer) {
          res &= inp_attn->self_k_idxs->ne[0] == params.ubatch.n_tokens;
        //res &= inp_attn->self_v_idxs->ne[0] == params.ubatch.n_tokens; // TODO: need to move this to the unified cache and check there
@@ -77,7 +91,7 @@ index 5fef4c4..bf2744c 100644
      }
  
      res &= can_reuse_attn_mask(inp_attn->self_attn_mask, attn_ctx->get_base(), params.ubatch, params.cparams);
-@@ -1419,6 +1432,9 @@ bool llm_graph_input_mem_hybrid_iswa::can_reuse(const llm_graph_params & params)
+@@ -1468,6 +1481,9 @@ bool llm_graph_input_mem_hybrid_iswa::can_reuse(const llm_graph_params & params)
      if (inp_attn->self_k_idxs_swa && inp_attn->self_k_idxs_swa->buffer) {
          res &= inp_attn->self_k_idxs_swa->ne[0] == params.ubatch.n_tokens;
        //res &= inp_attn->self_v_idxs_swa->ne[0] == params.ubatch.n_tokens; // TODO: need to move this to the unified cache and check there
@@ -87,7 +101,7 @@ index 5fef4c4..bf2744c 100644
      }
  
      res &= can_reuse_attn_mask(inp_attn->self_attn_mask_swa, attn_ctx->get_swa(), params.ubatch, params.cparams);
-@@ -1493,6 +1509,9 @@ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & par
+@@ -1543,6 +1559,9 @@ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & par
      // base tensors may not be allocated if there are no non-SWA attention layers
      if (inp_attn->self_k_idxs && inp_attn->self_k_idxs->buffer) {
          res &= inp_attn->self_k_idxs->ne[0] == params.ubatch.n_tokens;
@@ -97,7 +111,7 @@ index 5fef4c4..bf2744c 100644
      }
  
      res &= can_reuse_kq_mask(inp_attn->self_attn_mask.raw, attn_ctx->get_base(), params.ubatch, params.cparams);
-@@ -1503,6 +1522,9 @@ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & par
+@@ -1553,6 +1572,9 @@ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & par
      // swa tensors may not be allocated if there are no SWA attention layers
      if (inp_attn->self_k_idxs_swa && inp_attn->self_k_idxs_swa->buffer) {
          res &= inp_attn->self_k_idxs_swa->ne[0] == params.ubatch.n_tokens;
@@ -108,7 +122,7 @@ index 5fef4c4..bf2744c 100644
  
      res &= can_reuse_kq_mask(inp_attn->self_attn_mask_swa.raw, attn_ctx->get_swa(), params.ubatch, params.cparams);
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index bb546f7..d1d9619 100644
+index 7acee23..cd93bcc 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -144,6 +144,8 @@ llama_kv_cache::llama_kv_cache(
@@ -139,7 +153,7 @@ index bb546f7..d1d9619 100644
          }
      }
  
-@@ -1134,6 +1141,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
+@@ -1150,6 +1157,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
  void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch & ubatch) {
      // TODO: refactor [TAG_KV_CACHE_SHARE_CELLS]
      if (other) {
@@ -147,7 +161,7 @@ index bb546f7..d1d9619 100644
          return;
      }
  
-@@ -1166,6 +1174,7 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch &
+@@ -1185,6 +1193,7 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch &
              }
  
              cells.pos_set(idx, ubatch.pos[i]);
@@ -155,20 +169,24 @@ index bb546f7..d1d9619 100644
  
              if (ubatch.is_pos_2d() || ubatch.token || hparams.ple_n_heads > 0) {
                  llama_kv_cell_ext ext;
-@@ -1532,6 +1541,20 @@ ggml_tensor * llama_kv_cache::cpy_v(ggml_context * ctx, ggml_tensor * v_cur, ggm
+@@ -1547,6 +1556,24 @@ ggml_tensor * llama_kv_cache::cpy_v(ggml_context * ctx, ggml_tensor * v_cur, ggm
  
      const int64_t n_stream = v->ne[2];
  
 +    // Fornax (#875): v_idxs holds, after the ubatch's, the cells whose stale V this graph zeroes (see v_zero). They are
 +    // zeroed after the ubatch's V is written, so that write stays as it is without them: backends fuse it with the op
-+    // that makes V (Vulkan: RMS_NORM + VIEW + SET_ROWS), and a batch must round V as a request alone does
++    // that makes V (Vulkan: RMS_NORM + VIEW + SET_ROWS), and a batch must round V as a request alone does. The zeros
++    // are a graph input (v_zeros_of), shared by the cache's layers, each reading as many as it needs
 +    const int64_t per    = v_trans ? (int64_t) hparams.n_embd_v_gqa_max() : 1;
 +    const int64_t n_zero = v_idxs->ne[0] / per - n_tokens;
 +    ggml_tensor * zeros     = nullptr;
 +    ggml_tensor * zero_idxs = nullptr;
 +    if (n_zero > 0) {
 +        const int64_t width = v_trans ? 1 : v->ne[0];
-+        zeros     = ggml_fill_inplace(ctx, ggml_new_tensor_2d(ctx, GGML_TYPE_F32, width, n_zero * per), 0.0f);
++        const auto it = v_zeros_of.find(v_idxs);
++        GGML_ASSERT(it != v_zeros_of.end() && it->second && "v_idxs zeroes cells but has no zeros input");
++        GGML_ASSERT(width * n_zero * per <= ggml_nelements(it->second));
++        zeros     = ggml_view_2d(ctx, it->second, width, n_zero * per, width * ggml_element_size(it->second), 0);
 +        zero_idxs = ggml_view_1d(ctx, v_idxs, n_zero * per, n_tokens * per * v_idxs->nb[0]);
 +        v_idxs    = ggml_view_1d(ctx, v_idxs, n_tokens * per, 0);
 +    }
@@ -176,7 +194,7 @@ index bb546f7..d1d9619 100644
      // take this branch when FA is enabled (the V cache is not transposed)
      if (!v_trans) {
          v_cur = ggml_view_2d(ctx, v_cur, n_embd_gqa, n_tokens, v_cur->nb[2], 0);
-@@ -1546,7 +1569,9 @@ ggml_tensor * llama_kv_cache::cpy_v(ggml_context * ctx, ggml_tensor * v_cur, ggm
+@@ -1561,7 +1588,9 @@ ggml_tensor * llama_kv_cache::cpy_v(ggml_context * ctx, ggml_tensor * v_cur, ggm
              v = ggml_reshape_2d(ctx, v, n_embd_gqa, kv_size*n_stream);
          }
  
@@ -187,7 +205,7 @@ index bb546f7..d1d9619 100644
      }
  
      if (ggml_row_size(v_cur->type, n_embd_gqa) == v_cur->nb[2]) {
-@@ -1567,7 +1592,9 @@ ggml_tensor * llama_kv_cache::cpy_v(ggml_context * ctx, ggml_tensor * v_cur, ggm
+@@ -1582,7 +1611,9 @@ ggml_tensor * llama_kv_cache::cpy_v(ggml_context * ctx, ggml_tensor * v_cur, ggm
  
      v_cur = ggml_reshape_2d(ctx, v_cur, 1, ggml_nelements(v_cur));
  
@@ -198,7 +216,7 @@ index bb546f7..d1d9619 100644
  }
  
  ggml_tensor * llama_kv_cache::build_input_k_idxs(ggml_context * ctx, const llama_ubatch & ubatch) const {
-@@ -1581,16 +1608,9 @@ ggml_tensor * llama_kv_cache::build_input_k_idxs(ggml_context * ctx, const llama
+@@ -1596,23 +1627,49 @@ ggml_tensor * llama_kv_cache::build_input_k_idxs(ggml_context * ctx, const llama
      return k_idxs;
  }
  
@@ -218,7 +236,16 @@ index bb546f7..d1d9619 100644
  
      ggml_set_input(v_idxs);
      ggml_set_name(v_idxs, "attn_inp_v_idxs");
-@@ -1598,6 +1618,30 @@ ggml_tensor * llama_kv_cache::build_input_v_idxs(ggml_context * ctx, const llama
+ 
++    // Fornax (#1138): the zeros the cells' V is set to, n_embd_v_gqa_max for each cell (either layout)
++    ggml_tensor * zeros = nullptr;
++    if (n_zero > 0) {
++        zeros = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, (int64_t) n_zero * hparams.n_embd_v_gqa_max());
++        ggml_set_input(zeros);
++        ggml_set_name(zeros, "attn_inp_v_zeros");
++    }
++    v_zeros_of[v_idxs] = zeros;
++
      return v_idxs;
  }
  
@@ -249,7 +276,7 @@ index bb546f7..d1d9619 100644
  std::vector<ggml_tensor *> llama_kv_cache::get_k_rot() const {
      std::vector<ggml_tensor *> res(hparams.n_layer_all, nullptr);
      for (const auto & [il, idx] : map_layer_ids) {
-@@ -1661,6 +1705,24 @@ void llama_kv_cache::set_input_v_idxs(ggml_tensor * dst, const llama_ubatch * ub
+@@ -1676,6 +1733,31 @@ void llama_kv_cache::set_input_v_idxs(ggml_tensor * dst, const llama_ubatch * ub
              }
          }
      }
@@ -270,11 +297,18 @@ index bb546f7..d1d9619 100644
 +            }
 +            v_zero[sinfo.strm[s]][i] = true;
 +        }
++
++        const auto it = v_zeros_of.find(dst);
++        GGML_ASSERT(it != v_zeros_of.end() && it->second);
++        if (it->second->buffer) {
++            GGML_ASSERT(ggml_backend_buffer_is_host(it->second->buffer));
++            memset(it->second->data, 0, ggml_nbytes(it->second));
++        }
 +    }
  }
  
  void llama_kv_cache::set_input_k_shift(ggml_tensor * dst) const {
-@@ -2694,6 +2756,8 @@ bool llama_kv_cache::state_read_meta(llama_io_read_i & io, uint32_t strm, uint32
+@@ -2850,6 +2932,8 @@ bool llama_kv_cache::state_read_meta(llama_io_read_i & io, uint32_t strm, uint32
  bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32_t cell_count, const slot_info & sinfo) {
      auto & cells = v_cells[strm];
  
@@ -283,7 +317,7 @@ index bb546f7..d1d9619 100644
      // batch the scatter reads per contiguous run of destination indices
      // from inclusive, to exclusive - same convention as cell_ranges_t
      // contiguous cells yield a single run covering the whole block
-@@ -3093,7 +3157,12 @@ ggml_tensor * llama_kv_cache_context::build_input_k_idxs(ggml_context * ctx, con
+@@ -3249,7 +3333,12 @@ ggml_tensor * llama_kv_cache_context::build_input_k_idxs(ggml_context * ctx, con
  }
  
  ggml_tensor * llama_kv_cache_context::build_input_v_idxs(ggml_context * ctx, const llama_ubatch & ubatch) const {
@@ -298,7 +332,7 @@ index bb546f7..d1d9619 100644
  
  std::vector<ggml_tensor *> llama_kv_cache_context::get_k_rot() const {
 diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
-index 1b40f6f..037f782 100644
+index bf14ad6..c853076 100644
 --- a/src/llama-kv-cache.h
 +++ b/src/llama-kv-cache.h
 @@ -237,7 +237,13 @@ public:
@@ -316,7 +350,7 @@ index 1b40f6f..037f782 100644
  
      std::vector<ggml_tensor *> get_k_rot() const;
      std::vector<ggml_tensor *> get_v_rot() const;
-@@ -286,6 +292,16 @@ private:
+@@ -298,6 +304,24 @@ private:
  
      bool v_trans = true;  // the value tensor is transposed
  
@@ -330,10 +364,18 @@ index 1b40f6f..037f782 100644
 +    // the (stream, cell) pairs, in order, of sinfo's streams' cells that are free, may hold a stale V and are read
 +    std::vector<std::pair<uint32_t, uint32_t>> v_zero_due(const slot_info & sinfo) const;
 +
++    // Fornax (#1138): each v_idxs input that zeroes cells, and the graph input that holds the zeros it copies (set to
++    // zero with the indices, in set_input_v_idxs). An input, not an op making them: a node that depends on nothing in
++    // the graph is free to move, and Vulkan's graph_optimize moved it between an ADD and the RMS_NORM of it, which
++    // then don't fuse, so a 1-token graph that zeroed cells rounded unlike one that zeroed none. Built and set with the
++    // same graph: an entry is written for each v_idxs built (null when it zeroes nothing), so one at the address of a
++    // graph that is gone is written again before it is read.
++    mutable std::unordered_map<const ggml_tensor *, ggml_tensor *> v_zeros_of;
++
      const uint32_t n_seq_max = 1;
      const uint32_t n_stream  = 1;
  
-@@ -445,6 +461,9 @@ public:
+@@ -457,6 +481,9 @@ public:
      ggml_tensor * build_input_k_idxs(ggml_context * ctx, const llama_ubatch & ubatch) const;
      ggml_tensor * build_input_v_idxs(ggml_context * ctx, const llama_ubatch & ubatch) const;
  

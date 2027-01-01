@@ -84,8 +84,8 @@ context: send the whole conversation every time, with earlier replies as `Messag
 | `topP` | 0.9 | nucleus sampling |
 | `minP` | 0.05 | min-p sampling |
 | `seed` | -1 | -1 means random |
-| `thinking` | `true` | `false` asks a thinking model to answer without reasoning, where its chat template can turn it off (Qwen3.5, Qwen3's hybrids); other models ignore it |
-| `reasoningEffort` | `null` | `"low"`, `"medium"` or `"high"`: how long a model whose template takes it reasons (gpt-oss); `null` leaves it to the template |
+| `thinking` | `true` | `false` asks a thinking model to answer without reasoning, where its chat template can turn it off (Qwen3.5, Qwen3's hybrids, Granite 4.2); other models ignore it |
+| `reasoningEffort` | `null` | `"low"`, `"medium"` or `"high"`: how long a model whose template takes it reasons (gpt-oss; Granite 4.2 reads `"low"` alone); `null` leaves it to the template |
 
 <!-- snippet: LanguageModels#options -->
 ```java
@@ -117,6 +117,7 @@ others need more. All are Apache-2.0. Measured on the Radeon 8060S with Vulkan:
 | `qwen3.8-27b` | Qwen3.8 27B, dense, with images; reasons before it answers, briefly | about 20 GB | about 9 tokens a second |
 | `inkling-2-mini` | Thinking Machines' Inkling-2-Mini 26B, with images, a 1M-token context; reasons before it answers | about 32 GB | about 22 tokens a second |
 | `qwen3-coder-30b` | Qwen3-Coder 30B-A3B Instruct, a mixture of experts (about 3B active), text only; for code and tool calls, answers without reasoning | about 17 GB | about 69 tokens a second |
+| `qwen4-35b` | Qwen4 35B-A3B, a mixture of experts (about 3B active), with images, a 1M-token context; reasons before it answers | about 21 GB, plus about 11 GB of host memory | about 40 tokens a second |
 | `gpt-oss-120b` | OpenAI's gpt-oss-120b, a mixture of experts (about 5B active), text only; reasons before it answers | about 65 GB | about 40 tokens a second |
 
 gpt-oss's reasoning (its "analysis") comes back in `Result.reasoning()`, apart from the answer, like any other
@@ -148,6 +149,19 @@ the Radeon 8060S with Vulkan, with `fornax test <alias> --max-tokens 256`:
 DeepSeek's own large models (V3, R1, V4) are far too big for a desktop. Their architecture (llama.cpp's
 `deepseek2`) is tested on DeepSeek-V2-Lite-Chat, a 16B mixture of experts. That GGUF predates llama.cpp's
 compressed (MLA) KV cache, so only the uncompressed path is tested.
+
+### Granite 4.2 8B
+
+IBM's Granite 4.2 8B (`granite-4.2-8b`, `LlamaModel.Weights.GRANITE_4_2_8B`) is a dense 8B model, text only, with a
+128K-token context: about 5.3 GB at Q4_K_M, for 16 GB machines. Apache-2.0. It reasons in a `<think>` block before it
+answers, and the reasoning comes back in `Result.reasoning()`, apart from the answer. Unlike the DeepSeek-R1 distills',
+its template has a switch: with `withThinking(false)` it answers at once, with no reasoning, and with
+`withReasoningEffort("low")` it still reasons, but briefly (12 tokens in all, where the default effort took 124, for
+"What is 17 * 23?"). It calls tools in its template's own format (Qwen3-Coder's XML), reasoning first, and the calls
+come back as OpenAI tool calls; a JSON schema constrains its answer with thinking on or off. IBM's card recommends
+temperature 1.0 and top-p 0.95 for every task. Measured on the Radeon 8060S with Vulkan, with
+`fornax test granite-4.2-8b --max-tokens 256`: about 7 GB of GPU memory, and about 39 tokens a second (31 after an
+8,500-token prompt).
 
 ### Models not in the catalogue
 
@@ -228,11 +242,17 @@ The reply has this shape:
 ```json
 {"message": {"role": "assistant", "content": "..."},
  "finish_reason": "stop",
- "usage": {"prompt_tokens": 0, "completion_tokens": 0}}
+ "usage": {"prompt_tokens": 0, "completion_tokens": 0, "prompt_tokens_details": {"cached_tokens": 0}},
+ "timings": {"cache_n": 0, "prompt_n": 0, "prompt_ms": 0.0, "prompt_per_token_ms": 0.0, "prompt_per_second": 0.0,
+             "predicted_n": 0, "predicted_ms": 0.0, "predicted_per_token_ms": 0.0, "predicted_per_second": 0.0}}
 ```
 
 `message` can also hold `reasoning_content` (a thinking model's reasoning, kept out of `content`) and `tool_calls`.
-`finish_reason` is `stop`, `length` (the token limit or the context ran out) or `tool_calls`.
+`finish_reason` is `stop`, `length` (the token limit or the context ran out) or `tool_calls`. `cached_tokens` counts
+the prompt's tokens kept from the request before ([below](#a-prompt-that-starts-as-the-last-one-did)). `timings`
+are llama-server's, measured by the engine as llama-server's slots measure them: `cache_n`, `prompt_n`, `prompt_ms`,
+`predicted_n`, `predicted_ms` and their rates (the [server](/docs/guides/openai-server/#chat-completions) passes them
+on).
 
 The request keys it reads:
 
@@ -257,6 +277,70 @@ The second argument streams the message's `content` as it is generated (not its 
 pass `null`. `cancel()` works here as it does for `chat`, including while the model reasons or writes a tool call.
 
 Fornax4j has no JSON library of its own on `main`; the examples below use Jackson, but any JSON library works.
+
+### A prompt that starts as the last one did
+
+A chat whose prompt begins as the model's last chat prompt did doesn't read that part again: the model's memory (its
+KV cache) still holds it, and only the rest is read. A conversation's next turn, or a tool call's second round (the
+first round's prompt, then the call and its result), starts the same way, and so does a new question after the same
+system prompt and tools, so its first token comes sooner. On a Radeon 8060S (Vulkan), Qwen3 4B Instruct's first token
+after a 3,000-token prompt comes in 0.3 s instead of 1.8 s, and gpt-oss-20b's after a 25,000-token one in 0.23 s
+instead of 19 s (`./gradlew :fornax-llama:promptReuseBench --args=<gguf>`,
+[#1043](https://github.com/liberation-data/fornax4j/issues/1043)).
+
+With one slot (the default), the model keeps only its last chat's prompt start. A side call with a start of its own
+(a classifier, a title, a summary) puts that start in its place, so the conversation's next turn reads its whole prompt
+again: with gpt-oss-20b and a 16K-token prompt, its first token comes in 0.3 to 0.6 s when the start is kept and in
+about 11 s when it is read again. Build a side call as the conversation's own messages with its instruction added at
+the end: it then shares the conversation's start and keeps it, and the next turn's first token comes in 0.7 to 1.1 s. A
+second [slot](#many-requests-at-once-slots) doesn't help when the two calls run at the same time
+([#1067](https://github.com/liberation-data/fornax4j/issues/1067)); it does when the side call finishes before the next
+turn starts, at the cost of a second slot's KV cache (about 3.2 GB more for gpt-oss-20b at a 64K context).
+
+The reply is the same, to the last bit of every logprob, as the same prompt read whole on a freshly loaded model. The
+prompt is read in pieces of 512 tokens (llama.cpp's ubatches) from its start, and a piece of another length would run
+other GPU kernels, whose sums differ in their last bits, so only whole pieces are kept: up to the last one that both
+prompts fill alike, and never the prompt's last piece. A prompt shorter than 512 tokens is always read whole, and so is
+the piece where two prompts part. `usage.prompt_tokens_details.cached_tokens` says how many tokens were kept.
+
+On Vulkan, a model with sliding-window layers (measured on gpt-oss-20b) isn't always the same to the last bit yet: when the
+new part of the prompt is shorter than what was freed since the last chat, as when the same prompt is sent again, the
+logprobs can differ a little, and sampling could pick another token. Qwen3 4B, which has none, was exact. Until
+it is fixed, turning off the full window cache (below) avoids it, as every prompt is then read whole
+([#1138](https://github.com/liberation-data/fornax4j/issues/1138)).
+
+A kept start belongs to the caller whose chat left it, and only that caller's next chat keeps it. On
+[Fornax4j Server](/docs/guides/openai-server/#api-keys) each caller a
+[plugin identifies](/docs/guides/server-plugins/#rules-and-records) is one, and without one each API key; a server
+with neither, or with one key, has one caller, as a model used from your own code does. Another caller's chat that
+begins the same way reads its whole prompt, with `cached_tokens` 0, and with [slots](#many-requests-at-once-slots) it
+isn't given the slot that holds the other caller's start. So it is in an [isolated](/docs/guides/isolation/) model's
+worker process too. An embedded `LocalRuntime` or `LlamaModel` that binds no caller has all its chats as one caller,
+as before.
+
+A model with sliding-window layers (gpt-oss, Gemma 2 to 4) keeps a start too. Its window layers' cache is as large as
+the context, as the other layers' is, so that it holds every position in order rather than reusing the cells of those
+its window has passed; those layers still attend to their window only. That takes more memory than a window-sized
+cache: about 1.6 GB more for gpt-oss-20b at a 64K context, and more for Gemma 3 at a long context, whose window layers
+are five in six. The model pool's budget counts it, and when a model may not fit, the memory line `fornax chat` prints
+says so: `KV cache 3.2 GB, estimated (window cache at full context, +1.6 GB, for prompt reuse)`.
+
+Where memory matters more than the first token's wait, turn it off for the model, and it has llama-server's
+window-sized cache and reads every prompt whole; other models are the same either way:
+
+- in Java, load it with `new LlamaModel(gguf, null, -1, 65536, 1, false)`: the mmproj (or `null`), GPU layers, context,
+  slots, and `fullWindowCache`;
+- on [Fornax4j Server](/docs/guides/openai-server/), start it with `--no-full-window-cache` (or
+  `FornaxServer.builder().fullWindowCache(false)`), for every model it loads;
+- in `fornax chat`, `--no-full-window-cache`.
+
+`LlamaModel.kvCacheBytes(gguf, contextTokens, slots, fullWindowCache)` says what the KV cache takes either way.
+
+What reads the whole prompt as before:
+
+- a prompt with images or audio, and the next chat after one;
+- a model whose memory can't take tokens off its end: a recurrent or hybrid one (Mamba, RWKV, Qwen3.5, LFM2);
+- the first chat after `complete` or `decide`, and a slot's first after its request failed.
 
 ### A reply that follows a JSON schema
 
@@ -386,6 +470,11 @@ try (var llm = new LlamaModel("unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M", -1, 
 - A long prompt goes in alongside the running replies, a chunk a step, rather than stalling them.
 - Greedy replies can differ slightly from a model without slots, because a batch adds up the numbers in a different
   order.
+- A chat goes to the free slot whose last chat prompt shares the most of its start, and
+  [keeps that start](#a-prompt-that-starts-as-the-last-one-did) there; a new conversation takes the slot that keeps
+  least, so the others' stay. Only a slot whose start the same caller left counts. The reply
+  is the same to the last bit as a whole read when the request had its steps to itself; read alongside others, its
+  sums differ anyway, as above.
 - A callback (`Consumer`) runs on the model's batch thread, so one that blocks holds up every slot. The async and
   streaming methods hand pieces to a buffer instead.
 - [Isolated](/docs/guides/isolation/), the worker process batches: `LlamaModel.isolated(gguf, -1, 4096, 4)`, or

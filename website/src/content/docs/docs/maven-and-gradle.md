@@ -10,8 +10,8 @@ needs no native build of its own.
 For a complete app to copy, see [`samples/hello-fornax`](https://github.com/liberation-data/fornax4j/tree/main/samples/hello-fornax):
 a standalone Gradle and Maven project that streams a chat reply from Qwen3 4B. Fetch the model, then run
 `./gradlew run` or `mvn -q compile exec:java`. To try it against a Fornax4j you built, `./gradlew publishToMavenLocal`
-in the Fornax4j repository and run the sample with `-PfornaxLocal=true -PfornaxVersion=0.4.4-SNAPSHOT` (Gradle) or
-`-Dfornax.version=0.4.4-SNAPSHOT` (Maven).
+in the Fornax4j repository and run the sample with `-PfornaxLocal=true -PfornaxVersion=<version>` (Gradle) or
+`-Dfornax.version=<version>` (Maven), `<version>` being the one in that repository's `gradle.properties`, a `-SNAPSHOT`.
 
 ## The artifacts
 
@@ -29,10 +29,11 @@ The Java modules, each with sources and javadoc jars:
 | `fornax-onnx` | ONNX models through ONNX Runtime, on the CPU for now ([below](#onnx-models)) |
 | `fornax-server` | an OpenAI-compatible HTTP server over the engines (the JDK's, no framework; through `fornax-core`, `org.tukaani:xz`) |
 | `fornax-jitllm` | language and embedding models in Java on the GPU, through TornadoVM ([jitllm](/docs/guides/jitllm/)) |
-| `fornax-core` | what they share; each engine module brings it in, and it brings in `fornax-api` and `org.tukaani:xz` ([XZ for Java](https://tukaani.org/xz/java.html), 0BSD, to unpack the natives jar: its one dependency outside the JDK) |
-| `fornax-api` | ask for a capability (`Fornax.open()`, `Chat`, `Embedder`, `Reranker`, `Transcriber`, `ImageMaker`, `ImageEditor`, `Speaker`, `SongMaker`, `StemSeparator`, `VideoMaker`), JDK only. A preview ([#324](https://github.com/liberation-data/fornax4j/issues/324)): on a Fornax4j Server, or in-process with the engine modules here (`fornax-llama` for chat, embeddings, reranking and Qwen3-ASR's transcription, `fornax-whisper` for Whisper's, `fornax-sd` for images, their edits and video, `fornax-tts` for speech, `fornax-acestep` and `fornax-yue2` for songs, `fornax-demucs` for stems) |
+| `fornax-core` | what they share; each engine module brings it in, and it brings in `fornax-api`, `fornax-gpu-arbiter` and `org.tukaani:xz` ([XZ for Java](https://tukaani.org/xz/java.html), 0BSD, to unpack the natives jar: its one dependency outside the JDK and Fornax4j) |
+| `fornax-gpu-arbiter` | the GPU gate: who computes on a GPU when work of different kinds shares it, live before interactive before batch before background ([Sharing the GPU](/docs/guides/model-pool/#sharing-the-gpu)). Plain Java with nothing of Fornax4j's in its API, JDK only, so any Java program can use it to share a GPU politely; `fornax-core` brings it in |
+| `fornax-api` | ask for a capability (`Fornax.open()`, `Chat`, `Embedder`, `Reranker`, `Transcriber`, `ImageMaker`, `ImageEditor`, `Speaker`, `SongMaker`, `StemSeparator`, `VideoMaker`), JDK only: on a Fornax4j Server, or in-process with the engine modules here (`fornax-llama` for chat, embeddings, reranking and Qwen3-ASR's transcription, `fornax-whisper` for Whisper's, `fornax-sd` for images, their edits and video, `fornax-tts` for speech, `fornax-acestep` and `fornax-yue2` for songs, `fornax-demucs` for stems) |
 | `fornax` | every engine at once, for `Fornax.open()` in-process: `fornax-api`, `fornax-core`, `fornax-llama`, `fornax-whisper`, `fornax-tts`, `fornax-sd`, `fornax-acestep`, `fornax-yue2` and `fornax-demucs`, with no code of its own. Not `fornax-jitllm` (TornadoVM) or `fornax-onnx` (ONNX Runtime's natives); add those, and the natives jar, yourself |
-| `fornax-cli` | the [`fornax` command](/docs/guides/cli/), with `Main-Class` set, for `jbang org.fornax4j:fornax-cli:0.4.3`. Its POM takes the natives through `fornax-natives` (below), so Maven and JBang pick the host's jar; a Gradle build adds one itself |
+| `fornax-cli` | the [`fornax` command](/docs/guides/cli/), with `Main-Class` set, for `jbang org.fornax4j:fornax-cli:0.4.14`. Its POM takes the natives through `fornax-natives` (below), so Maven and JBang pick the host's jar; a Gradle build adds one itself |
 | `fornax-bom` | the versions of all of these and the natives below, to import once |
 
 The natives, one jar per platform and GPU backend, each with all seven engines' libraries:
@@ -61,7 +62,7 @@ val fornaxNatives =
     if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64-metal" else "linux-x86_64-vulkan"
 
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.4.3"))  // versions for everything below
+    implementation(platform("org.fornax4j:fornax-bom:0.4.14"))  // versions for everything below
     implementation("org.fornax4j:fornax-llama")
     runtimeOnly("org.fornax4j:fornax-natives-$fornaxNatives")
 }
@@ -81,7 +82,7 @@ that builds: Maven activates its profiles by the OS and arch, so your POM needs 
         <dependency>
             <groupId>org.fornax4j</groupId>
             <artifactId>fornax-bom</artifactId>
-            <version>0.4.3</version>
+            <version>0.4.14</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -184,7 +185,10 @@ Each natives jar is one platform and one GPU backend, so **the jar you add is th
   Fornax4j loads the one for the machine it runs on.
 - If jars for several backends of the same platform are on the classpath, `-Dfornax.backend=vulkan` (or the
   `FORNAX_BACKEND` environment variable) picks one. Otherwise Fornax4j prefers Metal, then CUDA, HIP, Vulkan and the CPU,
-  in that order.
+  in that order. The first engine library a JVM loads fixes its backend for the life of the JVM, and its later
+  libraries come from the same backend even if `fornax.backend` changes after. Once a GPU build has run there without
+  a GPU (`fornax.allowCpu`), running on the CPU stays allowed. A shared server started after that refuses to start if
+  its file names another backend or `allow-cpu=false`.
 - For HIP (ROCm), CUDA or anything else without a natives jar, build the libraries yourself
   ([Choosing a GPU backend](/docs/guides/gpu-backends/)) and point `-Dfornax.library.path` at them. An explicit path
   always wins over a natives jar.

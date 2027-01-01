@@ -87,6 +87,25 @@ class VideoCommandTest {
         assertTrue(err().contains("the first frame is too small"), err());
     }
 
+    /** --last is read and checked as --first is, before anything downloads, its refusal naming the end frame. */
+    @Test void anEndFrameIsReadAndItsShapeCheckedFirst() throws Exception {
+        assertEquals(1, run("video", "ltx-2.5-distilled", "a fox", "--last", tmp.resolve("none.png").toString()));
+        assertTrue(err().contains("no such picture"), err());
+        Path text = Files.writeString(tmp.resolve("not.png"), "hello");
+        assertEquals(1, run("video", "ltx-2.5-distilled", "a fox", "--last", text.toString()));
+        assertTrue(err().contains("isn't a picture Java can read"), err());
+        Path sliver = tmp.resolve("sliver.png"), fine = tmp.resolve("fine.png");
+        ImageIO.write(new BufferedImage(400, 40, BufferedImage.TYPE_INT_RGB), "png", sliver.toFile());
+        ImageIO.write(new BufferedImage(96, 64, BufferedImage.TYPE_INT_RGB), "png", fine.toFile());
+        assertEquals(2, run("video", "ltx-2.5-distilled", "a fox", "--last", sliver.toString()));
+        assertTrue(err().contains("the end frame is too small"), err());
+        assertFalse(err().contains("downloading"), err());
+        assertEquals(2, run("video", "ltx-2.5-distilled", "a fox", "--first", fine.toString(), "--last", sliver.toString()));
+        assertTrue(err().contains("the end frame is too small"), "a good first frame, a bad end one: " + err());
+        assertEquals(0, run("video", "--help"));
+        assertTrue(out.toString(StandardCharsets.UTF_8).contains("--last FILE"), out.toString(StandardCharsets.UTF_8));
+    }
+
     @Test void withFfmpegAMissingSetIsDownloadedFirst() throws Exception {
         assumeTrue(Mp4.available(), "no ffmpeg here");
         var hub = org.fornax4j.hub.FornaxHub.builder().cacheRoot(tmp.resolve("hub"))
@@ -94,7 +113,7 @@ class VideoCommandTest {
         int code = Main.run(new String[] {"video", "ltx-2.5-distilled", "a fox", "-o", tmp.resolve("a.mp4").toString()},
                 () -> hub, new PrintStream(out, true, StandardCharsets.UTF_8), new PrintStream(err, true, StandardCharsets.UTF_8));
         assertEquals(1, code, err());
-        assertTrue(err().contains("[fornax] downloading ltx-2.5-distilled: ") && err().contains("HF_HUB_OFFLINE is set"), err());
+        assertTrue(err().contains("[fornax] downloading ltx-2.5-distilled: ") && err().contains("offline(true)"), err());
         assertFalse(Files.exists(tmp.resolve("a.mp4")));
     }
 

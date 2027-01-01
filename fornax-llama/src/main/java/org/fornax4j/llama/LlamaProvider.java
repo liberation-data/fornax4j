@@ -7,6 +7,7 @@ import org.fornax4j.InProcessProvider;
 import org.fornax4j.LocalModels;
 import org.fornax4j.LocalModels.Found;
 import org.fornax4j.LocalRuntime;
+import org.fornax4j.Worker;
 import org.fornax4j.api.Capability;
 import org.fornax4j.api.Chat;
 import org.fornax4j.api.ChatDelta;
@@ -80,7 +81,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     /** What each chat model's template can do, which its traits and its tool refusal both read. */
     private final ChatTemplates templates;
 
-    LlamaProvider(Shared shared) { this(shared, LlamaProvider::kvCacheBytes); }
+    LlamaProvider(Shared shared) { this(shared, (ChatSlots.KvBytes) LlamaProvider::kvCacheBytes, ChatTemplates.SHARED); }
 
     /**
      * The KV cache's size, read from the GGUF's header where {@code fornax.isolation} says models run: in this JVM
@@ -90,9 +91,18 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      *
      * @throws IllegalStateException if the file can't be read as a GGUF
      */
-    public static long kvCacheBytes(String gguf, int contextTokens) {
-        return Isolation.configured() == Isolation.PROCESS ? HeaderReader.SHARED.kvBytes(gguf, contextTokens)
-                : LlamaModel.kvCacheBytes(gguf, contextTokens);
+    public static long kvCacheBytes(String gguf, int contextTokens) { return kvCacheBytes(gguf, contextTokens, 1, true); }
+
+    /**
+     * {@link #kvCacheBytes(String, int)} for a context that {@code sequences} share, with or without a sliding-window
+     * model's full window cache, as {@link LlamaModel#kvCacheBytes(String, int, int, boolean)} says.
+     *
+     * @throws IllegalStateException if the file can't be read as a GGUF
+     */
+    public static long kvCacheBytes(String gguf, int contextTokens, int sequences, boolean fullWindowCache) {
+        return Isolation.configured() == Isolation.PROCESS
+                ? HeaderReader.SHARED.kvBytes(gguf, contextTokens, sequences, fullWindowCache)
+                : LlamaModel.kvCacheBytes(gguf, contextTokens, sequences, fullWindowCache);
     }
 
     /** With the KV cache's size worked out by {@code kvCacheBytes} (GGUF, context tokens): the engine's, but in tests. */
@@ -102,9 +112,15 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
 
     /** With the templates read by {@code templates}: the engine's, but in tests. */
     LlamaProvider(Shared shared, ToLongBiFunction<String, Integer> kvCacheBytes, ChatTemplates templates) {
+        this(shared, (gguf, tokens, sequences, full) -> kvCacheBytes.applyAsLong(gguf, tokens), templates);
+    }
+
+    /** With the KV cache's size worked out by {@code kvCacheBytes} for the slots and window cache a model loads with. */
+    LlamaProvider(Shared shared, ChatSlots.KvBytes kvCacheBytes, ChatTemplates templates) {
         super(shared, EnumSet.of(Capability.CHAT, Capability.VISION, Capability.EMBEDDING, Capability.RERANK,
                 Capability.DECIDE));
-        this.chatSlots = new ChatSlots(runtime().settings().parallel(), kvCacheBytes);
+        var settings = runtime().settings();
+        this.chatSlots = new ChatSlots(settings.parallel(), settings.fullWindowCache(), kvCacheBytes);
         this.templates = templates;
     }
 
@@ -126,17 +142,22 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     /**
      * A chat model with its mmproj when it is a vision model, or with its slots when it has several, or an embedding
      * model or a reranker, all with the context the runtime chose for the load (each slot's; an embedding model's or a
-     * reranker's grows to it only as a text needs it), as the server loads them.
+     * reranker's grows to it only as a text needs it), as the server loads them. A chat model's window cache is as
+     * large as its context unless the runtime's settings say otherwise ({@link LocalRuntime.Settings#fullWindowCache}).
      */
     @Override protected AutoCloseable load(Found f, LocalRuntime.Context c) {
         String gguf = f.file("gguf").toString();
         int context = c.size();
         int slots = slots(f);
-        if (slots > 1) return new LlamaModel(gguf, -1, context, slots);
+        // its worker, where fornax.isolation asks for one, given the runtime's environment (#1273)
+        Worker.Options worker = workerOptions();
+        if (slots > 1) return LlamaModel.load(gguf, null, LlamaModel.Mode.CHAT, -1, context, slots,
+                chatSlots.fullWindowCache(), worker);
         return switch (f.use()) {
-            case CHAT -> new LlamaModel(gguf, vision(f) ? f.file("mmproj").toString() : null, -1, context);
-            case EMBEDDING -> new LlamaModel(gguf, -1, context, LlamaModel.Mode.EMBED);
-            case RERANK -> new LlamaModel(gguf, -1, context, LlamaModel.Mode.RERANK);
+            case CHAT -> LlamaModel.load(gguf, vision(f) ? f.file("mmproj").toString() : null, LlamaModel.Mode.CHAT, -1,
+                    context, 1, chatSlots.fullWindowCache(), worker);
+            case EMBEDDING -> LlamaModel.load(gguf, null, LlamaModel.Mode.EMBED, -1, context, 1, true, worker);
+            case RERANK -> LlamaModel.load(gguf, null, LlamaModel.Mode.RERANK, -1, context, 1, true, worker);
             default -> throw new IllegalStateException(f.id() + ": llama.cpp loads no model for " + f.use() + " here");
         };
     }
@@ -229,9 +250,37 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      * them as they are; else as it is. Asked once the model is loaded, so a GGUF this call downloaded is read.
      */
     String withHistory(String model, String requestJson) {
-        requestJson = thinking(model, requestJson);
+        requestJson = forCatalogue(model, requestJson);
         String generic = genericRequest(model, requestJson);
         return generic != null ? generic : requestJson;
+    }
+
+    /**
+     * The request as the model by this name is sent it, the one place a chat request meets the model's catalogue entry:
+     * in-process ({@link Handle}'s chats) and from a server ({@link #chatJson(String, String, Consumer, Stopper,
+     * LoadListener)}, which a Fornax4j Server's {@code /v1/chat/completions} and its clients reach) alike. With
+     * {@code "thinks": false} for a catalogue model that never thinks ({@link #thinking}), and the model's own
+     * sampling where the request sets none ({@link #chatDefaults}).
+     *
+     * <p>Public for fornax-server's tests, which check that a server's request is sent as the same request in-process
+     * is (#835). <b>Not API.</b>
+     */
+    public static String forCatalogue(String model, String requestJson) {
+        return chatDefaults(model, thinking(model, requestJson));
+    }
+
+    /**
+     * The request with the model's catalogue defaults ({@link ModelCatalog#chatDefaults}) where it sets none: MedGemma's
+     * frequency penalty, for a request with no {@code frequency_penalty} of its own and no schema, grammar or tools to
+     * constrain its output ({@link org.fornax4j.hub.ModelSet.ChatDefaults#constrained}). An explicit value, 0 included,
+     * is kept. A model without defaults, and one outside the catalogue, are sent the request as it is.
+     */
+    static String chatDefaults(String model, String requestJson) {
+        var defaults = ModelCatalog.chatDefaults(model);
+        if (defaults.isEmpty()) return requestJson;
+        Map<String, Object> req = Json.map(Json.parse(requestJson));
+        Map<String, Object> with = defaults.applyTo(req);
+        return with == req ? requestJson : Json.write(with);
     }
 
     /**
@@ -250,11 +299,12 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     /**
      * On a model with slots, the request takes one ({@link #chatInSlot}), and a stop ends only it; else the model's
      * {@code cancel()} stops it. The engine's failures are thrown as they are, not as {@link EngineFailure#typed} gives
-     * them: the server reads their code.
+     * them: the server reads their code. A stop asked for while the request waits (for a slot, for a serial model in
+     * use, for the GPU's turn) gives it up there: it is never run, so its prompt isn't read for a client that has gone.
      */
     @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop,
             LoadListener loads) {
-        return call(model, Capability.CHAT, loads, (LlamaModel m) -> chatOn(m, model, requestJson, onContent, stop));
+        return call(model, Capability.CHAT, loads, stop, (LlamaModel m) -> chatOn(m, model, requestJson, onContent, stop));
     }
 
     /**
@@ -263,7 +313,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      * that calls no tools but has earlier calls and results is streamed as any other, with them written as text.
      */
     private String chatOn(LlamaModel m, String model, String requestJson, Consumer<String> onContent, Stopper stop) {
-        requestJson = thinking(model, requestJson);
+        requestJson = forCatalogue(model, requestJson);
         String generic = genericRequest(model, requestJson);
         if (generic == null) return chatJsonOn(m, requestJson, onContent, stop);
         if (!GenericTools.callsTools(requestJson)) return chatJsonOn(m, generic, onContent, stop);   // history alone
@@ -271,8 +321,13 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
         return GenericTools.reply(reply, onContent, stop.requested());
     }
 
-    /** A request on a leased model, stopped by {@code stop} alone: the server's chat and fornax-api's streamed one. */
-    private static String chatJsonOn(LlamaModel m, String requestJson, Consumer<String> onContent, Stopper stop) {
+    /**
+     * A request on a leased model, stopped by {@code stop} alone: the server's chat and fornax-api's streamed one. Its
+     * first piece tells the GPU's gate its prompt is read ({@link #markingFirstOutput}), whether or not its caller
+     * takes the pieces: so a picture's starved step waits for the prompt's read, not for the whole answer (#1097).
+     */
+    private static String chatJsonOn(LlamaModel m, String requestJson, Consumer<String> pieces, Stopper stop) {
+        Consumer<String> onContent = markingFirstOutput(pieces);
         return m.slots() > 1
                 ? chatInSlot(sub -> m.chatJsonAsync(requestJson, List.of(), sub), onContent, stop)
                 : stop.during(m::cancel, () -> m.chatJson(requestJson, onContent));
@@ -302,12 +357,17 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     }
 
     /**
-     * {@link LlamaModel#decideJson}, on the model loaded for chat, after {@link #checkDecide}: a refusal of the
+     * {@link LlamaModel#decideJson}, on the model loaded for chat, after {@link #checkDecide}: before anything is
+     * downloaded; with a gate, on the model the call found once it is decided on, before it is leased. A refusal of the
      * request (rc 2) is an {@link IllegalArgumentException} with the engine's message, as {@code LlamaModel} throws it.
      */
     @Override public String decideJson(String model, String requestJson) {
-        checkDecide(runtime().models().find(model, Capability.CHAT, false));
-        return call(model, Capability.CHAT, (LlamaModel m) -> m.decideJson(requestJson, List.of()));
+        boolean gated = gated();
+        if (!gated) checkDecide(runtime().models().find(model, Capability.CHAT, false));
+        return call(model, Capability.CHAT, f -> {
+            if (gated) checkDecide(f);
+            return f;
+        }, (LlamaModel m) -> m.decideJson(requestJson, List.of()));
     }
 
     /**
@@ -358,6 +418,16 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
             if (e.getCause() instanceof RuntimeException re) throw re;
             throw e;
         } finally { stop.detach(); }
+    }
+
+    /** A subscriber taking every piece, each to {@code pieces}: for an async chat whose pieces only mark its start. */
+    static Flow.Subscriber<String> subscriber(Consumer<String> pieces) {
+        return new Flow.Subscriber<>() {
+            @Override public void onSubscribe(Flow.Subscription s) { s.request(Long.MAX_VALUE); }
+            @Override public void onNext(String piece) { pieces.accept(piece); }
+            @Override public void onError(Throwable t) {}
+            @Override public void onComplete() {}
+        };
     }
 
     // ---- fornax-api ----
@@ -457,7 +527,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
                                                              ChatCall<M> call, ChatRun<M> run) {
         boolean logprobs = request.logprobs() != null;
         var into = new ChatAssembly(onDelta);
-        CompletableFuture<Reply> reply = call.callAsync(LoadListener.of(into::loading, into::loaded), (m, out) -> {
+        CompletableFuture<Reply> reply = call.callAsync(LoadListener.reporting(into::loading, into::loaded), (m, out) -> {
             Stopper stop = new Stopper();
             out.whenComplete((r, e) -> { if (out.isCancelled()) stop.stop(); });
             return streamed(into, logprobs, onContent -> run.run(m, onContent, stop));
@@ -484,23 +554,29 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     final class Handle extends InProcessProvider.Handle implements Chat, Embedder, Reranker, Decider {
         Handle(String id, Set<Capability> traits) { super(id, traits); }
 
+        /** Its first piece tells the GPU's gate its prompt is read ({@link #markingFirstOutput}, #1097). */
         @Override public Reply chat(List<Message> messages) {
             Requests.chat(ChatRequest.of(messages), this::need);
             String request = request(messages);
             var timing = new LoadListener.Timing();
             Reply reply = call(id(), Capability.CHAT, timing, (LlamaModel m) -> {
-                try { return reply(m.chatJson(withHistory(id(), request), null)); }
+                try { return reply(m.chatJson(withHistory(id(), request), markingFirstOutput(null))); }
                 catch (IllegalStateException e) { throw EngineFailure.typed(e); }
             });
             return reply.withTiming(timing.get());
         }
 
-        /** Cancelling the future stops the answer: the engine's own future is cancelled, as a server's request is. */
+        /**
+         * Cancelling the future stops the answer: the engine's own future is cancelled, as a server's request is. Its
+         * first piece tells the GPU's gate its prompt is read ({@link #markingFirstOutput}, #1097).
+         */
         @Override public CompletableFuture<Reply> chatAsync(List<Message> messages) {
             Requests.chat(ChatRequest.of(messages), this::need);
             String request = request(messages);
             return callAsync(id(), Capability.CHAT, LoadListener.NONE, (LlamaModel m, CompletableFuture<Reply> out) -> {
-                CompletableFuture<String> engine = m.chatJsonAsync(withHistory(id(), request));
+                Consumer<String> mark = markingFirstOutput(null);   // null on the CPU: no turn to tell
+                CompletableFuture<String> engine = mark == null ? m.chatJsonAsync(withHistory(id(), request))
+                        : m.chatJsonAsync(withHistory(id(), request), List.of(), subscriber(mark));
                 out.whenComplete((r, e) -> { if (out.isCancelled()) engine.cancel(true); });
                 try { return reply(engine.join()); }
                 catch (CompletionException e) {

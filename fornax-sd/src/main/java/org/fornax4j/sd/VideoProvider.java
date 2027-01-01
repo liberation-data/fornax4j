@@ -1,12 +1,13 @@
 package org.fornax4j.sd;
 
 import org.fornax4j.FailableModel;
-import org.fornax4j.GpuGate;
+import org.fornax4j.gpu.GpuGate;
 import org.fornax4j.GpuWork;
 import org.fornax4j.InProcessProvider;
 import org.fornax4j.LocalModels.Found;
 import org.fornax4j.api.Capability;
 import org.fornax4j.api.FornaxConfig;
+import org.fornax4j.api.Image;
 import org.fornax4j.api.Model;
 import org.fornax4j.api.Video;
 import org.fornax4j.api.VideoMaker;
@@ -137,23 +138,24 @@ public final class VideoProvider extends InProcessProvider {
 
     /**
      * A request ready for the engine but for the upscaler's file, which is known once the set is found: checked, with the
-     * set's defaults where it leaves them out, and its first frame made the clip's, all before anything loads.
+     * set's defaults where it leaves them out, and its first and end frames made the clip's, all before anything loads.
      */
     record Plan(String prompt, int width, int height, int frames, int fps, int steps, double cfg, long seed,
-                boolean twoStage, double strength, BufferedImage first, boolean audio, String ffmpeg) {
+                boolean twoStage, double strength, BufferedImage first, BufferedImage end, boolean audio, String ffmpeg) {
         DiffusionModel.VideoRequest request(Found found) {
             Path upscaler = twoStage ? found.file("upscaler") : null;
             var r = VideoGeneration.request(prompt, width, height, frames, fps, steps, cfg, seed, twoStage, strength, upscaler);
-            return first == null ? r : r.withInitImage(first);
+            if (first != null) r = r.withInitImage(first);
+            return end == null ? r : r.withEndImage(end);
         }
     }
 
     /**
      * The request checked as a server checks it ({@link Requests#video}), then as the set's recipe takes it
-     * ({@link VideoGeneration#check}), then whether there is an ffmpeg; its first frame decoded and made the clip's
-     * ({@link VideoGeneration#keyframe}).
+     * ({@link VideoGeneration#check}), then whether there is an ffmpeg; its first and end frames decoded and made the
+     * clip's ({@link VideoGeneration#keyframe}).
      *
-     * @throws IllegalArgumentException for a request either refuses, or a first frame that doesn't decode
+     * @throws IllegalArgumentException for a request either refuses, or a first or end frame that doesn't decode
      * @throws IllegalStateException    when there is no ffmpeg to make the mp4 with
      */
     Plan plan(String id, VideoRequest r) {
@@ -169,15 +171,20 @@ public final class VideoProvider extends InProcessProvider {
         long seed = r.seed() != null ? r.seed() : ImageGeneration.randomSeed();
         // the engine's own check of the prompt, before anything loads
         VideoGeneration.request(r.prompt(), r.width(), r.height(), r.frames(), r.fps(), steps, cfg, seed, false, d.strength(), null);
-        BufferedImage first = null;
-        if (r.image() != null) {
-            try {
-                first = VideoGeneration.keyframe(ImageEdits.decode(List.of(r.image())).getFirst(), r.width(), r.height(),
-                        d.twoStage(), ff);
-            } catch (IOException e) { throw new UncheckedIOException(e); }
-        }
+        BufferedImage first = keyframe(Requests.FIRST_FRAME, r.image(), r, d.twoStage(), ff);
+        BufferedImage end = keyframe(Requests.END_FRAME, r.endImage(), r, d.twoStage(), ff);
         return new Plan(r.prompt(), r.width(), r.height(), r.frames(), r.fps(), steps, cfg, seed, d.twoStage(),
-                d.strength(), first, r.audio(), ff);
+                d.strength(), first, end, r.audio(), ff);
+    }
+
+    /** A first or end frame decoded and made the clip's ({@link VideoGeneration#keyframe}); null for none. */
+    private static BufferedImage keyframe(String frame, Image picture, VideoRequest r, boolean twoStage,
+                                          String ffmpeg) {
+        if (picture == null) return null;
+        try {
+            return VideoGeneration.keyframe(frame, ImageEdits.decode(List.of(picture)).getFirst(), r.width(), r.height(),
+                    twoStage, ffmpeg);
+        } catch (IOException e) { throw new UncheckedIOException(e); }
     }
 
     /**
@@ -235,7 +242,8 @@ public final class VideoProvider extends InProcessProvider {
         /**
          * Cancelling the future stops the clip between the engine's steps ({@link #make}). A clip that waits its turn
          * for the set, held by another call, is told {@link Phase#QUEUED} once first, its place unknown (the pool's line
-         * says it waits, not behind how many); one that loads it, {@link Phase#LOADING}.
+         * says it waits, not behind how many); one that loads it, {@link Phase#LOADING}, with what the load unloaded to
+         * make room and about how long it will take ({@link VideoProgress#loadReport}).
          */
         @Override public CompletableFuture<Video> videoAsync(VideoRequest request, Consumer<VideoProgress> progress) {
             need(Capability.VIDEO);
@@ -245,7 +253,15 @@ public final class VideoProvider extends InProcessProvider {
             LoadListener loads = new LoadListener() {
                 @Override public void waiting() { progress.accept(new VideoProgress(Phase.QUEUED, -1, 0, 0, 1, stages, 0)); }
 
-                @Override public void loading() { progress.accept(new VideoProgress(Phase.LOADING, 0, 0, 0, 1, stages, 0)); }
+                @Override public void loading() { told(null); }
+
+                @Override public void loading(java.util.function.Supplier<org.fornax4j.api.LoadReport> report) {
+                    told(report.get());
+                }
+
+                private void told(org.fornax4j.api.LoadReport report) {
+                    progress.accept(new VideoProgress(Phase.LOADING, 0, 0, 0, 1, stages, 0, null, report));
+                }
 
                 @Override public void loaded(java.time.Duration took) {}
             };

@@ -11,19 +11,27 @@ import java.util.Objects;
  * the two sides hand back speech the same way. (A model may still vary from run to run: Kokoro's waveform does, though
  * not its length.)
  *
- * @param timing where the call's time went, in-process; null from a Fornax4j Server, and for speech made otherwise
+ * @param timing      where the call's time went, in-process; null from a Fornax4j Server, and for speech made otherwise
+ * @param speedMethod how it was made at the speed asked for ({@link SpeedMethod}); null where that isn't known: speech
+ *                    read from a WAV, or from a server from before it said
  */
-public record Speech(float[] samples, int sampleRate, CallTiming timing) {
+public record Speech(float[] samples, int sampleRate, CallTiming timing, SpeedMethod speedMethod) {
     public Speech {
         Objects.requireNonNull(samples, "samples");
         if (sampleRate <= 0) throw new IllegalArgumentException("sampleRate must be positive, not " + sampleRate);
     }
 
+    /** Speech with this timing, its speed's method unknown: as before speech said it. */
+    public Speech(float[] samples, int sampleRate, CallTiming timing) { this(samples, sampleRate, timing, null); }
+
     /** Speech with no timing: read from a WAV, or from a server. */
-    public Speech(float[] samples, int sampleRate) { this(samples, sampleRate, null); }
+    public Speech(float[] samples, int sampleRate) { this(samples, sampleRate, null, null); }
 
     /** The same speech, with where its call's time went. */
-    public Speech withTiming(CallTiming timing) { return new Speech(samples, sampleRate, timing); }
+    public Speech withTiming(CallTiming timing) { return new Speech(samples, sampleRate, timing, speedMethod); }
+
+    /** The same speech, saying how it was made at its speed. */
+    public Speech withSpeedMethod(SpeedMethod method) { return new Speech(samples, sampleRate, timing, method); }
 
     /** How long it lasts. */
     public double seconds() { return samples.length / (double) sampleRate; }

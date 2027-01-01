@@ -31,6 +31,8 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -48,13 +50,15 @@ class FornaxTest {
     @BeforeEach
     void start() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        // its handlers off the dispatcher thread, which stop joins with no timeout (#1290)
+        server.setExecutor(Executors.newCachedThreadPool(Thread.ofPlatform().daemon().factory()));
         server.createContext("/", this::handle);
         server.start();
         url = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
     }
 
     @AfterEach
-    void stop() { server.stop(0); }
+    void stop() { server.stop(0); ((ExecutorService) server.getExecutor()).shutdownNow(); }
 
     private void handle(HttpExchange ex) throws IOException {
         String path = ex.getRequestURI().getPath();
@@ -906,6 +910,8 @@ class FornaxTest {
     @Test
     void aModelListThatIsntOneIsTheServersFaultNotAnEmptyList() throws IOException {
         HttpServer b = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        // its handlers off the dispatcher thread, which stop joins with no timeout (#1290)
+        b.setExecutor(Executors.newCachedThreadPool(Thread.ofPlatform().daemon().factory()));
         var body = new AtomicReference<String>();
         b.createContext("/", ex -> send(ex, 200, body.get()));
         b.start();
@@ -922,7 +928,7 @@ class FornaxTest {
                 body.set("{\"data\": []}");
                 assertEquals(List.of(), fornax.models());
             }
-        } finally { b.stop(0); }
+        } finally { b.stop(0); ((ExecutorService) b.getExecutor()).shutdownNow(); }
     }
 
     /**
@@ -933,6 +939,8 @@ class FornaxTest {
     @Test
     void aReplyOfTheWrongShapeIsUnexpectedReplyExceptionFromEachRoute() throws Exception {
         HttpServer b = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        // its handlers off the dispatcher thread, which stop joins with no timeout (#1290)
+        b.setExecutor(Executors.newCachedThreadPool(Thread.ofPlatform().daemon().factory()));
         var body = new AtomicReference<String>();
         b.createContext("/", ex -> {
             ex.getRequestBody().readAllBytes();
@@ -1015,6 +1023,7 @@ class FornaxTest {
         } finally {
             server.close();
             b.stop(0);
+            ((ExecutorService) b.getExecutor()).shutdownNow();
         }
     }
 
@@ -1080,6 +1089,8 @@ class FornaxTest {
     @Test
     void aServersKeyGoesToThatServerAlone() throws IOException {
         HttpServer b = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        // its handlers off the dispatcher thread, which stop joins with no timeout (#1290)
+        b.setExecutor(Executors.newCachedThreadPool(Thread.ofPlatform().daemon().factory()));
         Map<String, String> bSaw = new ConcurrentHashMap<>();
         b.createContext("/", ex -> {
             ex.getRequestBody().readAllBytes();
@@ -1098,7 +1109,7 @@ class FornaxTest {
                 fornax.open("qwen3-4b");
                 assertEquals("Bearer a-key", seen.get("auth"));
             }
-        } finally { b.stop(0); }
+        } finally { b.stop(0); ((ExecutorService) b.getExecutor()).shutdownNow(); }
     }
 
     @Test
@@ -1117,6 +1128,8 @@ class FornaxTest {
             assertEquals(URI.create(ok), FornaxConfig.builder().server(URI.create(ok), "k").build().server());
         for (String bad : List.of("http://127.0.0.1.evil.com", "http://127.evil.com:8080", "http://localhost.evil.com", "http://127x"))
             assertThrows(IllegalArgumentException.class, () -> FornaxConfig.builder().server(URI.create(bad), "k"), bad);
+        for (String name : List.of("http://127.0.0.01", "http://127.999.0.1"))   // names to look up, not addresses
+            assertThrows(IllegalArgumentException.class, () -> FornaxConfig.builder().server(URI.create(name), "k"), name);
         assertEquals(URI.create("http://LOCALHOST:8080"), FornaxConfig.builder().server(URI.create("http://LOCALHOST:8080"), "k").build().server());
         assertNull(FornaxConfig.fromSettings(Map.of("fornax.api.key", "k")::get).fallback().key(), "a key for no server goes nowhere");
     }
@@ -1383,6 +1396,8 @@ class FornaxTest {
     @Test
     void aTranscriptionsWordsAreTheRepliesWithTheirTimes() throws Exception {
         HttpServer b = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        // its handlers off the dispatcher thread, which stop joins with no timeout (#1290)
+        b.setExecutor(Executors.newCachedThreadPool(Thread.ofPlatform().daemon().factory()));
         var body = new AtomicReference<String>();
         var asked = new AtomicReference<String>();
         b.createContext("/", ex -> {
@@ -1421,6 +1436,7 @@ class FornaxTest {
         } finally {
             server.close();
             b.stop(0);
+            ((ExecutorService) b.getExecutor()).shutdownNow();
         }
     }
 
@@ -1867,7 +1883,7 @@ class FornaxTest {
             server.speechEvents(sse(": keep-alive\n\nevent: x\nid: 1\ndata: {\"type\":\"speech.audio.delta\",\n"
                     + "data: \"audio\":\"" + one + "\",\"text\":\"Hi.\"}\n\ndata: {\"type\":\"other\"}\n\ndata: null\n\n"
                     + "data: {\"type\":\"speech.audio.done\"}\n\ndata: {\"type\":\"speech.audio.delta\"}\n\n"),
-                    16000, new SpeechStream(chunks::add));
+                    16000, null, new SpeechStream(chunks::add));
             assertEquals(1, chunks.size(), "nothing after speech.audio.done is read");
             assertArrayEquals(new float[] {16384 / 32768f, -32767 / 32768f}, chunks.getFirst().samples());
             assertEquals(16000, chunks.getFirst().sampleRate());
@@ -1878,18 +1894,18 @@ class FornaxTest {
             String delta = "data: {\"type\":\"speech.audio.delta\",\"audio\":\"" + one + "\"}\n\n";
             assertEquals(ModelFailedException.FAILED, assertThrows(ModelFailedException.class, () -> server.speechEvents(sse(delta
                     + "data: {\"error\":{\"message\":\"" + ModelFailedException.FAILED + "\",\"code\":\"model_failed\"}}\n\n"),
-                    16000, new SpeechStream(c -> {}))).getMessage());
+                    16000, null, new SpeechStream(c -> {}))).getMessage());
             for (String bad : List.of("data: <html>\n\n", "data: {\"type\":\"speech.audio.delta\"}\n\n",
                     "data: {\"type\":\"speech.audio.delta\",\"audio\":\"not base64!\"}\n\n",
                     "data: {\"type\":\"speech.audio.delta\",\"audio\":\"AAAA\"}\n\n")) {   // three bytes: not 16-bit samples
-                var e = assertThrows(UnexpectedReplyException.class, () -> server.speechEvents(sse(bad), 16000, new SpeechStream(c -> {})), bad);
+                var e = assertThrows(UnexpectedReplyException.class, () -> server.speechEvents(sse(bad), 16000, null, new SpeechStream(c -> {})), bad);
                 assertFalse(e.getMessage().contains("<html>"), "in this client's words, not the reply's");
             }
-            assertThrows(IOException.class, () -> server.speechEvents(sse(delta), 16000, new SpeechStream(c -> {})),
+            assertThrows(IOException.class, () -> server.speechEvents(sse(delta), 16000, null, new SpeechStream(c -> {})),
                     "ended before speech.audio.done: a lost connection, not the whole speech");
             var stopped = new SpeechStream(c -> {});
             stopped.cancel(true);
-            server.speechEvents(sse(delta), 16000, stopped);   // done already: it returns at the first chunk, as nothing is wanted
+            server.speechEvents(sse(delta), 16000, null, stopped);   // done already: it returns at the first chunk, as nothing is wanted
         } finally { server.close(); }
     }
 
@@ -1908,14 +1924,26 @@ class FornaxTest {
                     + (piece == null ? "" : ",\"piece\":" + piece) + (pieces == null ? "" : ",\"pieces\":" + pieces) + "}\n\n";
             String done = "data: {\"type\":\"speech.audio.done\"}\n\n";
             List<SpeechChunk> chunks = new java.util.concurrent.CopyOnWriteArrayList<>();
-            server.speechEvents(sse(delta.apply(1, 2) + delta.apply(2.0, 2) + done), 16000, new SpeechStream(chunks::add));
+            server.speechEvents(sse(delta.apply(1, 2) + delta.apply(2.0, 2) + done), 16000, null, new SpeechStream(chunks::add));
             assertEquals(List.of(new Progress(1, 2, "Part 1 of 2"), new Progress(2, 2, "Part 2 of 2")),
                     chunks.stream().map(SpeechChunk::progress).toList());
 
             chunks.clear();
-            server.speechEvents(sse(delta.apply(1, null) + delta.apply(2, null) + done), 16000, new SpeechStream(chunks::add));
+            server.speechEvents(sse(delta.apply(1, null) + delta.apply(2, null) + done), 16000, null, new SpeechStream(chunks::add));
             assertEquals(List.of("1/0", "2/0"), chunks.stream().map(c -> c.piece() + "/" + c.pieces()).toList(),
                     "a piece's number without their count");
+
+            // each delta's speed_method, else the header's: one it doesn't know, or none, is the header's (#993)
+            java.util.function.Function<String, String> said = m -> "data: {\"type\":\"speech.audio.delta\",\"audio\":\""
+                    + one + "\",\"text\":\"Hi.\"" + (m == null ? "" : ",\"speed_method\":" + m) + "}\n\n";
+            chunks.clear();
+            server.speechEvents(sse(said.apply("\"stretch\"") + said.apply("\"warp\"") + said.apply(null) + said.apply("1") + done),
+                    16000, SpeedMethod.NATIVE, new SpeechStream(chunks::add));
+            assertEquals(java.util.Arrays.asList(SpeedMethod.STRETCH, SpeedMethod.NATIVE, SpeedMethod.NATIVE, SpeedMethod.NATIVE),
+                    chunks.stream().map(SpeechChunk::speedMethod).toList());
+            chunks.clear();
+            server.speechEvents(sse(said.apply("\"warp\"") + done), 16000, null, new SpeechStream(chunks::add));
+            assertNull(chunks.getFirst().speedMethod(), "neither says one it knows");
 
             for (String bad : List.of(delta.apply(1.5, 2), delta.apply(-1, 2), delta.apply("\"1\"", 2), delta.apply(1, 1e10),
                     delta.apply(1, "true"), delta.apply(0, 2), delta.apply(3, 2), delta.apply(1, 2) + delta.apply(2, 3),
@@ -1923,7 +1951,7 @@ class FornaxTest {
                     delta.apply(1, 2) + delta.apply(null, null), delta.apply(2, null) + delta.apply(1, null),
                     delta.apply(1, null) + delta.apply(null, null))) {
                 var e = assertThrows(UnexpectedReplyException.class,
-                        () -> server.speechEvents(sse(bad + done), 16000, new SpeechStream(c -> {})), bad);
+                        () -> server.speechEvents(sse(bad + done), 16000, null, new SpeechStream(c -> {})), bad);
                 assertFalse(e.getMessage().contains("Hi."), "in this client's words, not the reply's");
             }
         } finally { server.close(); }
@@ -1939,7 +1967,7 @@ class FornaxTest {
         var server = new RemoteServer(url, null, FornaxConfig.Timeouts.DEFAULT, 64);
         try {
             var e = assertThrows(UnexpectedReplyException.class, () -> server.speechEvents(sse("data: {\"type\":\"speech.audio.delta\","
-                    + "\"audio\":\"" + audio + "\"}\n\ndata: {\"type\":\"speech.audio.done\"}\n\n"), 16000, new SpeechStream(c -> {})));
+                    + "\"audio\":\"" + audio + "\"}\n\ndata: {\"type\":\"speech.audio.done\"}\n\n"), 16000, null, new SpeechStream(c -> {})));
             assertTrue(e.getMessage().contains("more than 64 bytes"), e.getMessage());
         } finally { server.close(); }
         try (Fornax fornax = Fornax.open(FornaxConfig.builder().server(url, "k1").maxStreamEvent(32).build())) {

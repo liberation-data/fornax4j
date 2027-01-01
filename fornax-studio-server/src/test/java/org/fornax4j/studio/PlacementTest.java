@@ -13,6 +13,7 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.io.UncheckedIOException;
 import java.net.ServerSocket;
+import java.net.URI;
 import java.net.http.HttpClient;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -47,15 +48,18 @@ class PlacementTest {
      * token) isn't supported.
      */
     static final Map<String, Object> SERVER_FEATURES = Json.obj("chat", "server", "tools", "server", "inspect", "server",
-            "image", "server", "song", "server", "video", "unsupported", "transcription", "server",
+            "image", "server", "song", "server", "video", "server", "transcription", "server", "stems", "server",
             "load", "server", "pull", "server", "hubToken", "unsupported");
 
-    /** With no server, every feature runs here, and the table names each. */
+    /**
+     * With no server, every feature runs here, and the table names each; but splitting a track into stems, which
+     * Studio's own pool has no engine for yet (fornax4j#1031), needs a server.
+     */
     @Test void withNoServerEveryFeatureRunsHere() {
         try (var p = Placement.here()) {
             var features = Features.of(p, p.health());
             assertEquals(Features.Feature.values().length, features.size());
-            features.forEach((k, v) -> assertEquals("local", v, k));
+            features.forEach((k, v) -> assertEquals(k.equals("stems") ? "needsServer" : "local", v, k));
             assertEquals(features, p.status().get("features"));
             assertFalse(p.status().containsKey("idleMinutes"), "no server, no idle timeout to say");
         }
@@ -66,11 +70,30 @@ class PlacementTest {
         try (var p = of("FORNAX_SERVER", "not a url", Placement.MARKER, "settings")) {
             assertTrue(p.onServer());
             assertEquals(SERVER_FEATURES, Features.of(p, p.health()));
-            var e = assertThrows(Features.NotSupported.class, () -> Features.require(p, Features.Feature.VIDEO));
+            var e = assertThrows(Features.NotSupported.class, () -> Features.require(p, Features.Feature.HUB_TOKEN));
             assertEquals(Features.NOT_SUPPORTED, e.getMessage());
             Features.require(p, Features.Feature.CHAT);   // chat goes to the placement, which says why it can't
             Features.require(p, Features.Feature.IMAGE);   // and so does an image (fornax-studio#143)
+            Features.require(p, Features.Feature.VIDEO);   // and a video (fornax4j#1206)
         }
+    }
+
+    /**
+     * Video is off on a server whose health says it makes none (no ffmpeg there, fornax4j#1206), and only then: one that
+     * says it does, or doesn't say, is sent the clip. With no server, video runs here whatever a health said.
+     */
+    @Test void videoIsOffWhereTheServersHealthSaysItMakesNone() {
+        var none = new Placement.Health(true, true, true, Placement.Idle.UNSAID, List.of(), false);
+        try (var p = of("FORNAX_SERVER", "not a url", Placement.MARKER, "settings")) {
+            assertEquals("off", Features.of(p, none).get("video"));
+            var off = new HashMap<>(SERVER_FEATURES);
+            off.put("video", "off");
+            assertEquals(off, Features.of(p, none), "the rest as before");
+            for (Boolean said : Arrays.asList(true, null))
+                assertEquals("server", Features.of(p, new Placement.Health(true, true, true, Placement.Idle.UNSAID,
+                        List.of(), said)).get("video"), String.valueOf(said));
+        }
+        try (var p = Placement.here()) { assertEquals("local", Features.of(p, none).get("video")); }
     }
 
     // ---- where it runs ----
@@ -365,6 +388,35 @@ class PlacementTest {
             assertEquals("the server refused the key (" + server.url() + ")", e.getMessage());
             assertFalse(e.getMessage().contains("SERVER-SAID"));
             assertEquals(1, server.requests.get(), "asked once");
+        }
+    }
+
+    /**
+     * The server's health is asked directly when the server is on this machine: the JVM's proxy selector, which a
+     * debugging proxy may be set in, is never asked, as fornax-api's client never asks it of such a server. The
+     * selector is set before the placement is made, as a client made then would otherwise take it as its own.
+     */
+    @Test void theHealthOfAServerOnThisMachineNeverAsksTheProxySelector() throws Exception {
+        var said = new Placement.Health[1];
+        var selector = RecordingProxySelector.during(() -> {
+            try (var p = new Placement(server.url(), null, true, true)) { return said[0] = p.health(); }
+        });
+        assertNotEquals(Placement.Health.UNKNOWN, said[0], "the stub answered");
+        assertFalse(selector.askedAbout(URI.create(server.url()).getPort()), selector.asked.toString());
+    }
+
+    /**
+     * The health of a server elsewhere goes through the JVM's proxy selector, as it may need one: the selector as it is
+     * when asked, not when the placement was made.
+     */
+    @Test void theHealthOfAServerElsewhereAsksTheProxySelector() throws Exception {
+        Duration before = Placement.askTimeout;
+        Placement.askTimeout = Duration.ofMillis(300);
+        try (var p = new Placement("http://192.0.2.1:9", null, true, true)) {   // TEST-NET: nothing answers
+            var selector = RecordingProxySelector.during(p::health);
+            assertTrue(selector.askedAbout(9), selector.asked.toString());
+        } finally {
+            Placement.askTimeout = before;
         }
     }
 

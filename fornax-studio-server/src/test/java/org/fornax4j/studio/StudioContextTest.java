@@ -98,12 +98,14 @@ class StudioContextTest {
         var m = listed(QWEN);
         assertEquals(true, m.get("loaded"));
         assertEquals(32768, n(m.get("contextLength")));
+        assertEquals("gpu", m.get("runsOn"), "where it runs while loaded, for the CPU badge (#1436)");
         // a load without a size keeps the size it has
         assertEquals(200, post("/api/models/load", Json.obj("id", QWEN)).statusCode());
         assertEquals(32768, n(listed(QWEN).get("contextLength")));
         // unloaded, it is listed with what a load without a size gives it again
         assertEquals(200, post("/api/models/unload", Json.obj("id", QWEN)).statusCode());
         assertEquals(8192, n(listed(QWEN).get("contextLength")));
+        assertNull(listed(QWEN).get("runsOn"), "not loaded: runs nowhere");
     }
 
     @Test void anotherSizeThanItHasIsAConflictWithTheSizeItHas() throws Exception {
@@ -173,7 +175,8 @@ class StudioContextTest {
 
     @SuppressWarnings("unchecked")
     @Test void aSizeThatWontFitIsSaidSo() throws Exception {
-        start(EnumSet.complementOf(EnumSet.of(Catalog.Kind.chat)), 16L << 20);
+        // a GB a token: past the budget and past any machine's memory, so going over the budget can't let it in either
+        start(EnumSet.complementOf(EnumSet.of(Catalog.Kind.chat)), 16L << 20, (gguf, tokens) -> (1L << 30) * tokens);
         var r = post("/api/models/estimate", Json.obj("id", QWEN, "contextLengths", List.of(32768)));
         var e = ((List<Map<String, Object>>) Json.object(r.body()).get("estimates")).getFirst();
         assertEquals(false, e.get("fits"));

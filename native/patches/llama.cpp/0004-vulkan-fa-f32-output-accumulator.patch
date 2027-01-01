@@ -7,14 +7,14 @@ video-to-audio cross-attention (268 audio queries over 38,808 video tokens at 25
 pass came out as mush (fornax#112). O_TYPE now follows ACC_TYPE (f16 only when f16 accumulation is allowed), on the
 scalar, coopmat1 and coopmat2 paths; the shared-memory estimates count the wider accumulator. coopmat1's row-tiled
 build (Br 32) no longer packs the PV tile it stages through sfsh into f16 pairs: sfsh is ACC_TYPE, so O now fits it as
-is. Upstream ggml-org/llama.cpp master (2026-11-28) still has the f16 accumulator; not yet reported there. Drop this
+is. Upstream ggml-org/llama.cpp master (2026-12-18) still has the f16 accumulator; not yet reported there. Drop this
 once the pinned engines have a fix.
 
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index 76550d6..6ae0a92 100644
+index 5359a1e25..6acd4a392 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-@@ -8901,7 +8901,6 @@ void ggml_vk_mul_mat_id(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -9483,7 +9483,6 @@ void ggml_vk_mul_mat_id(ggml_backend_vk_context * ctx, vk_context& subctx, const
  }
  
  bool ggml_vk_flash_attn_scalar_shmem_support(const vk_device& device, const vk_fa_tuning_params& params, uint32_t hsk, uint32_t hsv, bool f32acc, ggml_type k_type, ggml_type v_type) {
@@ -22,7 +22,7 @@ index 76550d6..6ae0a92 100644
      // Needs to be kept up to date on shader changes
      const uint32_t wg_size = params.workgroup_size;
      const uint32_t Br = params.block_rows;
-@@ -8914,7 +8913,8 @@ bool ggml_vk_flash_attn_scalar_shmem_support(const vk_device& device, const vk_f
+@@ -9496,7 +9495,8 @@ bool ggml_vk_flash_attn_scalar_shmem_support(const vk_device& device, const vk_f
  
      // tmpsh is overestimated slightly
      const uint32_t tmpsh = wg_size * sizeof(float);
@@ -32,7 +32,7 @@ index 76550d6..6ae0a92 100644
  
      const uint32_t masksh = Bc * (Br + 1) * float_type_size;
      // DATA_A_IQ4_NL is compiled into the FA shaders unconditionally, so its shared table is always allocated.
-@@ -8991,7 +8991,8 @@ bool ggml_vk_flash_attn_coopmat_shmem_support(const vk_device& device, const vk_
+@@ -9575,7 +9575,8 @@ bool ggml_vk_flash_attn_coopmat_shmem_support(const vk_device& device, const vk_
  
      uint32_t pvsh = 0;
      if (Br <= MatBr) {
@@ -43,10 +43,10 @@ index 76550d6..6ae0a92 100644
          pvsh = Br * osh_stride * pvsh_elem_size;
      }
 diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn.comp b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn.comp
-index c1e4606..a4f731f 100644
+index 3422a9606..26c8d79de 100644
 --- a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn.comp
 +++ b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn.comp
-@@ -45,7 +45,7 @@ layout (binding = 3) readonly buffer M {float16_t data_m[];};
+@@ -47,7 +47,7 @@ layout (binding = 3) readonly buffer M {float16_t data_m[];};
  // If SubGroupSize is set to 0 then only use shmem reductions
  const uint32_t tmpsh_size = (SubGroupSize > 0) ? (row_split == 1 ? num_subgroups * D_split : num_subgroups) : WorkGroupSize;
  shared float tmpsh[tmpsh_size];
@@ -55,7 +55,7 @@ index c1e4606..a4f731f 100644
  
  const uint32_t masksh_stride = Br + 1;
  shared FLOAT_TYPE masksh[Bc * masksh_stride];
-@@ -145,10 +145,10 @@ void main() {
+@@ -149,10 +149,10 @@ void main() {
      }
      barrier();
  
@@ -68,7 +68,7 @@ index c1e4606..a4f731f 100644
          }
      }
  
-@@ -484,7 +484,7 @@ void main() {
+@@ -525,7 +525,7 @@ void main() {
  
          [[unroll]] for (uint32_t d = 0; d < HSV_per_thread / 4; ++d) {
              [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
@@ -77,16 +77,16 @@ index c1e4606..a4f731f 100644
              }
          }
  
-@@ -539,7 +539,7 @@ void main() {
-                     Vf = FLOAT_TYPEV4(data_vv4[v_offset / 4 + vcol * v_stride / 4 + d * D_split + d_tid]);
+@@ -581,7 +581,7 @@ void main() {
                  }
+                 Vf = kv_active ? Vf : FLOAT_TYPEV4(0);
                  [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
 -                    Of[r][d] += FLOAT_TYPEV4(Pf[r] * Vf);
 +                    Of[r][d] += O_TYPEV4(Pf[r] * Vf);
                  }
              }
          }
-@@ -622,7 +622,7 @@ void main() {
+@@ -664,7 +664,7 @@ void main() {
          }
  
          [[unroll]] for (uint32_t d = 0; d < HSV_per_thread / 4; ++d) {
@@ -95,7 +95,7 @@ index c1e4606..a4f731f 100644
  
              if (SubGroupSize > 0) {
                  [[unroll]] for (uint s = D_split; s < SubGroupSize; s *= 2) {
-@@ -632,7 +632,7 @@ void main() {
+@@ -674,7 +674,7 @@ void main() {
                          // Something about f16vec4 subgroupShuffleXor is broken on AMD Windows RDNA2 and below.
                          // Shuffle full vec4 as workaround.
                          // See https://github.com/ggml-org/llama.cpp/issues/19881#issuecomment-3958643697
@@ -104,7 +104,7 @@ index c1e4606..a4f731f 100644
                      }
                  }
                  if (row_split == 1) {
-@@ -721,7 +721,7 @@ void main() {
+@@ -765,7 +765,7 @@ void main() {
                  ms = exp(Mf[r] - sink);
  
                  [[unroll]] for (uint32_t d = 0; d < HSV_per_thread / 4; ++d) {
@@ -113,7 +113,7 @@ index c1e4606..a4f731f 100644
                  }
              } else {
                  vs = exp(sink - Mf[r]);
-@@ -738,9 +738,9 @@ void main() {
+@@ -782,9 +782,9 @@ void main() {
  
      [[unroll]] for (uint32_t d = 0; d < HSV_per_thread / 4; ++d) {
          [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
@@ -126,10 +126,10 @@ index c1e4606..a4f731f 100644
          }
      }
 diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_base.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_base.glsl
-index 072edfa..4a8e839 100644
+index 10146dd80..199f67ef6 100644
 --- a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_base.glsl
 +++ b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_base.glsl
-@@ -103,12 +103,15 @@ layout (binding = 7) readonly buffer SP {int32_t data_sparse[];};
+@@ -114,12 +114,15 @@ layout (binding = 9) readonly buffer BI {int32_t data_bias_idx[];};
  
  #include "fa_types.glsl"
  
@@ -148,10 +148,10 @@ index 072edfa..4a8e839 100644
  
  // These can't be `const` globals because GLSL forbids function calls in global
 diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_cm1.comp b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_cm1.comp
-index ea945ed..a56354d 100644
+index 2d0282bc4..31bd79b3f 100644
 --- a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_cm1.comp
 +++ b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_cm1.comp
-@@ -69,16 +69,7 @@ const uint32_t osh_stride = row_split * MatBr / 4;
+@@ -70,16 +70,7 @@ const uint32_t osh_stride = row_split * MatBr / 4;
  shared O_TYPEV4 pvsh[q_tiles > 1 ? 2 : Br * osh_stride];
  
  shared vec4 occupancy_limiter[LIMIT_OCCUPANCY_SHMEM > 0 ? LIMIT_OCCUPANCY_SHMEM : 1];
@@ -169,7 +169,7 @@ index ea945ed..a56354d 100644
  const uint32_t pv_per_acc = 1;
  O_TYPEV4 pvsh_load(const uint32_t i) {
      if (q_tiles == 1) {
-@@ -86,7 +77,6 @@ O_TYPEV4 pvsh_load(const uint32_t i) {
+@@ -87,7 +78,6 @@ O_TYPEV4 pvsh_load(const uint32_t i) {
      }
      return O_TYPEV4(sfsh[i]);
  }
@@ -177,7 +177,7 @@ index ea945ed..a56354d 100644
  
  void main() {
  #ifdef NEEDS_INIT_IQ_SHMEM
-@@ -715,7 +705,7 @@ void main() {
+@@ -809,7 +799,7 @@ void main() {
          [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
              Of[r][d_local] *= O_TYPE(Lfrcp[r]);
  #if defined(FLOAT_TYPE_MAX)

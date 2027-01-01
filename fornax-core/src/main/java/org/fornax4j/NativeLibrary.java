@@ -1,5 +1,7 @@
 package org.fornax4j;
 
+import org.fornax4j.gpu.GpuGate;
+
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -24,7 +26,9 @@ import java.util.Optional;
  *   <li>each directory in env {@code FORNAX_LIBRARY_PATH}</li>
  *   <li>a Fornax natives jar on the classpath ({@code org.fornax4j:fornax-natives-<os>-<arch>-<backend>}), unpacked to
  *   a per-version cache directory ({@link BundledNatives}); with several backends there, {@code -Dfornax.backend} or {@code FORNAX_BACKEND}
- *   picks one, else Metal, CUDA, HIP, Vulkan, CPU in that order. Set {@code -Dfornax.cache.dir} (or
+ *   picks one, else Metal, CUDA, HIP, Vulkan, CPU in that order. The first engine library a JVM loads fixes its
+ *   backend for the JVM's life, as a library loads once a process: its later libraries come from the same backend's
+ *   natives ({@link #require}). Set {@code -Dfornax.cache.dir} (or
  *   {@code FORNAX_CACHE_DIR}) to move the cache; by default it is {@code ~/.cache/fornax}, {@code ~/Library/Caches/fornax} or
  *   {@code %LOCALAPPDATA%\fornax\cache}</li>
  * </ol>
@@ -33,8 +37,11 @@ import java.util.Optional;
  *
  * <p>On Linux, a library built for a GPU (Vulkan, HIP, CUDA), and on Windows one built for Vulkan, refuses to start
  * on a machine where that GPU runtime finds no GPU, since its engine would otherwise run on the CPU without a word,
- * and says what to install. Set
- * {@code -Dfornax.allowCpu=true} (or {@code FORNAX_ALLOW_CPU=true}) to run on the CPU anyway. See {@link GpuCheck}.
+ * and says what to install. A CPU-light
+ * model's load is let in there, to run on the CPU and say so ({@link #requireGpuFor}). Set
+ * {@code -Dfornax.allowCpu=true} (or {@code FORNAX_ALLOW_CPU=true}) to run on the CPU anyway, read as each library
+ * loads. Once a GPU build has run on the CPU so, that stays allowed for the JVM's life: the library stays loaded
+ * ({@link #require}). See {@link GpuCheck}.
  *
  * <p>Before the first library loads, Fornax sets the engines' tunables that it gives a default to, as environment
  * variables the engines read (an existing environment variable always wins):
@@ -44,6 +51,10 @@ import java.util.Optional;
  *   Sets {@code GGML_CUDA_DISABLE_GRAPHS}.</li>
  *   <li>{@code fornax.vulkan.maxNodesPerSubmit} (no default): graph nodes per Vulkan submission. Lower it (8) when long
  *   submissions hit the GPU driver's timeout. Sets {@code GGML_VK_MAX_NODES_PER_SUBMIT}.</li>
+ *   <li>{@code fornax.gpu.submitBudgetMs} (default {@code 300}): the GPU time, in ms, one Vulkan submission may take.
+ *   ggml times its submissions and sizes them to fit, and records a single op longer than that (a large matmul,
+ *   convolution or im2col) in pieces with the same output, so no submission nears the GPU driver's timeout (amdgpu's
+ *   is 2 s). {@code 0} turns it off. Sets {@code GGML_VK_SUBMIT_BUDGET_MS}.</li>
  *   <li>{@code fornax.onnxruntime.telemetry} (default {@code false}): ONNX Runtime's telemetry. Microsoft's own builds
  *   (1.29 on) send trace events to Microsoft by default, Linux and macOS included, and only a variable read as the
  *   library initialises stops all of them. Sets {@code ORT_DISABLE_TELEMETRY}.</li>
@@ -89,9 +100,33 @@ public final class NativeLibrary {
         Tunables.apply();
     }
 
+    /**
+     * Library {@code name}, found ({@link #find}) and opened, and made sure a GPU build has a GPU ({@link GpuCheck}).
+     * The first library opened this way fixes this JVM's backend ({@link #require}); finding a file opens nothing, and
+     * a library that fails to open fixes nothing.
+     */
     public static NativeLibrary load(String name) {
         Tunables.apply();
-        return open(name, find(name));
+        NativeLibrary lib = openAndRecord(name);
+        GpuCheck.requireGpu(lib.path, sharedAdvice());
+        return lib;
+    }
+
+    /**
+     * Where a model loaded on this library runs, decided for each load (#1436): true when it runs on the CPU for want of
+     * a GPU. A GPU build on a machine whose GPU runtime finds no GPU runs a CPU-light model
+     * ({@link org.fornax4j.hub.ModelSet.Kind#cpuLight(long)}) on the CPU, and logs "{@code model}: running on the CPU:
+     * no GPU found"; it refuses any other model as {@link #load} refuses the library, unless {@code fornax.allowCpu}
+     * lets it run there too. False for a CPU build, on macOS, with a GPU, and where Fornax can't tell. Bind the library
+     * for a CPU-light model's load with {@link org.fornax4j.internal.CpuPlacement#light}, so that its first load, if
+     * this is it, lets it in.
+     *
+     * @param model the model's name, as the log says it
+     * @throws UnsatisfiedLinkError for a model that isn't CPU-light, with no GPU, the CPU not allowed
+     */
+    public boolean requireGpuFor(String model, boolean cpuLight) {
+        return GpuCheck.requireGpuFor(path, model, cpuLight, NativesLatch.JVM, sharedAdvice(),
+                message -> System.getLogger(NativeLibrary.class.getName()).log(System.Logger.Level.INFO, message));
     }
 
     /**
@@ -103,23 +138,66 @@ public final class NativeLibrary {
      */
     public static NativeLibrary loadWithoutGpuCheck(String name) {
         Tunables.apply();
-        return openUnchecked(name, find(name));
+        return openAndRecord(name);
+    }
+
+    /**
+     * Library {@code name}, found and opened, and its backend recorded as this JVM's if none was before
+     * ({@link NativesLatch#opened}), under the latch's lock, so that a {@link #require} lands before the find or after
+     * the record, never between the backend chosen and the library opened. Nothing is recorded if it fails to open.
+     */
+    private static NativeLibrary openAndRecord(String name) {
+        synchronized (NativesLatch.JVM) {
+            BundledNatives.Found found = found(name);
+            NativeLibrary lib = openUnchecked(name, found.path());
+            NativesLatch.JVM.opened(found.backend());
+            return lib;
+        }
     }
 
     /**
      * The file of library {@code name}, wherever {@link #load} would take it from: {@link #locate}'s places first, then
-     * a natives jar on the classpath, extracted to the cache. For a library loaded some other way than {@link #load}
-     * (ONNX Runtime's): call {@link #applyTunables} before opening it.
+     * a natives jar on the classpath, extracted to the cache, of the backend this JVM's natives load with. A lookup,
+     * not a load: it records nothing ({@link #require}). For a library loaded some other way than {@link #load} (ONNX
+     * Runtime's): call {@link #applyTunables} before opening it.
      *
      * @throws UnsatisfiedLinkError if it is nowhere, saying where it was looked for
      */
     public static Path find(String name) {
-        Optional<Path> found = locate(name);
-        if (found.isPresent()) return found.get();
-        Optional<Path> bundled = BundledNatives.find(name);
-        if (bundled.isPresent()) return bundled.get();
-        throw new UnsatisfiedLinkError(notFound(name, System.mapLibraryName(name), searchDirs(),
-                BundledNatives.platform(System.getProperty("os.name"), System.getProperty("os.arch"))));
+        return found(name).path();
+    }
+
+    /** {@link #find}, with the backend of the natives jar the file was taken from: null for any other place. */
+    private static BundledNatives.Found found(String name) {
+        Optional<Path> located = locate(name);
+        if (located.isPresent()) return new BundledNatives.Found(located.get(), null);
+        return fromJar(name).orElseThrow(() -> new UnsatisfiedLinkError(notFound(name, System.mapLibraryName(name),
+                searchDirs(), BundledNatives.platform(System.getProperty("os.name"), System.getProperty("os.arch")))));
+    }
+
+    /**
+     * The file a natives jar on the classpath has of library {@code name}, extracted to the cache, of the backend this
+     * JVM's natives load with ({@link NativesLatch#current}): the one they first loaded with, or before any has
+     * loaded, the one its settings name now. For a look at the file, as {@link MemoryCheck} takes: nothing is
+     * recorded. Empty when no jar has it.
+     */
+    static Optional<Path> bundled(String name) {
+        return fromJar(name).map(BundledNatives.Found::path);
+    }
+
+    /** {@link #bundled}, with the backend the file was taken from: {@link #find}'s last step. */
+    private static Optional<BundledNatives.Found> fromJar(String name) {
+        NativesLatch.Choice choice = NativesLatch.JVM.current();
+        try {
+            return BundledNatives.find(name, choice.backend());
+        } catch (UnsatisfiedLinkError e) {
+            if (choice.named() || choice.backend() == null) throw e;
+            UnsatisfiedLinkError u = new UnsatisfiedLinkError(e.getMessage() + " This JVM's natives are "
+                    + choice.backend() + "'s, the backend its first library was taken from: natives load once per "
+                    + "JVM, so its others are taken from the same backend.");
+            u.initCause(e);
+            throw u;
+        }
     }
 
     /**
@@ -148,17 +226,46 @@ public final class NativeLibrary {
         String m = "Fornax could not find " + file + " (searched " + dirs + " and the classpath for a "
                 + "fornax-natives jar). ";
         if (platform.equals("macos-x86_64"))
-            return m + "Fornax publishes macOS natives for Apple silicon only, not Intel Macs. To try it on an Intel Mac, "
-                    + "build the libraries with native/build.sh metal and set -Dfornax.library.path=<dir>.";
+            return m + "Fornax runs on Macs with Apple silicon only, not Intel Macs: it has no natives for them. On an "
+                    + "Apple-silicon Mac, run an arm64 (aarch64) JDK rather than an x86_64 one under Rosetta.";
         return m + "Add the org.fornax4j:fornax-natives-<os>-<arch>-<backend> dependency, or set "
                 + "-Dfornax.library.path=<dir> (or FORNAX_LIBRARY_PATH) or -Dfornax." + name + ".lib=<file> to a full path.";
     }
 
-    /** Opens the library file at {@code path}, and makes sure a GPU build has a GPU ({@link GpuCheck}). */
-    private static NativeLibrary open(String name, Path path) {
-        NativeLibrary lib = openUnchecked(name, path);
-        GpuCheck.requireGpu(path);
-        return lib;
+    /**
+     * Makes this JVM's natives load with {@code backend} and {@code allowCpu}, as a config asks of it ({@code source},
+     * named in a refusal): the shared server's ({@code shared-server.properties}), before its engines first touch the
+     * natives. Natives load once a process (#1273), so the first engine library opened ({@link #load}) fixes the
+     * JVM's backend for its life, and every later library is taken from the same backend; and once a GPU build has run
+     * there without a GPU ({@code fornax.allowCpu}), that can't be undone either. Finding a library's file
+     * ({@link #find}), a library opened some other way (ONNX Runtime's), and one that fails to open fix nothing.
+     *
+     * <ul>
+     *   <li>Refused when the JVM's natives already have another backend (or one of no backend it knows, found by
+     *   {@code fornax.library.path} or the like, when a backend is asked), or when {@code allowCpu} is false and a
+     *   GPU build already ran on the CPU.</li>
+     *   <li>Else sets {@code fornax.backend} and {@code fornax.allowCpu} to them, each when given, for good, as the
+     *   system properties Fornax reads before {@code FORNAX_BACKEND} and {@code FORNAX_ALLOW_CPU}, which its workers
+     *   are given with its other {@code fornax.*} properties; with nothing loaded yet, the backend is the JVM's from
+     *   then on. With advice, records {@code libraryAdvice} and {@code allowCpuAdvice}, which a library's failure to
+     *   load, and a GPU build that finds no GPU, then say in place of the settings' own advice, and marks the JVM the
+     *   shared server's ({@link org.fornax4j.api.SharedLocations#SERVER_PROPERTY}), so that its workers give the same:
+     *   before a library has loaded or after.</li>
+     * </ul>
+     *
+     * @param backend        the backend's name, as {@code FORNAX_BACKEND} names it; null asks for none
+     * @param allowCpu       whether a GPU build may run on the CPU; null asks for neither
+     * @param source         what asks, for a refusal: the config file, say
+     * @param libraryAdvice  what a library that fails to load adds; null for nothing
+     * @param allowCpuAdvice what a GPU build that finds no GPU says to run on the CPU anyway; null for the setting's own
+     * @throws IllegalStateException when this JVM's natives already load with another backend, or a GPU build already
+     *                               ran on the CPU and {@code allowCpu} is false, saying which, and what
+     *                               {@code source} asks for
+     */
+    public static void require(String backend, Boolean allowCpu, String source, String libraryAdvice,
+            String allowCpuAdvice) {
+        NativesLatch.JVM.require(backend, allowCpu, java.util.Objects.requireNonNull(source, "source"), libraryAdvice,
+                allowCpuAdvice);
     }
 
     /** Opens the library file at {@code path}, explaining a load failure ({@link GpuCheck#explainLoadFailure}). */
@@ -167,14 +274,67 @@ public final class NativeLibrary {
         try {
             lookup = SymbolLookup.libraryLookup(path, Arena.global());
         } catch (IllegalArgumentException e) {
-            GpuCheck.explainLoadFailure(path, e);
+            String advice = sharedLibraryAdvice();
+            try {
+                GpuCheck.explainLoadFailure(path, e);
+            } catch (UnsatisfiedLinkError explained) {
+                if (advice == null) throw explained;
+                UnsatisfiedLinkError u = new UnsatisfiedLinkError(explained.getMessage() + "\n\n" + advice);
+                u.initCause(e);
+                throw u;
+            }
+            if (advice != null) throw new IllegalArgumentException(e.getMessage() + "\n\n" + advice, e);
             throw e;
         }
         return new NativeLibrary(name, lookup, path);
     }
 
+    /**
+     * In the shared server, what a library that fails to load adds: its libraries are found by the {@code library-path}
+     * its config sets, named with the file, never an app's {@code LD_LIBRARY_PATH} (#1261). Null elsewhere.
+     */
+    static String sharedLibraryAdvice() {
+        NativesLatch.Advice advice = NativesLatch.JVM.advice();
+        if (advice != null && advice.library() != null) return advice.library();
+        var shared = workerOfSharedServer();
+        return shared == null ? null : shared.libraryPathAdvice();
+    }
+
+    /**
+     * What a GPU build that finds no GPU says in place of the setting's advice, in the shared server: the advice its
+     * {@link #require} recorded, built from the locations it applied; in a worker of its, the config's, read again
+     * ({@link #workerOfSharedServer}). Null elsewhere.
+     */
+    static String sharedAdvice() { return sharedAdvice(NativesLatch.JVM.advice()); }
+
+    /** {@link #sharedAdvice()}, from {@code advice}: what a require recorded, or null for none. */
+    static String sharedAdvice(NativesLatch.Advice advice) {
+        if (advice != null)
+            return java.util.stream.Stream.of(advice.library(), advice.allowCpu())
+                    .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.joining("\n\n"));
+        var shared = workerOfSharedServer();
+        return shared == null ? null : shared.libraryPathAdvice() + "\n\n" + shared.allowCpuAdvice();
+    }
+
+    /**
+     * The shared server's locations, read again now, in a worker of the shared server's, which is given the mark its
+     * {@link #require} set ({@link org.fornax4j.api.SharedLocations#SERVER_PROPERTY}) with its other {@code fornax.*}
+     * properties but none of its advice; null elsewhere, and where they can't be read now.
+     */
+    static org.fornax4j.api.SharedLocations workerOfSharedServer() {
+        if (!Boolean.getBoolean(org.fornax4j.api.SharedLocations.SERVER_PROPERTY)) return null;
+        try {
+            return org.fornax4j.api.SharedLocations.resolve();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
     /** Engine settings passed as environment variables, set once, before any engine reads them. */
     static final class Tunables {
+        /** fornax.gpu.submitBudgetMs's default: well inside amdgpu's 2 s job timeout, a few percent of throughput (#1014). */
+        static final String DEFAULT_SUBMIT_BUDGET_MS = "300";
+
         private static boolean applied;
 
         static synchronized void apply() {
@@ -191,6 +351,7 @@ public final class NativeLibrary {
             if (!Boolean.parseBoolean(properties.getProperty("fornax.gpu.graphs", "false"))) set.accept("GGML_CUDA_DISABLE_GRAPHS", "1");
             String nodes = properties.getProperty("fornax.vulkan.maxNodesPerSubmit");
             if (nodes != null) set.accept("GGML_VK_MAX_NODES_PER_SUBMIT", nodes);
+            set.accept("GGML_VK_SUBMIT_BUDGET_MS", properties.getProperty("fornax.gpu.submitBudgetMs", DEFAULT_SUBMIT_BUDGET_MS));
             if (!Boolean.parseBoolean(properties.getProperty("fornax.onnxruntime.telemetry", "false"))) set.accept("ORT_DISABLE_TELEMETRY", "1");
         }
 

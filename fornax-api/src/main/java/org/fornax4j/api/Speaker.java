@@ -29,7 +29,8 @@ public interface Speaker extends Model {
 
     /**
      * The text, spoken in this voice (null for the model's default) at this speed: from 0.25 to 4 times its pace, or 0
-     * for the model's own (most speech models take only that, and ignore another).
+     * for the model's own. A speed is never ignored: Kokoro paces itself to it, and another model's speech is stretched
+     * to it, keeping its pitch; {@link Speech#speedMethod()} says which.
      *
      * @throws IllegalArgumentException before anything is sent or loaded, for blank text, text longer than 4096
      *         characters (split it, as for OpenAI's speech), or with a NUL in it, a speed outside 0.25 to 4 (other than 0),

@@ -129,6 +129,15 @@ test('star counts are what GitHub says, and none when it answers with an error',
     assert.equal(await repoStars('liberation-data/missing'), undefined);
 });
 
+test('a repo\'s star count is asked for once, however many pages and parts of a page show it', async () => {
+    const asked = github({ 'repos/liberation-data/fornax4j': PUBLIC, 'repos/liberation-data/fornax-studio': PUBLIC });
+    const { repoStars } = await load();
+    await Promise.all([repoStars('liberation-data/fornax4j'), repoStars('liberation-data/fornax4j')]);
+    assert.equal(await repoStars('liberation-data/fornax4j'), 42);
+    assert.equal(await repoStars('liberation-data/fornax-studio'), 42);
+    assert.deepEqual(asked.map((it) => it.path), ['repos/liberation-data/fornax4j', 'repos/liberation-data/fornax-studio']);
+});
+
 test('GITHUB_TOKEN, where it is set, goes with every request', async () => {
     process.env.GITHUB_TOKEN = 'secret';
     const asked = github({ 'repos/liberation-data/fornax-studio': [200, { private: true }] });
@@ -174,23 +183,22 @@ test('a used-up rate limit says so, when it resets, and that GITHUB_TOKEN raises
     await assert.rejects((await load()).githubJson(CLI), (e: Error) => e.message === `GitHub answered 403 for ${CLI}`);
 });
 
-test('the Linux installs add the package repository, with the single file as the alternative', async () => {
-    const { studioInstalls, PACKAGES } = await load();
-    const rpm = 'https://github.com/liberation-data/fornax-studio/releases/download/v0.4.4/fornax-studio-linux-x86_64.rpm';
-    const deb = 'https://github.com/liberation-data/fornax-studio/releases/download/v0.4.4/fornax-studio-linux-amd64.deb';
-    const installs = studioInstalls({ version: '0.4.4', url: 'https://example.test/r', mac: {},
-        linux: [{ url: rpm, size: '180 MB' }, { url: deb, size: '232 MB' }] } as any);
-    assert.equal(PACKAGES, 'https://packages.liberation-data.com');
-    assert.deepEqual(installs.map((it) => [it.kind, it.distro, it.file, it.url, it.size]), [
-        ['rpm', 'Fedora / RHEL', 'fornax-studio-linux-x86_64.rpm', rpm, '180 MB'],
-        ['deb', 'Debian / Ubuntu', 'fornax-studio-linux-amd64.deb', deb, '232 MB'],
-    ]);
-    assert.equal(installs[0].command,
-        'sudo curl -fsSLo /etc/yum.repos.d/liberation-data.repo https://packages.liberation-data.com/liberation-data.repo'
-        + ' && sudo dnf install fornax-studio');
-    assert.equal(installs[1].command,
-        'sudo curl -fsSLo /etc/apt/keyrings/liberation-data.asc https://packages.liberation-data.com/liberation-data.asc'
+test('each Linux system installs from the package repository first, and the file the download button saves just this once', async () => {
+    github({
+        'repos/liberation-data/fornax-studio': [200, { private: false }],
+        'repos/liberation-data/fornax-studio/releases/latest': [200, { tag_name: '0.3.1', html_url: 'https://example.test/', assets: [asset('fornax-studio.deb'), asset('fornax-studio.rpm')] }],
+    });
+    const { studioInstalls, studioRelease } = await load();
+    const installs = studioInstalls(await studioRelease());
+    const by = Object.fromEntries(installs.map((it) => [it.kind, it]));
+    assert.equal(by.rpm.repoCommand, 'sudo curl -fsSLo /etc/yum.repos.d/liberation-data.repo https://packages.liberation-data.com/liberation-data.repo && sudo dnf install fornax-studio');
+    assert.equal(by.rpm.upgradeCommand, 'sudo dnf upgrade');
+    assert.equal(by.rpm.fileCommand, 'sudo dnf install ./fornax-studio.rpm');
+    assert.equal(by.deb.repoCommand, 'sudo apt update && sudo apt install -y curl'
+        + ' && sudo curl -fsSLo /etc/apt/keyrings/liberation-data.asc https://packages.liberation-data.com/liberation-data.asc'
         + ' && sudo curl -fsSLo /etc/apt/sources.list.d/liberation-data.sources https://packages.liberation-data.com/liberation-data.sources'
         + ' && sudo apt update && sudo apt install fornax-studio');
-    assert.deepEqual(studioInstalls(undefined), []);
+    assert.equal(by.deb.upgradeCommand, 'sudo apt update && sudo apt upgrade');
+    assert.equal(by.deb.fileCommand, 'sudo apt install ./fornax-studio.deb');
+    assert.deepEqual(installs.map((it) => it.distro), ['Debian / Ubuntu', 'Fedora / RHEL']);
 });

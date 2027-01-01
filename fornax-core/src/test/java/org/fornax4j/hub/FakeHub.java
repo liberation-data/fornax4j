@@ -17,6 +17,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -64,6 +65,13 @@ public final class FakeHub implements AutoCloseable {
     private final AtomicInteger dropTurn = new AtomicInteger();
     /** A pause after each 16 KB sent, to make transfers slow enough to overlap or cancel. */
     public volatile long pauseMillis;
+    /**
+     * While set, the CDN holds each transfer after its first 16 KB until this is counted down (as {@link #close} does):
+     * a download under way that neither ends nor fails until the test says, whatever the Hub does meanwhile.
+     */
+    public volatile CountDownLatch hold;
+    /** Counted down once the CDN holds a transfer ({@link #hold}): the download is under way, past the Hub. */
+    public final CountDownLatch held = new CountDownLatch(1);
     /** The CDN answers a Range request with the whole file (200), as a server without range support does. */
     volatile boolean ignoreRange;
     /** Sent as X-Repo-Commit instead of the real commit, as a broken or hostile mirror might; null for the real one. */
@@ -104,6 +112,9 @@ public final class FakeHub implements AutoCloseable {
     }
 
     public void gate(String repo) { gated.add(repo); }
+
+    /** The Hub stops answering, as when the network goes down; its CDN still serves the transfers under way. */
+    public void stopHub() { hub.stop(0); }
 
     /** The repo's file list (and with it its card) fails with a server error; its files are still served. */
     public void unlist(String repo) { unlisted.add(repo); }
@@ -268,6 +279,11 @@ public final class FakeHub implements AutoCloseable {
                 }
                 if (drop > 0 && sent >= drop) throw new IOException("dropped on purpose");   // closes the connection short
                 if (pauseMillis > 0) try { Thread.sleep(pauseMillis); } catch (InterruptedException e) { return; }
+                CountDownLatch h = hold;
+                if (h != null) {
+                    held.countDown();
+                    try { h.await(); } catch (InterruptedException e) { return; }
+                }
             }
         } catch (IOException e) {
             // the client went away (a cancel), or the drop above: either way the exchange is over
@@ -295,6 +311,8 @@ public final class FakeHub implements AutoCloseable {
     }
 
     @Override public void close() {
+        CountDownLatch h = hold;
+        if (h != null) h.countDown();   // a held transfer goes on, to end as its client has gone
         hub.stop(0);
         cdn.stop(0);
     }

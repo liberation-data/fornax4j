@@ -1,5 +1,6 @@
 package org.fornax4j.cli;
 
+import org.fornax4j.http.TestHttpServers;
 import org.fornax4j.hub.RepoIndex;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -58,7 +59,7 @@ class PullTest {
         model = java.util.Arrays.copyOf(header, 300_000);
         for (int i = header.length; i < model.length; i++) model[i] = (byte) (i * 31);
         readme = "# Tiny\n".getBytes(StandardCharsets.UTF_8);
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server = TestHttpServers.create(new InetSocketAddress("127.0.0.1", 0));
         int port = server.getAddress().getPort();
         server.createContext("/api/models/", ex -> {
             requests.add("API " + ex.getRequestURI().getPath());
@@ -118,7 +119,7 @@ class PullTest {
     }
 
     @AfterEach
-    void stop() { server.stop(0); }
+    void stop() { TestHttpServers.stop(server); }
 
     private static void send(HttpExchange ex, int code, byte[] body) throws IOException {
         boolean head = ex.getRequestMethod().equals("HEAD");
@@ -151,14 +152,14 @@ class PullTest {
         var b = new ByteArrayOutputStream();
         var ps = new PrintStream(b, true, StandardCharsets.UTF_8);
         String files = String.join(",", names.stream().map(n -> "{\"rfilename\":" + org.fornax4j.Json.quote(n) + ",\"size\":5}").toList());
-        var hub2 = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var hub2 = TestHttpServers.create(new InetSocketAddress("127.0.0.1", 0));
         hub2.createContext("/", ex -> send(ex, 200, ("{\"sha\":\"" + COMMIT + "\",\"siblings\":[" + files + "]}").getBytes(StandardCharsets.UTF_8)));
         hub2.start();
         try {
             new Pull(hub(), new RepoIndex(URI.create("http://127.0.0.1:" + hub2.getAddress().getPort()), null), ps, ps,
                     new BufferedReader(new StringReader(input)), terminal).run(Args.parse(List.of(REPO), Pull.OPTIONS, Set.of()));
         } finally {
-            hub2.stop(0);
+            TestHttpServers.stop(hub2);
         }
         return b.toString(StandardCharsets.UTF_8);
     }
@@ -302,7 +303,7 @@ class PullTest {
     void offlineListsNothingFromTheHub() {
         var e = assertThrows(HubException.class, () -> new RepoIndex(endpoint(), null, true).info(REPO, "main"));
         assertEquals(HubException.Reason.OFFLINE, e.reason());
-        assertTrue(e.getMessage().contains("HF_HUB_OFFLINE"), e.getMessage());
+        assertTrue(e.getMessage().contains("the app made its index offline"), e.getMessage());
         assertEquals(List.of(), requests);
     }
 
@@ -591,7 +592,7 @@ class PullTest {
 
     /** {@link #repoHub(String, java.util.Map, List)}, its model info with {@code cardData} (JSON) where not null. */
     private HttpServer repoHub(String repo, java.util.Map<String, byte[]> files, List<String> seen, String cardData) throws IOException {
-        var hub = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var hub = TestHttpServers.create(new InetSocketAddress("127.0.0.1", 0));
         String siblings = String.join(",", files.entrySet().stream().map(e -> "{\"rfilename\":" + org.fornax4j.Json.quote(e.getKey())
                 + ",\"size\":" + e.getValue().length + ",\"lfs\":{\"sha256\":\"" + sha256(e.getValue()) + "\",\"size\":"
                 + e.getValue().length + "}}").toList());
@@ -655,7 +656,7 @@ class PullTest {
             }
             assertFalse(Files.exists(root.resolve("hub/models--acme--Tune")), "nothing in the cache");
         } finally {
-            hub.stop(0);
+            TestHttpServers.stop(hub);
         }
     }
 
@@ -677,7 +678,7 @@ class PullTest {
             }
             assertFalse(Files.exists(root.resolve("hub/models--acme--Tune")), "nothing in the cache");
         } finally {
-            hub.stop(0);
+            TestHttpServers.stop(hub);
         }
     }
 
@@ -696,7 +697,7 @@ class PullTest {
             String o = out.toString(StandardCharsets.UTF_8);
             assertTrue(o.startsWith("acme/Tune is a fine-tune of z-image-turbo's model: pulled as a set beside it\n"), o);   // #931
         } finally {
-            hub.stop(0);
+            TestHttpServers.stop(hub);
         }
     }
 
@@ -717,7 +718,7 @@ class PullTest {
             assertFalse(e.getMessage().contains("→ fornax pull "), e.getMessage());
             assertFalse(e.getMessage().contains("It is a fine-tune of"), e.getMessage());
         } finally {
-            hub.stop(0);
+            TestHttpServers.stop(hub);
         }
     }
 
@@ -735,7 +736,7 @@ class PullTest {
             assertFalse(s.contains("diffusion_models"), s);
             assertEquals(List.of("API /api/models/acme/Tune/revision/main"), seen, "nothing downloaded");
         } finally {
-            hub.stop(0);
+            TestHttpServers.stop(hub);
         }
     }
 
@@ -752,7 +753,7 @@ class PullTest {
             assertArrayEquals(gguf, Files.readAllBytes(snap));
             assertEquals(List.of("Q8_0/nested-Q8_0.gguf"), List.copyOf(HfCache.files(root.resolve("hub"), "acme/Nested").keySet()));
         } finally {
-            hub.stop(0);
+            TestHttpServers.stop(hub);
         }
     }
 }

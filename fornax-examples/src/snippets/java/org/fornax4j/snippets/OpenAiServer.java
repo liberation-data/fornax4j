@@ -3,6 +3,9 @@ package org.fornax4j.snippets;
 // --8<-- [start:start]
 import org.fornax4j.server.FornaxServer;
 // --8<-- [end:start]
+// --8<-- [start:discover]
+import org.fornax4j.api.ServerDiscovery;
+// --8<-- [end:discover]
 
 /** The snippets of website/src/content/docs/docs/guides/openai-server.md and README.md's server block: compiled, never run. */
 class OpenAiServer {
@@ -13,6 +16,14 @@ class OpenAiServer {
             server.await();
         }
         // --8<-- [end:start]
+    }
+
+    void discover() {
+        // --8<-- [start:discover]
+        ServerDiscovery.find().ifPresentOrElse(
+                server -> System.out.println("joining " + server.openAiBase() + " (Fornax4j " + server.version() + ")"),
+                () -> System.out.println("no server running: start one"));
+        // --8<-- [end:discover]
     }
 
     void readme() throws Exception {

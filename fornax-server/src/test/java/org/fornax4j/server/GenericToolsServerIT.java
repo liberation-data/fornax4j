@@ -1,5 +1,6 @@
 package org.fornax4j.server;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -21,6 +22,7 @@ import static org.fornax4j.Json.get;
  * tools is a 400 on {@code tools}, as is a reply cut off by max_tokens. Skipped when the model isn't in the Hugging
  * Face cache.
  */
+@Models("bartowski/gemma-2-2b-it-GGUF/gemma-2-2b-it-Q4_K_M.gguf")
 class GenericToolsServerIT {
     static final String REPO = "bartowski/gemma-2-2b-it-GGUF", FILE = "gemma-2-2b-it-Q4_K_M.gguf";
     static final String TOOLS = """

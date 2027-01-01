@@ -51,31 +51,31 @@ public final class Upscaler implements FailableModel {
     public Upscaler(Path model, int tileSize) {
         if (tileSize < 1) throw new IllegalArgumentException("tileSize must be at least 1, was " + tileSize);
         try (Arena tmp = Arena.ofConfined()) {
-            MemorySegment opt = (MemorySegment) Sd.upscaler_opt_create.invokeExact();
+            MemorySegment opt = (MemorySegment) Sd.n().upscaler_opt_create.invokeExact();
             try {
                 DiffusionModel.applyAll(opt, Map.of("model_path", model.toAbsolutePath().toString(), "tile_size", tileSize), tmp);
                 MemorySegment out = tmp.allocate(ADDRESS);
                 // refused on a library whose device was lost: it loads nothing more
-                Sd.checkShim((int) Sd.upscaler_create.invokeExact(opt, out), "sd_upscaler_create");
+                Sd.checkShim((int) Sd.n().upscaler_create.invokeExact(opt, out), "sd_upscaler_create");
                 handle = out.get(ADDRESS, 0);
             } finally {
-                Sd.opt_free.invokeExact(opt);
+                Sd.n().opt_free.invokeExact(opt);
             }
-            MemorySegment upscaler = (MemorySegment) Sd.upscaler_of.invokeExact(handle);
+            MemorySegment upscaler = (MemorySegment) Sd.n().upscaler_of.invokeExact(handle);
             try {
                 Sd.watchUpscalerProgress(upscaler);
             } catch (Throwable t) {
-                int ignored = (int) Sd.upscaler_free.invokeExact(handle);
+                int ignored = (int) Sd.n().upscaler_free.invokeExact(handle);
                 throw t;
             }
-            scale = (int) Sd.upscaler_get_scale.invokeExact(upscaler);
-        } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+            scale = (int) Sd.n().upscaler_get_scale.invokeExact(upscaler);
+        } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         MemorySegment h = handle;
         var file = model.getFileName();
         thread = new ModelThread(file == null ? "upscaler" : file.toString(), () -> {
-            try { breaker.closed((int) Sd.upscaler_free.invokeExact(h)); } catch (Throwable t) { throw new RuntimeException(t); }
+            try { breaker.closed((int) Sd.n().upscaler_free.invokeExact(h)); } catch (Throwable t) { throw new RuntimeException(t); }
         }, () -> {
-            try { Sd.upscaler_cancel.invokeExact((MemorySegment) Sd.upscaler_of.invokeExact(h)); } catch (Throwable t) { throw new RuntimeException(t); }
+            try { Sd.n().upscaler_cancel.invokeExact((MemorySegment) Sd.n().upscaler_of.invokeExact(h)); } catch (Throwable t) { throw new RuntimeException(t); }
         }, null);
     }
 
@@ -118,23 +118,23 @@ public final class Upscaler implements FailableModel {
         Sd.CALL.set(call);  // so a log sink that throws fails this call rather than printing
         try (Arena tmp = Arena.ofConfined()) {
             MemorySegment tensor = DiffusionModel.toTensor(image, tmp);  // first: if it fails there is no opt to leak
-            MemorySegment opt = (MemorySegment) Sd.upscale_opt_create.invokeExact();
+            MemorySegment opt = (MemorySegment) Sd.n().upscale_opt_create.invokeExact();
             try {
                 DiffusionModel.applyAll(opt, Map.of("repeats", repeats), tmp);
-                Sd.check((int) Sd.opt_set_tensor.invokeExact(opt, tmp.allocateFrom("image"), tensor), "set image");
+                Sd.check((int) Sd.n().opt_set_tensor.invokeExact(opt, tmp.allocateFrom("image"), tensor), "set image");
                 MemorySegment out = tmp.allocate(ADDRESS);
                 out.set(ADDRESS, 0, MemorySegment.NULL);
-                int status = (int) Sd.upscale.invokeExact(handle, opt, out);
+                int status = (int) Sd.n().upscale.invokeExact(handle, opt, out);
                 MemorySegment result = out.get(ADDRESS, 0);
                 try {
                     DiffusionModel.checkRun(call, status, "sd_upscale", breaker);
-                    return DiffusionModel.fromTensor((MemorySegment) Sd.result_get_image.invokeExact(result, 0L));
+                    return DiffusionModel.fromTensor((MemorySegment) Sd.n().result_get_image.invokeExact(result, 0L));
                 } finally {
-                    if (!result.equals(MemorySegment.NULL)) Sd.result_free.invokeExact(result);
+                    if (!result.equals(MemorySegment.NULL)) Sd.n().result_free.invokeExact(result);
                 }
             } finally {
-                Sd.tensor_free.invokeExact(tensor);
-                Sd.opt_free.invokeExact(opt);
+                Sd.n().tensor_free.invokeExact(tensor);
+                Sd.n().opt_free.invokeExact(opt);
             }
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         finally { Sd.CALL.remove(); }

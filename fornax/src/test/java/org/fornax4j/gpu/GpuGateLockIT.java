@@ -1,6 +1,6 @@
 package org.fornax4j.gpu;
 
-import org.fornax4j.GpuGate;
+import org.fornax4j.Models;
 import org.fornax4j.api.Fornax;
 import org.fornax4j.api.FornaxConfig;
 import org.fornax4j.api.Image;
@@ -12,6 +12,7 @@ import org.fornax4j.sd.DiffusionModel;
 import org.fornax4j.tts.TtsModel;
 import org.fornax4j.whisper.WhisperModel;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.util.List;
 import java.util.Locale;
@@ -32,6 +33,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * <p>On a GPU backend only ({@code -Pfornax.backend=vulkan}, or metal, hip, cuda), with flux2-klein, whisper-base.en and
  * Kokoro (which says the audio) in the Hugging Face cache; skipped otherwise. A 256x256 draw of a few steps.
  */
+// 25 minutes a test, not the build's 10 (#1290): the draw gets up to 10 minutes to park and 10 to finish, and its own message says more than a JUnit timeout.
+@Timeout(value = 25, unit = TimeUnit.MINUTES)
+@Models({"flux2-klein", "whisper-base.en", "kokoro"})
 class GpuGateLockIT {
     static final String IMAGE = "flux2-klein", TRANSCRIPTION = "whisper-base.en";
     static final int STEPS = 6;
@@ -66,7 +70,7 @@ class GpuGateLockIT {
             DiffusionModel.onProgress((step, of, seconds) -> {
                 if (of != STEPS) return;
                 steps.set(step);
-                if (step == 1) live.set(gate.enter(org.fornax4j.api.Priority.LIVE, "the test's live work"));
+                if (step == 1) live.set(gate.enter(WorkClass.LIVE, "the test's live work"));
             });
             long parksBefore = gate.stats().parks();
             CompletableFuture<List<Image>> drawn = fornax.imageMaker(IMAGE).generateAsync(

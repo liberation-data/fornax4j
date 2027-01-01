@@ -1,5 +1,7 @@
 package org.fornax4j.cli;
 
+import org.fornax4j.internal.LoadEstimate;
+
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -29,13 +31,12 @@ final class ProgressFile {
     /**
      * Seconds each step is expected to take, measured on a Ryzen AI Max+ 395 (Radeon 8060S, Vulkan, NVMe), three starts
      * each, the files in the page cache: making the server (from {@code main} to its port bound: reading the keys, and
-     * the classes that loads) took 0.2 s; loading Qwen3 0.6B (0.64 GB) took 0.4 to 0.8 s and Qwen3 4B (2.5 GB) 0.8 to
-     * 1.8 s, which 0.4 s plus 0.3 s a GB fits. A download's seconds are its size over a nominal 50 MB/s: there is
-     * nothing to measure there before the pull starts.
+     * the classes that loads) took 0.2 s; a load takes what {@link LoadEstimate} says, the estimate a load's report
+     * gives too. A download's seconds are its size over a nominal 50 MB/s: there is nothing to measure there before the
+     * pull starts.
      */
     static final double BUILD_SECONDS = 0.2;
-    static final double LOAD_SECONDS = 0.4;
-    static final double LOAD_SECONDS_PER_GB = 0.3;
+    static final double LOAD_SECONDS = LoadEstimate.SECONDS;
     static final double DOWNLOAD_SECONDS_PER_GB = 1 / 0.05;
 
     /** A step, and the seconds it is expected to take. */
@@ -75,7 +76,7 @@ final class ProgressFile {
     }
 
     /** The seconds a model of {@code bytes} is expected to take to load. */
-    static double loadSeconds(long bytes) { return LOAD_SECONDS + LOAD_SECONDS_PER_GB * bytes / 1e9; }
+    static double loadSeconds(long bytes) { return LoadEstimate.seconds(bytes); }
 
     /** The seconds a download of {@code bytes} is expected to take. */
     static double downloadSeconds(long bytes) { return DOWNLOAD_SECONDS_PER_GB * bytes / 1e9; }

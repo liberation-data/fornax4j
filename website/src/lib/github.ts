@@ -3,6 +3,8 @@
  * visitor's browser never calls GitHub, and the scheduled build keeps it fresh. What can't be fetched is left out, and
  * the page says the downloads are on their way instead.
  */
+import { STUDIO_PACKAGE, repoInstall, repoUpgrade } from './packages.ts';
+
 export const STUDIO = { name: 'Fornax4j Studio', repo: 'liberation-data/fornax-studio' } as const;
 export const studioUrl = `https://github.com/${STUDIO.repo}`;
 
@@ -130,41 +132,40 @@ export function cliRelease(): Promise<CliRelease | undefined> {
     return cli;
 }
 
-/** Liberation Data's package repository: signed dnf and apt repositories that carry Fornax4j Studio's releases. */
-export const PACKAGES = 'https://packages.liberation-data.com';
-
-/** An installer for Linux and the terminal command that installs it. */
+/**
+ * A Linux system's way to install Fornax4j Studio: from the package repository (lib/packages.ts), which updates with
+ * the system, or the release's own .rpm or .deb, just this once.
+ */
 export interface LinuxInstall {
     kind: 'rpm' | 'deb';
     distro: string;
-    /** Adds the package repository and installs from it, so `dnf upgrade` / `apt upgrade` bring later releases. */
-    command: string;
-    /** The single file, for a machine that shouldn't add the repository. */
+    /** Adds the package repository and installs Studio from it, in one paste. */
+    repoCommand: string;
+    /** Brings each new version, once the repository is added. */
+    upgradeCommand: string;
+    /** Installs the release's file once downloaded, from the folder it is in. It doesn't update itself. */
+    fileCommand: string;
     url: string;
     file: string;
     size: string;
 }
 
-/**
- * Copy-and-paste installs for Linux, one line each: add the package repository (its .repo file for dnf; the key in
- * /etc/apt/keyrings and a deb822 .sources file for apt), then install. A release's own .rpm / .deb stays the download
- * alternative.
- */
+/** Copy-and-paste installs for Linux: the repository's lines first, and the release's file for this once. */
 export function studioInstalls(release: StudioRelease | undefined): LinuxInstall[] {
     return (release?.linux ?? []).flatMap((d): LinuxInstall[] => {
         const file = d.url.split('/').pop() ?? '';
-        const it = { url: d.url, file, size: d.size };
-        if (file.endsWith('.rpm')) {
-            const command = `sudo curl -fsSLo /etc/yum.repos.d/liberation-data.repo ${PACKAGES}/liberation-data.repo && sudo dnf install fornax-studio`;
-            return [{ ...it, kind: 'rpm', distro: 'Fedora / RHEL', command }];
-        }
-        if (file.endsWith('.deb')) {
-            const command = `sudo curl -fsSLo /etc/apt/keyrings/liberation-data.asc ${PACKAGES}/liberation-data.asc`
-                + ` && sudo curl -fsSLo /etc/apt/sources.list.d/liberation-data.sources ${PACKAGES}/liberation-data.sources`
-                + ' && sudo apt update && sudo apt install fornax-studio';
-            return [{ ...it, kind: 'deb', distro: 'Debian / Ubuntu', command }];
-        }
-        return [];
+        const kind = file.endsWith('.rpm') ? 'rpm' : file.endsWith('.deb') ? 'deb' : undefined;
+        if (!kind) return [];
+        return [{
+            kind,
+            distro: kind === 'rpm' ? 'Fedora / RHEL' : 'Debian / Ubuntu',
+            repoCommand: repoInstall(kind, STUDIO_PACKAGE),
+            upgradeCommand: repoUpgrade(kind),
+            fileCommand: `sudo ${kind === 'rpm' ? 'dnf' : 'apt'} install ./${file}`,
+            url: d.url,
+            file,
+            size: d.size,
+        }];
     });
 }
 
@@ -178,12 +179,19 @@ export function studioRepoPublic(): Promise<boolean> {
     return open;
 }
 
-/** A public repo's star count for the nav's GitHub menu, fetched at build time; undefined if GitHub can't say. */
-export async function repoStars(repo: string): Promise<number | undefined> {
-    try {
-        const it = await githubJson(`repos/${repo}`);
-        return typeof it?.stargazers_count === 'number' ? it.stargazers_count : undefined;
-    } catch {
-        return undefined;
+const stars = new Map<string, Promise<number | undefined>>();
+
+/**
+ * A public repo's star count for the nav's GitHub menu and the star buttons, fetched at build time; undefined if GitHub
+ * can't say. Asked once per repo per build, however many pages and parts of a page show it.
+ */
+export function repoStars(repo: string): Promise<number | undefined> {
+    let it = stars.get(repo);
+    if (!it) {
+        it = githubJson(`repos/${repo}`)
+            .then((answer) => (typeof answer?.stargazers_count === 'number' ? answer.stargazers_count : undefined))
+            .catch(() => undefined);
+        stars.set(repo, it);
     }
+    return it;
 }

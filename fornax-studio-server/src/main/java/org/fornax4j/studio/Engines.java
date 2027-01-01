@@ -7,6 +7,7 @@ import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.llama.LlamaModel;
 import org.fornax4j.llama.SpeechRecognition;
 import org.fornax4j.sd.DiffusionModel;
+import org.fornax4j.sd.PromptUpsampler;
 import org.fornax4j.sd.VideoGeneration;
 import org.fornax4j.sd.Sd;
 import org.fornax4j.whisper.Transcript;
@@ -293,11 +294,16 @@ final class Engines {
 
     // ---- stubs: the same calls, answered without loading a thing ----
 
-    /** Echoes the last user message back a word at a time. */
-    static Chat stubChat() {
+    /**
+     * Echoes the last user message back a word at a time. Each chat's frequency penalty goes to {@code asked} (null where
+     * it was asked with none), as a server's stub records the chats it is sent: so a test sees what an engine here is
+     * asked with, schema or tools and all, which its text doesn't say.
+     */
+    static Chat stubChat(Consumer<Double> asked) {
         return new Chat() {
             @Override public LlamaModel.Result chat(List<LlamaModel.Message> messages, LlamaModel.Options o, Consumer<String> onPiece,
                                                     Consumer<String> onReasoning) {
+                asked.accept(o.frequencyPenalty());
                 String reasoning = o.thinking() ? "(stub) Thinking it over." : "";   // a thinking model's, apart from the answer
                 if (!reasoning.isEmpty() && onReasoning != null) onReasoning.accept(reasoning);
                 String last = messages.isEmpty() ? "" : messages.getLast().content();
@@ -312,6 +318,7 @@ final class Engines {
             }
 
             @Override public String chatJson(String requestJson, Consumer<String> onContent) {
+                asked.accept(penalty(Json.object(requestJson)));
                 String text = "(stub) No tools were called.";
                 if (onContent != null) onContent.accept(text);
                 return Json.write(Json.obj("message", Json.obj("role", "assistant", "content", text),
@@ -322,13 +329,19 @@ final class Engines {
         };
     }
 
+    /** A chatJson request's {@code frequency_penalty}; null for none. */
+    private static Double penalty(Map<String, Object> req) {
+        return req.get("frequency_penalty") instanceof Number n ? n.doubleValue() : null;
+    }
+
     /**
      * Says what it was shown a word at a time; asked for a JSON schema, it answers with the schema's shape filled with
      * placeholders (a box of four numbers where a schema asks for one); asked with thinking off, it says so, in its text
-     * placeholders too; asked with a frequency penalty, its text says which.
+     * placeholders too; asked with a frequency penalty other than 0, its text says which. Each chat's penalty goes to
+     * {@code asked}, as {@link #stubChat}'s.
      */
-    static SeerAndChat stubSeer() {
-        Chat chat = stubChat();
+    static SeerAndChat stubSeer(Consumer<Double> asked) {
+        Chat chat = stubChat(asked);
         return new SeerAndChat() {
             @Override public LlamaModel.Result chat(List<LlamaModel.Message> messages, LlamaModel.Options o, Consumer<String> onPiece,
                                                     Consumer<String> onReasoning) {
@@ -339,12 +352,14 @@ final class Engines {
 
             @Override public String look(String requestJson, List<LlamaModel.Image> images, Consumer<String> onContent) {
                 Map<String, Object> req = Json.object(requestJson);
+                Double penalty = penalty(req);
+                asked.accept(penalty);
                 boolean off = Boolean.FALSE.equals(req.get("enable_thinking"));
                 String text = req.get("json_schema") instanceof Map<?, ?> schema
                         ? Json.write(placeholder(schema)).replace("\"(stub)\"", off ? "\"(stub, thinking off)\"" : "\"(stub)\"")
                         : "(stub) An image of " + images.stream().map(i -> i.width() + "×" + i.height()).toList() + " was shown"
                           + (off ? ", thinking off" : "")
-                          + (req.get("frequency_penalty") instanceof Number p ? ", frequency penalty " + p : "") + ".";
+                          + (penalty != null && penalty != 0 ? ", frequency penalty " + penalty : "") + ".";
                 int n = 0;
                 for (String w : text.split("(?<=[ ,])")) {
                     pause(15);
@@ -415,6 +430,29 @@ final class Engines {
     }
 
     private static String stubHeard(Audio audio) { return String.format(Locale.ROOT, "(stub) %.1f seconds of audio.", audio.seconds()); }
+
+    /**
+     * A prompt upsampler that loads nothing and holds no memory: its caption is the user turn's text marked as a
+     * stub's, so a page run with image models stubbed shows a revised prompt it can tell from the request.
+     */
+    static PromptUpsampler.Loader stubUpsampler() {
+        return new PromptUpsampler.Loader() {
+            @Override public PromptUpsampler.Model load(Path gguf, Path mmproj) {
+                return new PromptUpsampler.Model() {
+                    @Override public String chatJson(String requestJson, List<BufferedImage> images) {
+                        Object user = Json.get(Json.parse(requestJson), "messages", 1, "content");
+                        String text = user instanceof String s ? s : String.valueOf(user instanceof List<?> parts
+                                ? Json.get(parts.getLast(), "text") : "");
+                        return Json.write(Json.obj("message", Json.obj("content", "(stub) " + text.strip())));
+                    }
+
+                    @Override public void close() {}
+                };
+            }
+
+            @Override public long bytes(Path gguf, Path mmproj) { return 0; }
+        };
+    }
 
     /** Takes a moment per step, then paints a gradient with the prompt on it, marked as a stub. */
     static Painter stubPainter() {
@@ -493,7 +531,7 @@ final class Engines {
     /**
      * A step at a time, as the request's schedule has them (its sigmas, then the refine's), then frames of a colour that
      * turns over the clip, marked as a stub, at twice the size when the request refines; a tone under them with audio.
-     * It fails on a first frame that isn't the clip's size (in LTX's multiples of 32), which an engine would scale.
+     * It fails on a first or end frame that isn't the clip's size (in LTX's multiples of 32), which an engine would scale.
      */
     static Filmmaker stubFilmmaker(boolean audio) {
         return new Filmmaker() {
@@ -506,9 +544,8 @@ final class Engines {
                 for (int s = 1; s <= refine; s++) { pause(60); onStep.step(s, refine, 0.06f); }
                 int w = hires ? r.width() * 2 : r.width(), h = hires ? r.height() * 2 : r.height();
                 int k = hires ? 2 : 1, fw = (r.width() + 16) / 32 * 32 * k, fh = (r.height() + 16) / 32 * 32 * k;
-                var first = r.initImage();
-                if (first != null && (first.getWidth() != fw || first.getHeight() != fh)) throw new IllegalArgumentException(
-                        "(stub) the first frame is " + first.getWidth() + "x" + first.getHeight() + ", not " + fw + "x" + fh);
+                atClipSize("first", r.initImage(), fw, fh);
+                atClipSize("end", r.endImage(), fw, fh);
                 List<BufferedImage> frames = new ArrayList<>();
                 for (int i = 0; i < r.frames(); i++) {
                     var img = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
@@ -533,6 +570,13 @@ final class Engines {
 
             @Override public void close() {}
         };
+    }
+
+    /** The stub's check of a first or end frame: at the clip's size, or none. */
+    private static void atClipSize(String which, BufferedImage frame, int width, int height) {
+        if (frame != null && (frame.getWidth() != width || frame.getHeight() != height))
+            throw new IllegalArgumentException("(stub) the " + which + " frame is " + frame.getWidth() + "x"
+                    + frame.getHeight() + ", not " + width + "x" + height);
     }
 
     private static void pause(long ms) {

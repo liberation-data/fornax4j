@@ -174,6 +174,15 @@ class KeysCommandTest {
         assertTrue(err().contains("--keys needs a file"), err());
     }
 
+    /** The allowed-models file goes to the server, which refuses one it can't read before starting, naming it. */
+    @Test void theServerTakesItsAllowedModelsFileAndRefusesABadOneBeforeStarting() {
+        Path f = dir.resolve("allowed-models");
+        assertEquals(1, run("server", "--allowed-models", f.toString(), "--port", "0"));
+        assertTrue(err().contains("the allowed-models file " + f), err());
+        assertEquals(2, run("server", "--allowed-models", "", "--port", "0"));
+        assertTrue(err().contains("--allowed-models needs a file"), err());
+    }
+
     /**
      * The refusals for an unsafe file or directory, by add, revoke and the server's start: each said in words, with
      * the fix, exit code 1, no key printed and nothing written.

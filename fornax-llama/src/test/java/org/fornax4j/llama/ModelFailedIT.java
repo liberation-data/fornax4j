@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -32,6 +33,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * which no release is: skipped with any other. On the CPU, so that nothing is ever left running.
  */
 @Timeout(300)
+@Models("qwen3-0.6b")
 class ModelFailedIT {
     private static MethodHandle throwAt;
     private String gguf;
@@ -109,6 +111,7 @@ class ModelFailedIT {
         }
     }
 
+    @Models("qwen3-embedding-0.6b")
     @Test void anEmbeddingModel() {
         var w = LlamaModel.Weights.QWEN3_EMBEDDING_0_6B;
         var file = HfCache.find(w.repo, w.modelFile);
@@ -232,7 +235,7 @@ class ModelFailedIT {
 
     @Test void aWorkerKeepingOnesMemoryIsEnded() {
         try (var w = new org.fornax4j.Worker("close", org.fornax4j.Worker.Options.DEFAULT)) {
-            var s = w.open(LlamaService.class.getName(), LlamaService.config(gguf, null, Mode.CHAT, 0, 512, 1));
+            var s = w.open(LlamaService.class.getName(), LlamaService.config(gguf, null, Mode.CHAT, 0, 512, 1, true));
             s.invoke("info", new byte[0]);
             long pid = w.pid();
             w.open(Arm.class.getName(), new byte[] {0, 1}).close();

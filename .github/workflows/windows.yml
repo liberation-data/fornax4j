@@ -1,9 +1,13 @@
-# Windows natives (#83), phase 1: builds every engine with native/build.sh in MSYS2's MinGW-w64 (UCRT64) shell, checks
-# each DLL needs nothing from MinGW beside it and exports only Fornax's own functions, and loads each one from Java.
+# Windows natives (#83): builds every engine with native/build.sh in MSYS2's MinGW-w64 (UCRT64) shell, checks each DLL
+# needs nothing from MinGW beside it and exports only Fornax's own functions, and loads each one from Java: from
+# build/native, and from the natives jar as an app takes it.
 # GitHub's Windows runners have no GPU, so Java loads, binds and runs a small model (in process and in a worker JVM) on
 # the CPU build, and on the Vulkan build through Mesa's software Vulkan driver, lavapipe, as llama.cpp's own CI tests
-# Vulkan without a GPU (#122). Not part of a release yet: the
-# natives jar for Windows comes once this is green.
+# Vulkan without a GPU (#122).
+#
+# The release calls it (workflow_call) for each windows-x86_64-<backend> that native/natives.properties' platforms
+# lists, and publishes the libraries it uploads (natives-windows-x86_64-<backend>) only when every step here passed
+# (#121). It builds third-party code, so it gets no secrets.
 name: Windows natives
 
 on:
@@ -15,17 +19,30 @@ on:
       - 'settings.gradle'
       # The Java that loads the natives and runs the model below (worker JVMs included), and the scripts that drive it.
       - 'fornax-api/src/main/**'
+      # Windows' own checks, which only a Windows machine can run (#1269)
+      - 'fornax-api/src/test/java/org/fornax4j/api/internal/WindowsOwnershipTest.java'
       - 'fornax-core/src/main/**'
       - 'fornax-llama/src/main/**'
       - '.github/scripts/**'
       - '.github/workflows/windows.yml'
+      - '.github/jdk-pins.txt'
+      - '.github/actions/setup-jdk/**'
   workflow_dispatch:
+  # From release.yml, with the backends its platforms list
+  workflow_call:
+    inputs:
+      backends:
+        description: 'The backends to build, as JSON (["cpu","vulkan"])'
+        type: string
+        default: '["cpu","vulkan"]'
 
 permissions:
   contents: read
 
+# A release's call is in a group of its own (github.workflow is the caller's there), so a run of this one on the same
+# ref never cancels it.
 concurrency:
-  group: windows-natives-${{ github.ref }}
+  group: windows-natives-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -36,7 +53,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        backend: [cpu, vulkan]
+        # a pull request's or a run by hand's: both
+        backend: ${{ fromJSON(inputs.backends || '["cpu","vulkan"]') }}
+    env:
+      # Libraries for anyone's machine, not the runner's, as the release builds Linux's: no -march=native (ggml's
+      # AVX2/FMA baseline instead). The release publishes what this builds.
+      CMAKE_EXTRA: -DGGML_NATIVE=OFF
     defaults:
       run:
         shell: msys2 {0}
@@ -106,6 +128,8 @@ jobs:
               echo "::error::$(basename "$dll") exports ggml's symbols, which would clash with another engine's ggml"; exit 1
             fi
           done
+          # winpthread is linked in, so its licence goes beside the DLLs, for the natives jar (#896)
+          [ -s "$dir/WINPTHREADS-COPYING" ] || { echo "::error::no WINPTHREADS-COPYING in $dir"; exit 1; }
           # fornax-sd binds the fornax_sd shim when it loads (patch 0031 builds it into sd.cpp's DLL)
           if ! objdump -p "$dir/stable-diffusion.dll" | sed -n '/\[Ordinal\/Name Pointer\] Table/,/^$/p' | grep -E '\bfornax_sd_generate_image$' > /dev/null; then
             echo "::error::stable-diffusion.dll has no fornax_sd shim"; exit 1
@@ -145,13 +169,32 @@ jobs:
           "loaded $env:LAVAPIPE_DLL"
 
       - name: Set up Java
-        uses: actions/setup-java@v6
+        uses: ./.github/actions/setup-jdk
         with:
-          distribution: temurin
-          java-version: 25
+          version: 25
 
-      # Loads every engine's DLL through NativeLibrary, as an app would, and runs the binding tests that need no model, and
-      # NativeLibraryTunablesTest (Windows sets the engines' variables with ucrtbase's _putenv_s, not setenv).
+      # The natives jar for these DLLs, as the release builds it: packed (natives.tar.xz and natives.sha256), with the
+      # stamp, and winpthreads' licence beside the NOTICE (#896), which its jar task fails without. The step after the
+      # next loads every engine's DLL from it.
+      - name: Build the natives jar
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $p = 'windows-x86_64-${{ matrix.backend }}'
+          ./gradlew --no-daemon "-Pfornax.natives=$p" "-Pfornax.natives.pack=true" ":fornax-natives-${p}:jar"
+          $jar = (Get-ChildItem "build/fornax-natives/$p/build/libs/fornax-natives-$p-*.jar" | Where-Object { $_.Name -notmatch 'sources|javadoc' } | Select-Object -First 1).FullName
+          $names = jar tf $jar
+          foreach ($want in 'META-INF/WINPTHREADS-COPYING', 'META-INF/NOTICE', "org/fornax4j/natives/$p/natives.tar.xz", "org/fornax4j/natives/$p/natives.sha256", "org/fornax4j/natives/$p/SOURCE.txt") {
+            if ($names -notcontains $want) { throw "$jar has no $want" }
+          }
+          # what the release would upload for it, against Maven Central's quota (RELEASING.md)
+          "$jar is $([math]::Round((Get-Item $jar).Length / 1MB, 1)) MB"
+          "NATIVES_JAR=$jar" >> $env:GITHUB_ENV
+
+      # Loads every engine's DLL through NativeLibrary, as an app would, and runs the binding tests that need no model,
+      # NativeLibraryTunablesTest (Windows sets the engines' variables with ucrtbase's _putenv_s, not setenv), and
+      # WindowsOwnershipTest (the machine-wide config's owner and ACL check, through advapi32, #1269).
       #
       # The Vulkan build first, with no GPU: lavapipe is a CPU, not a GPU, so Fornax must refuse to run it on the CPU
       # unnoticed (#134). Naming lavapipe with GGML_VK_VISIBLE_DEVICES, as ggml needs anyway, then lets it load.
@@ -175,8 +218,34 @@ jobs:
             Write-Output ($refused -split "`n" | Select-String -Pattern 'Fornax found no GPU' | Select-Object -First 1)
             $env:GGML_VK_VISIBLE_DEVICES = '0'   # lavapipe, named: ggml uses it, and Fornax lets ggml decide
           }
-          ./gradlew --no-daemon :fornax-core:jar :fornax-core:test --tests '*NativeLibraryTunablesTest' :fornax-acestep:test :fornax-yue2:test --tests '*BindingsTest' "-Pfornax.backend=${{ matrix.backend }}"
+          ./gradlew --no-daemon :fornax-core:jar :fornax-core:test --tests '*NativeLibraryTunablesTest' :fornax-api:test --tests '*WindowsOwnershipTest' :fornax-acestep:test :fornax-yue2:test --tests '*BindingsTest' "-Pfornax.backend=${{ matrix.backend }}"
           java --enable-native-access=ALL-UNNAMED $natives -cp (& $core) .github/scripts/LoadEveryEngine.java
+
+      # The natives jar as an app takes it: on the classpath, with no fornax.library.path, so BundledNatives names the
+      # platform (windows-x86_64), unpacks natives.tar.xz into the cache, checks each DLL against natives.sha256 and the
+      # stamp against fornax-core's, and NativeLibrary loads the DLLs from there. xz is fornax-core's one dependency
+      # outside the JDK; packing the jar put it in Gradle's cache, at the version build.gradle names (Spotless brings
+      # another one there too, xz 1.9).
+      - name: Load the DLLs from the natives jar
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $p = 'windows-x86_64-${{ matrix.backend }}'
+          $core = (Get-ChildItem fornax-core/build/libs/fornax-core-*.jar | Where-Object { $_.Name -notmatch 'sources|javadoc' } | Select-Object -First 1).FullName
+          $xzVersion = @(Select-String -Path build.gradle -Pattern "implementation 'org\.tukaani:xz:([^']+)'")
+          if ($xzVersion.Count -ne 1) { throw "expected one org.tukaani:xz dependency in build.gradle, found $($xzVersion.Count)" }
+          $v = $xzVersion[0].Matches[0].Groups[1].Value
+          $xz = @(Get-ChildItem "$env:USERPROFILE/.gradle/caches/modules-2/files-2.1/org.tukaani/xz/$v" -Recurse -Filter "xz-$v.jar")
+          if ($xz.Count -ne 1) { throw "expected one org.tukaani:xz $v jar in Gradle's cache, found $($xz.Count)" }
+          $cache = "$env:RUNNER_TEMP/fornax-cache"
+          Remove-Item Env:FORNAX_LIBRARY_PATH -ErrorAction SilentlyContinue
+          $env:FORNAX_VERBOSE = '1'
+          if ('${{ matrix.backend }}' -eq 'vulkan') { $env:GGML_VK_VISIBLE_DEVICES = '0' }   # lavapipe, as above
+          java --enable-native-access=ALL-UNNAMED "-Dfornax.cache.dir=$cache" -cp "$core;$($xz[0].FullName);$env:NATIVES_JAR" .github/scripts/LoadEveryEngine.java 2>&1 | Tee-Object -FilePath load-jar.log
+          if (-not (Select-String -Path load-jar.log -Pattern "unpacked $p natives" -Quiet)) { throw "the natives jar wasn't unpacked" }
+          if (-not (Select-String -Path load-jar.log -Pattern "fornax_llama from $p natives" -Quiet)) { throw "fornax_llama wasn't taken from the $p natives jar" }
+          if (@(Get-ChildItem $cache -Recurse -Filter 'fornax_llama.dll').Count -ne 1) { throw "no fornax_llama.dll unpacked under $cache" }
 
       # A real model, not just a load: ggml-org's tinyllamas stories15M (19 MB), in process and in an isolated worker JVM
       # (#122), on the CPU or, for the Vulkan build, every layer on lavapipe. Cached: a pull request's runs share the copy its first run saved (caches saved on
@@ -197,9 +266,9 @@ jobs:
             New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/models" | Out-Null
             curl.exe -fsSL --retry 3 -o $gguf https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories15M-q4_0.gguf
           }
-          ./gradlew --no-daemon :fornax-api:jar :fornax-llama:jar
+          ./gradlew --no-daemon :fornax-api:jar :fornax-gpu-arbiter:jar :fornax-llama:jar
           $jar = { param($m) (Get-ChildItem "$m/build/libs/$m-*.jar" | Where-Object { $_.Name -notmatch 'sources|javadoc' } | Select-Object -First 1).FullName }
-          $cp = (& $jar fornax-api) + ';' + (& $jar fornax-core) + ';' + (& $jar fornax-llama)
+          $cp = (& $jar fornax-api) + ';' + (& $jar fornax-gpu-arbiter) + ';' + (& $jar fornax-core) + ';' + (& $jar fornax-llama)
           $layers = if ('${{ matrix.backend }}' -eq 'vulkan') { '-1' } else { '0' }
           $env:FORNAX_VERBOSE = '1'   # the engines' log, which names the Vulkan device
           # ggml skips a CPU-type Vulkan device, which lavapipe is, unless it's named: device 0, the only one there.

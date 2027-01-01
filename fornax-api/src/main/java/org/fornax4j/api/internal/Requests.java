@@ -1006,19 +1006,23 @@ public final class Requests {
     public static final long MAX_VIDEO_VOLUME = 1536L * 1536 * 49;
     /** The highest frame rate a clip may ask for. */
     public static final int MAX_VIDEO_FPS = 60;
-    /** A first frame's shortest side: below it a picture has too little in it for a clip. */
+    /** A first or end frame's shortest side: below it a picture has too little in it for a clip. */
     public static final int MIN_FIRST_FRAME_SIDE = 64;
     /**
-     * How many times longer than the other a first frame's longer side may be: past it, most of what is in the picture
-     * would be cut off, whatever the clip's shape.
+     * How many times longer than the other a first or end frame's longer side may be: past it, most of what is in the
+     * picture would be cut off, whatever the clip's shape.
      */
     public static final double MAX_FIRST_FRAME_RATIO = 2.4;
 
+    /** How a refusal names a clip's first frame ({@link #keyframeSize}). */
+    public static final String FIRST_FRAME = "the first frame";
+    /** How a refusal names a clip's end frame, its last ({@link #keyframeSize}). */
+    public static final String END_FRAME = "the end frame";
+
     /**
      * A video request, checked as a server checks it: its prompt as an image's ({@link #imagePrompt}), its size, frames
-     * and rate, steps, cfg scale and seed as an image's, and its first frame, if any, as an image to edit is (a PNG, its
-     * bytes and pixels) and then by its shape ({@link #firstFrameSize}). How a set takes the cfg scale is the set's to
-     * check.
+     * and rate, steps, cfg scale and seed as an image's, and its first and end frames, if any, each as a
+     * {@link #keyframe}. How a set takes the cfg scale is the set's to check.
      *
      * @throws IllegalArgumentException for the first value refused
      */
@@ -1031,17 +1035,27 @@ public final class Requests {
         if (r.steps() != null) steps(r.steps());
         if (r.cfgScale() != null) cfgScale(r.cfgScale());
         if (r.seed() != null) seed(r.seed());
-        if (r.image() != null) {
-            editImageBytes("image", r.image().png().length);
-            Image header;
-            try { header = Image.of(r.image().png()); }
-            catch (IllegalArgumentException e) {
-                throw new IllegalArgumentException("image must be a PNG's bytes (Image.of reads one)");
-            }
-            editImagePixels("image", header.width(), header.height());
-            firstFrameSize(header.width(), header.height());
-        }
+        if (r.image() != null) keyframe("image", FIRST_FRAME, r.image());
+        if (r.endImage() != null) keyframe("endImage", END_FRAME, r.endImage());
         return r;
+    }
+
+    /**
+     * A picture a clip's frame is pinned to, checked as an image to edit is (a PNG, its bytes and pixels), then by its
+     * shape ({@link #keyframeSize}). The first and end frames are checked alike: the engine fits each to the clip the
+     * same way. {@code name} is the field's, {@code frame} the frame's as a refusal of its shape names it.
+     *
+     * @throws IllegalArgumentException for one that isn't a PNG, is too large, or is of a shape no clip is made from
+     */
+    public static void keyframe(String name, String frame, Image image) {
+        editImageBytes(name, image.png().length);
+        Image header;
+        try { header = Image.of(image.png()); }
+        catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(name + " must be a PNG's bytes (Image.of reads one)");
+        }
+        editImagePixels(name, header.width(), header.height());
+        keyframeSize(frame, header.width(), header.height());
     }
 
     /** @throws IllegalArgumentException for a side that isn't a multiple of 16 from 128 to 1536 */
@@ -1072,18 +1086,27 @@ public final class Requests {
     }
 
     /**
-     * A first frame's shape, as it is seen (a photo turned upright first): it is cropped about its centre to the clip's
-     * shape, so a sliver of a picture would leave nothing.
+     * A first frame's shape ({@link #keyframeSize} of {@link #FIRST_FRAME}).
      *
      * @throws IllegalArgumentException for a side under {@link #MIN_FIRST_FRAME_SIDE}, or a longer side more than
      *         {@link #MAX_FIRST_FRAME_RATIO} times the other
      */
-    public static void firstFrameSize(int width, int height) {
+    public static void firstFrameSize(int width, int height) { keyframeSize(FIRST_FRAME, width, height); }
+
+    /**
+     * A keyframe's shape, as it is seen (a photo turned upright first): it is cropped about its centre to the clip's
+     * shape, so a sliver of a picture would leave nothing. {@code frame} names it in the refusal
+     * ({@link #FIRST_FRAME}, {@link #END_FRAME}).
+     *
+     * @throws IllegalArgumentException for a side under {@link #MIN_FIRST_FRAME_SIDE}, or a longer side more than
+     *         {@link #MAX_FIRST_FRAME_RATIO} times the other
+     */
+    public static void keyframeSize(String frame, int width, int height) {
         if (Math.min(width, height) < MIN_FIRST_FRAME_SIDE)
-            throw new IllegalArgumentException("the first frame is too small: " + width + "x" + height
+            throw new IllegalArgumentException(frame + " is too small: " + width + "x" + height
                     + ", and each side is at least " + MIN_FIRST_FRAME_SIDE);
         if (Math.max(width, height) > MAX_FIRST_FRAME_RATIO * Math.min(width, height))
-            throw new IllegalArgumentException("the first frame is too long for its width: " + width + "x" + height
+            throw new IllegalArgumentException(frame + " is too long for its width: " + width + "x" + height
                     + ", and the longer side is at most " + MAX_FIRST_FRAME_RATIO + " times the other. Crop it first");
     }
 

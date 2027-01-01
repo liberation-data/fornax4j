@@ -2,11 +2,16 @@ package org.fornax4j.cli;
 
 import org.fornax4j.Budget;
 import org.fornax4j.LocalRuntime;
+import org.fornax4j.api.ServerDiscovery;
+import org.fornax4j.api.SharedLocations;
+import org.fornax4j.api.SharedServer;
+import org.fornax4j.api.internal.AccountHome;
 import org.fornax4j.cli.Args.UsageException;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelSet.Kind;
 import org.fornax4j.internal.StdinEnd;
+import org.fornax4j.server.AlreadyRunningException;
 import org.fornax4j.server.FornaxServer;
 
 import java.io.IOException;
@@ -17,6 +22,9 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -27,13 +35,17 @@ import java.util.Set;
  * ({@link org.fornax4j.CoreDumps#offForThisServer}).
  */
 final class Server {
-    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "load", "data-dir", "ctx", "idle-minutes", "parallel", "engine", "progress-file", "shutdown-seconds", "plugins", "voice-plugin");
-    static final Set<String> FLAGS = Set.of("allow-downloads", "no-download-route", "exit-on-stdin-eof");
+    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "load", "data-dir", "ctx", "idle-minutes", "parallel", "engine", "progress-file", "shutdown-seconds", "plugins", "voice-plugin", "allowed-models", "require-plugin",
+            Detach.WAIT_OPTION);
+    static final Set<String> FLAGS = Set.of("allow-downloads", "no-download-route", "exit-on-stdin-eof", "warm-up", "no-discovery",
+            Detach.FLAG,
+            Fit.NO_FULL_WINDOW_CACHE);
     static final Map<String, String> SHORT = Map.of("m", "model");
 
     static final String USAGE = """
             usage: fornax server [-m MODEL]... [options]
                    fornax server keys add|revoke|list ...   (API keys: fornax server keys --help)
+                   fornax server stop [--data-dir DIR] [--wait N]   (stops the running server: fornax server stop --help)
 
             Serves models over an OpenAI-compatible HTTP API, for any OpenAI client, agent framework or tool:
               POST /v1/chat/completions (streaming, tools, JSON schemas, images for a vision model)
@@ -65,6 +77,11 @@ final class Server {
             in GET /v1/models; DELETE stops it.
 
               -m, --model M        a model to load at start (repeat for more): an alias, org/name:TAG or a path
+              --warm-up            once the -m models (and the saved pins) are loaded, run one small request on
+                                   each (a one-token chat, a second of silence transcribed, a short sentence
+                                   spoken, one image in one step) before serving, so the first client's request
+                                   doesn't pay the engine's first-run costs; logs each one's time. Songs, video,
+                                   image edits, stems and detectors get none
               --port N             default %d
               --host ADDR          default 127.0.0.1 (this machine only); 0.0.0.0 for every interface, with an API key
               --api-key K          require Authorization: Bearer K (default FORNAX_API_KEY, if set)
@@ -75,6 +92,13 @@ final class Server {
                                    sharing its models (default: plugins/plugins.properties in --data-dir, if it
                                    is there); the file and its folders must be root's or the server's user's,
                                    written by no one else; see the server guide's Plugins
+              --require-plugin NAME[:POINT,...]
+                                   refuse to start unless the plugin NAME is loaded, starts, and is the one the
+                                   plugins file names for each POINT (caller, decision or record); repeat for more
+              --allowed-models F   run only the models the file F lists: one to a line, each a model's id as
+                                   GET /v1/models lists it, or the SHA-256 of its main file (# for a comment);
+                                   others are refused (403) before anything loads; read once, at start; the file
+                                   and its folders must be root's or the server's user's, written by no one else
               --voice-plugin NAME  serve voice on this computer through the plugin NAME (one that listens and
                                    speaks): GET /api/voice, and voice-only keys per user at /api/voice/keys,
                                    beside /v1 and under its keys; see the server guide's Plugins
@@ -87,14 +111,23 @@ final class Server {
                                    it is refused (409) and only POST /v1/models/ID/load or /pin load a model, so no
                                    client quietly loads a large one (the -m models still load at start)
               --data-dir DIR       where the pinned models, and those downloaded or loaded by reference, are saved,
-                                   to come back at the next start (default FORNAX_DATA_DIR, if set, else %s);
+                                   to come back at the next start (default FORNAX_DATA_DIR, if set, else the
+                                   shared server's: data-dir in the machine's or the user's
+                                   shared-server.properties, else %s);
                                    its videos folder keeps the video jobs' mp4s, a folder per server, deleted
-                                   when it stops (or at a later start, if it didn't stop cleanly)
+                                   when it stops (or at a later start, if it didn't stop cleanly). The shared
+                                   server's models are in its config's model-cache (default
+                                   ~/.cache/huggingface), never this command's HF_HOME or HF_HUB_CACHE
               --idle-minutes N     unload a model unused this long (default 15; 0 = never)
               --ctx N              context size for language and embedding models (default 8192; 0 = the model's own;
                                    jitllm's embedding models: at most 2048)
               --parallel N         chat requests each language model answers at once, decoded together in one batch
                                    (default 1); each gets its own --ctx, which --budget-gb counts. Vision models: 1
+              --no-full-window-cache
+                                   give a sliding-window model (gpt-oss, Gemma 2 to 4) a window cache of the window's
+                                   size, not its context's: less memory (about 1.6 GB less for gpt-oss-20b at 64K
+                                   tokens), but each request reads its whole prompt again, where with the full cache
+                                   (the default) one that starts as the last did reads only the rest
               --engine E           what runs language and embedding models: llama.cpp (default) or jitllm, a Java
                                    engine on the GPU through TornadoVM (needs TORNADOVM_HOME; no tools, JSON
                                    schemas, images, --parallel or BERT embedding models such as bge-m3)
@@ -107,12 +140,27 @@ final class Server {
               --exit-on-stdin-eof  stop when stdin ends: for a program that starts the server with a pipe to its
                                    stdin, which closes when that program ends, however it ends. A terminal,
                                    /dev/null or a file as stdin is refused (Linux and macOS)
-              --shutdown-seconds N how long stopping (Ctrl-C, a signal, --exit-on-stdin-eof) waits for a model's
-                                   load or call under way before it exits anyway, naming the model in the log
-                                   (default 10)
+              --detach             start the server apart from this command, which waits until it serves, prints
+                                   its URL, then pid N, and exits: 0 serving, 3 one running already (naming it),
+                                   4 still starting after --wait, 1 it failed (the end of its log shown). The
+                                   server goes on after whatever started it ends: through the user unit or launchd
+                                   agent installed for this version line when no other option is given, else
+                                   systemd-run --user (Linux), else in a session of its own, SIGHUP ignored. Its
+                                   output is appended to server.log beside server.json (an installed unit's goes
+                                   where the unit says), set aside as server.log.1 past 10 MiB. Linux and macOS;
+                                   not with --exit-on-stdin-eof or --no-discovery. fornax server stop stops it
+              --wait N             how long --detach waits for the server to serve, in seconds (default 120)
+              --shutdown-seconds N how long stopping (Ctrl-C, a signal, --exit-on-stdin-eof, fornax server stop)
+                                   waits for a model's load or call under way before it exits anyway, naming the
+                                   model in the log (default 10)
               --progress-file F    write how far startup has got to F, replaced whole at each step, for a program
                                    that shows a bar: {"schema":1,"done":D,"next":N}, 0 <= D <= N <= 1; D = N = 1
                                    just before the URL is printed
+              --no-discovery       don't write server.json in --data-dir, the file apps on this machine find the
+                                   server by (its URL and a token it takes as a key), and don't take the data
+                                   directory's lock: for a server run privately, such as a second one on purpose.
+                                   Without it, a second server for the same --data-dir exits with code 3, naming
+                                   the one running
 
             curl -s localhost:%d/v1/chat/completions -d '{"messages":[{"role":"user","content":"Hi"}]}'"""
             .formatted(String.join(", ", LocalRuntime.EMBEDDINGS.keySet()),
@@ -133,46 +181,72 @@ final class Server {
         HTTP_LIMITS.forEach((k, v) -> { if (System.getProperty(k) == null) System.setProperty(k, v); });
     }
 
+    /**
+     * The exit code for a server that didn't start because another holds its data directory ({@link AlreadyRunningException}):
+     * not 1, so that an app that starts a server to share can tell "join the one there" from a failure (#939).
+     */
+    static final int ALREADY_RUNNING = 3;
+
     /** The environment variable that sets {@code --data-dir}'s default. */
-    static final String DATA_DIR_ENV = "FORNAX_DATA_DIR";
+    static final String DATA_DIR_ENV = ServerDiscovery.DATA_DIR_ENV;
 
     /**
-     * {@code --data-dir}: {@value #DATA_DIR_ENV} if set, else the platform's place for an application's own data
-     * ({@link #defaultDataDir}).
+     * {@code --data-dir}, else what a client looks in ({@link ServerDiscovery#dataDir}: {@value #DATA_DIR_ENV} if set
+     * and not blank, else the platform's place for an application's own data), read from {@code env}, the
+     * environment this command was given: the server and its clients find the discovery file by the same rule.
      */
     static Path dataDir(Args a, java.util.function.UnaryOperator<String> env) {
-        String dir = a.option("data-dir", blankAsNone(env.apply(DATA_DIR_ENV)));
+        String dir = a.option("data-dir", null);
         if (dir != null && dir.isBlank()) throw new UsageException("--data-dir needs a directory");
         return dir != null ? Path.of(dir)
-                : defaultDataDir(System.getProperty("os.name"), System::getenv, System.getProperty("user.home"));
+                : ServerDiscovery.dataDir(env, System.getProperty("os.name"), AccountHome::home);
     }
 
     /**
-     * Where {@code fornax server} keeps what outlasts it (its pins) unless told: the platform's place for an
-     * application's data, a {@code fornax/server} folder in {@code ~/Library/Application Support} on macOS, in
-     * {@code %LOCALAPPDATA%} on Windows (beside the natives' {@code fornax\cache}; pins name models on this machine's
-     * disk, so they don't roam), and in {@code $XDG_DATA_HOME} ({@code ~/.local/share}) elsewhere, inside the
-     * {@code fornax} folder install.sh installs into, so deleting that folder to uninstall takes it too.
+     * The shared server's locations ({@link SharedLocations}) when this server is the shared one: discovery on
+     * ({@code noDiscovery} false: a server run privately is never it) and its data directory the shared server's,
+     * named or not (a link to it counts); else null, for a server of its own, whose cache is this command's
+     * environment's. For {@code --detach}, which starts the server with the shared server's environment; a server run
+     * here applies them itself ({@link FornaxServer.Builder#build}). A config that isn't taken fails the start only
+     * where the data directory could be the shared one, so here only for a {@code named} one ({@code --data-dir},
+     * {@value #DATA_DIR_ENV}): that server isn't the shared one, as far as can be told, so it is said once on
+     * {@code err} and the server starts as one of its own ({@link SharedLocations#forServer}). An unnamed one has
+     * failed already, in {@link #dataDir}.
      */
-    static Path defaultDataDir(String osName, java.util.function.UnaryOperator<String> env, String home) {
-        String os = osName == null ? "" : osName.toLowerCase(Locale.ROOT);
-        if (os.startsWith("mac")) return Path.of(home, "Library", "Application Support", "fornax", "server");
-        if (os.startsWith("windows")) {
-            String local = env.apply("LOCALAPPDATA");
-            return local != null && !local.isBlank() ? Path.of(local, "fornax", "server")
-                    : Path.of(home, "AppData", "Local", "fornax", "server");
-        }
-        String xdg = env.apply("XDG_DATA_HOME");
-        return xdg != null && !xdg.isBlank() && Path.of(xdg).isAbsolute() ? Path.of(xdg, "fornax", "server")
-                : Path.of(home, ".local", "share", "fornax", "server");
+    static SharedLocations shared(boolean noDiscovery, boolean named, Path dataDir,
+            java.util.function.Supplier<SharedLocations> resolve, PrintStream err) {
+        if (noDiscovery) return null;
+        if (named) return SharedLocations.forServer(dataDir, resolve, line -> err.println("[fornax] " + line));
+        SharedLocations l = resolve.get();
+        return l.isShared(dataDir) ? l : null;
+    }
+
+    /** {@link SharedLocations#formerDataDir}: an older data directory left behind, here said before it is detached. */
+    static String formerDataDir(SharedLocations shared, java.util.function.UnaryOperator<String> env, String os,
+            String home) {
+        return shared.formerDataDir(env, os, home);
+    }
+
+    /**
+     * What the shared server says at start, here said before it is detached: what is said of the machine's config, skipped
+     * or taken from this account's copy ({@link SharedLocations#machineConfigNote}, #1269), a user's config passed over, and what of
+     * this command's environment the launcher isn't given ({@link SharedLocations#launcherNotes}: the GPU drivers'
+     * loading variables and {@code HOME} among them, #1276, which the detached server can't say, as it never sees
+     * them).
+     */
+    static List<String> sharedNotes(SharedLocations shared, java.util.function.UnaryOperator<String> env, Path sets) {
+        List<String> notes = new java.util.ArrayList<>();
+        if (shared.machineConfigNote() != null) notes.add(shared.machineConfigNote());
+        if (shared.userConfigSkipped() != null) notes.add(shared.userConfigSkipped());
+        notes.addAll(shared.launcherNotes(env, sets, System.getProperty("os.name"), AccountHome::home));
+        return notes;
     }
 
     /** The default data directory, as the usage says it for this platform. */
     private static String defaultDataDirWords() {
         String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         return os.startsWith("mac") ? "~/Library/Application Support/fornax/server"
-                : os.startsWith("windows") ? "%LOCALAPPDATA%\\fornax\\server" : "$XDG_DATA_HOME/fornax/server or\n"
-                + "                                   ~/.local/share/fornax/server";
+                : os.startsWith("windows") ? "~\\AppData\\Local\\fornax\\server" : "~/.local/share/fornax/server";
     }
 
     /** Where the plugins file is unless {@code --plugins} says: in the data directory ({@link #pluginsFile}). */
@@ -192,6 +266,36 @@ final class Server {
         return Files.notExists(file, LinkOption.NOFOLLOW_LINKS) ? null : file;
     }
 
+    /**
+     * {@code --require-plugin NAME[:POINT,...]}, each given, required of {@code b}
+     * ({@link FornaxServer.Builder#requirePlugin}): returns the plugins the server must have, each with the points it
+     * must be named for, a name given again with the points of both.
+     *
+     * @throws UsageException for an empty name, a name that isn't a plugin's, or a point that isn't one
+     */
+    static Map<String, Set<FornaxServer.Point>> requirePlugins(Args a, FornaxServer.Builder b) {
+        Map<String, Set<FornaxServer.Point>> required = new LinkedHashMap<>();
+        for (String given : a.all("require-plugin")) {
+            int colon = given.indexOf(':');
+            String name = (colon < 0 ? given : given.substring(0, colon)).strip();
+            if (name.isEmpty()) throw new UsageException("--require-plugin needs a plugin's name: NAME[:POINT,...]");
+            Set<FornaxServer.Point> points = EnumSet.noneOf(FornaxServer.Point.class);
+            if (colon >= 0)
+                for (String word : given.substring(colon + 1).split(",", -1)) {
+                    String w = word.strip().toLowerCase(Locale.ROOT);
+                    try { points.add(FornaxServer.Point.valueOf(w.toUpperCase(Locale.ROOT))); }
+                    catch (IllegalArgumentException e) {
+                        throw new UsageException("--require-plugin " + given + ": a point is caller, decision or record, "
+                                + "not '" + w + "'");
+                    }
+                }
+            try { b.requirePlugin(name, points); }
+            catch (IllegalArgumentException e) { throw new UsageException("--require-plugin " + given + ": " + e.getMessage()); }
+            required.computeIfAbsent(name, n -> EnumSet.noneOf(FornaxServer.Point.class)).addAll(points);
+        }
+        return required;
+    }
+
     /** {@code --load}: {@code on-request} (the default) or {@code explicit}. */
     static LocalRuntime.Loading loading(Args a) {
         String l = a.option("load", "on-request").strip().toLowerCase(Locale.ROOT);
@@ -204,6 +308,9 @@ final class Server {
 
     static int run(Args a, FornaxHub hub, PrintStream out, PrintStream err) throws IOException {
         if (!a.positional().isEmpty()) throw new UsageException("give models with -m (fornax server -m qwen3-4b), not " + a.positional());
+        boolean detach = a.has(Detach.FLAG);
+        if (detach) Detach.check(a, System.getProperty("os.name"));
+        Duration wait = Detach.waitOption(a);
         int port = a.intOption("port", FornaxServer.DEFAULT_PORT);
         if (port < 0 || port > 65535) throw new UsageException("--port must be from 0 to 65535");
         String host = a.option("host", "127.0.0.1");
@@ -212,6 +319,8 @@ final class Server {
         if (keys != null && keys.isBlank()) throw new UsageException("--keys needs a file");
         String plugins = a.option("plugins", null);
         if (plugins != null && plugins.isBlank()) throw new UsageException("--plugins needs a file");
+        String allowedModels = a.option("allowed-models", null);
+        if (allowedModels != null && allowedModels.isBlank()) throw new UsageException("--allowed-models needs a file");
         String voicePlugin = a.option("voice-plugin", null);
         if (voicePlugin != null && voicePlugin.isBlank()) throw new UsageException("--voice-plugin needs a plugin's name");
         // not given: worked out from this machine, as the server's own default is, and said at start
@@ -248,12 +357,20 @@ final class Server {
                 .budget(chosen).pinCapBytes(pinCap).loading(loading).dataDir(dataDir)
                 .keysFile(keys == null ? null : Path.of(keys))
                 .plugins(pluginsFile(plugins, dataDir)).voicePlugin(voicePlugin)
+                .allowedModels(allowedModels == null ? null : Path.of(allowedModels))
                 .idleTimeout(idle == 0 ? null : Duration.ofMinutes(idle)).contextSize(ctx).parallel(parallel)
+                .fullWindowCache(!a.has(Fit.NO_FULL_WINDOW_CACHE))
                 .languageEngine(engine)
-                .allowDownloads(a.has("allow-downloads"))
-                .downloadRoute(!a.has("no-download-route"))
+                .allowDownloads(a.has("allow-downloads")).warmUp(a.has("warm-up"))
+                .downloadRoute(!a.has("no-download-route")).discovery(!a.has("no-discovery"))
+                // POST /v1/shutdown closes it as the shutdown hook below does; await() then returns, and this exits 0
+                .shutdownTimeout(Duration.ofSeconds(shutdown))
+                .requireDiscovery(Detach.child())   // its starter waits for server.json; nobody else is told its URL
+                .installed(Detach.installedBy(System::getenv, System.getProperty("os.name"), AccountHome::home))
+                .installedVersion(Server::installedVersion)
                 .pullListener(new PullLine(err, terminal)).log(s -> err.println("[fornax] " + Fmt.name(s)));
         for (String origin : a.all("cors")) b.corsOrigin(origin);
+        requirePlugins(a, b);
         for (String spec : a.all("model")) {
             var set = Models.known(spec);   // a fine-tune not yet pulled: its base, of its kind
             if (set.isPresent() && !ModelCatalog.hasServerEndpoint(set.get().kind()))
@@ -276,7 +393,12 @@ final class Server {
         boolean exitOnEof = a.has("exit-on-stdin-eof");
         String stdinRefused = exitOnEof ? StdinCheck.refusal() : null;
         if (stdinRefused != null) throw new Main.Failure(stdinRefused);
+        // every check above made here, so a mistake is said by this command rather than in the detached server's log
+        if (detach) return detach(a, dataDir, wait, out, err);
 
+        // the shared server's locations, for the shared server's data directory, as the server applies them: the -m
+        // models are downloaded, and their progress measured, where it will look for them
+        hub = b.effectiveHub();
         // every mistake above, a bad keys file and a port in use, are said before any model is downloaded
         StartupProgress progress = progressPath == null ? null
                 : StartupProgress.of(Path.of(progressPath), a.all("model"), hub, s -> err.println("[fornax] " + s));
@@ -284,6 +406,7 @@ final class Server {
         FornaxServer server;
         try { server = b.build(); }
         catch (BindException e) { throw new Main.Failure("can't listen on " + host + ":" + port + " (" + e.getMessage() + "); try another --port"); }
+        catch (AlreadyRunningException e) { throw new Main.Failure(e.getMessage(), ALREADY_RUNNING); }
         if (progress != null) progress.built();   // keys read, port bound
         // Watched from here, so a parent that goes while the models download and load is noticed too. Exiting stops
         // the server as Ctrl-C or SIGTERM does: by the shutdown hook below once it is serving, and before that by
@@ -315,6 +438,35 @@ final class Server {
         try { server.await(); }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         return 0;
+    }
+
+    /**
+     * {@code --detach}: the server started apart ({@link Detach#start}), with the shared server's environment when
+     * {@code dataDir} is its data directory ({@link #shared}), and what it would say of its locations at start said
+     * here first, as the detached one says it only in its log.
+     */
+    private static int detach(Args a, Path dataDir, Duration wait, PrintStream out, PrintStream err) throws IOException {
+        boolean named = a.option("data-dir", null) != null || blankAsNone(System.getenv(DATA_DIR_ENV)) != null;
+        SharedLocations shared = shared(a.has("no-discovery"), named, dataDir, SharedLocations::resolve, err);
+        String formerDataDir = null;
+        if (shared != null) {
+            formerDataDir = formerDataDir(shared, System::getenv, System.getProperty("os.name"), AccountHome.home());
+            if (formerDataDir != null) err.println("[fornax] " + formerDataDir);
+            for (String line : sharedNotes(shared, System::getenv, org.fornax4j.hub.FornaxHome.sharedSets()))
+                err.println("[fornax] " + line);
+        }
+        return Detach.start(a, dataDir, shared, formerDataDir, wait, out, err);
+    }
+
+    /**
+     * {@code GET /v1/info}'s {@code installed_version} (#1451): the version the install record gives for the launcher
+     * a fresh start of the shared server would run now ({@link SharedServer#installed}, with the default options), or
+     * null when nothing records one, none is installed, or it can't be read. Asked at each request, so it follows an
+     * update made while this server runs; only files are read.
+     */
+    static String installedVersion() {
+        return SharedServer.installed(SharedServer.Options.defaults()).map(SharedServer.Installed::version)
+                .orElse(null);
     }
 
     /** The warning for a server other machines can reach that takes no key (neither --api-key nor --keys); else null. */

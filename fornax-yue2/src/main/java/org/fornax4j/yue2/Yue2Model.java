@@ -3,7 +3,7 @@ package org.fornax4j.yue2;
 import org.fornax4j.Audio;
 import org.fornax4j.ContextFullException;
 import org.fornax4j.FailableModel;
-import org.fornax4j.GpuGate;
+import org.fornax4j.gpu.GpuGate;
 import org.fornax4j.GpuWork;
 import org.fornax4j.Json;
 import org.fornax4j.SingleModelEngine;

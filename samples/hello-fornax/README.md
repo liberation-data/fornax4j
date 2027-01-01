@@ -27,9 +27,13 @@ The version is `fornaxVersion` in `gradle.properties` and `fornax.version` in `p
 yourself, run `./gradlew publishToMavenLocal` in the Fornax repository, then:
 
 ```sh
-./gradlew run -PfornaxLocal=true -PfornaxVersion=0.4.4-SNAPSHOT  # -PfornaxLocal adds ~/.m2 to the repositories
-mvn -q compile exec:java -Dfornax.version=0.4.4-SNAPSHOT       # Maven always looks in ~/.m2 first
+./gradlew run -PfornaxLocal=true -PfornaxVersion=0.4.15-SNAPSHOT  # -PfornaxLocal adds ~/.m2 to the repositories
+mvn -q compile exec:java -Dfornax.version=0.4.15-SNAPSHOT       # Maven always looks in ~/.m2 first
 ```
+
+**Verify your dependencies.** Gradle can check the checksums of everything a build downloads. In your own project you
+may want to turn that on: `./gradlew --write-verification-metadata sha256 <tasks>` writes the file it checks against
+([Gradle's dependency verification](https://docs.gradle.org/current/userguide/dependency_verification.html)).
 
 ## Did it work?
 

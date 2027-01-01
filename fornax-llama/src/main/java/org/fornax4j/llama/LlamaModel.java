@@ -4,19 +4,23 @@ import org.fornax4j.Audio;
 import org.fornax4j.Call;
 import org.fornax4j.FailableModel;
 import org.fornax4j.GpuWork;
+import org.fornax4j.GreyLevels;
 import org.fornax4j.HfCache;
 import org.fornax4j.Isolation;
 import org.fornax4j.ModelFailedException;
 import org.fornax4j.ModelThread;
+import org.fornax4j.internal.CallScope;
+import org.fornax4j.internal.CpuPlacement;
 import org.fornax4j.internal.LoadProgress;
 import org.fornax4j.NativeLibrary;
+import org.fornax4j.Once;
 import org.fornax4j.Scored;
 import org.fornax4j.StreamOverflowException;
 import org.fornax4j.Vectors;
-import org.fornax4j.Wire;
 import org.fornax4j.Worker;
 import org.fornax4j.WorkerCrashedException;
 import org.fornax4j.api.Capability;
+import org.fornax4j.api.internal.Requests;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.GgufFiles;
 import org.fornax4j.hub.GgufHeader;
@@ -86,58 +90,65 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 public final class LlamaModel implements FailableModel, GpuWork {
     /**
      * The engine's functions, bound on first use: an isolated model's JVM never loads the engine library, so a
-     * library that crashes as it loads (or a GPU check that fails) stays in the worker.
+     * library that crashes as it loads (or a GPU check that fails) stays in the worker. A failure to bind isn't kept
+     * ({@link Once}): the next use tries again, and throws the library's own error if it fails again.
      */
     private static final class N {
-        static final NativeLibrary LIB = NativeLibrary.load("fornax_llama");
-        static final MethodHandle LAST_ERROR = LIB.function("fornax_llama_last_error", FunctionDescriptor.of(ADDRESS));
-        static final MethodHandle SET_LOAD_PROGRESS = LIB.function("fornax_llama_set_load_progress",
+        final NativeLibrary lib = NativeLibrary.load("fornax_llama");
+        final MethodHandle lastError = lib.function("fornax_llama_last_error", FunctionDescriptor.of(ADDRESS));
+        final MethodHandle setLoadProgress = lib.function("fornax_llama_set_load_progress",
                 FunctionDescriptor.ofVoid(ADDRESS));
-        static final MethodHandle CREATE = LIB.function("fornax_llama_create",
-                FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT, JAVA_INT));
-        static final MethodHandle COMPLETE = LIB.function("fornax_llama_complete", FunctionDescriptor.of(JAVA_INT,
+        final MethodHandle create = lib.function("fornax_llama_create",
+                FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT));
+        final MethodHandle complete = lib.function("fornax_llama_complete", FunctionDescriptor.of(JAVA_INT,
                 ADDRESS, ADDRESS, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT, JAVA_INT,
                 ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
-        static final MethodHandle CHAT_JSON = LIB.function("fornax_llama_chat_json", FunctionDescriptor.of(JAVA_INT,
-                ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
-        static final MethodHandle CREATE_MM = LIB.function("fornax_llama_create_mm",
-                FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT));
-        static final MethodHandle SUPPORTS_VISION = LIB.function("fornax_llama_supports_vision",
+        final MethodHandle chatJson = lib.function("fornax_llama_chat_json", FunctionDescriptor.of(JAVA_INT,
+                ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG));
+        final MethodHandle createMm = lib.function("fornax_llama_create_mm",
+                FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT));
+        final MethodHandle supportsVision = lib.function("fornax_llama_supports_vision",
                 FunctionDescriptor.of(JAVA_INT, ADDRESS));
-        static final MethodHandle SUPPORTS_AUDIO = LIB.function("fornax_llama_supports_audio",
+        final MethodHandle supportsAudio = lib.function("fornax_llama_supports_audio",
                 FunctionDescriptor.of(JAVA_INT, ADDRESS));
-        static final MethodHandle AUDIO_SAMPLE_RATE = LIB.function("fornax_llama_audio_sample_rate",
+        final MethodHandle audioSampleRate = lib.function("fornax_llama_audio_sample_rate",
                 FunctionDescriptor.of(JAVA_INT, ADDRESS));
-        static final MethodHandle CHAT_JSON_MEDIA = LIB.function("fornax_llama_chat_json_media", FunctionDescriptor.of(JAVA_INT,
-                ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
-        static final MethodHandle MEDIA_MARKER = LIB.function("fornax_llama_media_marker", FunctionDescriptor.of(ADDRESS));
-        static final MethodHandle DECIDE_JSON = LIB.function("fornax_llama_decide_json", FunctionDescriptor.of(JAVA_INT,
+        final MethodHandle chatJsonMedia = lib.function("fornax_llama_chat_json_media", FunctionDescriptor.of(JAVA_INT,
+                ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, ADDRESS,
+                JAVA_LONG));
+        final MethodHandle mediaMarker = lib.function("fornax_llama_media_marker", FunctionDescriptor.of(ADDRESS));
+        final MethodHandle decideJson = lib.function("fornax_llama_decide_json", FunctionDescriptor.of(JAVA_INT,
                 ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
-        static final MethodHandle COMPLETE_IMAGES = LIB.function("fornax_llama_complete_images", FunctionDescriptor.of(JAVA_INT,
+        final MethodHandle completeImages = lib.function("fornax_llama_complete_images", FunctionDescriptor.of(JAVA_INT,
                 ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT, JAVA_INT,
                 ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
-        static final MethodHandle CREATE_POOLED = LIB.function("fornax_llama_create_pooled",
+        final MethodHandle createPooled = lib.function("fornax_llama_create_pooled",
                 FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT));
-        static final MethodHandle N_EMBD = LIB.function("fornax_llama_n_embd", FunctionDescriptor.of(JAVA_INT, ADDRESS));
-        static final MethodHandle N_CTX_SLOT = LIB.function("fornax_llama_n_ctx_slot", FunctionDescriptor.of(JAVA_INT, ADDRESS));
-        static final MethodHandle EMBED = LIB.function("fornax_llama_embed", FunctionDescriptor.of(JAVA_INT,
+        final MethodHandle nEmbd = lib.function("fornax_llama_n_embd", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        final MethodHandle nCtxSlot = lib.function("fornax_llama_n_ctx_slot", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        final MethodHandle embed = lib.function("fornax_llama_embed", FunctionDescriptor.of(JAVA_INT,
                 ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
-        static final MethodHandle RERANK = LIB.function("fornax_llama_rerank", FunctionDescriptor.of(JAVA_INT,
+        final MethodHandle rerank = lib.function("fornax_llama_rerank", FunctionDescriptor.of(JAVA_INT,
                 ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
-        static final MethodHandle CREATE_BATCHED = LIB.function("fornax_llama_create_batched",
-                FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT));
-        static final MethodHandle BATCH_ADD_JSON = LIB.function("fornax_llama_batch_add_json",
-                FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
-        static final MethodHandle BATCH_ADD_RAW = LIB.function("fornax_llama_batch_add_raw", FunctionDescriptor.of(JAVA_INT,
+        final MethodHandle createBatched = lib.function("fornax_llama_create_batched",
+                FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
+        final MethodHandle batchAddJson = lib.function("fornax_llama_batch_add_json",
+                FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG));
+        final MethodHandle batchAddRaw = lib.function("fornax_llama_batch_add_raw", FunctionDescriptor.of(JAVA_INT,
                 ADDRESS, ADDRESS, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT, JAVA_INT, ADDRESS));
-        static final MethodHandle BATCH_CANCEL = LIB.function("fornax_llama_batch_cancel", FunctionDescriptor.ofVoid(ADDRESS, JAVA_INT));
-        static final MethodHandle CANCEL = LIB.function("fornax_llama_cancel", FunctionDescriptor.ofVoid(ADDRESS, JAVA_INT));
-        static final MethodHandle BATCH_STEP = LIB.function("fornax_llama_batch_step", FunctionDescriptor.of(JAVA_INT,
+        final MethodHandle batchCancel = lib.function("fornax_llama_batch_cancel", FunctionDescriptor.ofVoid(ADDRESS, JAVA_INT));
+        final MethodHandle cancel = lib.function("fornax_llama_cancel", FunctionDescriptor.ofVoid(ADDRESS, JAVA_INT));
+        final MethodHandle batchStep = lib.function("fornax_llama_batch_step", FunctionDescriptor.of(JAVA_INT,
                 ADDRESS, ADDRESS, ADDRESS, ADDRESS));
-        static final MethodHandle FREE = LIB.function("fornax_llama_free", FunctionDescriptor.ofVoid(ADDRESS));
-        static final MethodHandle FAILED = LIB.function("fornax_llama_failed", FunctionDescriptor.of(JAVA_INT, ADDRESS));
-        static final MethodHandle DESTROY = LIB.function("fornax_llama_destroy", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        final MethodHandle free = lib.function("fornax_llama_free", FunctionDescriptor.ofVoid(ADDRESS));
+        final MethodHandle failed = lib.function("fornax_llama_failed", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        final MethodHandle destroy = lib.function("fornax_llama_destroy", FunctionDescriptor.of(JAVA_INT, ADDRESS));
     }
+    private static final Once<N> NATIVE = new Once<>(N::new);
+
+    /** The engine's functions, bound now if they weren't yet: a library that can't be loaded throws its error again each time. */
+    private static N n() { return NATIVE.get(); }
+
     /** The shim's return code for a pooled call that cancel() stopped. */
     private static final int CANCELLED = 13;
     /**
@@ -172,28 +183,52 @@ public final class LlamaModel implements FailableModel, GpuWork {
     @Override public boolean keepsMemory() { return kept; }
 
     /**
-     * False for a CPU build of the library ({@link NativeLibrary#gpuBuild}): its calls then take no turn of the GPU's
-     * gate. A GPU build's model takes one even with no layer offloaded, as llama.cpp still runs a prompt's batches on the
+     * False for a CPU build of the library ({@link NativeLibrary#gpuBuild}), and for a model its load found no GPU for
+     * (#1436: a CPU-light one, or one {@code fornax.allowCpu} let run on the CPU): its calls then take no turn of the
+     * GPU's gate. A GPU build's model takes one even with no layer offloaded, as llama.cpp still runs a prompt's batches on the
      * GPU (its op offload). An isolated model's library is the worker's: its file is read here, without loading it in
      * this JVM.
      */
-    @Override public boolean onGpu() { return remote != null ? WorkerBuild.GPU : N.LIB.gpuBuild(); }
+    @Override public boolean onGpu() { return !noGpu && (remote != null ? workerGpu() : n().lib.gpuBuild()); }
 
-    /** Whether the library a worker loads is a GPU build, read from its file once; a file not found counts as one. */
-    private static final class WorkerBuild {
-        static final boolean GPU = gpu();
+    /** Whether it runs on the CPU for want of a GPU (#1436), as its load found: what a worker tells its parent. */
+    boolean noGpu() { return noGpu; }
 
-        private static boolean gpu() {
-            try { return NativeLibrary.gpuRuntime(NativeLibrary.find("fornax_llama")).isPresent(); }
-            catch (RuntimeException | UnsatisfiedLinkError e) { return true; }
+    /**
+     * Whether a model loaded in {@code mode} from {@code gguf} is CPU-light ({@link ModelSet.Kind#cpuLight(long)}): an
+     * embedding model or a reranker whose files are within the cap, every part of a split GGUF counted
+     * ({@link GgufFiles#allParts}); a part that can't be read is a size not known.
+     */
+    static boolean cpuLight(Mode mode, Path gguf) {
+        ModelSet.Kind kind = switch (mode) {
+            case EMBED -> ModelSet.Kind.EMBEDDING;
+            case RERANK -> ModelSet.Kind.RERANK;
+            case CHAT -> ModelSet.Kind.CHAT;
+        };
+        long bytes = 0;
+        try {
+            for (String part : GgufFiles.allParts(List.of(gguf.toString()))) bytes += Files.size(Path.of(part));
+        } catch (IOException e) {
+            bytes = -1;
         }
+        return kind.cpuLight(bytes);
+    }
+
+    /** Whether the library a worker loads is a GPU build, read from its file once it is found. */
+    private static final Once<Boolean> WORKER_GPU =
+            new Once<>(() -> NativeLibrary.gpuRuntime(NativeLibrary.find("fornax_llama")).isPresent());
+
+    /** {@link #WORKER_GPU}; a file not found counts as a GPU build, for now: the next ask looks again. */
+    private static boolean workerGpu() {
+        try { return WORKER_GPU.get(); }
+        catch (RuntimeException | UnsatisfiedLinkError e) { return true; }
     }
 
     /** A failed call's exception, on the model's thread, where the handle is open: the breaker says whether the model failed. */
     private IllegalStateException callFailed(String what, int rc) {
         String message = error();
         boolean dead;
-        try { dead = rc == DEAD || (int) N.FAILED.invokeExact(handle) != 0; }
+        try { dead = rc == DEAD || (int) n().failed.invokeExact(handle) != 0; }
         catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         if (!dead) return failure(what, rc, message);
         failed(message);
@@ -218,6 +253,12 @@ public final class LlamaModel implements FailableModel, GpuWork {
     private static final ThreadLocal<Sink> SINK = new ThreadLocal<>();
 
     /**
+     * For tests: runs at each empty piece, the shim asking whether to stop (between a prompt's ubatches, say), before
+     * the call's stop is read, so that a test can stop a prompt's read at a chosen ubatch. Null in use.
+     */
+    static volatile Runnable onPoll;
+
+    /**
      * The token upcall. Nothing may escape it: an exception thrown into llama.cpp's frames kills the JVM. So a
      * consumer's exception is recorded in the call, generation stops, and the Java method rethrows it on return.
      * An empty piece is the shim polling for a stop while no content is streaming (reasoning, tool calls, and
@@ -227,6 +268,8 @@ public final class LlamaModel implements FailableModel, GpuWork {
         Sink sink = SINK.get();
         if (sink == null) return 0;
         try {
+            Runnable polled = onPoll;
+            if (n == 0 && polled != null) polled.run();
             if (sink.consumer() != null) {
                 String s = NativeLibrary.string(piece, n);
                 if (s != null && !s.isEmpty()) sink.consumer().accept(s);
@@ -298,21 +341,12 @@ public final class LlamaModel implements FailableModel, GpuWork {
                 throw new IllegalArgumentException("rgb has " + rgb.length + " bytes; " + width + "x" + height + " needs " + 3L * width * height);
         }
 
-        /** From a Java2D image (any type). */
+        /**
+         * From a Java2D image (any type). A grey image keeps its levels as stored ({@link GreyLevels#rgb}), as the other
+         * engines' images do, rather than {@code getRGB}'s sRGB conversion, which brightens them (100 becomes 168).
+         */
         public static Image of(BufferedImage img) {
-            int w = img.getWidth(), h = img.getHeight();
-            byte[] rgb = new byte[w * h * 3];
-            int[] row = new int[w];
-            for (int y = 0, o = 0; y < h; y++) {
-                img.getRGB(0, y, w, 1, row, 0, w);
-                for (int x = 0; x < w; x++) {
-                    int p = row[x];
-                    rgb[o++] = (byte) (p >> 16);
-                    rgb[o++] = (byte) (p >> 8);
-                    rgb[o++] = (byte) p;
-                }
-            }
-            return new Image(w, h, rgb);
+            return new Image(img.getWidth(), img.getHeight(), GreyLevels.rgb(img));
         }
 
         /** From encoded image bytes: whatever ImageIO reads (PNG, JPEG, BMP, GIF, ...). */
@@ -404,6 +438,12 @@ public final class LlamaModel implements FailableModel, GpuWork {
          */
         INKLING_2_MINI("ggml-org/Inkling-2-Mini-GGUF", "Inkling-2-Mini-Q8_0.gguf", "mmproj-Inkling-2-Mini-Q8_0.gguf"),
         /**
+         * Qwen4 35B-A3B (Q4_K_M, about 33 GB in three files, with a Q8_0 mmproj): a mixture of experts with about 3B
+         * parameters active per token, chat and images, a 1M-token context, for 64 GB machines. It reasons before
+         * answering unless {@link Options#withThinking withThinking(false)} asks it not to. Apache-2.0.
+         */
+        QWEN4_35B("ggml-org/Qwen4-35B-A3B-GGUF", "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf", "mmproj-Qwen4-35B-A3B-Q8_0.gguf"),
+        /**
          * OpenAI gpt-oss-20b (MXFP4, 12 GB): text only; a mixture of experts with about 3.6B parameters active per
          * token, for 16 to 24 GB machines, and it calls tools. It reasons before answering, as {@link #GPT_OSS_120B}
          * does. Apache-2.0.
@@ -433,6 +473,12 @@ public final class LlamaModel implements FailableModel, GpuWork {
          * machines. MIT (Qwen2.5 32B is Apache-2.0).
          */
         DEEPSEEK_R1_32B("unsloth/DeepSeek-R1-Distill-Qwen-32B-GGUF", "DeepSeek-R1-Distill-Qwen-32B-Q4_K_M.gguf", null),
+        /**
+         * IBM Granite 4.2 8B (Q4_K_M, 5.3 GB): dense, text only, a 128K-token context, for 16 GB machines; it calls tools.
+         * It reasons before answering unless {@link Options#withThinking withThinking(false)} asks it not to, and
+         * {@link Options#withReasoningEffort withReasoningEffort("low")} shortens it. Apache-2.0.
+         */
+        GRANITE_4_2_8B("ibm-granite/granite-4.2-8b-GGUF", "granite-4.2-8b-Q4_K_M.gguf", null),
         /**
          * Tencent Hy-MT3 1.8B (Q4_K_M, 1.3 GB): translation between 102 languages, as a chat model with no system
          * prompt. Ask in its card's form, the language by its full name: {@code "Translate the following text into
@@ -645,21 +691,31 @@ public final class LlamaModel implements FailableModel, GpuWork {
      * temperature <= 0 means greedy. seed -1 means random. maxTokens <= 0 means until end-of-turn or context full.
      *
      * <p>{@code thinking} false asks a model whose chat template can turn its reasoning off (Qwen3.5, Qwen3's hybrids,
-     * OCRia-1) to answer without it, as {@code "enable_thinking": false} does in a {@link #chatJson} request. A model
+     * OCRia-1, Granite 4.2) to answer without it, as {@code "enable_thinking": false} does in a {@link #chatJson} request. A model
      * with no such switch ignores it. true, the default, leaves the template as it is.
      *
      * <p>{@code reasoningEffort} is how long a model whose template takes it reasons: "low", "medium" or "high"
-     * (gpt-oss). null, the default, leaves it to the template; a model whose template doesn't take it ignores it.
+     * (gpt-oss; Granite 4.2's template reads "low" alone, and reasons as by default at the others). null, the default,
+     * leaves it to the template; a model whose template doesn't take it ignores it.
+     *
+     * <p>{@code frequencyPenalty} is OpenAI's {@code frequency_penalty}, from -2 to 2, as a {@link #chatJson} request's:
+     * above 0 the model repeats itself less. null, the default, is none; 0 is none too. A chat only: {@link #complete}
+     * has no sampler options but its own, and ignores it, as it ignores {@code thinking}. LlamaModel takes it as given:
+     * a catalogue model's own default ({@code ModelCatalog.chatDefaults}) is its caller's to give, as
+     * {@code fornax see} gives MedGemma's.
      */
     public record Options(int maxTokens, float temperature, float topP, float minP, int seed, boolean thinking,
-                          String reasoningEffort) {
-        public static final Options DEFAULT = new Options(512, 0.7f, 0.9f, 0.05f, -1, true, null);
+                          String reasoningEffort, Double frequencyPenalty) {
+        public static final Options DEFAULT = new Options(512, 0.7f, 0.9f, 0.05f, -1, true, null, null);
         /** The efforts a template takes; others are refused here, before the engine. */
         static final java.util.Set<String> EFFORTS = java.util.Set.of("low", "medium", "high");
 
         public Options {
             if (reasoningEffort != null && !EFFORTS.contains(reasoningEffort))
                 throw new IllegalArgumentException("reasoningEffort is low, medium or high (or null), not " + reasoningEffort);
+            if (frequencyPenalty != null && !(Math.abs(frequencyPenalty) <= Requests.MAX_PENALTY))
+                throw new IllegalArgumentException("frequencyPenalty is from -" + Requests.MAX_PENALTY + " to "
+                        + Requests.MAX_PENALTY + " (or null), not " + frequencyPenalty);
         }
         /** Thinking and effort left to the template, as {@link #DEFAULT} has them. */
         public Options(int maxTokens, float temperature, float topP, float minP, int seed) {
@@ -669,13 +725,20 @@ public final class LlamaModel implements FailableModel, GpuWork {
         public Options(int maxTokens, float temperature, float topP, float minP, int seed, boolean thinking) {
             this(maxTokens, temperature, topP, minP, seed, thinking, null);
         }
-        public Options withSeed(int s) { return new Options(maxTokens, temperature, topP, minP, s, thinking, reasoningEffort); }
-        public Options withMaxTokens(int n) { return new Options(n, temperature, topP, minP, seed, thinking, reasoningEffort); }
-        public Options withTemperature(float t) { return new Options(maxTokens, t, topP, minP, seed, thinking, reasoningEffort); }
+        /** No frequency penalty, as before there was one. */
+        public Options(int maxTokens, float temperature, float topP, float minP, int seed, boolean thinking,
+                       String reasoningEffort) {
+            this(maxTokens, temperature, topP, minP, seed, thinking, reasoningEffort, null);
+        }
+        public Options withSeed(int s) { return new Options(maxTokens, temperature, topP, minP, s, thinking, reasoningEffort, frequencyPenalty); }
+        public Options withMaxTokens(int n) { return new Options(n, temperature, topP, minP, seed, thinking, reasoningEffort, frequencyPenalty); }
+        public Options withTemperature(float t) { return new Options(maxTokens, t, topP, minP, seed, thinking, reasoningEffort, frequencyPenalty); }
         /** false: answer without reasoning, where the model's template can turn it off. */
-        public Options withThinking(boolean on) { return new Options(maxTokens, temperature, topP, minP, seed, on, reasoningEffort); }
+        public Options withThinking(boolean on) { return new Options(maxTokens, temperature, topP, minP, seed, on, reasoningEffort, frequencyPenalty); }
         /** "low", "medium" or "high": how long to reason, where the model's template takes it (gpt-oss); null for its own. */
-        public Options withReasoningEffort(String effort) { return new Options(maxTokens, temperature, topP, minP, seed, thinking, effort); }
+        public Options withReasoningEffort(String effort) { return new Options(maxTokens, temperature, topP, minP, seed, thinking, effort, frequencyPenalty); }
+        /** OpenAI's {@code frequency_penalty}, from -2 to 2 (0 is none); null for none. A chat's, not {@link #complete}'s. */
+        public Options withFrequencyPenalty(Double penalty) { return new Options(maxTokens, temperature, topP, minP, seed, thinking, reasoningEffort, penalty); }
     }
 
     /**
@@ -765,6 +828,8 @@ public final class LlamaModel implements FailableModel, GpuWork {
     private final Worker.Instance remote;  // isolated
     private final Worker worker;           // isolated
     private final boolean vision, takesAudio;
+    /** Whether it runs on the CPU for want of a GPU (#1436): in a worker, the worker's load says. */
+    private final boolean noGpu;
     private final int audioRate;      // the audio encoder's sample rate, or -1 when it takes no audio
     private final Mode mode;
     private final int embeddingSize;  // 0 unless EMBED
@@ -861,21 +926,55 @@ public final class LlamaModel implements FailableModel, GpuWork {
      * @param slots 1 to 256 (llama.cpp's limit)
      */
     public LlamaModel(String ggufPath, int gpuLayers, int contextSize, int slots) {
-        this(ggufPath, null, Mode.CHAT, gpuLayers, contextSize, defaultWorker(ggufPath), true, slots);
+        this(ggufPath, null, Mode.CHAT, gpuLayers, contextSize, defaultWorker(ggufPath), true, slots, true);
+    }
+
+    /**
+     * A chat model with every load option: its mmproj (or null), GPU layers, context and slots as the other constructors
+     * take them, and whether a sliding-window model's window cache is as large as the context.
+     *
+     * <p>A sliding-window model (gpt-oss, Gemma 2 to 4) attends to the last few thousand tokens in most layers, and
+     * llama-server's default caches only those. With {@code fullWindowCache} (what every other constructor loads), that
+     * cache is as large as the context, as its other layers' are, so that a chat keeps the start of its prompt the last
+     * one shared and reads only the rest ({@link #chatJson}'s {@code cached_tokens}): it costs about 1.6 GB more for
+     * gpt-oss-20b at 64K tokens, and more for Gemma 3 at a long context ({@link #kvCacheBytes(String, int, int, boolean)}
+     * says how much). Without it, the cache is the window's size, and every prompt is read whole. Other models are the
+     * same either way.
+     * @param slots 1 for the ordinary model; more as {@link #LlamaModel(String, int, int, int)} takes them, without an
+     *        mmproj
+     */
+    public LlamaModel(String ggufPath, String mmprojPath, int gpuLayers, int contextSize, int slots, boolean fullWindowCache) {
+        this(ggufPath, mmprojPath, Mode.CHAT, gpuLayers, contextSize, defaultWorker(ggufPath), true, slots, fullWindowCache);
     }
 
     /** The worker fornax.isolation asks for, or null for in-process. */
-    private static Worker defaultWorker(String ggufPath) {
-        return Isolation.configured() == Isolation.PROCESS ? workerFor(ggufPath) : null;
+    private static Worker defaultWorker(String ggufPath) { return defaultWorker(ggufPath, Worker.Options.DEFAULT); }
+
+    /** The worker fornax.isolation asks for, started with {@code options}, or null for in-process. */
+    private static Worker defaultWorker(String ggufPath, Worker.Options options) {
+        return Isolation.configured() == Isolation.PROCESS ? workerFor(ggufPath, options) : null;
+    }
+
+    /**
+     * A model loaded as the constructors load it, with every one of their options (its mmproj or null, its mode, GPU
+     * layers, context, slots, and whether a sliding-window model's window cache is as large as the context): where
+     * {@code fornax.isolation} says, and in a worker, one started with {@code worker}. For a runtime whose workers are
+     * given its own environment ({@link Worker.Options#environmentEdit}, {@code InProcessProvider.workerOptions}, #1273):
+     * a provider's loads, the shared server's. The constructors' worker starts with {@link Worker.Options#DEFAULT}.
+     */
+    public static LlamaModel load(String ggufPath, String mmprojPath, Mode mode, int gpuLayers, int contextSize, int slots,
+                                  boolean fullWindowCache, Worker.Options worker) {
+        return new LlamaModel(ggufPath, mmprojPath, mode, gpuLayers, contextSize,
+                defaultWorker(ggufPath, java.util.Objects.requireNonNull(worker, "worker")), true, slots, fullWindowCache);
     }
 
     /** @param worker where to load it, or null for in-process. @param ownsWorker close the worker with the model */
     private LlamaModel(String ggufPath, String mmprojPath, Mode mode, int gpuLayers, int contextSize, Worker worker, boolean ownsWorker) {
-        this(ggufPath, mmprojPath, mode, gpuLayers, contextSize, worker, ownsWorker, 1);
+        this(ggufPath, mmprojPath, mode, gpuLayers, contextSize, worker, ownsWorker, 1, true);
     }
 
     private LlamaModel(String ggufPath, String mmprojPath, Mode mode, int gpuLayers, int contextSize, Worker worker,
-                       boolean ownsWorker, int slots) {
+                       boolean ownsWorker, int slots, boolean fullWindowCache) {
         this.mode = Objects.requireNonNull(mode, "mode");
         try {
             if (slots < 1) throw new IllegalArgumentException("slots must be at least 1");
@@ -905,12 +1004,13 @@ public final class LlamaModel implements FailableModel, GpuWork {
             Worker.Instance r = null;
             try {
                 r = worker.open(LlamaService.class.getName(),
-                        LlamaService.config(ggufPath, mmprojPath, mode, gpuLayers, contextSize, slots), slots);
-                Wire.In info = new Wire.In(r.invoke("info", null));
-                vision = info.bool();
-                embeddingSize = info.integer();
-                takesAudio = info.bool();
-                audioRate = info.integer();
+                        LlamaService.config(ggufPath, mmprojPath, mode, gpuLayers, contextSize, slots, fullWindowCache), slots);
+                LlamaService.Info info = LlamaService.Info.read(r.invoke("info", null));
+                vision = info.vision();
+                embeddingSize = info.embeddingSize();
+                takesAudio = info.takesAudio();
+                audioRate = info.audioRate();
+                noGpu = info.noGpu();
             } catch (RuntimeException | Error e) {
                 if (r != null) r.close();
                 if (ownsWorker) worker.close();
@@ -930,15 +1030,20 @@ public final class LlamaModel implements FailableModel, GpuWork {
             return;
         }
         remote = null;
+        // where it runs (#1436): a CPU-light model on the CPU on a machine with no GPU, saying so; any other refused there
+        // as its library is, unless the CPU is allowed. Its library bound for it, so that a first load lets it in.
+        boolean light = cpuLight(mode, gguf);
+        NativeLibrary lib = light ? CpuPlacement.light(() -> n().lib) : n().lib;
+        noGpu = lib.requireGpuFor(name, light);
         // a pool's load reports how far it has got (LoadProgress), from the engine's own load callback
         reportLoad(LoadProgress.current().map(LoadProgress::fraction).orElse(MemorySegment.NULL));
         try {
         if (slots > 1) {
             try (Arena a = Arena.ofConfined()) {
-                handle = (MemorySegment) N.CREATE_BATCHED.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers,
-                        positionsContext(ggufPath, contextSize, mode), slots);
+                handle = (MemorySegment) n().createBatched.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers,
+                        positionsContext(ggufPath, contextSize, mode), slots, fullWindowCache ? 1 : 0);
                 if (handle.equals(MemorySegment.NULL)) throw new IllegalStateException("fornax_llama_create_batched: " + error());
-            } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+            } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
             vision = takesAudio = false;
             audioRate = -1;
             embeddingSize = 0;
@@ -957,23 +1062,23 @@ public final class LlamaModel implements FailableModel, GpuWork {
         batcher = null;
         try (Arena a = Arena.ofConfined()) {
             if (mode != Mode.CHAT) {
-                handle = (MemorySegment) N.CREATE_POOLED.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers,
+                handle = (MemorySegment) n().createPooled.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers,
                         positionsContext(ggufPath, contextSize, mode), mode == Mode.RERANK ? 1 : 0);
                 if (handle.equals(MemorySegment.NULL)) throw new IllegalStateException("fornax_llama_create_pooled: " + error());
             } else {
                 handle = mmprojPath == null
-                        ? (MemorySegment) N.CREATE.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers,
-                                positionsContext(ggufPath, contextSize, mode))
-                        : (MemorySegment) N.CREATE_MM.invokeExact(NativeLibrary.cString(a, ggufPath), NativeLibrary.cString(a, mmprojPath), gpuLayers,
-                                positionsContext(ggufPath, contextSize, mode));
+                        ? (MemorySegment) n().create.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers,
+                                positionsContext(ggufPath, contextSize, mode), fullWindowCache ? 1 : 0)
+                        : (MemorySegment) n().createMm.invokeExact(NativeLibrary.cString(a, ggufPath), NativeLibrary.cString(a, mmprojPath), gpuLayers,
+                                positionsContext(ggufPath, contextSize, mode), fullWindowCache ? 1 : 0);
                 if (handle.equals(MemorySegment.NULL))
                     throw new IllegalStateException((mmprojPath == null ? "fornax_llama_create: " : "fornax_llama_create_mm: ") + error());
             }
-            vision = mmprojPath != null && (int) N.SUPPORTS_VISION.invokeExact(handle) != 0;
-            takesAudio = mmprojPath != null && (int) N.SUPPORTS_AUDIO.invokeExact(handle) != 0;
-            audioRate = takesAudio ? (int) N.AUDIO_SAMPLE_RATE.invokeExact(handle) : -1;
-            embeddingSize = mode == Mode.EMBED ? (int) N.N_EMBD.invokeExact(handle) : 0;
-        } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+            vision = mmprojPath != null && (int) n().supportsVision.invokeExact(handle) != 0;
+            takesAudio = mmprojPath != null && (int) n().supportsAudio.invokeExact(handle) != 0;
+            audioRate = takesAudio ? (int) n().audioSampleRate.invokeExact(handle) : -1;
+            embeddingSize = mode == Mode.EMBED ? (int) n().nEmbd.invokeExact(handle) : 0;
+        } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         MemorySegment h = handle;
         Runnable destroy = () -> {
             try { destroy(h); } catch (Throwable t) { throw new RuntimeException(t); }
@@ -986,7 +1091,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
 
     /** Where this thread's next create reports the fraction loaded (fornax_llama_set_load_progress); NULL for nowhere. */
     private static void reportLoad(MemorySegment fraction) {
-        try { N.SET_LOAD_PROGRESS.invokeExact(fraction); } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+        try { n().setLoadProgress.invokeExact(fraction); } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
     /**
@@ -1005,19 +1110,21 @@ public final class LlamaModel implements FailableModel, GpuWork {
     }
 
     private static void pooledCancel(MemorySegment h, int on) {
-        try { N.CANCEL.invokeExact(h, on); } catch (Throwable t) { throw new RuntimeException(t); }
+        try { n().cancel.invokeExact(h, on); } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
     /** Frees the native model, failed or not. One that can't be, as a wait in it fails, keeps what it holds, and has failed. */
     private void destroy(MemorySegment h) throws Throwable {
-        if ((int) N.DESTROY.invokeExact(h) != DEAD) return;
+        if ((int) n().destroy.invokeExact(h) != DEAD) return;
         // its free failed part-way (a lost device): what is left is kept until the process ends, and the handle has failed
         failed(error());
         kept = true;
     }
 
-    private static Worker workerFor(String ggufPath) {
-        return new Worker(workerName(ggufPath), Worker.Options.DEFAULT);
+    private static Worker workerFor(String ggufPath) { return workerFor(ggufPath, Worker.Options.DEFAULT); }
+
+    private static Worker workerFor(String ggufPath, Worker.Options options) {
+        return new Worker(workerName(ggufPath), options);
     }
 
     /** A worker's name: the file's name, or for a model reference its last segment ("Qwen3-4B-GGUF:Q4_K_M"). */
@@ -1078,7 +1185,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
      * {@code slots} requests at once, and they go to it together. A crash fails every request in flight.
      */
     public static LlamaModel isolated(String ggufPath, int gpuLayers, int contextSize, int slots) {
-        return new LlamaModel(ggufPath, null, Mode.CHAT, gpuLayers, contextSize, workerFor(ggufPath), true, slots);
+        return new LlamaModel(ggufPath, null, Mode.CHAT, gpuLayers, contextSize, workerFor(ggufPath), true, slots, true);
     }
 
     /** {@link #isolated(String)} loaded for chat, embeddings or reranking, as {@link #LlamaModel(String, int, int, Mode)}. */
@@ -1106,7 +1213,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
 
     /** {@link #isolated(Worker, String, String, int, int)} with slots, as {@link #isolated(String, int, int, int)}. */
     public static LlamaModel isolated(Worker worker, String ggufPath, int gpuLayers, int contextSize, int slots) {
-        return new LlamaModel(ggufPath, null, Mode.CHAT, gpuLayers, contextSize, java.util.Objects.requireNonNull(worker), false, slots);
+        return new LlamaModel(ggufPath, null, Mode.CHAT, gpuLayers, contextSize, java.util.Objects.requireNonNull(worker), false, slots, true);
     }
 
     /** {@link #isolated(Worker, String, String, int, int)} loaded for chat, embeddings or reranking. */
@@ -1115,8 +1222,9 @@ public final class LlamaModel implements FailableModel, GpuWork {
     }
 
     /** In this JVM whatever fornax.isolation says: what a worker loads. */
-    static LlamaModel inProcess(String ggufPath, String mmprojPath, Mode mode, int gpuLayers, int contextSize, int slots) {
-        return new LlamaModel(ggufPath, mmprojPath, mode, gpuLayers, contextSize, null, false, slots);
+    static LlamaModel inProcess(String ggufPath, String mmprojPath, Mode mode, int gpuLayers, int contextSize, int slots,
+                                boolean fullWindowCache) {
+        return new LlamaModel(ggufPath, mmprojPath, mode, gpuLayers, contextSize, null, false, slots, fullWindowCache);
     }
 
     /** Whether this model runs in a worker process. */
@@ -1175,11 +1283,24 @@ public final class LlamaModel implements FailableModel, GpuWork {
      * About how much memory the KV cache of {@code contextTokens} tokens takes for this GGUF (F16 keys and values in
      * every layer, as llama.cpp's default), read from its header without loading it: what a model with slots adds,
      * {@code slots} times its context, besides its weights. Models whose layers are recurrent or share theirs take less.
+     * A sliding-window model's is counted with its window cache as large as the context, as the constructors load it.
      * It loads the engine library in this JVM, as {@link #mediaMarker()} does, even when every model is isolated.
      * @throws IllegalStateException if the file can't be read as a GGUF
      */
     public static long kvCacheBytes(String ggufPath, int contextTokens) {
-        return GgufHeaders.here().kvBytes(ggufPath, contextTokens);
+        return kvCacheBytes(ggufPath, contextTokens, 1, true);
+    }
+
+    /**
+     * {@link #kvCacheBytes(String, int)} for a context of {@code contextTokens} that {@code sequences} share (a model's
+     * slots, each with its share), loaded with or without {@code fullWindowCache}
+     * ({@link #LlamaModel(String, String, int, int, int, boolean)}): without it, a sliding-window model's window layers
+     * count each sequence's window (and a 512-token ubatch) rather than its context, where the header or the
+     * architecture says which layers they are. The difference is what reusing a prompt's start costs such a model.
+     * @throws IllegalStateException if the file can't be read as a GGUF
+     */
+    public static long kvCacheBytes(String ggufPath, int contextTokens, int sequences, boolean fullWindowCache) {
+        return GgufHeaders.here().kvBytes(ggufPath, contextTokens, sequences, fullWindowCache);
     }
 
     /**
@@ -1211,8 +1332,8 @@ public final class LlamaModel implements FailableModel, GpuWork {
      * loads the engine library in this JVM, even when every model is isolated.
      */
     public static String mediaMarker() {
-        try { return NativeLibrary.string((MemorySegment) N.MEDIA_MARKER.invokeExact()); }
-        catch (Throwable t) { throw new RuntimeException(t); }
+        try { return NativeLibrary.string((MemorySegment) n().mediaMarker.invokeExact()); }
+        catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
     // ---- async: each call runs on this model's own platform thread (see ModelThread) ----
@@ -1333,9 +1454,19 @@ public final class LlamaModel implements FailableModel, GpuWork {
      * <pre>
      * request:  {"messages": [...], "tools": [...], "tool_choice": "auto", "max_tokens": 512, "temperature": 0.7, "seed": 1}
      * response: {"message": {"role": "assistant", "content": "...", "reasoning_content": "...", "tool_calls": [...]},
-     *            "finish_reason": "stop|length|tool_calls", "usage": {"prompt_tokens": n, "completion_tokens": n}}
+     *            "finish_reason": "stop|length|tool_calls", "usage": {"prompt_tokens": n, "completion_tokens": n,
+     *            "prompt_tokens_details": {"cached_tokens": n}}, "timings": {"cache_n": n, "prompt_n": n, "prompt_ms": ms,
+     *            ..., "predicted_n": n, "predicted_ms": ms, ...}}
      * </pre>
      * Messages and tools use OpenAI's chat completions format. onContent (optional) streams the message content.
+     * {@code timings} are llama-server's, which the engine measures as its slots do, so a server can pass them on
+     * (fornax_llama.h lists them).
+     * {@code cached_tokens} of the prompt's were kept from the model's (or slot's) last chat, whose prompt began the same
+     * way, rather than read again: whole 512-token ubatches, so that the reply is the same to the last bit as a whole
+     * read's. A kept start is its caller's: only a chat for the same caller keeps it (on Fornax4j Server, each caller a
+     * plugin identifies, or else each API key, is a caller; calls from an application's own code are one caller), and
+     * another caller's reads its prompt whole. A prompt with media, a recurrent or hybrid model's, and a sliding-window
+     * model's loaded without its full window cache ({@link #LlamaModel(String, String, int, int, int, boolean)}) are read whole (0).
      *
      * <p>A model whose template has no tool-call format, which llama.cpp would drop the tools on, calls them through
      * Fornax4j's generic format ({@link GenericTools}): the answer is then streamed whole at the end, one tool is called
@@ -1349,6 +1480,18 @@ public final class LlamaModel implements FailableModel, GpuWork {
     }
 
     String chatJsonOn(Call call, String requestJson, List<Image> images, List<Audio> audio, Consumer<String> onContent) {
+        return chatJsonOn(call, CallScope.token(), requestJson, images, audio, onContent);
+    }
+
+    /**
+     * {@link #chatJsonOn(Call, String, List, List, Consumer)} for {@code caller}: the {@link CallScope} token of who the
+     * chat is for ({@link CallScope#NONE} for no one), read where the call runs (a {@link ModelThread} binds its
+     * caller's key there) or, in a worker, sent by the parent with the call. A kept prompt start is its caller's: the
+     * engine keeps one only for a chat with the same caller as the chat that left it, in the model's one sequence or
+     * in a slot, and no other caller's chat is given that slot for it (#1130).
+     */
+    String chatJsonOn(Call call, long caller, String requestJson, List<Image> images, List<Audio> audio,
+                      Consumer<String> onContent) {
         requireMode(Mode.CHAT, "chat");
         // tools on a template with no tool-call format, which llama.cpp would drop: Fornax4j's generic format instead.
         // An isolated model's worker does this (LlamaService calls chatJsonOn there): reading the template loads the
@@ -1356,8 +1499,8 @@ public final class LlamaModel implements FailableModel, GpuWork {
         String generic = remote != null ? null
                 : GenericTools.forModel(gguf.toString(), gguf, ChatTemplates.HERE, requestJson);
         if (generic != null) {
-            if (!GenericTools.callsTools(requestJson)) return chatJsonOn(call, generic, images, audio, onContent);
-            String reply = chatJsonOn(call, generic, images, audio, null);
+            if (!GenericTools.callsTools(requestJson)) return chatJsonOn(call, caller, generic, images, audio, onContent);
+            String reply = chatJsonOn(call, caller, generic, images, audio, null);
             return GenericTools.reply(reply, onContent, call.stopRequested());
         }
         // before the engine: a schema past what its grammar takes would cost minutes there, or crash it (Schemas)
@@ -1369,18 +1512,18 @@ public final class LlamaModel implements FailableModel, GpuWork {
             audio = audio.stream().map(a -> Audio.ofMono(pcm(a), audioRate)).toList();
         }
         if (remote != null) {
-            byte[] args = LlamaService.chatJsonArgs(requestJson, images, audio, onContent != null);
+            byte[] args = LlamaService.chatJsonArgs(caller, requestJson, images, audio, onContent != null);
             return LlamaService.decodeString(remote(call, "chatJson", args, onContent));
         }
         if (batcher != null) {
             if (!images.isEmpty()) throw noBatchedImages();
-            return batcher.run(call, () -> addJson(requestJson), onContent);
+            return batcher.run(call, () -> addJson(requestJson, caller), onContent);
         }
-        if (!images.isEmpty() || !audio.isEmpty()) return chatJsonMedia(call, requestJson, images, audio, onContent);
+        if (!images.isEmpty() || !audio.isEmpty()) return chatJsonMedia(call, caller, requestJson, images, audio, onContent);
         try (Arena a = Arena.ofConfined()) {
             MemorySegment out = a.allocate(ADDRESS);
             MemorySegment cb = callback(a, call, onContent);
-            int rc = (int) N.CHAT_JSON.invokeExact(handle, NativeLibrary.cString(a, requestJson), cb, MemorySegment.NULL, out);
+            int rc = (int) n().chatJson.invokeExact(handle, NativeLibrary.cString(a, requestJson), cb, MemorySegment.NULL, out, caller);
             return json(out, rc, call);
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         finally { SINK.remove(); }
@@ -1417,7 +1560,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
     }
 
     /** audio: mono at {@link #audioRate} already (chatJsonOn). */
-    private String chatJsonMedia(Call call, String requestJson, List<Image> images, List<Audio> audio,
+    private String chatJsonMedia(Call call, long caller, String requestJson, List<Image> images, List<Audio> audio,
                                  Consumer<String> onContent) {
         if (!images.isEmpty()) requireVision();
         try (Arena a = Arena.ofConfined()) {
@@ -1425,8 +1568,8 @@ public final class LlamaModel implements FailableModel, GpuWork {
             NativeAudio snd = new NativeAudio(a, audio);
             MemorySegment out = a.allocate(ADDRESS);
             MemorySegment cb = callback(a, call, onContent);
-            int rc = (int) N.CHAT_JSON_MEDIA.invokeExact(handle, NativeLibrary.cString(a, requestJson), img.rgb, img.widths, img.heights,
-                    img.n, snd.pcm, snd.samples, snd.n, cb, MemorySegment.NULL, out);
+            int rc = (int) n().chatJsonMedia.invokeExact(handle, NativeLibrary.cString(a, requestJson), img.rgb, img.widths, img.heights,
+                    img.n, snd.pcm, snd.samples, snd.n, cb, MemorySegment.NULL, out, caller);
             return json(out, rc, call);
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         finally { SINK.remove(); }
@@ -1463,12 +1606,12 @@ public final class LlamaModel implements FailableModel, GpuWork {
             NativeImages img = new NativeImages(a, images);
             MemorySegment out = a.allocate(ADDRESS);
             MemorySegment cb = callback(a, call, null);
-            int rc = (int) N.DECIDE_JSON.invokeExact(handle, NativeLibrary.cString(a, requestJson), img.rgb, img.widths, img.heights,
+            int rc = (int) n().decideJson.invokeExact(handle, NativeLibrary.cString(a, requestJson), img.rgb, img.widths, img.heights,
                     img.n, cb, MemorySegment.NULL, out);
             if (rc == DECIDE_REFUSED || rc == CANCELLED) {
                 String message = error();
                 MemorySegment r = out.get(ADDRESS, 0);
-                if (!r.equals(MemorySegment.NULL)) N.FREE.invokeExact(r);
+                if (!r.equals(MemorySegment.NULL)) n().free.invokeExact(r);
                 call.rethrow();
                 if (rc == CANCELLED) throw new CancellationException("decide was cancelled");
                 throw new IllegalArgumentException(message);
@@ -1541,7 +1684,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
             NativeImages img = new NativeImages(a, images);
             Out out = new Out(a);
             MemorySegment cb = callback(a, call, onPiece);
-            int rc = (int) N.COMPLETE_IMAGES.invokeExact(handle, NativeLibrary.cString(a, prompt), img.rgb, img.widths, img.heights, img.n,
+            int rc = (int) n().completeImages.invokeExact(handle, NativeLibrary.cString(a, prompt), img.rgb, img.widths, img.heights, img.n,
                     o.maxTokens(), o.temperature(), o.topP(), o.minP(), o.seed(), cb, MemorySegment.NULL,
                     out.text, out.nPrompt, out.nGen);
             return out.result(rc, call);
@@ -1603,7 +1746,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
         try (Arena a = Arena.ofConfined()) {
             Out out = new Out(a);
             MemorySegment cb = callback(a, call, onPiece);
-            int rc = (int) N.COMPLETE.invokeExact(handle, NativeLibrary.cString(a, prompt), o.maxTokens(), o.temperature(),
+            int rc = (int) n().complete.invokeExact(handle, NativeLibrary.cString(a, prompt), o.maxTokens(), o.temperature(),
                     o.topP(), o.minP(), o.seed(), cb, MemorySegment.NULL, out.text, out.nPrompt, out.nGen);
             return out.result(rc, call);
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
@@ -1626,7 +1769,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
     int contextNow() {
         if (remote != null) throw new UnsupportedOperationException("contextNow is in process only");
         return thread.run(c -> {
-            try { return (int) N.N_CTX_SLOT.invokeExact(handle); } catch (Throwable t) { throw new RuntimeException(t); }
+            try { return (int) n().nCtxSlot.invokeExact(handle); } catch (Throwable t) { throw new RuntimeException(t); }
         });
     }
 
@@ -1658,7 +1801,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
             MemorySegment counts = a.allocate(JAVA_INT, n);
             MemorySegment cb = callback(a, call, null);
             startPooled(call);
-            int rc = (int) N.EMBED.invokeExact(handle, in, n, o.normalize() ? 1 : 0, out, counts, cb, MemorySegment.NULL);
+            int rc = (int) n().embed.invokeExact(handle, in, n, o.normalize() ? 1 : 0, out, counts, cb, MemorySegment.NULL);
             pooledResult(rc, call, "embed");
             float[][] v = new float[n][];
             for (int i = 0; i < n; i++) v[i] = out.asSlice((long) i * dim * Float.BYTES, (long) dim * Float.BYTES).toArray(JAVA_FLOAT);
@@ -1696,7 +1839,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
             MemorySegment counts = a.allocate(JAVA_INT, n);
             MemorySegment cb = callback(a, call, null);
             startPooled(call);
-            int rc = (int) N.RERANK.invokeExact(handle, NativeLibrary.cString(a, query), docs, n, out, counts, cb, MemorySegment.NULL);
+            int rc = (int) n().rerank.invokeExact(handle, NativeLibrary.cString(a, query), docs, n, out, counts, cb, MemorySegment.NULL);
             pooledResult(rc, call, "rerank");
             int tokens = 0;
             for (int t : counts.toArray(JAVA_INT)) tokens += t;
@@ -1741,7 +1884,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
     private String json(MemorySegment out, int rc, Call call, String what) throws Throwable {
         MemorySegment r = out.get(ADDRESS, 0);
         String json = NativeLibrary.string(r);
-        if (!r.equals(MemorySegment.NULL)) N.FREE.invokeExact(r);
+        if (!r.equals(MemorySegment.NULL)) n().free.invokeExact(r);
         if (rc == DEAD) throw callFailed(what, rc);   // before a callback's exception, which mustn't hide it
         call.rethrow();
         if (rc != 0) throw callFailed(what, rc);
@@ -1755,7 +1898,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
         Result result(int rc, Call call) throws Throwable {
             MemorySegment t = text.get(ADDRESS, 0);
             String s = NativeLibrary.string(t);
-            if (!t.equals(MemorySegment.NULL)) N.FREE.invokeExact(t);
+            if (!t.equals(MemorySegment.NULL)) n().free.invokeExact(t);
             if (rc == DEAD) throw callFailed("generation", rc);   // before a callback's exception, which mustn't hide it
             call.rethrow();
             if (rc != 0) throw callFailed("generation", rc);
@@ -1773,17 +1916,18 @@ public final class LlamaModel implements FailableModel, GpuWork {
         return new IllegalStateException("audio isn't batched yet: load a model without slots for audio");
     }
 
-    private int addJson(String requestJson) {
+    /** caller: who it is for ({@link #chatJsonOn(Call, long, String, List, List, Consumer)}), read before the loop's thread runs this. */
+    private int addJson(String requestJson, long caller) {
         try (Arena a = Arena.ofConfined()) {
             MemorySegment seq = a.allocate(JAVA_INT);
-            return added((int) N.BATCH_ADD_JSON.invokeExact(handle, NativeLibrary.cString(a, requestJson), seq), seq);
+            return added((int) n().batchAddJson.invokeExact(handle, NativeLibrary.cString(a, requestJson), seq, caller), seq);
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
     private int addRaw(String prompt, Options o) {
         try (Arena a = Arena.ofConfined()) {
             MemorySegment seq = a.allocate(JAVA_INT);
-            return added((int) N.BATCH_ADD_RAW.invokeExact(handle, NativeLibrary.cString(a, prompt), o.maxTokens(), o.temperature(),
+            return added((int) n().batchAddRaw.invokeExact(handle, NativeLibrary.cString(a, prompt), o.maxTokens(), o.temperature(),
                     o.topP(), o.minP(), o.seed(), seq), seq);
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
     }
@@ -1832,7 +1976,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
         }
 
         @Override public void cancel(int seq) {
-            try { N.BATCH_CANCEL.invokeExact(handle, seq); } catch (Throwable t) { throw new RuntimeException(t); }
+            try { n().batchCancel.invokeExact(handle, seq); } catch (Throwable t) { throw new RuntimeException(t); }
         }
 
         @Override public void failed(String message) { onFailed.accept(message); }
@@ -1841,7 +1985,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
         @Override public void step(Batcher.Events events) {
             EVENTS.set(events);
             try {
-                int busy = (int) N.BATCH_STEP.invokeExact(handle, piece, done, MemorySegment.NULL);
+                int busy = (int) n().batchStep.invokeExact(handle, piece, done, MemorySegment.NULL);
                 // A computation failed part-way: every busy request has had done with 17. The model refuses every request
                 // from now on, so the loop ends, failing those queued with the same exception, which a pool knows.
                 if (busy == -DEAD) {
@@ -1879,7 +2023,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
     }
 
     private static String error() {
-        try { return NativeLibrary.string((MemorySegment) N.LAST_ERROR.invokeExact()); }
+        try { return NativeLibrary.string((MemorySegment) n().lastError.invokeExact()); }
         catch (Throwable t) { return t.toString(); }
     }
 

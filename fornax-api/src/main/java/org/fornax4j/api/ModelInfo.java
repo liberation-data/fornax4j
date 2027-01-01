@@ -63,10 +63,21 @@ import java.util.Set;
  *                      language and gender too); empty for a model that isn't a speech model, one whose voices aren't
  *                      known without loading it (or that has none), one not wholly on disk, and from a server from
  *                      before voices were listed. Never null: given none, it is empty
+ * @param runsOn        where it runs while loaded, as a server's listing says it ({@code runs_on}, #1436):
+ *                      {@value #CPU} or {@value #GPU}, and others may come, so a plain string to compare. On the CPU:
+ *                      a model loaded on a CPU build, a CPU-light model (an embedding model or a reranker) loaded on a
+ *                      machine with no GPU, and one the CPU was allowed for there ({@code fornax.allowCpu}). Null for a
+ *                      model not loaded (or still loading), where it isn't known, and from a server from before it was
+ *                      listed
  */
 public record ModelInfo(String id, Set<Capability> capabilities, State state, long residentBytes, long sizeBytes,
                         long diskBytes, boolean pinned, DownloadError downloadError, int contextLength,
-                        int maxContextLength, String kind, String title, List<Voice> voices) {
+                        int maxContextLength, String kind, String title, List<Voice> voices, String runsOn) {
+
+    /** {@link #runsOn} for a model on the CPU. */
+    public static final String CPU = "cpu";
+    /** {@link #runsOn} for a model on the GPU. */
+    public static final String GPU = "gpu";
 
     /**
      * Whether a model is loaded now, being loaded (by a call, or by {@link Fornax#load}), being downloaded
@@ -101,6 +112,14 @@ public record ModelInfo(String id, Set<Capability> capabilities, State state, lo
         capabilities = Set.copyOf(capabilities);
         title = Objects.requireNonNullElse(Titles.fit(title), id);   // a server's reply is anyone's: as a file's name is
         voices = voices == null ? List.of() : List.copyOf(voices);
+    }
+
+    /** A model of where it runs not known: as before {@link #runsOn} was a component. */
+    public ModelInfo(String id, Set<Capability> capabilities, State state, long residentBytes, long sizeBytes,
+                     long diskBytes, boolean pinned, DownloadError downloadError, int contextLength,
+                     int maxContextLength, String kind, String title, List<Voice> voices) {
+        this(id, capabilities, state, residentBytes, sizeBytes, diskBytes, pinned, downloadError, contextLength,
+                maxContextLength, kind, title, voices, null);
     }
 
     /** A model of no voices known. */

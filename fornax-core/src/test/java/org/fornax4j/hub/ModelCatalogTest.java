@@ -116,6 +116,13 @@ class ModelCatalogTest {
             assertNull(ModelCatalog.require(r1).license(), r1);   // MIT, from Apache-2.0 Qwen bases: nothing to flag
             assertFalse(ModelCatalog.thinksTooLong(r1), r1);       // its reasoning can't be turned off, so nothing to default
         }
+        // Granite 4.2 8B: one GGUF, Apache-2.0; it reasons, calls tools, and its thinking switches off, so nothing to default
+        assertEquals(Kind.CHAT, ModelCatalog.require("granite-4.2-8b").kind());
+        assertEquals(List.of("gguf"), roles("granite-4.2-8b"));
+        assertNull(ModelCatalog.require("granite-4.2-8b").license());   // Apache-2.0: nothing to flag
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING),
+                ModelCatalog.declared(ModelCatalog.require("granite-4.2-8b")));
+        assertFalse(ModelCatalog.thinksTooLong("granite-4.2-8b"));
         for (String mt : List.of("hy-mt3-1.8b", "hy-mt3-7b")) {   // translation models are chat models asked to translate
             assertEquals(Kind.CHAT, ModelCatalog.require(mt).kind(), mt);
             assertNull(ModelCatalog.require(mt).license(), mt);   // plain Apache-2.0 (the repos' LICENSE.txt): nothing to flag
@@ -126,8 +133,44 @@ class ModelCatalogTest {
         assertFalse(ModelCatalog.thinksTooLong("gemma4-26b"));
         assertFalse(ModelCatalog.thinksTooLong("qwen3-coder-30b"));   // no reasoning to turn off
         assertFalse(ModelCatalog.thinksTooLong("qwen3.8-27b"));   // with thinking on, it reasons briefly, then answers
+        // Qwen4 35B-A3B: its Q4_K_M in three files, each a part, which pulling it fetches; reasons briefly too
+        ModelSet qwen4 = ModelCatalog.require("vision:qwen4-35b");
+        assertEquals(Kind.VISION, qwen4.kind());
+        assertEquals(List.of("gguf", "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf", "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf",
+                "mmproj"), roles("qwen4-35b"));
+        assertEquals("Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf", qwen4.part("gguf").orElseThrow().primary().file());
+        assertNull(qwen4.license());   // Apache-2.0: nothing to flag
+        assertEquals(Set.of(Capability.CHAT, Capability.VISION, Capability.TOOLS, Capability.THINKING),
+                ModelCatalog.declared(qwen4));
+        assertFalse(ModelCatalog.thinksTooLong("qwen4-35b"));
         assertFalse(ModelCatalog.thinksTooLong(null));
         assertFalse(ModelCatalog.thinksTooLong("nope"));
+    }
+
+    /**
+     * gemma4-e4b-q4 (#1403) is gemma4-e4b's Q4_0 model alone: the same repo and commit, one gguf part and no mmproj, so
+     * a text-only chat set. It declares chat, tools and thinking, as gemma4-e4b does, but not images or audio, which need
+     * the mmproj it hasn't got.
+     */
+    @Test void gemma4E4bQ4IsGemma4E4bsQ4_0AloneForText() {
+        ModelSet q4 = ModelCatalog.require("gemma4-e4b-q4");
+        assertEquals(Kind.CHAT, q4.kind());
+        assertEquals("Gemma 4 E4B (Q4_0, text only)", q4.title());
+        assertEquals("llama.cpp", q4.engine());
+        assertEquals(List.of("gguf"), roles("gemma4-e4b-q4"));
+        Source gguf = q4.part("gguf").orElseThrow().primary();
+        Source q8 = ModelCatalog.require("gemma4-e4b").part("gguf").orElseThrow().primary();
+        assertEquals(List.of(q8.repo(), q8.revision()), List.of(gguf.repo(), gguf.revision()));
+        assertEquals("gemma-4-E4B-it-Q4_0.gguf", gguf.file());
+        assertEquals("a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2", gguf.sha256());
+        assertNull(q4.license());   // Apache-2.0: nothing to flag
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), ModelCatalog.declared(q4));
+        Set<Capability> e4b = new HashSet<>(ModelCatalog.declared(ModelCatalog.require("gemma4-e4b")));
+        e4b.removeAll(Set.of(Capability.VISION, Capability.AUDIO_INPUT));
+        assertEquals(e4b, ModelCatalog.declared(q4), "gemma4-e4b's, less what its mmproj gives");
+        assertEquals(Set.of(Capability.GENERIC_TOOLS), ModelCatalog.withoutTraits(q4));
+        assertFalse(ModelCatalog.thinksTooLong("gemma4-e4b-q4"));
+        assertTrue(q4.aliases().isEmpty(), "not a vision set, so no vision: alias");
     }
 
     /**
@@ -343,6 +386,7 @@ class ModelCatalogTest {
         assertTrue(CacheLayout.isCommit(prompts.revision()));
 
         assertEquals(List.of(klein), ModelCatalog.withGroup(ModelCatalog.UPSAMPLER));
+        assertEquals("fornax pull flux3-klein --with pup", ModelCatalog.pullCommand(klein.id(), List.of(ModelCatalog.UPSAMPLER)));
         assertEquals(List.of(klein), ModelCatalog.all().stream().filter(m -> !m.optional().isEmpty()).toList());
         assertEquals(Optional.of(klein), ModelCatalog.withOptionalFile(gguf.repo(), gguf.file()));
         assertEquals(Optional.empty(), ModelCatalog.withOptionalFile(klein.parts().get(0).primary().repo(),

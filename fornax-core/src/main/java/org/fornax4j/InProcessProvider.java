@@ -14,12 +14,15 @@ import org.fornax4j.api.TranscriptionStream;
 import org.fornax4j.api.UnsupportedCapabilityException;
 import org.fornax4j.api.Voice;
 import org.fornax4j.api.spi.LocalProvider;
+import org.fornax4j.gpu.GpuGate;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelRef;
 import org.fornax4j.hub.ModelSet;
 import org.fornax4j.hub.PullListener;
 import org.fornax4j.hub.ModelReferences;
+import org.fornax4j.internal.CallTally;
 import org.fornax4j.internal.LoadListener;
+import org.fornax4j.internal.Stopper;
 
 import java.nio.file.Path;
 import java.time.Duration;
@@ -187,7 +190,7 @@ public abstract class InProcessProvider implements LocalProvider {
 
     /**
      * Whether a load or pin of a model found for its use may ask for a context size of its own
-     * ({@link LocalRuntime#manage(String, Action, int, Consumer)}): false by default. An engine that loads a language
+     * ({@link LocalRuntime#manage(String, Action, int)}): false by default. An engine that loads a language
      * model with a context of the caller's choosing says true for it, and loads and sizes it with that context
      * ({@link #load(Found, LocalRuntime.Context)}, {@link #extraBytes(Found, LocalRuntime.Context)}).
      */
@@ -253,6 +256,12 @@ public abstract class InProcessProvider implements LocalProvider {
     /** The runtime its providers share: its settings say how models are loaded (a language model's context, slots). */
     protected final LocalRuntime runtime() { return runtime; }
 
+    /**
+     * Whether its runtime has a gate ({@link LocalRuntime#gate}): with one, a check of a model's own goes after the call
+     * is decided on (a {@code call}'s {@code as}), not before it, which reads the model first.
+     */
+    protected final boolean gated() { return runtime.gated(); }
+
     // ---- LocalProvider ----
 
     @Override public final Set<Capability> capabilities() { return capabilities; }
@@ -306,7 +315,9 @@ public abstract class InProcessProvider implements LocalProvider {
      * same traits, a chat model's template's among them ({@link #templateTraits}), and the same sizes
      * ({@link LocalRuntime#sizes}): none for a model being downloaded, as its files aren't all here yet. Also, as a
      * server does, a model being downloaded, and one whose last download failed while it isn't on disk: not loaded,
-     * with why ({@link ModelInfo#downloadError}).
+     * with why ({@link ModelInfo#downloadError}). A model whose {@code INFO} its runtime's {@link Gate} refuses (a 403)
+     * is left out, its template unread; one the gate couldn't decide on (a 503, {@link GateRefusedException#isUndecided})
+     * fails the listing with that, as a server's listing fails: a gate that is down isn't answered as fewer models.
      */
     @Override public List<ModelInfo> models() {
         checkOpen();
@@ -316,11 +327,15 @@ public abstract class InProcessProvider implements LocalProvider {
         // read in the other order a model that finishes between the two reads would be in neither
         List<Downloads.Status> downloads = runtime.downloads().statuses();
         Map<String, ModelInfo> out = new LinkedHashMap<>();
-        for (LocalModels.Here h : models.here(uses, templateReader())) {
+        for (LocalModels.Here h : models.here(uses)) {   // traits read below, where a refusal leaves the model out
             if (!runs(ModelCatalog.byName(h.id()).orElse(null))) continue;   // another engine's set, its provider's to list
-            out.put(h.id(), LocalRuntime.info(h.id(), h.use(), own(h.traits()), pooled.get(LocalModels.key(h.use(), h.id())),
-                    runtime.sizes(h.id(), h.use()), runtime.contexts(h.id(), h.use()), runtime.facts(h.id(), h.use()).name(),
-                    runtime.voices(h.id(), h.use())));
+            try {
+                out.put(h.id(), LocalRuntime.info(h.id(), h.use(), traits(h.id(), h.use()), pooled.get(runtime.poolKey(LocalModels.key(h.use(), h.id()))),
+                        runtime.sizes(h.id(), h.use()), runtime.contexts(h.id(), h.use()), runtime.facts(h.id(), h.use()).name(),
+                        runtime.voices(h.id(), h.use())));
+            } catch (GateRefusedException e) {   // the gate refuses INFO: left out, so the rest are listed
+                if (e.isUndecided()) throw e;   // not decided: no refusal to leave out
+            }
         }
         // a download under way of one of its uses' models: listed as downloading, unless it is loaded or loading; and
         // one that failed, of a model not on disk, as not loaded with why (a server's state.error), until the next starts
@@ -329,14 +344,18 @@ public abstract class InProcessProvider implements LocalProvider {
             if (use == null || !uses.contains(use) || !runs(ModelCatalog.byName(d.id()).orElse(null))
                     || models.noUseOf(d.id()).isPresent()) continue;   // no use to list it for, as above
             ModelInfo m = out.get(d.id());
-            if (d.failed()) {   // once its model is on disk, by whatever route, the failure says nothing of it
-                if (m == null && !models.downloaded(d.id(), use))
-                    out.put(d.id(), new ModelInfo(d.id(), traits(d.id(), use), ModelInfo.State.NOT_LOADED, 0, -1, -1,
-                            false, Downloads.error(d.cause()), -1, -1, LocalModels.kind(d.id(), use)));
-            } else if (m == null || m.state() == ModelInfo.State.NOT_LOADED)
-                out.put(d.id(), new ModelInfo(d.id(), m != null ? m.capabilities() : traits(d.id(), use),
-                        ModelInfo.State.DOWNLOADING, 0, -1, -1, m != null && m.pinned(), null, -1, -1,
-                        LocalModels.kind(d.id(), use), m != null ? m.title() : null));   // its title kept, as a server's is
+            try {
+                if (d.failed()) {   // once its model is on disk, by whatever route, the failure says nothing of it
+                    if (m == null && !models.downloaded(d.id(), use))
+                        out.put(d.id(), new ModelInfo(d.id(), traits(d.id(), use), ModelInfo.State.NOT_LOADED, 0, -1, -1,
+                                false, Downloads.error(d.cause()), -1, -1, LocalModels.kind(d.id(), use)));
+                } else if (m == null || m.state() == ModelInfo.State.NOT_LOADED)
+                    out.put(d.id(), new ModelInfo(d.id(), m != null ? m.capabilities() : traits(d.id(), use),
+                            ModelInfo.State.DOWNLOADING, 0, -1, -1, m != null && m.pinned(), null, -1, -1,
+                            LocalModels.kind(d.id(), use), m != null ? m.title() : null));   // its title kept, as a server's is
+            } catch (GateRefusedException e) {   // the gate refuses INFO: left out, as above
+                if (e.isUndecided()) throw e;
+            }
         }
         return List.copyOf(out.values());
     }
@@ -377,18 +396,22 @@ public abstract class InProcessProvider implements LocalProvider {
         Downloads.Download d;
         try { d = runtime.download(id); }
         catch (java.io.IOException e) { throw Downloads.error(e).failure(runtime.downloadId(id)); }
+        catch (java.io.UncheckedIOException e) {   // the Hub, resolving it for the gate
+            throw Downloads.error(e.getCause()).failure(runtime.downloadId(id));
+        }
         String setId = d != null ? d.set().id() : runtime.downloadId(id);
         if (d == null) return Download.done(runtime.info(setId, use, traits(setId, use)));
         PullListener told = p -> progress.accept(new DownloadProgress(setId, p.setBytesDone(), p.setBytesTotal()));
         d.listen(told);
         var result = new CompletableFuture<ModelInfo>();
+        var asker = org.fornax4j.internal.CallScope.bound();   // listed for its caller, on the download's thread
         d.result().whenComplete((files, e) -> {
             d.unlisten(told);
             if (e == null) {
                 // its use again, now its file is on disk: a reference's name only guessed it, its header says
                 try {
                     Capability now = models.use(setId);
-                    result.complete(runtime.info(setId, now, traits(setId, now)));
+                    result.complete(org.fornax4j.internal.CallScope.call(asker, () -> runtime.info(setId, now, traits(setId, now))));
                 } catch (RuntimeException x) { result.completeExceptionally(x); }
                 return;
             }
@@ -396,7 +419,37 @@ public abstract class InProcessProvider implements LocalProvider {
             result.completeExceptionally(c instanceof java.util.concurrent.CancellationException ? c
                     : Downloads.error(c).failure(setId));
         });
-        return new Download(setId, result, () -> runtime.downloads().cancel(setId, true));
+        return new Download(setId, result, () -> {
+            try { runtime.cancel(setId, true); }
+            catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+        });
+    }
+
+    /**
+     * Imports a file into the cache through its runtime ({@link LocalRuntime#importModel}), as a Fornax4j Server's
+     * {@code POST /v1/models/{id}/import} does, if the model is one of the uses this provider runs; else null, as
+     * {@link #open} gives. Then pins it where {@code pin} asks ({@link #manage(String, Action, int)}), whatever the
+     * import found. A file whose bytes aren't the catalogue's is an {@link IllegalArgumentException}, as a file that
+     * isn't one is; the disk without room a {@link org.fornax4j.api.NoDiskSpaceException}; the cache's other
+     * refusals an {@link IllegalStateException}, by the codes a download's are ({@link Downloads#code}).
+     *
+     * @throws IllegalStateException if this provider is closed
+     */
+    @Override public final org.fornax4j.api.ModelImport importModel(String id, java.nio.file.Path file, boolean pin) {
+        Capability use = ownUse(id);
+        if (use == null) return null;
+        org.fornax4j.hub.ImportResult r;
+        try { r = runtime.importModel(id, file); }
+        catch (org.fornax4j.hub.HubException e) {
+            if (e.reason() == org.fornax4j.hub.HubException.Reason.CHECKSUM_MISMATCH) throw new IllegalArgumentException(e.getMessage(), e);
+            throw Downloads.error(e).failure(runtime.downloadId(id));
+        } catch (java.io.IOException e) { throw Downloads.error(e).failure(runtime.downloadId(id)); }
+        catch (java.io.UncheckedIOException e) {   // the disk, resolving it for the gate, as download() has it
+            throw Downloads.error(e.getCause()).failure(runtime.downloadId(id));
+        }
+        String setId = r.set().id();
+        ModelInfo m = pin ? manage(setId, Action.PIN, 0) : runtime.info(setId, models.use(setId), traits(setId, models.use(setId)));
+        return new org.fornax4j.api.ModelImport(setId, r.outcome(), m, r.message());
     }
 
     /**
@@ -411,7 +464,7 @@ public abstract class InProcessProvider implements LocalProvider {
 
     /**
      * {@link #manage(String, Action)}, a load or pin with a context of {@code contextLength} tokens (0 for the default),
-     * through its runtime ({@link LocalRuntime#manage(String, Action, int, Consumer)}), as a Fornax4j Server's routes
+     * through its runtime ({@link LocalRuntime#manage(String, Action, int)}), as a Fornax4j Server's routes
      * take {@code context_length}: refused as the runtime refuses a size, with fornax-api's
      * {@link org.fornax4j.api.ContextLengthException} and
      * {@link org.fornax4j.api.ContextMismatchException}.
@@ -420,7 +473,7 @@ public abstract class InProcessProvider implements LocalProvider {
         Capability use = ownUse(id);
         if (use == null) return null;
         Found f;
-        try { f = runtime.manage(id, action, contextLength, found -> {}); }
+        try { f = runtime.manage(id, action, contextLength); }
         catch (RuntimeException e) {
             if (closed || runtime.closed()) throw closed(e);
             throw told(e);
@@ -472,7 +525,7 @@ public abstract class InProcessProvider implements LocalProvider {
             List<Integer> contextLengths) {
         Capability use = ownUse(id);
         if (use == null) return null;
-        return runtime.estimate(id, contextLengths, found -> {});
+        return runtime.estimate(id, contextLengths);
     }
 
     /** The pool's ({@link LocalRuntime.Settings#idleTimeout}), which a Fornax4j Server's {@code /health} says too. */
@@ -502,7 +555,9 @@ public abstract class InProcessProvider implements LocalProvider {
      * the pool (loaded first if it isn't), on the calling thread; or, where the runtime loads models only when told to
      * ({@link LocalRuntime.Loading#EXPLICIT}), only a model on disk and loaded already: one that isn't loaded is refused
      * with a {@link NotLoadedException}, and nothing is downloaded or loaded for it. A model its host keeps pinned
-     * ({@link LocalRuntime#pinsOnCall}) is pinned first, and a pin that fails fails the call. A call {@link #close}
+     * ({@link LocalRuntime#pinsOnCall}) is pinned first, and a pin that fails (the pin cap, or no room even with idle models unloaded) fails the
+     * call; one its host doesn't apply (a pin the gate refused, where the host has it so) is left out, and the model
+     * loads without it. A call {@link #close}
      * cuts off fails with "this Fornax is closed", whatever the engine gave back; a model that failed fails it with
      * fornax-api's {@link org.fornax4j.api.ModelFailedException}, with the engine's as its cause.
      *
@@ -544,19 +599,35 @@ public abstract class InProcessProvider implements LocalProvider {
         return call(id, use, as, LoadListener.NONE, work);
     }
 
+    /**
+     * {@link #call(String, Capability, LoadListener, Function)}, given up once {@code stop} is asked to stop (a client
+     * that has gone): for a call that streams to a caller who may leave, a server's chat. A stop asked for while it
+     * waits for the GPU's batch turn ends that wait ({@link GpuGate#enter}); one asked for before it leases its model,
+     * or while it waits for the model's turn or slot, which goes on, means {@code work} never starts: the model is
+     * given back as it was, with nothing read, rather than run for no one, as a serial model's {@code cancel()} stops
+     * only work under way. Either way the call throws a {@link CancellationException}.
+     */
+    protected final <M extends AutoCloseable, R> R call(String id, Capability use, LoadListener loads, Stopper stop,
+            Function<? super M, ? extends R> work) {
+        return call(id, use, UnaryOperator.identity(), loads, work, Priority.forCall(GpuClasses.priority(use)),
+                stop::requested);
+    }
+
     private <M extends AutoCloseable, R> R call(String id, Capability use, UnaryOperator<Found> as, LoadListener loads,
             Function<? super M, ? extends R> work) {
-        return call(id, use, as, loads, work, Priority.forCall(GpuGate.priority(use)), () -> false);
+        return call(id, use, as, loads, work, Priority.forCall(GpuClasses.priority(use)), () -> false);
     }
 
     /**
      * The call itself, its work run with a turn of the GPU's gate ({@link GpuGate}) of class {@code priority}: its
-     * kind's ({@link GpuGate#priority}), lowered to the one its caller asked for ({@link Priority#forCall}) on the
+     * kind's ({@link GpuClasses#priority}), lowered to the one its caller asked for ({@link Priority#forCall}) on the
      * thread that made the call (an async call's caller's, taken as it is made: the pool's thread that runs it has
      * none), never raised. Taken once the model is leased (memory first: a call waiting for its model or for room holds
      * no turn, so it holds up no batch work for nothing), and bound to the model meanwhile ({@link GpuWork}), where the
      * engine's yield points find it. A batch or background call waiting for the device's batch turn, or parked at its
-     * start, gives up when {@code cancelled} says so, or this provider closes. A model on the CPU
+     * start, gives up when {@code cancelled} says so, or this provider closes. A call {@code cancelled} before its lease,
+     * or by the time it has its model and its turn, never runs {@code work}: the pool's wait for a model in use takes no
+     * stop, so a call given up there waits its turn, and then gives the model back untouched. A model on the CPU
      * ({@link GpuWork#onGpu}) takes no turn.
      */
     private <M extends AutoCloseable, R> R call(String id, Capability use, UnaryOperator<Found> as, LoadListener loads,
@@ -579,6 +650,8 @@ public abstract class InProcessProvider implements LocalProvider {
             Found own = runtime.forCall(id, use), found;
             try { found = as.apply(own); }
             catch (IllegalArgumentException e) { throw requests[0] = e; }
+            // given up while it was found (downloaded): nothing loaded for it
+            if (cancelled.getAsBoolean()) throw new CancellationException("stopped before its model was leased");
             leasing = System.nanoTime();
             // its host keeps it pinned: its load is a pin
             if (found.key().equals(own.key()) && runtime.pinsOnCall(found))
@@ -602,13 +675,33 @@ public abstract class InProcessProvider implements LocalProvider {
                 R r;
                 Duration gpuWaited;
                 GpuWork bound = model instanceof GpuWork w ? w : null;
+                GpuGate.Turn outerTurn = WORKING.get();   // a call made inside another's work: its turn again after
+                GpuGate.Turn[] entered = {null};
                 // a model on the CPU takes no turn (null: none to close): it doesn't contend for the GPU
-                try (GpuGate.Turn turn = bound != null && !bound.onGpu() ? null : GpuGate.of(DEVICE).enter(priority,
+                try (GpuGate.Turn turn = bound != null && !bound.onGpu() ? null : GpuGate.of(DEVICE).enter(GpuClasses.of(priority),
                         LocalModels.key(use, id), () -> closed || runtime.closed() || cancelled.getAsBoolean())) {
+                    entered[0] = turn;
+                    // given up while it waited for the model's turn (the pool's wait goes on), or as it loaded: not
+                    // started, so nothing is read for no one, as a serial model's stop reaches only work under way
+                    if (cancelled.getAsBoolean()) throw new CancellationException("stopped before it started");
                     if (bound != null && turn != null) bound.bindTurn(turn);
+                    WORKING.set(turn);   // for its work's firstOutput (markingFirstOutput); null on the CPU
+                    CallTally starting = CallTally.current();   // its request's: its work starts now, after its waits
+                    if (starting != null)
+                        starting.started(Duration.ofNanos(Math.max(0, leasedAt - leasing - took[0])
+                                + (turn == null ? 0 : turn.waited().toNanos())), Duration.ofNanos(took[0]));
                     try { r = work.apply(model); }
-                    finally { if (bound != null && turn != null) bound.bindTurn(null); }
+                    finally {
+                        if (outerTurn != null) WORKING.set(outerTurn);
+                        else WORKING.remove();
+                        if (bound != null && turn != null) bound.bindTurn(null);
+                    }
                     gpuWaited = turn == null ? Duration.ZERO : turn.waited();
+                } finally {
+                    // for the request that made it, once its turn is closed, failed or not (CallTally): a call made
+                    // inside another's work shares that one's turn, whose close adds them once
+                    CallTally tally = CallTally.current();
+                    if (tally != null) tally.add(priority, entered[0] == null || outerTurn != null ? null : entered[0].job());
                 }
                 checkOpen();   // stopped by close(): what it gave back is cut short
                 long done = System.nanoTime();
@@ -623,6 +716,36 @@ public abstract class InProcessProvider implements LocalProvider {
                 throw told(e);
             } finally { running.remove(stop); }
         }
+    }
+
+    /** The GPU turn of the call whose work runs on this thread, if any: {@link #markingFirstOutput}'s. */
+    private static final ThreadLocal<GpuGate.Turn> WORKING = new ThreadLocal<>();
+
+    /**
+     * {@code pieces}, telling the GPU's gate at the first piece that the call whose work runs on this thread gave its
+     * first output ({@link GpuGate.Turn#firstOutput}): an interactive call is reading its input until then, and a
+     * starved batch call's step waits for it, up to {@link GpuGate#FIRST_OUTPUT_CEILING} (#1097). For a chat's stream
+     * of tokens, so the gate knows when its prompt is read. Made in a call's work, on the thread that runs it, as
+     * {@code call} gives it; it may be fed from any thread. Its pieces after the first go straight on, without the
+     * gate's lock. With no turn (a model on the CPU, or not in a call's work) it is {@code pieces}; with a turn and
+     * no {@code pieces}, a consumer that only marks, so a chat whose caller takes no pieces (a whole reply) still says
+     * when its prompt is read, and so doesn't hold a picture's step while it answers. Its first piece is the engine's
+     * first: a thinking model's reasoning is one only where the request streams it, else its answer's first token is. A
+     * call that never gives a piece (stopped or failed before it) ends its reading as its turn closes. The request's
+     * tally, if one is bound ({@link CallTally}), is told the first piece too, on the CPU as well.
+     */
+    protected static <T> Consumer<T> markingFirstOutput(Consumer<T> pieces) {
+        GpuGate.Turn turn = WORKING.get();
+        CallTally tally = CallTally.current();   // and its request's, for its time to first output
+        if (turn == null && tally == null) return pieces;
+        var first = new java.util.concurrent.atomic.AtomicBoolean(true);
+        return piece -> {
+            if (first.get() && first.getAndSet(false)) {
+                if (turn != null) turn.firstOutput();
+                if (tally != null) tally.firstOutput();
+            }
+            if (pieces != null) pieces.accept(piece);
+        };
     }
 
     /**
@@ -680,9 +803,11 @@ public abstract class InProcessProvider implements LocalProvider {
             BiFunction<? super R, CallTiming, ? extends R> stamp) {
         checkOpen();
         CompletableFuture<R> out = new CompletableFuture<>();
-        Priority priority = Priority.forCall(GpuGate.priority(use));   // here: the pool's thread has no class asked for
+        Priority priority = Priority.forCall(GpuClasses.priority(use));   // here: the pool's thread has no class asked for
         try {
-            runtime.executor().execute(() -> {
+            // with who it is for bound, as on the calling thread: a gate decides on it for its caller (CallScope)
+            // and the request's tally, which its parks are added to (CallTally)
+            runtime.executor().execute(CallTally.wrap(org.fornax4j.internal.CallScope.wrap(() -> {
                 if (out.isDone()) return;   // cancelled before it started
                 CallTiming[] timing = {null};
                 LoadListener timed = LoadListener.also(loads, t -> timing[0] = t);
@@ -691,7 +816,7 @@ public abstract class InProcessProvider implements LocalProvider {
                     out.complete(stamp.apply(r, timing[0]));
                 }
                 catch (Throwable t) { out.completeExceptionally(t); }
-            });
+            })));
         } catch (RejectedExecutionException e) { throw closed(e); }   // the Fornax closed since checkOpen
         return out;
     }
@@ -795,6 +920,15 @@ public abstract class InProcessProvider implements LocalProvider {
     }
 
     /**
+     * The options a worker this provider's engine loads a model in starts with (where {@code fornax.isolation=process}
+     * asks for one): the defaults, with the runtime's environment as their {@link Worker.Options#environmentEdit}
+     * ({@link LocalRuntime#workerEnvironment}), as the shared server gives its workers its locations (#1273). A load
+     * hands them to its engine, as does a model a call makes beside the one it leases (a set's prompt upsampler). A
+     * worker the JVM shares among runtimes (the GGUF header reader's) takes the defaults instead.
+     */
+    protected final Worker.Options workerOptions() { return runtime.workerOptions(); }
+
+    /**
      * {@code bytes} of the pool's budget held for work on the model by this name until the hold is closed, admitted as
      * {@link #holding} admits it: for memory that outlives one call, as a live transcription's window does. Taken within
      * {@link #call}'s work, as {@code holding} is, so that the model isn't unloaded for it.
@@ -803,9 +937,7 @@ public abstract class InProcessProvider implements LocalProvider {
      * @throws NoRoomException if it doesn't fit
      */
     protected final ModelPool.Hold hold(String id, Capability use, String doing, long bytes) {
-        var admission = runtime.callAdmission() == ModelPool.Admission.ON_DEMAND
-                ? ModelPool.Admission.ON_DEMAND : ModelPool.Admission.STRICT;
-        return pool().hold(LocalModels.key(use, id) + " " + doing, bytes, admission);
+        return pool().hold(LocalModels.key(use, id) + " " + doing, bytes, runtime.callAdmission());
     }
 
     /**
@@ -850,6 +982,7 @@ public abstract class InProcessProvider implements LocalProvider {
         Capability use = Capability.TRANSCRIPTION;
         // its decodes are live, or the class asked for here if lower: they run on the stream's thread, which has none
         Priority decoding = Priority.forCall(Priority.LIVE);
+        var asker = org.fornax4j.internal.CallScope.bound();   // and who they are for, as for the class
         ModelPool.Hold[] taken = new ModelPool.Hold[1];   // given back if the call fails once it is taken: closed meanwhile
         ModelPool.Hold held;
         try {
@@ -872,9 +1005,10 @@ public abstract class InProcessProvider implements LocalProvider {
                 }
                 try {
                     // live: each decode of a live transcription runs before batch work (GpuGate), unless lowered
-                    return InProcessProvider.this.<M, WindowDecoder.Decoded>call(id, use, UnaryOperator.identity(),
-                            LoadListener.NONE, m -> stopping(m, cancel, x -> decoder.apply(x).decode(pcm16k, prompt, language)),
-                            decoding, cancel::isDone);
+                    return org.fornax4j.internal.CallScope.call(asker, () -> InProcessProvider.this.<M, WindowDecoder.Decoded>call(
+                            id, use, UnaryOperator.identity(), LoadListener.NONE,
+                            m -> stopping(m, cancel, x -> decoder.apply(x).decode(pcm16k, prompt, language)),
+                            decoding, cancel::isDone));
                 } finally {
                     synchronized (this) { current = null; }
                 }
@@ -935,7 +1069,7 @@ public abstract class InProcessProvider implements LocalProvider {
                                                  ModelPool.Admission admission, LoadListener loads) {
         long[] took = {-1};
         ModelPool.Lease<AutoCloseable> lease = models.lease(found, extraBytes(found, context), slots(found), admission,
-                context, exact, loads::waiting, timed(loads, took, context));
+                context, exact, loads::waiting, reported(found, loads), timed(took, context));
         if (took[0] >= 0) {
             try { loads.loaded(Duration.ofNanos(took[0])); }
             catch (RuntimeException | Error e) {
@@ -952,17 +1086,26 @@ public abstract class InProcessProvider implements LocalProvider {
      */
     private void pin(Found found, LocalRuntime.Context context, boolean exact, LoadListener loads) {
         long[] took = {-1};
-        models.pin(found, extraBytes(found, context), slots(found), context, exact, timed(loads, took, context));
+        models.pin(found, extraBytes(found, context), slots(found), context, exact, reported(found, loads),
+                timed(took, context));
         if (took[0] >= 0) loads.loaded(Duration.ofNanos(took[0]));
     }
 
     /**
-     * {@link #load(Found, LocalRuntime.Context)}, telling {@code loads} as it begins, and putting how long it took in
-     * {@code took[0]}.
+     * What tells {@code loads} that the pool has begun to load the model, once it has made room and before its loader
+     * runs: {@link LoadListener#loading(java.util.function.Supplier)}, the report of what was unloaded for it and about
+     * how long it will take ({@link LocalRuntime#report}) made only if the listener asks it, and once.
      */
-    private Function<Found, AutoCloseable> timed(LoadListener loads, long[] took, LocalRuntime.Context context) {
+    private java.util.function.Consumer<ModelPool.Loading> reported(Found found, LoadListener loads) {
+        return loading -> {
+            org.fornax4j.api.LoadReport[] made = {null};   // asked on the loading thread, as the listener is told
+            loads.loading(() -> made[0] != null ? made[0] : (made[0] = runtime.report(found.id(), loading)));
+        };
+    }
+
+    /** {@link #load(Found, LocalRuntime.Context)}, putting how long it took in {@code took[0]}. */
+    private Function<Found, AutoCloseable> timed(long[] took, LocalRuntime.Context context) {
         return f -> {
-            loads.loading();
             long t0 = System.nanoTime();
             AutoCloseable model = load(f, context);
             took[0] = System.nanoTime() - t0;

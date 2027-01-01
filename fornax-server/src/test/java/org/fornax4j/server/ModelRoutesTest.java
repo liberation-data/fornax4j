@@ -8,10 +8,12 @@ import org.fornax4j.Audio;
 import org.fornax4j.LocalRuntime;
 import org.fornax4j.MemoryReader;
 import org.fornax4j.api.spi.LocalProvider;
+import org.fornax4j.http.TestHttpServers;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelFolders;
 import org.fornax4j.hub.PullListener;
+import org.fornax4j.internal.CatalogueFigures;
 import org.fornax4j.internal.LoadListener;
 import org.fornax4j.internal.Stopper;
 
@@ -34,7 +36,7 @@ import static org.fornax4j.Json.get;
 
 /**
  * {@code POST /v1/models/{id}/load}, {@code /unload}, {@code /pin} and {@code DELETE /v1/models/{id}/pin}, over the
- * server's own engines and pool with a provider that loads nothing ({@link ProviderEnginesTest.Fake}). Four catalogue
+ * server's own engines and pool with a provider that loads nothing ({@link Fake}). Four catalogue
  * models are "downloaded" (files of a header), each counted as 300 MB in the 1 GB budget, whose pin cap is half of it:
  * three fit, and one pinned beside another doesn't. The machine is a made-up one ({@link #machine}), a 16 GiB one with
  * 6 GiB free, whose floor is 4 GiB: what the routes do doesn't hang on the memory free where the test runs. Its pins are
@@ -47,7 +49,7 @@ class ModelRoutesTest {
             SONG = "ace-step-turbo", VIDEO = "ltx-2.5-distilled";
 
     @TempDir Path dir;
-    private ProviderEnginesTest.Fake fake;
+    private Fake fake;
     private ProviderEngines engines;
     private FornaxServer server;
     private final List<String> logged = new CopyOnWriteArrayList<>();
@@ -62,7 +64,7 @@ class ModelRoutesTest {
     /** The most the server's kept clips may take. */
     private long videoStorage = 1L << 30;
     /** Told of each provider made, before its server starts: for a test to set it up. */
-    private java.util.function.Consumer<ProviderEnginesTest.Fake> made = f -> {};
+    private java.util.function.Consumer<Fake> made = f -> {};
 
     /** Writes the made-up machine's /proc/meminfo: 16 GiB, of which {@code availableBytes} is free. */
     private void free(long availableBytes) throws Exception {
@@ -89,11 +91,12 @@ class ModelRoutesTest {
      */
     private void start(LocalRuntime.Loading loading, List<String> models, boolean allowDownloads) throws Exception {
         if (server != null) server.close();
-        var hubs = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(new ModelFolders(List.of(dir.resolve("models"))));
+        var hubs = org.fornax4j.hub.FreeSpace.of(FornaxHub.builder().cacheRoot(dir.resolve("hf"))
+                .modelFolders(new ModelFolders(List.of(dir.resolve("models")))), DISK_FREE);
         FornaxHub hub = hubEndpoint == null ? hubs.offline(true).build()
                 : hubs.offline(false).token(null).endpoint(hubEndpoint).build();
         LocalProvider.Factory factory = (config, shared) -> {
-            fake = new ProviderEnginesTest.Fake(shared);
+            fake = new Fake(shared);
             fake.extra = f -> 300 * MB;
             made.accept(fake);
             return fake;
@@ -176,28 +179,62 @@ class ModelRoutesTest {
     }
 
     /**
-     * An explicit load unloads nothing to make room: one that doesn't fit is a 409 that says what it needs, what is
-     * free and which models hold the rest, and the body says the model and that it isn't pinned.
+     * An explicit load makes room as a request's load does (#733): a fourth 300 MB model in the 1 GB budget unloads the
+     * idle one used longest ago, a pinned one never, and the server's log says which it unloaded for it. The answer is
+     * the model's listing, as ever.
      */
-    @Test void aLoadThatDoesntFitIsA409NamingTheHolders() throws Exception {
-        for (String m : List.of(CHAT, IMAGE, SPEECH)) assertEquals(200, post("/v1/models/" + m + "/load").statusCode());
+    @Test void loadRouteUnloadsIdleModels() throws Exception {
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+        for (String m : List.of(IMAGE, SPEECH)) assertEquals(200, post("/v1/models/" + m + "/load").statusCode());
+        var r = post("/v1/models/" + TRANSCRIPTION + "/load");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals("loaded", get(json(r), "state", "status"));
+        assertEquals(Set.of("CHAT:" + CHAT, "SPEECH:" + SPEECH, "TRANSCRIPTION:" + TRANSCRIPTION), loaded(),
+                "the idle unpinned one used longest ago went, the pinned one stayed");
+        assertTrue(logged.contains("unloaded " + IMAGE + " to make room for " + TRANSCRIPTION), logged.toString());
+
+        var pinned = post("/v1/models/" + IMAGE + "/load");
+        assertEquals(200, pinned.statusCode(), pinned.body());
+        assertEquals(Set.of("CHAT:" + CHAT, "TRANSCRIPTION:" + TRANSCRIPTION, "IMAGE:" + IMAGE), loaded());
+        assertTrue(logged.contains("unloaded " + SPEECH + " to make room for " + IMAGE), logged.toString());
+    }
+
+    /**
+     * A load that would go over the budget, with no idle model left to unload, while leaving the machine less than its
+     * free-memory floor (4 GiB on a 16 GiB machine), is a 409 that says what it needs, which models hold the rest and why
+     * it can't go over; nothing is loaded or unloaded for it. With more free, it loads over the budget.
+     */
+    @Test void aLoadThatWouldBreakTheFloorIsA409NamingTheHolders() throws Exception {
+        fake.extra = f -> f.id().equals(TRANSCRIPTION) ? 900 * MB : 300 * MB;
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+        free((4L << 30) + 100 * MB);   // 0.9 GB more would leave under 4 GiB
         var r = post("/v1/models/" + TRANSCRIPTION + "/load");
         assertEquals(409, r.statusCode(), r.body());
         assertEquals("insufficient_memory", get(json(r), "error", "code"));
         String message = (String) get(json(r), "error", "message");
-        assertTrue(message.startsWith(TRANSCRIPTION + " needs 0.3 GB"), message);
-        for (String m : List.of(CHAT, IMAGE, SPEECH)) assertTrue(message.contains(m + " (loaded, "), message);
-        assertTrue(message.contains("Nothing is unloaded"), message);
+        assertTrue(message.startsWith(TRANSCRIPTION + " needs 0.9 GB"), message);
+        assertTrue(message.contains(CHAT + " (pinned, "), message);
+        assertTrue(message.contains("under the 4 GB kept for the rest of it"), message);
         assertFalse(r.body().contains("CHAT:"), "named by id, not pool key: " + r.body());
         assertEquals(TRANSCRIPTION, get(json(r), "id"));
+        assertEquals(get(listed(TRANSCRIPTION), "size_bytes"), get(json(r), "needed_bytes"),
+                "what the listing says loading it takes");
         assertEquals(false, get(json(r), "pinned"));
         assertEquals("false", r.headers().firstValue("x-should-retry").orElseThrow());
-        assertEquals(Set.of("CHAT:" + CHAT, "IMAGE:" + IMAGE, "SPEECH:" + SPEECH), loaded(), "nothing unloaded for it");
+        assertEquals(List.of("error", "id", "pinned", "needed_bytes", "available_bytes", "budget_bytes", "holders",
+                "limit"), List.copyOf(((Map<?, ?>) json(r)).keySet()), "its fields as before, and limit last (#1222)");
+        assertEquals("budget", get(json(r), "limit"), "the budget's refusal, the floor kept");
+        assertEquals(Set.of("CHAT:" + CHAT), loaded(), "nothing loaded or unloaded for it");
+
+        free(6L << 30);
+        assertEquals(200, post("/v1/models/" + TRANSCRIPTION + "/load").statusCode());
+        assertEquals(Set.of("CHAT:" + CHAT, "TRANSCRIPTION:" + TRANSCRIPTION), loaded(), "over the budget, the floor held");
     }
 
     /**
      * A load that fits in the budget but would leave the machine less than its free-memory floor (4 GiB on a 16 GiB
-     * machine) is a 409 that says so, and nothing is loaded; with more free, it loads.
+     * machine) is a 409 that says so, and nothing is loaded; a pin is held to it too, and an estimate says it doesn't
+     * fit (#733, "A: every load holds the floor"). With more free, it loads.
      */
     @Test void aLoadThatWouldBreakTheFloorIsA409() throws Exception {
         free((4L << 30) + 100 * MB);   // 0.3 GB more would leave under 4 GiB
@@ -206,8 +243,12 @@ class ModelRoutesTest {
         assertEquals("insufficient_memory", get(json(r), "error", "code"));
         String message = (String) get(json(r), "error", "message");
         assertTrue(message.contains("under the 4 GB kept for the rest of it"), message);
+        assertEquals("budget", get(json(r), "limit"), "the budget's refusal, the floor kept");
         assertEquals(false, get(json(r), "pinned"));
         assertEquals(409, post("/v1/models/" + CHAT + "/pin").statusCode(), "a pin is held to it too");
+        var estimate = estimate(CHAT, "?context_length=2048");
+        assertEquals(200, estimate.statusCode(), estimate.body());
+        assertEquals(false, get(json(estimate), 0, "fits"), "the estimate agrees: " + estimate.body());
         assertEquals(List.of(), fake.loaded);
 
         free(6L << 30);
@@ -308,6 +349,7 @@ class ModelRoutesTest {
         assertEquals(IMAGE, get(json(r), "id"));
         assertEquals(false, get(json(r), "pinned"));
         assertEquals(1L << 29, ((Number) get(json(r), "pin_cap_bytes")).longValue(), "the cap's refusal says the cap");
+        assertEquals("pin_cap", get(json(r), "limit"), "and says so by its limit (#1222)");
         assertEquals(List.of("CHAT:" + CHAT), fake.loaded, "not loaded for a pin refused");
     }
 
@@ -340,13 +382,43 @@ class ModelRoutesTest {
 
     /** With a key set, each route needs it, as every /v1 route does; nothing is loaded for a request without it. */
     @Test void theRoutesNeedTheKey() throws Exception {
-        for (var mp : List.of(List.of("POST", "load"), List.of("POST", "unload"), List.of("POST", "pin"), List.of("DELETE", "pin"))) {
+        for (var mp : List.of(List.of("POST", "load"), List.of("POST", "unload"), List.of("POST", "pin"), List.of("DELETE", "pin"),
+                List.of("POST", "import"))) {
             var r = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/models/" + CHAT + "/" + mp.get(1)))
                     .method(mp.get(0), HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
             assertEquals(401, r.statusCode(), mp + ": " + r.body());
             assertEquals("invalid_api_key", get(json(r), "error", "code"));
         }
         assertEquals(List.of(), fake.loaded);
+    }
+
+    /**
+     * An import through the real runtime and hub (#1415): bytes that aren't the catalogue's pin for MiniLM are a 400
+     * ({@code checksum_mismatch}), nothing is left in the server's cache, and the listing says why, as a failed
+     * download's does, until the next. A name the catalogue doesn't pin, by reference, is a 400 before anything is read.
+     */
+    @Test void anImportOfBytesThatArentTheCataloguesIsRefusedAndLeavesNothing() throws Exception {
+        Path app = dir.resolve("app/all-MiniLM-L6-v2.Q8_0.gguf");
+        Files.createDirectories(app.getParent());
+        Files.write(app, ProviderEnginesTest.header(1024));
+        String model = "all-minilm-l6-v2";
+        var r = post("/v1/models/" + model + "/import", "{\"path\": " + org.fornax4j.api.internal.Json.write(app.toString()) + "}");
+        assertEquals(400, r.statusCode(), r.body());
+        assertEquals("checksum_mismatch", get(json(r), "error", "code"));
+        assertEquals("path", get(json(r), "error", "param"));
+        Path repo = dir.resolve("hf/models--leliuga--all-MiniLM-L6-v2-GGUF");
+        if (Files.exists(repo)) {
+            try (var w = Files.walk(repo)) { assertEquals(List.of(), w.filter(Files::isRegularFile).toList()); }
+        }
+        var listed = request("/v1/models/" + model).GET().build();
+        var l = http.send(listed, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, l.statusCode(), l.body());
+        assertEquals("checksum_mismatch", get(json(l), "state", "error", "code"));
+
+        var unpinned = post("/v1/models/someone%2Fsome-GGUF:Q4_K_M/import", "{\"path\": " + org.fornax4j.api.internal.Json.write(app.toString()) + "}");
+        assertEquals(400, unpinned.statusCode(), unpinned.body());
+        assertEquals(Engines.NOT_IMPORTABLE, get(json(unpinned), "error", "code"));
+        assertTrue(Files.exists(app), "the app's file is left as it is");
     }
 
     /**
@@ -370,7 +442,7 @@ class ModelRoutesTest {
      * route: they never download, and it isn't in memory to unload or unpin.
      */
     @Test void aModelStartedWithButNotDownloadedIsA404ToLoadOrPin() {
-        LocalProvider.Factory factory = (config, shared) -> new ProviderEnginesTest.Fake(shared);
+        LocalProvider.Factory factory = (config, shared) -> new Fake(shared);
         FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf"))
                 .modelFolders(new ModelFolders(List.of(dir.resolve("models")))).offline(true).build();
         try (var e = new ProviderEngines(ProviderEnginesTest.settings(hub, List.of("qwen3-4b"), 0, 1, PullListener.NONE,
@@ -486,7 +558,8 @@ class ModelRoutesTest {
     /**
      * /v1/models gives what loading each model on disk takes of the budget (size_bytes) and its files' bytes
      * (disk_bytes), loaded or not: a loaded model's size is what it holds, and a model not loaded's is what its load then
-     * holds, and what a load that doesn't fit says it needs. (A model not on disk has neither:
+     * holds, and what a load that doesn't fit says it needs ({@link #aLoadThatWouldBreakTheFloorIsA409NamingTheHolders}).
+     * (A model not on disk has neither:
      * {@link #aModelStartedWithButNotDownloadedIsA404ToLoadOrPin}.)
      */
     @Test void theListingSaysWhatLoadingEachModelTakes() throws Exception {
@@ -504,10 +577,9 @@ class ModelRoutesTest {
         assertEquals(200, post("/v1/models/" + IMAGE + "/load").statusCode());
         assertEquals(image, poolSize("IMAGE:" + IMAGE), "what its load then held");
         assertEquals(200, post("/v1/models/" + SPEECH + "/load").statusCode());
-        var full = post("/v1/models/" + TRANSCRIPTION + "/load");   // the 1 GB budget holds three
-        assertEquals(409, full.statusCode(), full.body());
-        assertEquals(((Number) byId.get(TRANSCRIPTION).get("size_bytes")).longValue(),
-                ((Number) get(json(full), "needed_bytes")).longValue(), "what the refusal says it needs");
+        assertEquals(200, post("/v1/models/" + TRANSCRIPTION + "/load").statusCode(), "the idle chat model unloaded for it");
+        assertEquals(((Number) byId.get(TRANSCRIPTION).get("size_bytes")).longValue(), poolSize("TRANSCRIPTION:" + TRANSCRIPTION),
+                "what its load then held");
     }
 
     /**
@@ -526,8 +598,11 @@ class ModelRoutesTest {
             assertEquals(200, r.statusCode(), r.body());
             assertEquals("loading", get(json(r), "state", "status"));
             assertTrue(((Number) get(json(r), "resident_bytes")).longValue() >= 300 * MB, r.body());
-            for (String m : List.of(IMAGE, SPEECH)) assertEquals(200, post("/v1/models/" + m + "/load").statusCode());
-            var r409 = post("/v1/models/" + TRANSCRIPTION + "/load");   // the 1 GB budget holds three
+            // a loading model is in use, and a pinned one stays: neither is unloaded to make room
+            assertEquals(200, post("/v1/models/" + IMAGE + "/pin").statusCode());
+            fake.extra = f -> f.id().equals(TRANSCRIPTION) ? 600 * MB : 300 * MB;
+            free((4L << 30) + 100 * MB);   // going over the budget would break the machine's floor
+            var r409 = post("/v1/models/" + TRANSCRIPTION + "/load");
             assertEquals(409, r409.statusCode(), r409.body());
             assertTrue(((String) get(json(r409), "error", "message")).contains(CHAT + " (in use, 0.3 GB)"), r409.body());
         } finally { gate.countDown(); }
@@ -826,11 +901,13 @@ class ModelRoutesTest {
 
     /**
      * By default a request loads the model it names, and /health says models load on request; it says too that a load
-     * or pin takes a context size, which a server from before sizes doesn't say (fornax-api asks it first).
+     * or pin takes a context size, which a server from before sizes doesn't say (fornax-api asks it first), and that
+     * a CPU-light model loads on the CPU where there's no GPU, which a server before 0.4.13 refused (#1465).
      */
     @Test void onRequestARequestLoadsItsModel() throws Exception {
         assertEquals("on-request", get(json(send("GET", "/health")), "load"));
         assertEquals(true, get(json(send("GET", "/health")), "context_sizes"));
+        assertEquals(true, get(json(send("GET", "/health")), "cpu_light"));
         var r = chat(CHAT, false);
         assertEquals(200, r.statusCode(), r.body());
         assertEquals(List.of("CHAT:" + CHAT), fake.loaded);
@@ -1085,7 +1162,7 @@ class ModelRoutesTest {
             for (String ref : List.of(RANK_REF, STEMS_REF)) assertFalse(isListed(ref), ref + ": not downloaded");
         } finally {
             server.close();
-            api.stop(0);
+            TestHttpServers.stop(api);
             hubEndpoint = null;
         }
         assertEquals(List.of(), fake.loaded);
@@ -1541,7 +1618,7 @@ class ModelRoutesTest {
         blob.write(("blob " + gguf.length + "\0").getBytes(java.nio.charset.StandardCharsets.UTF_8));
         blob.write(gguf);
         String etag = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-1").digest(blob.toByteArray()));
-        var api = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var api = TestHttpServers.loopback();
         api.createContext("/", x -> {
             try (x) {
                 byte[] body = x.getRequestURI().getPath().startsWith("/api/models/")
@@ -1576,7 +1653,7 @@ class ModelRoutesTest {
             assertEquals(List.of(ref), saved());
         } finally {
             server.close();
-            api.stop(0);
+            TestHttpServers.stop(api);
         }
     }
 
@@ -1613,6 +1690,102 @@ class ModelRoutesTest {
         assertEquals(true, get(listed(CHAT), "pinned"));
         assertEquals("loaded", get(listed(CHAT), "state", "status"));
         assertEquals(List.of(CHAT), saved());
+    }
+
+    /**
+     * A start with a data directory and no saved pins reads no model's files: re-pinning the saved models that
+     * are loaded goes over the saved pins, not over every model on disk (#1122).
+     */
+    @Test void aStartWithNoSavedPinsReadsNoModel() throws Exception {
+        var read = new CopyOnWriteArrayList<String>();
+        made = f -> f.voices = found -> { read.add(found.id()); return List.of(); };
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        assertEquals(List.of(), read, "no model's files read at start");
+    }
+
+    /** A start with a data directory and no saved pins doesn't ask its engines for their listing (#1122). */
+    @Test void aStartWithNoSavedPinsAsksForNoListing() throws Exception {
+        var listings = new java.util.concurrent.atomic.AtomicInteger();
+        var stub = new StubEngines() {
+            @Override public List<Listed> models() { listings.incrementAndGet(); return super.models(); }
+        };
+        var other = FornaxServer.builder().port(0).engines(stub).dataDir(data).log(logged::add).build().start();
+        try { assertEquals(0, listings.get(), "nothing listed at start"); }
+        finally { other.close(); }
+    }
+
+    /**
+     * A saved pin of a model the server starts with ({@code -m}) is pinned once it is loaded, and of the models on disk
+     * only that one is read for it (#1122).
+     */
+    @Test void aSavedPinOfAModelItStartsWithIsPinnedReadingNoOther() throws Exception {
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"" + CHAT + "\"]}");
+        var asked = new java.util.concurrent.atomic.AtomicInteger();
+        var read = new CopyOnWriteArrayList<String>();
+        made = f -> {
+            f.extra = found -> asked.getAndIncrement() == 0 ? 600 * MB : 300 * MB;   // refused at restore, as over the cap
+            f.voices = found -> { read.add(found.id()); return List.of(); };
+        };
+        logged.clear();
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(CHAT), false);
+        assertEquals(true, engines.pinned(CHAT), "pinned in the pool");
+        assertEquals(List.of(CHAT), read.stream().distinct().toList(), "no other model read");
+        assertEquals(List.of(CHAT), saved());
+    }
+
+    /**
+     * A model the server starts with by another name than the id its pin is saved by (a catalogue alias, here in
+     * capitals) is still found loaded by that id, and pinned once loaded (#1122).
+     */
+    @Test void aSavedPinOfAModelItStartsWithByAnotherNameIsPinned() throws Exception {
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"" + CHAT + "\"]}");
+        var asked = new java.util.concurrent.atomic.AtomicInteger();
+        made = f -> f.extra = found -> asked.getAndIncrement() == 0 ? 600 * MB : 300 * MB;   // refused at restore
+        logged.clear();
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(CHAT.toUpperCase(java.util.Locale.ROOT)), false);
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("not pinning " + CHAT + " again")), logged.toString());
+        assertEquals(true, engines.pinned(CHAT), "pinned in the pool");
+        assertEquals(List.of(CHAT), saved());
+    }
+
+    /**
+     * {@code pinLoaded} pins a saved model only if it is loaded and not pinned: one not loaded, and one pinned already,
+     * are left, and one saved is the only one asked about (#1122).
+     */
+    @Test void pinLoadedPinsOnlyTheSavedThatAreLoadedAndNotPinned() throws Exception {
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"idle\", \"held\", \"wanted\"]}");
+        var stub = new StubEngines() {
+            @Override public boolean loaded(String model) { return !model.equals("idle"); }
+            @Override public boolean pinned(String model) { return model.equals("held"); }
+        };
+        var pins = new SavedPins(data, logged::add);
+        pins.restore(stub);
+        stub.managed.clear();
+        pins.pinLoaded(stub);
+        assertEquals(List.of("PIN wanted"), stub.managed);
+    }
+
+    /** A saved model that is loaded but can't be pinned fails the start, naming the model (#1122). */
+    @Test void pinLoadedFailsForASavedModelThatCantBePinned() throws Exception {
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"wanted\"]}");
+        var refuse = new java.util.concurrent.atomic.AtomicBoolean();
+        var stub = new StubEngines() {
+            @Override public boolean loaded(String model) { return true; }
+            @Override public Listed manage(String model, LocalProvider.Action action, int contextLength) {
+                if (refuse.get()) throw new IllegalStateException("over the pin cap");
+                return super.manage(model, action, contextLength);
+            }
+        };
+        var pins = new SavedPins(data, logged::add);
+        pins.restore(stub);
+        refuse.set(true);
+        var e = assertThrows(IllegalStateException.class, () -> pins.pinLoaded(stub));
+        assertTrue(e.getMessage().startsWith("wanted is saved as pinned"), e.getMessage());
+        assertTrue(e.getMessage().contains("over the pin cap"), e.getMessage());
     }
 
     // ---- context sizes ----
@@ -1732,6 +1905,9 @@ class ModelRoutesTest {
      */
     @Test void aSizeThatDoesntFitIsA409WithTheBudgetAndTheWindow() throws Exception {
         sized();
+        // every load keeps the machine's 4 GiB floor: the 16384 tokens' 0.77 GiB within the budget would, going over
+        // it with the window's 1.2 GiB wouldn't
+        free((4L << 30) + 900 * MB);
         for (String action : List.of("load", "pin")) {
             var r = manage(CHAT, action, WINDOW);
             assertEquals(409, r.statusCode(), r.body());
@@ -1937,6 +2113,8 @@ class ModelRoutesTest {
      */
     @Test void anEstimateSaysWhatEachSizeTakesAndWhetherItFits() throws Exception {
         sized();
+        // every load keeps the machine's 4 GiB floor: the sizes within the budget would, going over it wouldn't
+        free((4L << 30) + 900 * MB);
         var r = estimate(CHAT, "?context_length=4096");
         assertEquals(200, r.statusCode(), r.body());
         List<?> one = (List<?>) json(r);
@@ -1958,6 +2136,39 @@ class ModelRoutesTest {
         assertTrue(((Number) get(json(r), 1, "memory_bytes")).longValue() >= 300 * MB + WINDOW * KV, r.body());
         assertEquals(false, get(json(r), 2, "fits"));
         assertEquals("context_too_large", get(json(r), 2, "reason"));
+        assertEquals(List.of(), fake.loaded, "nothing loaded");
+    }
+
+    /** The bytes free on the made-up disk the server's model cache is on. */
+    static final long DISK_FREE = 100L << 30;
+
+    /**
+     * A catalogue model not downloaded is estimated from the catalogue (#1408): each size up to what the catalogue
+     * measured at by its measured peak, weighed as a model on disk is, said to be {@code measured}; one past that can't
+     * be sized before the download. Each says what the download takes, the bytes free where the model cache is, and
+     * that they hold it. A model on disk is sized from its files, with nothing to download.
+     */
+    @Test void aCatalogueModelNotDownloadedIsEstimatedFromTheCatalogue() throws Exception {
+        sized();
+        String id = "qwen3-4b";
+        var r = estimate(id, "?context_length=4096&context_length=" + (CatalogueFigures.CONTEXT + 1));
+        assertEquals(200, r.statusCode(), r.body());
+        Object doc = json(r);
+        assertEquals(CatalogueFigures.memory(id).orElseThrow().bytes(), ((Number) get(doc, 0, "memory_bytes")).longValue());
+        assertEquals("measured", get(doc, 0, "sized"));
+        assertEquals(false, get(doc, 0, "fits"), "a 5 GB peak in a 1 GB budget");
+        assertEquals("insufficient_memory", get(doc, 0, "reason"));
+        assertEquals(-1, number(doc, 1, "memory_bytes"));
+        assertEquals("context_too_large", get(doc, 1, "reason"));
+        for (int i = 0; i < 2; i++) {
+            assertEquals(ModelsContract.download(id), ((Number) get(doc, i, "download_bytes")).longValue(), r.body());
+            assertEquals(DISK_FREE, ((Number) get(doc, i, "disk_free_bytes")).longValue(), r.body());
+            assertEquals(true, get(doc, i, "disk_fits"), r.body());
+        }
+        var here = json(estimate(CHAT, "?context_length=4096"));
+        assertEquals("files", get(here, 0, "sized"));
+        assertEquals(0, number(here, 0, "download_bytes"));
+        assertEquals(true, get(here, 0, "disk_fits"));
         assertEquals(List.of(), fake.loaded, "nothing loaded");
     }
 
@@ -2101,7 +2312,7 @@ class ModelRoutesTest {
         var mp4 = http.send(request("/v1/videos/" + id + "/content").GET().build(), HttpResponse.BodyHandlers.ofByteArray());
         assertEquals(200, mp4.statusCode());
         assertEquals("video/mp4", mp4.headers().firstValue("Content-Type").orElseThrow());
-        assertArrayEquals(ProviderEnginesTest.Fake.mp4(seed), mp4.body());
+        assertArrayEquals(Fake.mp4(seed), mp4.body());
         assertTrue(Files.exists(keptClip(id)), "kept in the data directory");
         var variant = send("GET", "/v1/videos/" + id + "/content?variant=thumbnail");
         assertEquals(400, variant.statusCode(), variant.body());
@@ -2234,16 +2445,21 @@ class ModelRoutesTest {
     }
 
     /**
-     * What a clip asks for is checked before anything is queued, each a 400 on its own parameter; a first frame may be
-     * base64 or a data: URL, and reaches the engine as sent.
+     * What a clip asks for is checked before anything is queued, each a 400 on its own parameter; a first or end frame
+     * may be base64 or a data: URL, and reaches the engine as sent.
      */
     @Test void aVideoRequestIsCheckedBeforeItIsQueued() throws Exception {
         videoOnDisk();
+        String sliver = java.util.Base64.getEncoder().encodeToString(FornaxServerTest.picture("png", 500, 60));
         for (var bad : List.of(List.of(", \"size\": \"672\"", "size"), List.of(", \"size\": \"670x448\"", "size"),
                 List.of(", \"frames\": 10", "frames"), List.of(", \"frames\": 321", "frames"),
                 List.of(", \"size\": \"1536x1536\", \"frames\": 57", "frames"), List.of(", \"fps\": 61", "fps"), List.of(", \"audio\": \"no\"", "audio"),
                 List.of(", \"cfg_scale\": 3", "cfg_scale"), List.of(", \"input_reference\": \"not a png\"", "input_reference"),
-                List.of(", \"input_reference\": \"data:image/jpeg;base64,AAAA\"", "input_reference"))) {
+                List.of(", \"input_reference\": \"data:image/jpeg;base64,AAAA\"", "input_reference"),
+                List.of(", \"input_reference\": \"" + sliver + "\"", "input_reference"),
+                List.of(", \"end_image\": \"not a png\"", "end_image"), List.of(", \"end_image\": 7", "end_image"),
+                List.of(", \"end_image\": \"data:image/jpeg;base64,AAAA\"", "end_image"),
+                List.of(", \"end_image\": \"" + sliver + "\"", "end_image"))) {
             var r = video(bad.get(0));
             assertEquals(400, r.statusCode(), bad + ": " + r.body());
             assertEquals(bad.get(1), get(json(r), "error", "param"), r.body());
@@ -2259,7 +2475,25 @@ class ModelRoutesTest {
         job((String) asked(", \"input_reference\": \"" + b64 + "\", \"audio\": false, \"seed\": 3").get("id"), status("completed"));
         job((String) asked(", \"input_reference\": \"data:image/png;base64," + b64 + "\"").get("id"), status("completed"));
         for (var r : fake.filmed) assertArrayEquals(png, r.image().png());
+        for (var r : fake.filmed) assertNull(r.endImage());
         assertEquals(List.of(false, 3L), List.of(fake.filmed.getFirst().audio(), fake.filmed.getFirst().seed()));
+        var tooSmall = video(", \"end_image\": \"" + sliver + "\"");
+        assertTrue(get(json(tooSmall), "error", "message").toString().startsWith("the end frame is too small"), tooSmall.body());
+
+        // an end frame beside the first, or alone; the same picture for both makes a loop
+        byte[] last = FornaxServerTest.picture("png", 640, 448);
+        String b64Last = java.util.Base64.getEncoder().encodeToString(last);
+        job((String) asked(", \"input_reference\": \"" + b64 + "\", \"end_image\": \"data:image/png;base64," + b64Last
+                + "\"").get("id"), status("completed"));
+        job((String) asked(", \"end_image\": \"" + b64Last + "\"").get("id"), status("completed"));
+        job((String) asked(", \"input_reference\": \"" + b64 + "\", \"end_image\": \"" + b64 + "\"").get("id"),
+                status("completed"));
+        var both = fake.filmed.get(2);
+        assertArrayEquals(png, both.image().png());
+        assertArrayEquals(last, both.endImage().png());
+        assertNull(fake.filmed.get(3).image());
+        assertArrayEquals(last, fake.filmed.get(3).endImage().png());
+        assertArrayEquals(fake.filmed.get(4).image().png(), fake.filmed.get(4).endImage().png());
     }
 
     /**
@@ -2317,7 +2551,7 @@ class ModelRoutesTest {
      * An estimate says whether a pin at each size would be let in (#539), by the names {@code pin_fits},
      * {@code pin_reason}, {@code pin_cap_bytes} and {@code pinned_bytes}: 8192 tokens load in the 1 GB budget but are
      * over the 512 MB pin cap, and the pin is the 409 the estimate said, {@code insufficient_memory} with the cap; 4096
-     * are pinned. A refusal for the budget has no {@code pin_cap_bytes}.
+     * are pinned.
      */
     @Test void anEstimateSaysWhetherAPinFitsAndThePinAgrees() throws Exception {
         sized();
@@ -2342,23 +2576,19 @@ class ModelRoutesTest {
         var pinned = estimate(CHAT, "?context_length=4096");
         assertEquals(true, get(json(pinned), 0, "pin_fits"), "its own pin is free: " + pinned.body());
         assertEquals(0L, ((Number) get(json(pinned), 0, "pinned_bytes")).longValue());
-
-        assertEquals(200, send("DELETE", "/v1/models/" + CHAT + "/pin").statusCode());
-        assertEquals(200, post("/v1/models/" + CHAT + "/unload").statusCode());
-        for (String m : List.of(IMAGE, SPEECH, TRANSCRIPTION)) assertEquals(200, post("/v1/models/" + m + "/load").statusCode());
-        var short_ = estimate(CHAT, "?context_length=1024");
-        assertEquals("insufficient_memory", get(json(short_), 0, "pin_reason"), short_.body());
-        var budget = manage(CHAT, "pin", 1024);
-        assertEquals(409, budget.statusCode(), budget.body());
-        assertNull(get(json(budget), "pin_cap_bytes"), "the budget's refusal: " + budget.body());
+        // a pin refused for the budget, not the cap, with models in use: ModelsContract's
+        // aPinShortOfMemoryIsRefusedForTheBudgetNotTheCap, over these routes in RemoteModelsTest
     }
 
-    /** A loaded model's own memory is free for its estimate: what fits is what would fit once it is unloaded. */
+    /**
+     * A loaded model's own memory is free for its estimate: what fits is what would fit once it is unloaded. So is an
+     * idle model's, as a load unloads it to make room (#733); a pinned one's isn't.
+     */
     @Test void aLoadedModelsOwnMemoryCountsAsFreeInItsEstimate() throws Exception {
         sized();
-        for (String m : List.of(IMAGE, SPEECH)) assertEquals(200, post("/v1/models/" + m + "/load").statusCode());
-        long others = ((Number) get(listed(IMAGE), "resident_bytes")).longValue()
-                + ((Number) get(listed(SPEECH), "resident_bytes")).longValue();
+        assertEquals(200, post("/v1/models/" + IMAGE + "/pin").statusCode());
+        assertEquals(200, post("/v1/models/" + SPEECH + "/load").statusCode());
+        long others = ((Number) get(listed(IMAGE), "resident_bytes")).longValue();
         String q = "?context_length=4096";
         var before = estimate(CHAT, q);
         assertEquals((1L << 30) - others, ((Number) get(json(before), 0, "available_bytes")).longValue(), before.body());
@@ -2380,7 +2610,7 @@ class ModelRoutesTest {
      */
     private com.sun.net.httpserver.HttpServer hub(Map<String, byte[]> files) throws Exception {
         String commit = "c".repeat(40);
-        var api = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var api = TestHttpServers.loopback();
         api.createContext("/", x -> {
             try (x) {
                 String path = x.getRequestURI().getPath();
@@ -2448,7 +2678,7 @@ class ModelRoutesTest {
             download(STEMS_REF);
         } finally {
             server.close();
-            api.stop(0);
+            TestHttpServers.stop(api);
             hubEndpoint = null;
         }
     }

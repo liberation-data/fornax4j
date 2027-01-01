@@ -3,6 +3,9 @@ package org.fornax4j.cli;
 import org.fornax4j.cli.Args.UsageException;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelSet.Kind;
+import org.fornax4j.api.SpeedMethod;
+import org.fornax4j.api.internal.Requests;
+import org.fornax4j.tts.SpeechGeneration;
 import org.fornax4j.tts.TtsModel;
 
 import java.io.BufferedReader;
@@ -15,7 +18,7 @@ import java.util.Set;
 
 /** {@code fornax speak}: text to a WAV with a text-to-speech model (llama.cpp's TTS). */
 final class Speak {
-    static final Set<String> OPTIONS = Set.of("model", "voice", "out", "mmproj");
+    static final Set<String> OPTIONS = Set.of("model", "voice", "out", "mmproj", "speed");
     static final Set<String> FLAGS = Set.of("list-voices", Fit.FLAG);
     static final String MODEL = "kokoro";
 
@@ -29,6 +32,8 @@ final class Speak {
               --mmproj M           the model's mmproj (its voices and audio decoder), by org/name:file.gguf or path
               --voice V            default the model's own first voice (Kokoro's af_heart); --list-voices for the others
               --list-voices        print the model's voices and stop
+              --speed S            from 0.25 to 4 times its pace (default 1): Kokoro paces itself; other models are
+                                   stretched, keeping their pitch
               --out FILE           where to write it (default speech.wav here, numbered rather than overwrite one;
                                    a folder, or a name ending in /, puts speech.wav in it)
               --force              load it even if it looks too big for the memory there is""";
@@ -42,6 +47,9 @@ final class Speak {
             text = Chat.readAll(in);
             if (text.isBlank()) throw new UsageException("no text (give it, or pipe it on stdin)");
         }
+        float speed = a.floatOption("speed", 1);
+        if (speed == 0 || !(speed >= Requests.MIN_SPEED && speed <= Requests.MAX_SPEED))
+            throw new UsageException("--speed must be from 0.25 to 4, not " + a.option("speed", ""));
         Path file = list ? null : OutFile.choose(a.option("out", null), Path.of(""), "speech.wav", ".wav");
         String spec = a.option("model", MODEL), mmprojSpec = a.option("mmproj", null);
         if (mmprojSpec == null && Models.withoutMmproj(spec))
@@ -61,11 +69,12 @@ final class Speak {
             }
             String voice = voice(a.option("voice", null), tts.voices(), m.name());
             long g0 = System.nanoTime();
-            var audio = tts.speak(text, voice);
+            var spoken = SpeechGeneration.speak(tts, text, voice, speed);
+            var audio = spoken.audio();
             double s = secs(g0);
             audio.writeWav(file.toFile());
-            err.println(Main.style.done(String.format(Locale.ROOT, "[fornax] %s of audio in %s (%.1fx real time)%s", Fmt.seconds(audio.seconds()), Fmt.seconds(s),
-                    audio.seconds() / s, voice == null ? "" : ", voice " + Fmt.name(voice))));
+            err.println(Main.style.done(String.format(Locale.ROOT, "[fornax] %s of audio in %s (%.1fx real time)%s%s", Fmt.seconds(audio.seconds()), Fmt.seconds(s),
+                    audio.seconds() / s, voice == null ? "" : ", voice " + Fmt.name(voice), speedNote(speed, spoken.method()))));
         }
         out.println(file);
         return 0;
@@ -83,6 +92,12 @@ final class Speak {
         if (!voices.isEmpty() && !voices.contains(asked))
             throw new Main.Failure(name + " has no voice " + asked + "; its voices: " + String.join(" ", voices.stream().map(Fmt::name).toList()));
         return asked;
+    }
+
+    /** How the speed was made, for the done line: nothing at the model's own pace. */
+    static String speedNote(float speed, SpeedMethod method) {
+        return method == SpeedMethod.OWN ? "" : String.format(Locale.ROOT, ", speed %s (%s)", String.valueOf(speed),
+                method == SpeedMethod.NATIVE ? "the model's own pacing" : "stretched");
     }
 
     private static double secs(long t) { return (System.nanoTime() - t) / 1e9; }

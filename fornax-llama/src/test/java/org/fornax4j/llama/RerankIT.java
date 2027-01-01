@@ -1,7 +1,9 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.Scored;
 import org.fornax4j.llama.LlamaModel.Message;
@@ -19,6 +21,7 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** Runs Qwen3-Reranker 0.6B when it's in the Hugging Face cache and the native library is built; skipped otherwise. */
+@Models("qwen3-reranker-0.6b")
 class RerankIT {
     static final Weights W = Weights.QWEN3_RERANKER_0_6B;
     static final String QUERY = "How hot does a kiln get?";
@@ -45,6 +48,7 @@ class RerankIT {
     static void close() { if (model != null) model.close(); }
 
     @Test
+    @Tag("basic")
     void ordersTheFixture() {
         List<Scored> ranked = model.rerank(QUERY, DOCS);
         System.out.println(ranked);

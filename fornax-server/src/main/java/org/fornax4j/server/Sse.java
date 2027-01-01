@@ -1,9 +1,11 @@
 package org.fornax4j.server;
 
 import com.sun.net.httpserver.HttpExchange;
+import org.fornax4j.http.ClientWatch;
 import org.fornax4j.http.EventStream;
 
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * A streamed reply as OpenAI sends one: server-sent events of {@code data: <json>}, ending with {@code data: [DONE]},
@@ -12,15 +14,23 @@ import java.util.concurrent.CancellationException;
  * <p>The status and headers go out with the first event or comment, so a request that fails before anything is
  * streamed (a model the server won't load) still gets an error status. A write that fails means the client has gone:
  * {@code onGone} runs once (it stops the generation), and {@link #data} throws a CancellationException, which from a
- * model's callback stops the generation too.
+ * model's callback stops the generation too. A client that closes the connection is noticed before anything is written
+ * too ({@link ClientWatch}: while a long prompt is read, say), within about a tenth of a second, and {@code onGone} runs
+ * then: whichever notices first runs it, and only once.
  */
 final class Sse implements AutoCloseable {
     /** How often a silent stream is kept alive, and a client that has gone noticed (a test shortens it). */
     static volatile long keepAliveMillis = 3_000;
 
     private final EventStream stream;
+    private final ClientWatch watch;
 
-    Sse(HttpExchange exchange, Runnable onGone) { stream = new EventStream(exchange, keepAliveMillis, onGone); }
+    Sse(HttpExchange exchange, Runnable onGone) {
+        AtomicBoolean ran = new AtomicBoolean();
+        Runnable once = () -> { if (ran.compareAndSet(false, true)) onGone.run(); };
+        stream = new EventStream(exchange, keepAliveMillis, once);
+        watch = ClientWatch.start(exchange, once);
+    }
 
     /**
      * Gives up the stream before anything has been sent, so that the reply can be an ordinary one (an error with its
@@ -44,5 +54,8 @@ final class Sse implements AutoCloseable {
     /** The end of the stream. */
     void done() { stream.write("data: [DONE]\n\n"); }
 
-    @Override public void close() { stream.close(); }
+    @Override public void close() {
+        watch.close();
+        stream.close();
+    }
 }

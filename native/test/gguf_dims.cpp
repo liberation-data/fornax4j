@@ -19,11 +19,11 @@ int main(int argc, char ** argv) {
     void * h = nullptr;
     std::string err;
     if (engine == "llama") {
-        auto create = (void * (*)(const char *, int, int)) sym("fornax_llama_create");
+        auto create = (void * (*)(const char *, int, int, int)) sym("fornax_llama_create");
         auto destroy = (void (*)(void *)) sym("fornax_llama_destroy");
         auto last = (const char * (*)()) sym("fornax_llama_last_error");
         if (!create || !destroy || !last) return 2;
-        h = create(model, 0, 64); err = last(); if (h) destroy(h);
+        h = create(model, 0, 64, 1); err = last(); if (h) destroy(h);
     } else if (engine == "tts") {
         auto create = (void * (*)(const char *, const char *, int, int)) sym("fornax_tts_create");
         auto destroy = (void (*)(void *)) sym("fornax_tts_destroy");

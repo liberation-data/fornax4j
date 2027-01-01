@@ -123,6 +123,114 @@ final class ForkedMains {
 
     private ForkedMains() {}
 
+    /**
+     * The natives' latch (#1273) in a JVM of its own, as nothing can undo it in the tests' one, over a natives jar on
+     * the classpath with fornax_a and fornax_b for the cpu and vulkan backends (only some of them real libraries, as
+     * {@code BundledNativesTest} says), and the JDK's own libsyslookup as {@code -Dfornax.fornax_real.lib}. Each mode
+     * prints each file, property, load and refusal, a line each:
+     * <ul>
+     *   <li>"load-first": fornax_a loaded with cpu asked for; fornax_b loaded, and found, with vulkan asked for; a
+     *   require of vulkan, then one of cpu with advice; the mark and the advice after it.</li>
+     *   <li>"require-first": a config's require of cpu with the CPU allowed; fornax_a found; the advice; a require of
+     *   vulkan.</li>
+     *   <li>"neutral-first": the backend-neutral fornax_n found, a missing library looked for; a require of vulkan;
+     *   fornax_a found.</li>
+     *   <li>"find-alone": fornax_a found with cpu asked for, and nothing loaded; a require of vulkan; fornax_a found.</li>
+     *   <li>"worker-gpu": whether fornax_a is a GPU build, read from the file found, as fornax-llama's
+     *   {@code LlamaModel.WORKER_GPU} reads its worker's; a require of vulkan.</li>
+     *   <li>"library-path": fornax_ort found by {@code fornax.library.path}, as ONNX Runtime's loader finds its
+     *   library; a require of vulkan.</li>
+     *   <li>"failed-open": fornax_a, not a library, failing to open with cpu asked for; a require of vulkan.</li>
+     *   <li>"allow-cpu": fornax_real loaded with {@code fornax.allowCpu=true}; a require of allow-cpu false; the
+     *   property after it.</li>
+     * </ul>
+     */
+    static final class LatchedNatives {
+        public static void main(String[] args) {
+            switch (args[0]) {
+                case "load-first" -> {
+                    System.setProperty("fornax.backend", "cpu");
+                    System.out.println(loads("fornax_a"));
+                    System.setProperty("fornax.backend", "vulkan");
+                    System.out.println(loads("fornax_b"));
+                    System.out.println(NativeLibrary.find("fornax_b"));
+                    System.out.println(refusal(() -> NativeLibrary.require("vulkan", null, "the config", "lib", "cpu")));
+                    System.out.println(refusal(() -> NativeLibrary.require("cpu", null, "the config", "the config's "
+                            + "library-path", "the config's allow-cpu")));
+                    System.out.println(System.getProperty(org.fornax4j.api.SharedLocations.SERVER_PROPERTY));
+                    System.out.println(NativeLibrary.sharedLibraryAdvice());
+                }
+                case "require-first" -> {
+                    NativeLibrary.require("cpu", true, "the config", "the config's library-path", "the config's allow-cpu");
+                    System.out.println(System.getProperty("fornax.backend") + " " + System.getProperty("fornax.allowCpu")
+                            + " " + System.getProperty(org.fornax4j.api.SharedLocations.SERVER_PROPERTY));
+                    System.out.println(NativeLibrary.find("fornax_a"));
+                    System.out.println(NativeLibrary.sharedLibraryAdvice());
+                    System.out.println(refusal(() -> NativeLibrary.require("vulkan", true, "another", null, null)));
+                }
+                case "neutral-first" -> {
+                    System.out.println(NativeLibrary.find("fornax_n"));
+                    try {
+                        NativeLibrary.find("fornax_missing");
+                    } catch (UnsatisfiedLinkError e) {
+                        System.out.println("not found");
+                    }
+                    System.out.println(refusal(() -> NativeLibrary.require("vulkan", true, "the config", "lib", "cpu")));
+                    System.out.println(NativeLibrary.find("fornax_a"));
+                }
+                case "find-alone" -> {
+                    System.setProperty("fornax.backend", "cpu");
+                    System.out.println(NativeLibrary.find("fornax_a"));
+                    System.clearProperty("fornax.backend");
+                    System.out.println(refusal(() -> NativeLibrary.require("vulkan", null, "the config", "lib", "cpu")));
+                    System.out.println(NativeLibrary.find("fornax_a"));
+                }
+                case "worker-gpu" -> {
+                    System.setProperty("fornax.backend", "cpu");
+                    System.out.println(NativeLibrary.gpuRuntime(NativeLibrary.find("fornax_a")).isPresent());
+                    System.clearProperty("fornax.backend");
+                    System.out.println(refusal(() -> NativeLibrary.require("vulkan", null, "the config", "lib", "cpu")));
+                }
+                case "library-path" -> {
+                    System.out.println(NativeLibrary.find("fornax_ort"));
+                    System.out.println(refusal(() -> NativeLibrary.require("vulkan", null, "the config", "lib", "cpu")));
+                }
+                case "failed-open" -> {
+                    System.setProperty("fornax.backend", "cpu");
+                    System.out.println(loads("fornax_a"));
+                    System.clearProperty("fornax.backend");
+                    System.out.println(refusal(() -> NativeLibrary.require("vulkan", null, "the config", "lib", "cpu")));
+                }
+                case "allow-cpu" -> {
+                    System.setProperty("fornax.allowCpu", "true");
+                    System.out.println(loads("fornax_real"));
+                    System.out.println(refusal(() -> NativeLibrary.require(null, false, "the config", "lib", "cpu")));
+                    System.out.println(System.getProperty("fornax.allowCpu"));
+                }
+                default -> throw new IllegalArgumentException(args[0]);
+            }
+        }
+
+        /** "loaded" when library {@code name} loads; else "failed", as a library that isn't one fails to open. */
+        private static String loads(String name) {
+            try {
+                NativeLibrary.load(name);
+                return "loaded";
+            } catch (IllegalArgumentException | UnsatisfiedLinkError e) {
+                return "failed";
+            }
+        }
+
+        private static String refusal(Runnable r) {
+            try {
+                r.run();
+                return "not refused";
+            } catch (IllegalStateException e) {
+                return e.getMessage();
+            }
+        }
+    }
+
     /** BundledNatives.find for the library named, from a natives jar on the classpath; prints the file it gives. */
     static final class FindNatives {
         public static void main(String[] args) {

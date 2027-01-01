@@ -93,6 +93,7 @@ public final class ModelCatalog {
     private static final At HY_MT3_1_8B = new At("tencent/Hy-MT3-1.8B-GGUF", "02969629feae5b30a9c084179517a5de188f8862");
     private static final At HY_MT3_7B = new At("tencent/Hy-MT3-7B-GGUF", "4447cb3fa166b0a9b7219fe942a7fa979ac46423");
     private static final At DEEPSEEK_R1_8B = new At("unsloth/DeepSeek-R1-0528-Qwen3-8B-GGUF", "eb48357c179d34dbf515983f798dfb8752a0f261");
+    private static final At GRANITE_4_2_8B = new At("ibm-granite/granite-4.2-8b-GGUF", "40810e10af3567962da08f06a982d795f4238bd5");
     private static final At DEEPSEEK_R1_14B = new At("unsloth/DeepSeek-R1-Distill-Qwen-14B-GGUF", "7b05b58b41f623e66fc74cd27b35475267b2f3e3");
     private static final At DEEPSEEK_R1_32B = new At("unsloth/DeepSeek-R1-Distill-Qwen-32B-GGUF", "1938d05cc893a60f37be1dc16e7465038f4fca63");
     private static final At GPT_OSS_120B = new At("ggml-org/gpt-oss-120b-GGUF", "f59990363fbbb67f01bce03e5e7bf0929e3e320b");
@@ -102,6 +103,7 @@ public final class ModelCatalog {
     private static final At GEMMA4_E4B = new At("ggml-org/gemma-4-E4B-it-GGUF", "8903cb408c7df39cde2ed15fac397e6d7be92951");
     private static final At QWEN3_8_27B = new At("ggml-org/Qwen3.8-27B-GGUF", "04022f64f79dd60cc01a1916a0021683f6bf5a06");
     private static final At INKLING_2_MINI = new At("ggml-org/Inkling-2-Mini-GGUF", "0bdc580634ceac4c4d921f452777bf44228de9af");
+    private static final At QWEN4_35B = new At("ggml-org/Qwen4-35B-A3B-GGUF", "3491e7cd686ae33d406931faf76db98fc6cb9c06");
     private static final At GROUNDING_DINO_TINY = new At("onnx-community/grounding-dino-tiny-ONNX", "ff690b0a8050566c290287545bd059350f3e9096");
     private static final At SAM2_1_TINY = new At("onnx-community/sam2.1-hiera-tiny-ONNX", "b9034919d2d898944252ac8984061e0efa48ed21");
     private static final At SAM2_1_SMALL = new At("onnx-community/sam2.1-hiera-small-ONNX", "e0218acf80c8609ba2c7e53ef9666927653193fa");
@@ -132,6 +134,14 @@ public final class ModelCatalog {
      */
     public static final String UPSAMPLER = "pup";
     public static final String UPSAMPLER_MODEL = "pup", UPSAMPLER_MMPROJ = "pup-mmproj", UPSAMPLER_PROMPTS = "pup-prompts";
+
+    /**
+     * The command that pulls the set {@code set} with its optional groups {@code groups}, for a message or a page to
+     * show: {@code fornax pull flux3-klein --with pup}.
+     */
+    public static String pullCommand(String set, List<String> groups) {
+        return "fornax pull " + set + " --with " + String.join(",", groups);
+    }
 
     // The upsampler's quantisation, from unsloth's GGUF repo: Q8_0 (9,527,501,824 bytes), close to the bf16 original, or
     // Q4_K_M (5,629,109,248 bytes) for less memory. UPSAMPLER_QUANT picks one; the mmproj (F16, 918,165,984 bytes) is
@@ -197,9 +207,12 @@ public final class ModelCatalog {
             Map.entry("deepseek-r1-8b", EnumSet.of(CHAT, TOOLS, THINKING)),
             Map.entry("deepseek-r1-14b", EnumSet.of(CHAT, TOOLS, GENERIC_TOOLS, THINKING)),
             Map.entry("deepseek-r1-32b", EnumSet.of(CHAT, TOOLS, GENERIC_TOOLS, THINKING)),
+            // its template switches reasoning off (enable_thinking) and shortens it (reasoning_effort "low")
+            Map.entry("granite-4.2-8b", EnumSet.of(CHAT, TOOLS, THINKING)),
             Map.entry("hy-mt3-1.8b", EnumSet.of(CHAT, TOOLS, GENERIC_TOOLS, TRANSLATION)),
             Map.entry("hy-mt3-7b", EnumSet.of(CHAT, TOOLS, GENERIC_TOOLS, TRANSLATION)),
             Map.entry("gpt-oss-120b", EnumSet.of(CHAT, TOOLS, THINKING)),
+            Map.entry("gemma4-e4b-q4", EnumSet.of(CHAT, TOOLS, THINKING)),   // gemma4-e4b's, less its mmproj's (#1403)
             Map.entry("qwen3-vl-4b", EnumSet.of(CHAT, VISION, TOOLS)),
             Map.entry("paddleocr-vl", EnumSet.of(CHAT, VISION, TOOLS, GENERIC_TOOLS, OCR)),
             Map.entry("glm-ocr", EnumSet.of(CHAT, VISION, TOOLS, GENERIC_TOOLS, OCR)),
@@ -212,6 +225,7 @@ public final class ModelCatalog {
             Map.entry("gemma4-26b", EnumSet.of(CHAT, VISION, TOOLS, THINKING)),
             Map.entry("qwen3.8-27b", EnumSet.of(CHAT, VISION, TOOLS, THINKING)),
             Map.entry("inkling-2-mini", EnumSet.of(CHAT, VISION, TOOLS, THINKING)),
+            Map.entry("qwen4-35b", EnumSet.of(CHAT, VISION, TOOLS, THINKING)),
             Map.entry("all-minilm-l6-v2", EnumSet.of(EMBEDDING)),
             Map.entry("bge-small-en-v1.5", EnumSet.of(EMBEDDING)),
             Map.entry("nomic-embed-text-v1.5", EnumSet.of(EMBEDDING)),
@@ -256,7 +270,7 @@ public final class ModelCatalog {
 
     /**
      * The set with this id or alias, ignoring case; else the fine-tune of a catalogue set this reference names, if a pull
-     * has kept it in Fornax4j's own folder ({@link FineTunes#standard()}), by its reference or the short name its pull
+     * has kept it in the account's sets ({@link FineTunes#standard()}), by its reference or the short name its pull
      * gave it: read from its manifest, never the Hub, so that whatever takes a catalogue set's name takes a fine-tune's
      * ({@code ltx-2.5-distilled+owner/repo:q8_0}, {@code ltx-2.5-finetune}) too.
      */
@@ -427,6 +441,24 @@ public final class ModelCatalog {
     private static final Set<String> THINKS_TOO_LONG = Set.of("ocria-1", "qwen3.5-4b", "qwen3.5-9b");
 
     /**
+     * MedGemma 1.5 4B's frequency penalty, for free text ({@link ModelSet.ChatDefaults}): 0.1 already stopped its
+     * review on Vulkan, 0.2 on the CPU (#832).
+     */
+    public static final double MEDGEMMA_FREQUENCY_PENALTY = 0.3;
+
+    /**
+     * What a chat with the model by this name (a set's id or alias, or a kept fine-tune's reference) is asked with where
+     * its request sets none ({@link ModelSet#chatDefaults}): its catalogue set's, a fine-tune's base's
+     * ({@link #base}); {@link ModelSet.ChatDefaults#NONE} for a set without them, any other name (a GGUF by path or
+     * reference, which may be anyone's) and null.
+     */
+    public static ModelSet.ChatDefaults chatDefaults(String name) {
+        if (name == null) return ModelSet.ChatDefaults.NONE;
+        return byName(name).map(ModelCatalog::base).filter(ALL::contains).map(ModelSet::chatDefaults)
+                .orElse(ModelSet.ChatDefaults.NONE);
+    }
+
+    /**
      * What Fornax4j's catalogue says a set's model can do ({@link ModelSet#capabilities}), known before anything is
      * downloaded: for a chat model, what its chat template gives once read ({@code TOOLS}, {@code GENERIC_TOOLS},
      * {@code THINKING}, kept equal to it by {@code CatalogueTraitsIT} against the real GGUFs) less what the model hasn't
@@ -483,9 +515,17 @@ public final class ModelCatalog {
                 DEEPSEEK_R1_14B.part("gguf", "DeepSeek-R1-Distill-Qwen-14B-Q4_K_M.gguf", "67a7933cf2ad596a393c8e13b30bc4da2d50b283e250b78554aed18817eca31c")));
         l.add(ModelSet.of("deepseek-r1-32b", Kind.CHAT, "DeepSeek-R1-Distill-Qwen-32B", "llama.cpp",
                 DEEPSEEK_R1_32B.part("gguf", "DeepSeek-R1-Distill-Qwen-32B-Q4_K_M.gguf", "ca171ca03554ee20cf67ad6b540610ae7eabb95af00c0abd36bb73542e140fb5")));
+        // IBM's Granite 4.2 8B (Apache-2.0): dense, text only, a 128K-token context, for 16 GB machines; reasons first by
+        // default, which thinking off skips, and calls tools in Qwen3-Coder's XML format
+        l.add(ModelSet.of("granite-4.2-8b", Kind.CHAT, "Granite 4.2 8B", "llama.cpp",
+                GRANITE_4_2_8B.part("gguf", "granite-4.2-8b-Q4_K_M.gguf", "16a9369d0805f80b7377d25d87f937a90c05dc04ad79173a52001e42c9aab311")));
         // gpt-oss-120b: 63 GB, for 128 GB machines; it reasons first, as long as its reasoning effort says
         l.add(ModelSet.of("gpt-oss-120b", Kind.CHAT, "gpt-oss-120b", "llama.cpp",
                 GPT_OSS_120B.part("gguf", "gpt-oss-120b-MXFP4.gguf", "582bd40f6886200101f4c4ed9f25f3fe80cc14c86e9e2b37746cd8904a0c622d")));
+        // Gemma 4 E4B as Q4_0 (4.6 GB), text only: gemma4-e4b's repo and commit, the smaller build without its mmproj,
+        // for apps that want it for text work (#1403); with no mmproj it batches across slots
+        l.add(ModelSet.of("gemma4-e4b-q4", Kind.CHAT, "Gemma 4 E4B (Q4_0, text only)", "llama.cpp",
+                GEMMA4_E4B.part("gguf", "gemma-4-E4B-it-Q4_0.gguf", "a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2")));
 
         // vision (llama.cpp with mtmd): LlamaModel.Weights
         l.add(ModelSet.of("qwen3-vl-4b", Kind.VISION, "Qwen3-VL 4B", "llama.cpp",
@@ -509,7 +549,10 @@ public final class ModelCatalog {
         l.add(ModelSet.of("medgemma-4b", Kind.VISION, "MedGemma 1.5 4B", "llama.cpp",
                 MEDGEMMA.part("gguf", "medgemma-1.5-4b-it-Q4_K_M.gguf", "b31becdf4f39561800505514cce67681604fe449d04dd35c8c92fd7848c6d7bd"),
                 MEDGEMMA.part("mmproj", "mmproj-F16.gguf", "f45f0f750587494e8f976d952cb396dfaa3158662120e2f9c224fc11f3882c83"))
-                .withLicense(MEDGEMMA_LICENSE).withAliases("vision:medgemma-4b"));
+                .withLicense(MEDGEMMA_LICENSE).withAliases("vision:medgemma-4b")
+                // greedy, it can list "Cannot assess for ..." lines until the token cap, as a near-tie the GPU's rounding
+                // decides goes (#832): a light frequency penalty ends the list on every backend tried, for free text (#835)
+                .withChatDefaults(new ModelSet.ChatDefaults(MEDGEMMA_FREQUENCY_PENALTY)));
         l.add(ModelSet.of("ocria-1", Kind.VISION, "OCRia-1 4B", "llama.cpp",
                 OCRIA.part("gguf", "OCRia-1-Q8_0.gguf", "559d048ff7051ee6c9a6358e55637e0a1d882a0ded1b86e805665e4e3dfa0420"),
                 OCRIA.part("mmproj", "mmproj-OCRia-1-f16.gguf", "14ce448b6433c9261a749899c511ebe30b3945cbd8f6a5da27113a66bc0b1205"))
@@ -537,6 +580,16 @@ public final class ModelCatalog {
                         INKLING_2_MINI.part("gguf", "Inkling-2-Mini-Q8_0.gguf", "d57542f8aea5d7639beba5fc4ae7f584754916f63ac5d5a69328c27f652f45da"),
                         INKLING_2_MINI.part("mmproj", "mmproj-Inkling-2-Mini-Q8_0.gguf", "233287272ec5ac39b4168677aba54a4c024f202410f5629fac1830e1059f8abb"))))
             l.add(ModelSet.of(v.id(), Kind.VISION, v.title(), "llama.cpp", v.gguf(), v.mmproj()).withAliases("vision:" + v.id()));
+        // Qwen4 35B-A3B (Q4_K_M, about 33 GB, for 64 GB machines): a mixture of experts with about 3B parameters active
+        // per token, chat and images, a 1M-token context. Its GGUF is split in three, each file a part under its own
+        // name (as a split GGUF's later files are, FornaxHub.refSet), and llama.cpp loads the rest beside the first.
+        String qwen4 = "Qwen4-35B-A3B-Q4_K_M-0000%d-of-00003.gguf";
+        l.add(ModelSet.of("qwen4-35b", Kind.VISION, "Qwen4 35B-A3B", "llama.cpp",
+                QWEN4_35B.part("gguf", qwen4.formatted(1), "3541f3a49fa532033534566924d059f408365636fb0bb7e43743e3a1868e972c"),
+                QWEN4_35B.part(qwen4.formatted(2), qwen4.formatted(2), "5adee87dac6970b651dae0221d822f8ffbe99f3dbd49b9f654c750ae091a0634"),
+                QWEN4_35B.part(qwen4.formatted(3), qwen4.formatted(3), "70d8ede707bb6c36bdd91c3d728b76378e61a991177cdcc7b65bee70dde5f5e7"),
+                QWEN4_35B.part("mmproj", "mmproj-Qwen4-35B-A3B-Q8_0.gguf", "a9a7a9f782a7865bf7df063814d0c7914d4c726979c397f9bcad7bd8a79cc491"))
+                .withAliases("vision:qwen4-35b"));
 
         // embeddings (llama.cpp, pooled): LlamaModel.Weights.ALL_MINILM_L6_V2, BGE_SMALL_EN_V1_5,
         // NOMIC_EMBED_TEXT_V1_5, QWEN3_EMBEDDING_0_6B and BGE_M3, which LocalRuntime.EMBEDDINGS reads from here;

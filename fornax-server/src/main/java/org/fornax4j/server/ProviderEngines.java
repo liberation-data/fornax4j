@@ -4,6 +4,8 @@ import org.fornax4j.Audio;
 import org.fornax4j.ContextFullException;
 import org.fornax4j.Downloads;
 import org.fornax4j.EngineFailure;
+import org.fornax4j.Gate;
+import org.fornax4j.GateRefusedException;
 import org.fornax4j.LocalModels;
 import org.fornax4j.LocalModels.Found;
 import org.fornax4j.LocalRuntime;
@@ -12,6 +14,7 @@ import org.fornax4j.ModelFailedException;
 import org.fornax4j.ModelPool;
 import org.fornax4j.ModelRefusedException;
 import org.fornax4j.NotLoadedException;
+import org.fornax4j.Resolved;
 import org.fornax4j.UnknownModelException;
 import org.fornax4j.api.Capability;
 import org.fornax4j.api.ContextEstimate;
@@ -84,6 +87,7 @@ import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -238,6 +242,7 @@ final class ProviderEngines implements Engines {
         this.configured = settings.models();
         this.runtime = new LocalRuntime(settings, memory);
         this.pool = runtime.pool();
+        runtime.loadable(this::runnable);   // a load, pin or estimate of a model no route here runs: refused in its words
         this.models = runtime.models();
         this.state = new SharedState();
         List<LocalProvider> made = new ArrayList<>();
@@ -296,6 +301,49 @@ final class ProviderEngines implements Engines {
     /** The runtime its providers share: one pool, one budget, one {@link LocalModels}. */
     LocalRuntime runtime() { return runtime; }
 
+    /** The gate the server set on its runtime ({@link #gate}); null for none. */
+    private volatile Gate gate;
+    /**
+     * What decides on many models at once for the call bound ({@link Access#decideAll}), with the gate; null for
+     * none.
+     */
+    private volatile BiConsumer<List<Resolved>, Gate.Kind> decidesAll;
+    /**
+     * The models a listing on this thread is gathering to ask {@code info} of all at once, before it lists
+     * ({@link #models}); null while none is.
+     */
+    private final ThreadLocal<List<Resolved>> gathering = new ThreadLocal<>();
+    /** What the gate throws, while a listing gathers, for a model's {@code info}: asked later, so read nothing now. */
+    private static final RuntimeException GATHERED = new RuntimeException("gathered, to be decided on with the rest",
+            null, false, false) {};
+
+    /**
+     * Sets the runtime's gate ({@link LocalRuntime#gate(Gate)}), and keeps it, to decide on a call the server takes
+     * now and runs later ({@link #checkVideo}) as it is taken. The runtime's refusal of the server's error carries its
+     * status and code ({@link #refusal}), so that an in-process caller seeing fornax-api alone (a plugin) can tell a
+     * refusal from a gate that couldn't decide; the error stays its cause, which the server's answers are made from.
+     * With {@code decidesAll}, many models are decided on at once for the call bound, as a listing does
+     * ({@link #models}); null for none, when each is decided on as the gate is asked about it.
+     */
+    void gate(Gate gate, BiConsumer<List<Resolved>, Gate.Kind> decidesAll) {
+        runtime.gate((model, kind) -> {
+            List<Resolved> gathered = gathering.get();
+            if (gathered != null && kind == Gate.Kind.INFO) {
+                gathered.add(model);
+                throw new GateRefusedException(model, kind, GATHERED);
+            }
+            try { gate.check(model, kind); }
+            catch (ApiError a) { throw refusal(model, kind, a); }
+        });
+        this.decidesAll = decidesAll;
+        this.gate = gate;
+    }
+
+    /** {@code a}, the server's gate's error, as the runtime's refusal it is: a 403's or a 503's status, and its code. */
+    static GateRefusedException refusal(Resolved model, Gate.Kind kind, ApiError a) {
+        return new GateRefusedException(model, kind, a, a.status, a.code != null ? a.code : a.type);
+    }
+
     @Override public List<LocalProvider> providers() { return providers; }
 
     /**
@@ -321,6 +369,44 @@ final class ProviderEngines implements Engines {
         }
         try { runtime.warm(listener); }
         catch (IllegalArgumentException | UncheckedIOException e) { throw apiError(e); }
+    }
+
+    /**
+     * {@code --warm-up} (#1001): after {@link #warm} has loaded them, runs one small request on each model the server was
+     * started with, then on each of {@code pinned} (the saved pins pinned again at this start) not among them, through
+     * the methods its routes call, so that the first client's request doesn't pay the engine's
+     * first-run costs (the GPU's pipelines built, its first buffers allocated), which a load alone doesn't: the native
+     * wrappers switch llama.cpp's own warm-up off. Each kind gets the smallest request of its own
+     * ({@link WarmUp#run}); songs, video, image edits, stems and detectors get none, logged as such, as the smallest
+     * of theirs is no small request; nor does one the start has unloaded again to make room for a later one, which a
+     * warm-up would load again, unloading another. Each is logged with its time.
+     *
+     * @throws IllegalStateException naming the model, for a warm-up that fails: a model that can't answer this
+     *                               can't answer a client either, so the start fails
+     */
+    void warmUp(List<String> pinned, Consumer<String> log) {
+        Set<String> done = new java.util.HashSet<>();
+        List<String> names = new ArrayList<>(configured);
+        names.addAll(pinned);
+        for (String name : names) {
+            String id = canonical(name);
+            if (!done.add(id)) continue;
+            Capability use = models.use(name);
+            ModelPool.Entry entry = pooled().get(runtime.poolKey(LocalModels.key(use, id)));   // one sharing another's load
+            if (entry == null || !entry.loaded()) {   // run, it would load again, unloading another (under explicit, refused)
+                log.accept("no warm-up for " + id + " (not loaded: the start unloaded it to make room for another)");
+                continue;
+            }
+            boolean draws = use == Capability.IMAGE && serves(name, Capability.IMAGE);
+            long t0 = System.nanoTime();
+            boolean ran;
+            try { ran = WarmUp.run(this, id, use, draws); }
+            catch (RuntimeException e) {
+                throw new IllegalStateException("warming up " + id + " failed: " + (e.getMessage() == null ? e : e.getMessage()), e);
+            }
+            log.accept(ran ? String.format(Locale.ROOT, "warmed up %s in %.1fs", id, (System.nanoTime() - t0) / 1e9)
+                    : "no warm-up for " + id + " (" + WarmUp.none(use) + ")");
+        }
     }
 
     /** What a model is for: {@link LocalModels#use(String)}. */
@@ -366,9 +452,12 @@ final class ProviderEngines implements Engines {
     /**
      * A failure the request caused (rc 2: the prompt is longer than the context; 6: a bad schema; 7: bad input) as a
      * 400; a prompt too long has OpenAI's {@code context_length_exceeded} code, which clients check to trim a conversation.
-     * The codes are read once, by {@link EngineFailure#typed}, as an in-process caller gets them.
+     * The codes are read once, by {@link EngineFailure#typed}, as an in-process caller gets them. A model's reply the
+     * engine couldn't read (rc 18, {@link EngineFailure#REPLY_UNREADABLE}) is the server's failure, not the client's: a
+     * 500 with the code {@code model_reply_unreadable} ({@link ApiError#replyUnreadable}, #1059).
      */
     static RuntimeException engineError(IllegalStateException e) {
+        if (EngineFailure.replyUnreadable(e)) return ApiError.replyUnreadable(EngineFailure.withoutCode(e));
         RuntimeException typed = EngineFailure.typed(e);
         if (typed instanceof ContextFullException) return ApiError.contextLengthExceeded(typed.getMessage(), "messages");
         return typed instanceof IllegalArgumentException ? ApiError.badRequest(typed.getMessage(), null) : e;
@@ -564,8 +653,8 @@ final class ProviderEngines implements Engines {
      * encoder Fornax4j can read, or one of another shape than the set's own, is a 400 on {@code text_encoder} in the
      * words {@code fornax image --text-encoder} refuses it with.
      */
-    private static void withTextEncoder(Found f, Path encoder) {
-        checkField("text_encoder", () -> ImageGeneration.withTextEncoder(f, encoder));
+    private void withTextEncoder(Found f, Path encoder) {
+        checkField("text_encoder", () -> ImageGeneration.withTextEncoder(runtime, f, encoder));
     }
 
     /**
@@ -893,9 +982,17 @@ final class ProviderEngines implements Engines {
                     + "ffmpeg, and none was found where the server runs. Install ffmpeg there, on the server's PATH",
                     null, "ffmpeg_not_found");
         String key = LocalModels.key(Capability.VIDEO, f.id());
-        ModelPool.Entry e = pooled().get(key);
+        ModelPool.Entry e = pooled().get(runtime.poolKey(key));
         if (runtime.settings().loading() == LocalRuntime.Loading.EXPLICIT && (e == null || !e.loaded() && !e.loading()))
             throw ApiError.notLoaded(new NotLoadedException(key, runtime.sizes(f.id(), Capability.VIDEO).sizeBytes()));
+        // with a gate, decided on as the run it will be, now: a refused clip is no job, rather than one that fails later
+        Gate g = gate;
+        if (g != null) {
+            Resolved resolved;
+            try { resolved = runtime.resolveForCall(model, Capability.VIDEO); }
+            catch (RuntimeException x) { throw apiError(x); }
+            g.check(resolved, Gate.Kind.RUN);
+        }
         VideoRequest r = request.withSeed(request.seed() != null ? request.seed() : ImageGeneration.randomSeed());
         return new VideoJob(f.id(), r, VideoGeneration.clipSide(r.width(), d.twoStage()),
                 VideoGeneration.clipSide(r.height(), d.twoStage()), d.twoStage() ? 2 : 1);
@@ -918,7 +1015,7 @@ final class ProviderEngines implements Engines {
         // nothing of a job deleted only when its clip ends in a CancellationException with a stop requested.
         if (stop.requested()) throw new CancellationException("stopped before the clip began");
         String key = LocalModels.key(Capability.VIDEO, f.id());
-        ModelPool.Entry e = pooled().get(key);
+        ModelPool.Entry e = pooled().get(runtime.poolKey(key));
         progress.accept(new VideoProgress(e != null && e.loaded() ? VideoProgress.Phase.GENERATING
                 : VideoProgress.Phase.LOADING, 0, 0, 0, 1, job.stages(), 0));
         CompletableFuture<Video> run;
@@ -959,7 +1056,7 @@ final class ProviderEngines implements Engines {
     private void givenBack(String key) {
         long until = System.nanoTime() + GIVEN_BACK.toNanos();
         while (System.nanoTime() < until) {
-            ModelPool.Entry e = pooled().get(key);
+            ModelPool.Entry e = pooled().get(runtime.poolKey(key));
             if (e == null || !e.inUse() && !e.loading()) return;
             try { Thread.sleep(20); }
             catch (InterruptedException x) {
@@ -974,13 +1071,49 @@ final class ProviderEngines implements Engines {
     /** ggml's devices, read where {@code fornax.isolation} says engines run ({@link Devices#list}). */
     @Override public List<Devices.Device> devices() { return Devices.list(); }
 
+    /** Its pool's ({@link ModelPool#onChange}): told of every load and unload, a request's, a route's or the reaper's. */
+    @Override public void onLoadsChanged(Runnable listener) { pool.onChange(listener); }
+
     /**
      * The models it was started with, then what is here ({@link LocalModels#here}): those loaded or loading, the
      * catalogue's downloaded models and the embedding models known by name that are downloaded, as fornax-api's
      * in-process providers list theirs, but only those a route here runs ({@link #hasRoute}), so that a model listed is
-     * one {@code GET /v1/models/{id}}, a load and a download all take.
+     * one {@code GET /v1/models/{id}}, a load and a download all take. With a policy that decides on many models at
+     * once ({@link #gate(Gate, BiConsumer)}), it is asked once for the {@code info} of all of them, found first as the
+     * listing would ask, then listed as decided; with no call bound, which it would decide for, each as the gate is
+     * asked about it. The listing's own work then runs twice, once to gather and once to list: what
+     * resolving a model and pinning its files read is cached, but the download statuses and the pool are read, and the
+     * models here walked, in each pass. A model the first pass missed, or one changed since, is decided on alone as the
+     * second reaches it.
      */
     @Override public List<Listed> models() {
+        var all = decidesAll;
+        if (all != null && gathering.get() == null && Access.current() != null) {
+            // the models to ask info of first, each as the listing below reaches the gate for it, and nothing read of
+            // them: then decided on all at once, so the listing below finds each decided (Access#decideAll), and a
+            // policy is asked once for it, rather than once for each model it lists
+            List<Resolved> asked = gathered(this::listing);
+            if (!asked.isEmpty()) all.accept(asked, Gate.Kind.INFO);
+        }
+        return listing();
+    }
+
+    /**
+     * The models {@code pass} asks the gate the {@code info} of on this thread, gathered rather than decided on,
+     * nothing read of them ({@link #models}); those reached where it throws, which the listing then fails or lists as
+     * it does. The thread is gathering for no one after, however it ended.
+     */
+    List<Resolved> gathered(Runnable pass) {
+        List<Resolved> asked = new ArrayList<>();
+        gathering.set(asked);
+        try { pass.run(); }
+        catch (RuntimeException e) { /* the listing after fails as it does, or lists what this didn't reach */ }
+        finally { gathering.remove(); }
+        return List.copyOf(asked);
+    }
+
+    /** {@link #models}, each model decided on as the gate is asked about it. */
+    private List<Listed> listing() {
         // the downloads before what is here: a download marks its model served before it stops being under way, so
         // read in the other order a model that finishes between the two reads would be in neither, and a client
         // following it (GET /v1/models/{id}) would take the 404 for a cancel
@@ -991,10 +1124,10 @@ final class ProviderEngines implements Engines {
             Capability use = models.use(name);
             if (models.noUseOf(name).isPresent()) continue;   // no use to list it for, as LocalModels.here has it
             String id = models.canonical(name, use);
-            out.putIfAbsent(id, listed(id, use, pooled));
+            if (!out.containsKey(id)) listedUnlessRefused(out, id, use, pooled);
         }
         for (LocalModels.Here h : models.here(LocalModels.USES))
-            if (hasRoute(h.id())) out.putIfAbsent(h.id(), listed(h.id(), h.use(), pooled));
+            if (hasRoute(h.id()) && !out.containsKey(h.id())) listedUnlessRefused(out, h.id(), h.use(), pooled);
         // the downloads asked for: under way (a model not on disk yet is listed as downloading), or the last that failed,
         // while its model isn't on disk: once it is, by another download or another route, the failure no longer says
         // anything about it (#489)
@@ -1002,13 +1135,55 @@ final class ProviderEngines implements Engines {
             if (!hasRoute(d.id())) continue;   // by the one rule, as what is here is
             if (d.failed() && models.downloaded(d.id(), models.use(d.id()))) continue;
             Listed l = out.get(d.id());
-            if (l == null) {
-                Capability use = models.use(d.id());
-                l = listed(d.id(), use, pooled);
-            }
+            if (l == null && (l = listedUnlessRefused(out, d.id(), models.use(d.id()), pooled)) == null) continue;
             out.put(d.id(), l.with(state(d, l.state())));
         }
         return List.copyOf(out.values());
+    }
+
+    /**
+     * The model listed into {@code out}, and given; or, where the runtime's gate refuses to have its files read for
+     * the caller (INFO), left out of the listing and null: a caller's listing has only the models it may know of, and
+     * one refused doesn't fail the rest. Asked for by id ({@code GET /v1/models/{id}}), it is a 404, as one not here. A
+     * gate that fails to decide (a 503) fails the listing, as it fails any request.
+     */
+    private Listed listedUnlessRefused(Map<String, Listed> out, String id, Capability use, Map<String, ModelPool.Entry> pooled) {
+        try {
+            Listed l = listed(id, use, pooled);
+            out.put(id, l);
+            return l;
+        } catch (GateRefusedException e) {
+            if (e.getCause() instanceof ApiError a && a.status != 403) throw a;   // not decided: no refusal to leave out
+            return null;
+        }
+    }
+
+    /**
+     * Sets what gives, for each load's report, what tells whether it may name a model the load unloaded, by its pool
+     * key ({@link LocalRuntime#reportsUnloaded}).
+     */
+    void reportsUnloaded(java.util.function.Supplier<? extends java.util.function.Predicate<String>> perReport) {
+        runtime.reportsUnloaded(perReport);
+    }
+
+    /**
+     * Whether the caller of the call bound on this thread may know of the model the pool holds under this pool key
+     * ({@link LocalModels#key}: its use, a colon, its id), as {@link #models} decides it to list the model: INFO decided
+     * on it through the runtime's gate ({@link LocalRuntime#mayInform}) and recorded as any other decision, on the
+     * model as it was decided on when loaded, so that a model whose files are gone since is decided on still: the same
+     * action a listing asks of the policy, so one already decided on in the call is answered from what the call kept
+     * ({@link Access#check}). A variant ({@link LocalModels#VARIANT}) is decided on as its set, by which a body names
+     * it. True only for the gate's yes: false where it refuses it, or where no model is kept for the key (a key the
+     * pool doesn't hold); a failure to decide (a 503) is thrown, for {@link Access#knowing} to decide on no more. True
+     * with no gate.
+     */
+    boolean mayKnow(String poolKey) {
+        try {
+            return runtime.mayInform(poolKey);
+        } catch (GateRefusedException e) {
+            if (e.getCause() instanceof ApiError a && a.status != 403) throw a;   // not decided: no refusal
+            return false;
+        }
     }
 
     /** A model's state with its download's: downloading, unless loaded or loading; or saying why its last one failed. */
@@ -1031,14 +1206,12 @@ final class ProviderEngines implements Engines {
      * {@link ApiError#download} says.
      */
     @Override public Download download(String model) {
-        requireRoute(model);
-        if (reranker == null && models.use(model.strip()) == Capability.RERANK
-                && (ModelRef.tryParse(model.strip()).isPresent() || ModelCatalog.byName(model.strip()).isPresent()))
-            checkReranker(ModelCatalog.byName(model.strip()).map(ModelSet::id).orElse(model.strip()));
+        requireFillable(model);
         Downloads.Download d;
         try { d = runtime.download(model); }
         catch (IllegalArgumentException e) { throw apiError(e); }
         catch (java.io.IOException e) { throw ApiError.download(e); }
+        catch (UncheckedIOException e) { throw ApiError.download(e.getCause()); }   // the Hub, resolving it for the gate
         String id = d != null ? d.set().id() : runtime.downloadId(model);
         Listed l = listedNow(id);
         if (l == null) {   // not listed yet: a reference downloaded meanwhile, before the runtime marked it requested
@@ -1046,6 +1219,18 @@ final class ProviderEngines implements Engines {
             l = listed(id, use, pooled());
         }
         return new Download(l, d != null);
+    }
+
+    /**
+     * Refuses a model no route here serves, before anything fills the cache with it, a download's or an import's: a
+     * catalogue set of a kind no endpoint takes ({@link #requireRoute}), or a reranker by reference or by its catalogue
+     * name where nothing reranks ({@link #checkReranker}), a 400 on {@code model}.
+     */
+    private void requireFillable(String model) {
+        requireRoute(model);
+        if (reranker == null && models.use(model.strip()) == Capability.RERANK
+                && (ModelRef.tryParse(model.strip()).isPresent() || ModelCatalog.byName(model.strip()).isPresent()))
+            checkReranker(ModelCatalog.byName(model.strip()).map(ModelSet::id).orElse(model.strip()));
     }
 
     /**
@@ -1058,7 +1243,10 @@ final class ProviderEngines implements Engines {
             throw ApiError.badRequest(model + " is a path: only a catalogue alias or an org/name:TAG reference is downloaded", "model");
         requireRoute(model);
         String id = runtime.downloadId(model);
-        var stopped = runtime.downloads().cancel(id, true);
+        java.util.Optional<Downloads.Download> stopped;
+        try { stopped = runtime.cancel(id, true); }   // through the runtime: its gate, if set, decides on it
+        catch (java.io.IOException e) { throw ApiError.download(e); }
+        catch (UncheckedIOException e) { throw ApiError.download(e.getCause()); }   // the Hub, resolving it for the gate
         if (stopped.isPresent()) {
             try { stopped.get().result().handle((files, e) -> null).get(30, java.util.concurrent.TimeUnit.SECONDS); }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); }
@@ -1068,10 +1256,68 @@ final class ProviderEngines implements Engines {
         return l != null ? l : listed(id, models.use(id), pooled());   // not on disk: as one not loaded
     }
 
+    /**
+     * Through the runtime ({@link LocalRuntime#importModel}), but only a model a route here serves ({@link #requireFillable}),
+     * as a download is; its gate decides before the file is looked at. What the import refuses is a 400: a name the catalogue doesn't pin {@code model_not_importable},
+     * a file it can't read {@code invalid_path}, bytes that aren't the catalogue's {@code checksum_mismatch}, each on
+     * {@code path} but the first; the disk's and the cache's refusals as {@link ApiError#download} says (a 409
+     * {@code insufficient_disk}, a 500 {@code cache_not_writable}).
+     */
+    @Override public Imported importModel(String model, java.nio.file.Path file) {
+        requireFillable(model);
+        org.fornax4j.hub.ImportResult r;
+        try { r = runtime.importModel(model, file); }
+        catch (org.fornax4j.hub.FornaxHub.ImportPathException e) {   // looked at only once the gate let it through
+            throw new ApiError(400, "invalid_request_error", e.getMessage(), "path", FornaxServer.INVALID_PATH);
+        } catch (IllegalArgumentException e) {
+            throw new ApiError(400, "invalid_request_error", e.getMessage(), null, NOT_IMPORTABLE);
+        } catch (org.fornax4j.hub.HubException e) {
+            if (e.reason() == org.fornax4j.hub.HubException.Reason.CHECKSUM_MISMATCH)
+                throw new ApiError(400, "invalid_request_error", e.getMessage(), "path", "checksum_mismatch");
+            throw ApiError.download(e);
+        } catch (java.io.IOException e) { throw ApiError.download(e); }
+        catch (UncheckedIOException e) { throw ApiError.download(e.getCause()); }   // the disk, resolving it for the gate
+        String id = r.set().id();
+        Listed l = listedNow(id);
+        return new Imported(l != null ? l : listed(id, models.use(id), pooled()), r.outcome(), r.message());
+    }
+
     /** The model by id as {@link #models} lists it now, or null. */
     private Listed listedNow(String id) {
         for (Listed l : models()) if (l.id().equals(id)) return l;
         return null;
+    }
+
+    /**
+     * The pool's models loading ({@code load}) or in use (the use's kind, {@link #kind}), and the downloads running
+     * ({@code download}), by their models' ids: what a stop waiting for idle waits for besides the server's requests.
+     */
+    @Override public List<Underway> underway() {
+        List<Underway> out = new ArrayList<>();
+        for (ModelPool.Entry e : pool.entries()) {
+            if (!e.loading() && !e.inUse()) continue;
+            String key = e.key();
+            int colon = key.indexOf(':');
+            String use = colon < 0 ? "" : key.substring(0, colon), id = key.substring(colon + 1);
+            out.add(new Underway(e.loading() ? "load" : kind(use), id));
+        }
+        for (Downloads.Status d : runtime.downloads().statuses())
+            if (!d.failed()) out.add(new Underway("download", d.id()));
+        return out;
+    }
+
+    /** What {@code waiting_for} calls a call on a model pooled for {@code use} (a {@link Capability}'s name). */
+    static String kind(String use) {
+        return switch (use) {
+            case "EMBEDDING" -> "embed";
+            case "IMAGE" -> "image";
+            case "IMAGE_EDIT" -> "image_edit";
+            case "TRANSCRIPTION" -> "transcription";
+            case "SONG" -> "song";
+            case "DETECTION" -> "detection";
+            case "DECIDE" -> "decide";
+            default -> use.toLowerCase(Locale.ROOT);   // chat, rerank, speech, stems, video
+        };
     }
 
     /** The pool's models by key: one that isn't there is not loaded. */
@@ -1088,7 +1334,7 @@ final class ProviderEngines implements Engines {
      * model's voices ({@link LocalRuntime#voices}), and how far a load under way has got.
      */
     private Listed listed(String id, Capability use, Map<String, ModelPool.Entry> pooled) {
-        ModelPool.Entry e = pooled.get(LocalModels.key(use, id));
+        ModelPool.Entry e = pooled.get(runtime.poolKey(LocalModels.key(use, id)));   // a name sharing another's load
         var info = LocalRuntime.info(id, use, Set.of(), e, runtime.sizes(id, use), runtime.contexts(id, use));
         State state = switch (info.state()) {
             case LOADED -> State.LOADED;
@@ -1096,7 +1342,8 @@ final class ProviderEngines implements Engines {
             case NOT_LOADED, DOWNLOADING -> State.NOT_LOADED;   // the pool's: a download is told apart in models()
         };
         return new Listed(id, info.kind(), state, runtime.facts(id, use), capabilities(id, use), info.residentBytes(),
-                info.sizeBytes(), info.diskBytes(), info.pinned(), info.contextLength(), runtime.voices(id, use));
+                info.sizeBytes(), info.diskBytes(), info.pinned(), info.contextLength(), runtime.voices(id, use),
+                info.runsOn());
     }
 
     // ---- load, unload, pin ----
@@ -1104,7 +1351,8 @@ final class ProviderEngines implements Engines {
     /**
      * Through the runtime ({@link LocalRuntime#manage}), as fornax-api's {@code Fornax.load} and the rest do in-process:
      * a model loads as a request's load does (its provider's loader, size and slots, its "loading" state and log lines),
-     * but strictly, nothing unloaded to make room, and only if it is on disk and a route here runs it
+     * making room as it does (idle unpinned models unloaded, least recently used first), and only if it is on disk and
+     * a route here runs it
      * ({@link #runnable}). What the lookup or the load refuses is a 404 or a 400, as for a request ({@link #apiError}).
      * A model named by Hub reference that loads or pins, and that the server wasn't started with, is served from then on
      * as one downloaded by the route is ({@link LocalRuntime#requested}): listed once unloaded, and kept for the next
@@ -1113,7 +1361,7 @@ final class ProviderEngines implements Engines {
     @Override public Listed manage(String model, LocalProvider.Action action, int contextLength) {
         requireRoute(model);
         Found f;
-        try { f = runtime.manage(model, action, contextLength, this::runnable); }
+        try { f = runtime.manage(model, action, contextLength); }
         catch (IllegalArgumentException | ContextMismatchException e) { throw apiError(e); }
         if ((action == LocalProvider.Action.LOAD || action == LocalProvider.Action.PIN) && SavedRequested.keeps(f.id())
                 && !startedWith(f.id()))
@@ -1135,7 +1383,7 @@ final class ProviderEngines implements Engines {
      */
     @Override public List<ContextEstimate> estimate(String model, List<Integer> contextLengths) {
         requireRoute(model);
-        try { return runtime.estimate(model, contextLengths, this::runnable); }
+        try { return runtime.estimate(model, contextLengths); }
         catch (IllegalArgumentException e) { throw apiError(e); }
     }
 
@@ -1143,15 +1391,29 @@ final class ProviderEngines implements Engines {
         try {
             Capability use = models.use(model);
             return runtime.defaultContextLength(models.canonical(model, use), use);
+        } catch (GateRefusedException e) { throw e;   // refused: not "no context"
         } catch (RuntimeException e) { return -1; }   // a name that names nothing has no context
     }
 
     @Override public boolean pinned(String model) {
+        ModelPool.Entry e = pooled(model);
+        return e != null && e.pinned();
+    }
+
+    @Override public boolean loaded(String model) {
+        ModelPool.Entry e = pooled(model);
+        return e != null && (e.loaded() || e.loading());
+    }
+
+    /**
+     * The pool's entry for the model, by its use and canonical id, as {@link #pinned} and {@link #loaded} look it up:
+     * nothing listed or decided. Null for one the pool hasn't, and for a name that names nothing.
+     */
+    private ModelPool.Entry pooled(String model) {
         try {
             Capability use = models.use(model);
-            ModelPool.Entry e = pooled().get(LocalModels.key(use, models.canonical(model, use)));
-            return e != null && e.pinned();
-        } catch (RuntimeException e) { return false; }   // a name that names nothing isn't pinned
+            return pooled().get(runtime.poolKey(LocalModels.key(use, models.canonical(model, use))));
+        } catch (RuntimeException e) { return null; }   // a name that names nothing isn't pooled
     }
 
     @Override public String canonical(String model) {
@@ -1280,6 +1542,7 @@ final class ProviderEngines implements Engines {
         if (e instanceof ContextLengthException c) return ApiError.contextLength(c);
         if (e instanceof ContextMismatchException c) return ApiError.contextMismatch(c);
         if (e instanceof IllegalArgumentException) return ApiError.badRequest(e.getMessage(), "model");
+        if (e instanceof GateRefusedException) return e;   // a refusal, as it is: an IllegalStateException, but no fault
         if (e instanceof UncheckedIOException || e instanceof IllegalStateException) return ApiError.server(e);
         return e;
     }

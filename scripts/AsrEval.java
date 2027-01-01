@@ -19,9 +19,9 @@ import java.util.function.Function;
  * speech-to-text guide come from it.
  *
  * <pre>
- * ./gradlew :fornax-api:jar :fornax-core:jar :fornax-llama:jar :fornax-whisper:jar
+ * ./gradlew :fornax-api:jar :fornax-gpu-arbiter:jar :fornax-core:jar :fornax-llama:jar :fornax-whisper:jar
  * java --enable-native-access=ALL-UNNAMED -Dfornax.library.path=$PWD/build/native/linux-x86_64-vulkan \
- *     -cp fornax-api/build/libs/fornax-api-VERSION.jar:fornax-core/build/libs/fornax-core-VERSION.jar:fornax-llama/build/libs/fornax-llama-VERSION.jar:fornax-whisper/build/libs/fornax-whisper-VERSION.jar \
+ *     -cp fornax-api/build/libs/fornax-api-VERSION.jar:fornax-gpu-arbiter/build/libs/fornax-gpu-arbiter-VERSION.jar:fornax-core/build/libs/fornax-core-VERSION.jar:fornax-llama/build/libs/fornax-llama-VERSION.jar:fornax-whisper/build/libs/fornax-whisper-VERSION.jar \
  *     scripts/AsrEval.java whisper large-v3-turbo [BEAM]
  * java ... scripts/AsrEval.java llama qwen3-asr-0.6b|qwen3-asr-1.7b
  * </pre>

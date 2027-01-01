@@ -1,4 +1,4 @@
-# For log.sh: a made-up, tiny llama-architecture GGUF (one layer of 8, random weights, a vocabulary of the 256 bytes and a
+# For log.sh and timings.sh: a made-up, tiny llama-architecture GGUF (one layer of 8, random weights, a vocabulary of the 256 bytes and a
 # few more) with the given chat template, which llama.cpp loads in a moment on the CPU and can chat with; or, with
 # --acestep-dit, a made-up acestep DiT that acestep.cpp opens (its config and a silent latent, no weights); or, with
 # --yue2-lm, a made-up yue2 LM that yue2.cpp opens (a tokenizer, no weights). Needs numpy.

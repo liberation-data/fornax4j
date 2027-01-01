@@ -10,7 +10,7 @@ import java.util.Optional;
  * songs, stems) before background work (an index built while nobody waits for it). Each kind of call has its class by
  * default; a caller may lower its calls' class for a while ({@link #where}), never raise it, so that work nobody waits
  * for makes way for work someone does. In-process, Fornax4j's GPU gate schedules by it ({@code GpuGate} in
- * fornax-core, and "Sharing the GPU" in the model pool guide); a {@link RemoteServer} sends it as the
+ * fornax-gpu-arbiter, and "Sharing the GPU" in the model pool guide); a {@link RemoteServer} sends it as the
  * {@value #HEADER} header, for the server to do the same.
  */
 public enum Priority {

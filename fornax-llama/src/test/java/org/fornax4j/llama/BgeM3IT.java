@@ -1,5 +1,6 @@
 package org.fornax4j.llama;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -23,6 +24,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * is for: a sentence and its translations embed close together, and unrelated sentences, in any of the languages,
  * don't. It prints each pair's cosines.
  */
+@Models("bge-m3")
 class BgeM3IT {
     static final Weights W = Weights.BGE_M3;
     static LlamaModel model;

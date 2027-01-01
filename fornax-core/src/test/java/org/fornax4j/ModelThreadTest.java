@@ -530,6 +530,41 @@ class ModelThreadTest {
         }
     }
 
+    /**
+     * A call runs with its caller's CallScope key bound, on whichever thread runs it: the calling thread's for run, the
+     * submitting thread's for submit and a streamed submit, and for a publisher the key where it was made, though it
+     * is subscribed to elsewhere; nothing bound stays nothing (#1130).
+     */
+    @Test
+    void aCallRunsWithItsCallersKeyBound() throws Exception {
+        var ada = org.fornax4j.internal.CallScope.of("test", "ada-model-thread");
+        var bob = org.fornax4j.internal.CallScope.of("test", "bob-model-thread");
+        try (var t = new ModelThread("fake", () -> {})) {
+            assertSame(ada, org.fornax4j.internal.CallScope.call(ada, () -> t.run(call -> org.fornax4j.internal.CallScope.key())));
+            assertSame(ada, org.fornax4j.internal.CallScope.call(ada,
+                    () -> t.submit(call -> org.fornax4j.internal.CallScope.key())).join());
+            assertSame(bob, org.fornax4j.internal.CallScope.call(bob,
+                    () -> t.submit(call -> org.fornax4j.internal.CallScope.key())).join(), "each call its own");
+            assertNull(t.submit(call -> org.fornax4j.internal.CallScope.key()).join(), "none bound");
+            List<Object> seen = Collections.synchronizedList(new ArrayList<>());
+            var r = new Recorder();
+            org.fornax4j.internal.CallScope.call(bob, () -> t.<String, Integer>submit((call, sink) -> {
+                seen.add(org.fornax4j.internal.CallScope.key());
+                return generate(call, 1, sink);
+            }, r)).join();
+            assertEquals(List.of(bob), seen);
+            Flow.Publisher<String> p = org.fornax4j.internal.CallScope.call(ada, () -> t.<String>publisher((call, sink) -> {
+                seen.add(org.fornax4j.internal.CallScope.key());
+                return generate(call, 1, sink);
+            }));
+            var later = new Recorder();
+            CompletableFuture.runAsync(() -> org.fornax4j.internal.CallScope.run(bob, () -> p.subscribe(later))).join();
+            assertTrue(later.await());
+            assertEquals(List.of(bob, ada), seen, "the publisher's maker's, not its subscriber's");
+            assertNull(org.fornax4j.internal.CallScope.key());
+        }
+    }
+
     @Test
     void joinUnwrapsToCompletionException() {
         try (var t = new ModelThread("fake", () -> {})) {

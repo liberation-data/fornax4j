@@ -75,12 +75,12 @@ std::vector<float> sound(int64_t frames, int rate, int channels) {
 
 int llama(char ** f) {
     typedef void * H;
-    auto create = sym<H (*)(const char *, int, int)>("fornax_llama_create");
+    auto create = sym<H (*)(const char *, int, int, int)>("fornax_llama_create");
     auto complete = sym<int (*)(H, const char *, int, float, float, float, uint32_t, void *, void *, char **, int *, int *)>("fornax_llama_complete");
     auto err = sym<const char * (*)()>("fornax_llama_last_error");
     auto ffree = sym<void (*)(void *)>("fornax_llama_free");
     auto destroy = sym<void (*)(H)>("fornax_llama_destroy");
-    H h = create(f[0], -1, 512);
+    H h = create(f[0], -1, 512, 1);
     if (!h) { printf("create: %s\n", err()); return 2; }
     int r = judge("llama", 17, calls(12), [&](std::string & e) {
         char unset = 0, * text = &unset;  // the call sets it, a refused one too

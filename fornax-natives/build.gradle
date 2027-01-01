@@ -6,7 +6,12 @@ plugins { id 'java-platform' }
 // Gradle Module Metadata would describe a platform with no dependencies; without it Gradle reads the POM.
 tasks.withType(GenerateModuleMetadata).configureEach { enabled = false }
 
-// The profiles, one per platform this build publishes a natives jar for: root build.gradle's hostProfiles, which
-// fornax-onnxruntime's POM uses too.
+// The profiles, one per OS and arch this build publishes a natives jar for: root build.gradle's hostProfiles, which
+// fornax-onnxruntime's POM uses too. Where there are several backends for one (Windows' Vulkan and CPU builds), it takes
+// the one fornax-core's BundledNatives prefers (its BACKENDS order), as Maven would otherwise bring in both; an app
+// names the other jar itself.
 // The jars are at their own version (natives.properties' artifact.version, #795); this POM is at Fornax4j's.
-ext.nativesProfiles = { Node project -> rootProject.hostProfiles(project, 'fornax-natives-', gradle.nativePlatforms, rootProject.nativesJarVersion) }
+def preferred = ['metal', 'cuda', 'hip', 'vulkan', 'cpu']
+def rank = { String platform -> def i = preferred.indexOf(platform.split('-', 3)[2]); i < 0 ? preferred.size() : i }
+def hostPlatforms = gradle.nativePlatforms.groupBy { it.split('-').take(2).join('-') }.values().collect { it.min(rank) }
+ext.nativesProfiles = { Node project -> rootProject.hostProfiles(project, 'fornax-natives-', hostPlatforms, rootProject.nativesJarVersion) }

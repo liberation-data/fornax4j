@@ -25,7 +25,9 @@ interface ModelListing {
      * {@code maxContextLength} (the window it was trained for; null where unknown), {@code residentBytes}, what it
      * holds of memory while loading or loaded (on this computer's side the pool's estimate of it, its variants with
      * another text encoder included; on a server's what the server says, KV cache included; 0 when it holds nothing,
-     * and from a server that doesn't say); on a server's side also {@code download}: null,
+     * and from a server that doesn't say), {@code runsOn}, where it runs while loaded ({@code cpu} or {@code gpu},
+     * #1436: the CPU badge's; null while not loaded, and from a server that doesn't say); on a server's side also
+     * {@code download}: null,
      * {@code {state: downloading, progress}} or {@code {state: failed, code,
      * message, failure}}, failure in a download's error event's shape), with this computer's {@code budgetBytes},
      * {@code loadedBytes}, {@code gpu} and {@code stubs};
@@ -49,8 +51,7 @@ interface ModelListing {
      * {@code loadSeconds} where it was timed, and on a server's side {@code pinned}, {@code underway} (true when the
      * server hadn't answered in time, its load going on there) and {@code server}. Nothing is downloaded.
      *
-     * @throws IllegalArgumentException for an id this side can't know (on a server's side, one of a kind it doesn't
-     *                                  list, video)
+     * @throws IllegalArgumentException for an id this side can't know
      * @throws Placement.InvalidServer  on a server's side, for a model it doesn't list ready to load
      */
     default Map<String, Object> load(String id) { return load(id, 0); }
@@ -88,8 +89,10 @@ interface ModelListing {
      * whole), {@code availableBytes} (what is free of it for this model, counting it unloaded) and, where it doesn't fit,
      * {@code reason}: {@code context_too_large} or {@code insufficient_memory}. A server's also says how a pin with the
      * size is weighed, its pin cap with it: {@code pinFits}, {@code pinReason} ({@code pin_cap_exceeded} too),
-     * {@code pinCapBytes} and {@code pinnedBytes}; this computer's says none, as Studio pins on a server alone. Nothing
-     * is loaded.
+     * {@code pinCapBytes} and {@code pinnedBytes}; this computer's says none, as Studio pins on a server alone. A
+     * server's leaves out each of {@code budgetBytes}, {@code availableBytes}, {@code pinCapBytes} and
+     * {@code pinnedBytes} the server didn't say, as for a caller its access policy doesn't let observe it. Nothing is
+     * loaded.
      *
      * @throws IllegalArgumentException for an id this side can't know, no size, more than {@link #MAX_ESTIMATES}, or one
      *                                  below 1

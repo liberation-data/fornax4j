@@ -210,6 +210,16 @@ class StandInsTest {
         assertTrue(e.getMessage().contains("[qwen3-4b]"), e.getMessage());
     }
 
+    /** Rules need the server's own engines: the refusal says where a plugin's test finds engines that do. */
+    @Test void standInsWithAnAllowedModelsFileAreRefusedNamingTestEngines() throws Exception {
+        Path allowed = java.nio.file.Files.writeString(dir.resolve("allowed.txt"), "qwen3-0.6b\n");
+        java.nio.file.Files.setPosixFilePermissions(allowed, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+        var b = FornaxServer.builder().port(0).log(logged::add).standIn(ears).allowedModels(allowed);
+        var e = assertThrows(IllegalArgumentException.class, b::build);
+        assertTrue(e.getMessage().contains("needs the server's own engines"), e.getMessage());
+        assertTrue(e.getMessage().contains("TestEngines"), e.getMessage());
+    }
+
     @Test void standInsNeedNoJitLlmRuntime() throws Exception {
         String sdk = System.getProperty("fornax.tornadovm.home");
         System.setProperty("fornax.tornadovm.home", dir.resolve("no-sdk").toString());

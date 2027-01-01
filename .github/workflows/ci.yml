@@ -43,13 +43,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-java@v6
+      # The last one set up is JAVA_HOME. 22 is what the jars are compiled for (options.release in build.gradle). Both are
+      # pinned in .github/jdk-pins.txt (#1288).
+      - uses: ./.github/actions/setup-jdk
         with:
-          distribution: temurin
-          # The last one listed is JAVA_HOME. 22 is what the jars are compiled for (options.release in build.gradle).
-          java-version: |
-            22
-            25
+          version: 22
+      - uses: ./.github/actions/setup-jdk
+        with:
+          version: 25
 
       # Gradle's plugins and dependencies from earlier runs. Unlike setup-java's cache, which restores only on an exact
       # match of the build files' hash, this restores the nearest earlier one, so a PR that changes a build file doesn't
@@ -61,12 +62,50 @@ jobs:
       - name: Check install.sh
         run: shellcheck website/public/install.sh
 
+      # The shells InstallScriptTest runs install.sh with besides bash, which FORNAX_TEST_ALL_SHELLS makes it fail on
+      # when missing, rather than skip; dash is already Ubuntu's sh. And minisign, for minisign-sign-test.sh below.
+      - name: Install the shells install.sh is tested with
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zsh busybox mksh minisign > /dev/null
+          echo FORNAX_TEST_ALL_SHELLS=1 >> "$GITHUB_ENV"
+
       # How the release decides whether to build ONNX Runtime's and ffmpeg's jars or take Maven Central's (#793, #894),
       # against a made-up Central. The release runs it with no chance to try it first.
       - name: Test the release's natives check
         run: |
-          shellcheck -S warning scripts/natives-central.sh scripts/natives-central-test.sh
+          shellcheck -S warning -x scripts/natives-central.sh scripts/natives-central-test.sh
           scripts/natives-central-test.sh
+
+      # The checks the natives builds run on what they built (release.yml's natives job, linux-natives.yml): every
+      # engine's library there with what Java binds and nothing missing that it needs (natives-check.sh, on libraries
+      # the C compiler makes here), and loaded from Java with a model run, the Vulkan build refused with no GPU and then
+      # on lavapipe (natives-smoke.sh, with a stand-in java). The natives workflows run them on real builds.
+      - name: Test the natives checks
+        run: |
+          shellcheck -S warning .github/scripts/natives-check.sh .github/scripts/natives-check-test.sh \
+            .github/scripts/natives-smoke.sh .github/scripts/natives-smoke-test.sh
+          .github/scripts/natives-check-test.sh
+          .github/scripts/natives-smoke-test.sh
+
+      # The release manifest the publish job writes for the fornax-cli downloads (#1378), on a made-up release folder.
+      - name: Test the release manifest
+        run: |
+          shellcheck -S warning scripts/release-manifest.sh scripts/release-manifest-test.sh
+          scripts/release-manifest-test.sh
+
+      # test-on-mac.sh's exit status (#1472): the tests' own, or 4 when copying the reports back fails, against a
+      # stand-in ssh. It reaches no Mac.
+      - name: Test test-on-mac.sh
+        run: |
+          shellcheck -S warning scripts/test-on-mac.sh scripts/test-on-mac-test.sh
+          scripts/test-on-mac-test.sh
+
+      # The check that fails a published jar or the CLI's distribution holding a test-only provider (#1261), against
+      # jars made up here. The build runs the real one (:fornax-cli:checkPublishedJars, part of check and every publish).
+      - name: Test the published jars' check
+        run: |
+          shellcheck -S warning scripts/published-jars-test.sh
+          scripts/published-jars-test.sh
 
       # The check that fails an ffmpeg build holding anything but the LGPL-only allowlist (#894), against made-up probe
       # reports, and the configure flags the allowlist makes. Needs no ffmpeg build; the ffmpeg workflow runs the real one.
@@ -75,25 +114,119 @@ jobs:
           shellcheck -S warning native/ffmpeg/build.sh native/ffmpeg/build-test.sh fornax-av/src/test/resources/org/fornax4j/av/make-fixtures.sh
           native/ffmpeg/build-test.sh
 
-      # The probe that check, the release's publish and verify-central (and plugin.yml) ask whether a version is on
-      # Maven Central, against a local server that throttles: Retry-After honoured, a backoff without it, one host only,
-      # and the limits on waiting. Then verify-central's wait, which polls one file at a time and backs off.
-      - name: Test the Maven Central probe
+      # The lookup of winpthreads' licence, which the Windows DLLs of native/build.sh and native/ffmpeg/build.sh link in
+      # (#896), against a made-up MSYS2 toolchain, and native/build.sh run as on Windows with no engines to build.
+      # The Windows natives workflow builds the real ones and their jars.
+      - name: Test the winpthreads licence lookup
         run: |
-          shellcheck -S warning .github/scripts/on-central.sh .github/scripts/on-central-test.sh \
-              .github/scripts/central-wait.sh .github/scripts/central-wait-test.sh
-          .github/scripts/on-central-test.sh
-          .github/scripts/central-wait-test.sh
+          shellcheck -S warning -x native/winpthreads.sh native/winpthreads-test.sh
+          native/winpthreads-test.sh
 
-      # The release's publishing (#923): the signed bundle onto a stand-in for maven.liberation-data.com (published once,
-      # pruned to the latest release, Drivine's files left alone), and to a made-up Central Portal (validated, 429s
-      # waited out, a failed deployment, a re-run that waits on its earlier upload).
+      # How scripts/gpu-tests.sh sizes a model the catalogue hasn't got by asking the Hub (#1335), against a made-up curl:
+      # the headers of each answer of a redirect chain, the token never on a command line. The rest of it needs a GPU.
+      - name: Test the GPU test script's Hub sizes
+        run: |
+          shellcheck -S warning scripts/gpu-tests.sh scripts/gpu-tests-test.sh
+          scripts/gpu-tests-test.sh
+
+      # Everything the release (and plugin.yml) asks Maven Central and the Central Portal, and its one upload
+      # (.github/scripts/central.sh, #823, #923, #1126), against a local server that throttles, errs, stalls, talks
+      # garbage and puts workflow commands in its bodies: a definite answer or couldn't tell, never a guess; one upload
+      # whatever is re-run; every wait bounded; no token or body in the log or on a command line. Then the lint that holds
+      # central.sh to its parse layer: nothing from outside read, and nothing raw logged, anywhere else. And the list of
+      # files the release waits for on repo1, each natives family at its own version (#1257).
+      - name: Test the release's Maven Central checks
+        run: |
+          shellcheck -S warning -x .github/scripts/central.sh .github/scripts/central-test.sh .github/scripts/central-lint-test.sh \
+            .github/scripts/central-files.sh .github/scripts/central-files-test.sh
+          .github/scripts/central-test.sh
+          .github/scripts/central-lint-test.sh
+          .github/scripts/central-files-test.sh
+
+      # The release's own repository (#923): the signed bundle onto a stand-in for maven.liberation-data.com (published
+      # once, pruned to the latest release, Drivine's files left alone).
       - name: Test the release's publishing
         run: |
-          shellcheck -S warning .github/scripts/maven-mirror.sh .github/scripts/maven-mirror-test.sh \
-              .github/scripts/central-upload.sh .github/scripts/central-upload-test.sh
+          shellcheck -S warning -x .github/scripts/maven-mirror.sh .github/scripts/maven-mirror-test.sh
           .github/scripts/maven-mirror-test.sh
-          .github/scripts/central-upload-test.sh
+
+      # The release's dependency fetch and its warm cache's key (#1165), which only a release or main runs: the key at
+      # least makes itself from this tree, in its form (flags, hash, this ISO week) with the release's restore prefixes,
+      # and the fetch's tries, waits, per-try stop and stop on a checksum failure, and the restore's classification, work
+      # on stand-ins, offline.
+      - name: Check the release's dependency fetch
+        env:
+          NAT: -Pfornax.natives.central=true
+          ORT: -Pfornax.onnxruntime.central=true
+          FF: -Pfornax.ffmpeg.central=false
+        run: |
+          shellcheck -S warning .github/scripts/release-deps.sh .github/scripts/release-deps-test.sh
+          out=$(.github/scripts/release-deps.sh key)
+          hash=$(sed -n 's/^key=release-deps-ttf-\([0-9a-f]\{64\}\)-[0-9]\{4\}w[0-9]\{2\}$/\1/p' <<< "$out")
+          [ "$out" = "key=release-deps-ttf-$hash-$(date -u +%Gw%V)
+          files=release-deps-ttf-$hash-
+          prefix=release-deps-ttf-" ] && [ -n "$hash" ] || { echo "not the key's form: $out"; exit 1; }
+          if NAT=-Pfornax.natives.central= .github/scripts/release-deps.sh key; then exit 1; fi
+          .github/scripts/release-deps-test.sh
+
+      # The wrapper runs only a Gradle whose SHA-256 is pinned (#1168): the root's and the sample's wrapper both pin it,
+      # and name the same distribution and sum, so a Gradle bump can't leave one behind.
+      - name: Check the wrappers pin Gradle's checksum
+        run: |
+          w=gradle/wrapper/gradle-wrapper.properties
+          grep -Eq '^distributionSha256Sum=[0-9a-f]{64}$' "$w" || { echo "$w pins no distributionSha256Sum"; exit 1; }
+          cmp "$w" "samples/hello-fornax/$w" || { echo "the sample's wrapper differs from the root's"; exit 1; }
+
+      # Gradle's dependency verification (#1166): every artifact a build resolves, plugins included, must be in
+      # gradle/verification-metadata.xml with its SHA-256, or the build fails. Resolved before the build, so a dependency
+      # added or bumped without regenerating the file fails here, and verification-hint.sh (tested first) says to run
+      # scripts/update-verification-metadata.sh (tested on stand-ins too). The sample, which users copy, has no file of
+      # its own and checks nothing.
+      - name: Check dependency checksums
+        run: |
+          shellcheck -S warning .github/scripts/verification-hint.sh .github/scripts/verification-hint-test.sh \
+              scripts/update-verification-metadata.sh scripts/update-verification-metadata-test.sh
+          .github/scripts/verification-hint-test.sh
+          scripts/update-verification-metadata-test.sh
+          .github/scripts/verification-hint.sh ./gradlew --no-daemon resolveDependencies
+
+      # The release's signing key in a dry run and a release (#1171): a throwaway key, never the release's, in a dry
+      # run; the release key or a failure in a release; and every signature checked against the one it should be
+      - name: Test the release's signing key
+        run: |
+          shellcheck -S warning .github/scripts/signing-key.sh .github/scripts/signing-key-test.sh
+          .github/scripts/signing-key-test.sh
+
+      # The release's minisign signing (#1378), the same way: a throwaway key in a dry run, the release key or a failure
+      # in a release, every signature checked against fornax4j-release.pub, with Ubuntu's minisign, as the release's
+      - name: Test the release's minisign signing
+        run: |
+          shellcheck -S warning .github/scripts/minisign-sign.sh .github/scripts/minisign-sign-test.sh
+          .github/scripts/minisign-sign-test.sh
+
+      # The Central Portal token (#1170) and the signing key (#1171) are the release environment's alone: no job outside
+      # it reads them, and the publish job, outside it on a dry run, reads them only in a form empty then. The check
+      # parses the workflows with PyYAML: the runner's, else Ubuntu's own package (never pip).
+      - name: Check the release environment's secrets stay in it
+        run: |
+          python3 -I -c 'import yaml' 2> /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q python3-yaml; }
+          shellcheck -S warning .github/scripts/secrets-scope-test.sh
+          .github/scripts/secrets-scope-test.sh
+
+      # Every workflow's JDK is pinned by exact build and SHA-256 (#1288) and comes through .github/actions/setup-jdk.
+      # The check parses the workflows and local actions with PyYAML, as the step above: every setup-jdk step's major is
+      # pinned for each platform its job runs on, and every pin is used; .github/jdk-pins.txt is well-formed;
+      # actions/setup-java appears only in setup-jdk, as jdkfile; every other action is local (composite, under
+      # .github/actions) or on the check's ACTIONS list; and no job uses docker://, container:, services: or a reusable
+      # workflow from outside .github/workflows. env: JAVA_HOME* and a few JDK installs in run: steps and msys2's
+      # package lists are tripwires. It catches drift, not a hostile change: what other actions and steps do is code
+      # review's job (#1303, #1304).
+      - name: Check each workflow's JDK is pinned
+        run: |
+          python3 -I -c 'import yaml' 2> /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q python3-yaml; }
+          shellcheck -S warning .github/scripts/jdk-pins-check-test.sh
+          .github/scripts/jdk-pins-check-test.sh
+          python3 -I .github/scripts/jdk-pins-check.py
 
       # The format check (.editorconfig, and the spotless block in build.gradle): unused imports, tab indents, trailing
       # whitespace and final newlines. First, so a formatting slip fails in seconds, by name. `build` runs it again as
@@ -132,7 +265,7 @@ jobs:
           repo="$RUNNER_TEMP/m2/org/fornax4j"
           # the natives jar at natives.properties' artifact.version, not this build's (#795)
           nat=$(sed -n 's/^artifact\.version=//p' native/natives.properties)
-          for av in fornax fornax-api fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-server fornax-cli \
+          for av in fornax fornax-api fornax-gpu-arbiter fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-server fornax-cli \
                     "fornax-natives-linux-x86_64-vulkan@$nat"; do
             a=${av%@*} v=$VERSION; [ "$av" = "$a" ] || v=${av#*@}
             for f in "$a-$v.pom" "$a-$v.jar" "$a-$v-sources.jar" "$a-$v-javadoc.jar"; do
@@ -140,6 +273,10 @@ jobs:
               [ -f "$repo/$a/$v/$f.asc" ] || { echo "::error::$f was not signed"; exit 1; }
             done
           done
+          # fornax-server's test fixtures (TestEngines, #1121), for plugins' tests: its jar beside the module's
+          f="fornax-server-$VERSION-test-fixtures.jar"
+          [ -f "$repo/fornax-server/$VERSION/$f" ] || { echo "::error::$f was not built"; exit 1; }
+          [ -f "$repo/fornax-server/$VERSION/$f.asc" ] || { echo "::error::$f was not signed"; exit 1; }
           for a in fornax-bom fornax-natives; do   # POMs only
             [ -f "$repo/$a/$VERSION/$a-$VERSION.pom" ] || { echo "::error::$a-$VERSION.pom was not built"; exit 1; }
             [ -f "$repo/$a/$VERSION/$a-$VERSION.pom.asc" ] || { echo "::error::$a-$VERSION.pom was not signed"; exit 1; }
@@ -167,29 +304,73 @@ jobs:
         if: always()
         run: rm -rf "$RUNNER_TEMP/m2/org/fornax4j"
 
-  # The same tests on Java 22, what the jars are compiled for, in a job of its own beside the one above: in it, after
-  # the build, the two together ran 27–28.5 minutes of its 30, and a slower runner went past (#839).
+  # The same tests on Java 22, what the jars are compiled for, in jobs of their own beside the one above: in it, after
+  # the build, the two together ran 27–28.5 minutes of its 30, and a slower runner went past (#839). In one job of
+  # their own they grew to 28.5 minutes of its 30 in turn (#1230), so they run as two, each well inside its limit:
+  # fornax-server's tests (about 15 minutes) and every other module's (about 13).
   java22:
-    name: Test on Java 22
+    name: Test on Java 22 (${{ matrix.shard.name }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - { name: fornax-server, tasks: ":fornax-server:test" }
+          - { name: other modules, tasks: "test -x :fornax-server:test" }
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: actions/setup-java@v6
+      # Gradle runs on 25 (JAVA_HOME, the last set up); the tests on 22
+      - uses: ./.github/actions/setup-jdk
         with:
-          distribution: temurin
-          # Gradle runs on 25 (JAVA_HOME, the last listed); the tests on 22
-          java-version: |
-            22
-            25
+          version: 22
+      - uses: ./.github/actions/setup-jdk
+        with:
+          version: 25
 
       - uses: gradle/actions/setup-gradle@v6
         with:
-          # the build job's cache serves both; this one only reads it
+          # the build job's cache serves these jobs too; they only read it
           cache-read-only: true
 
+      # The shells InstallScriptTest runs install.sh with besides bash, which FORNAX_TEST_ALL_SHELLS makes it fail on
+      # when missing, as in the build job.
+      - name: Install the shells install.sh is tested with
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zsh busybox mksh > /dev/null
+          echo FORNAX_TEST_ALL_SHELLS=1 >> "$GITHUB_ENV"
+
       - name: Test on Java 22
-        run: ./gradlew --no-daemon test -Pfornax.testJdk=22 -Porg.gradle.java.installations.fromEnv=JAVA_HOME_22_X64
+        env:
+          TASKS: ${{ matrix.shard.tasks }}
+        # TASKS unquoted, to split into words: one task, or a task, -x and the task it leaves out
+        run: ./gradlew --no-daemon $TASKS -Pfornax.testJdk=22 -Porg.gradle.java.installations.fromEnv=JAVA_HOME_22_X64
+
+  # The binary-compatibility check (#1315): each module published to Maven Central against the same module of the last
+  # release there (the newest older than gradle.properties' version), with japicmp. Its log lists, module by module,
+  # each change that breaks code compiled against that release, or says there are none. A break fails it unless
+  # api-changes.txt lists it with the reason (CONTRIBUTING.md). A job of its own, beside the build's, which has little
+  # of its 30 minutes to spare; its script's own test first.
+  api-compat:
+    name: Check binary compatibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-jdk
+        with:
+          version: 25
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          # the build job's cache serves this job too; it only reads it
+          cache-read-only: true
+
+      - name: Check binary compatibility
+        run: ./gradlew --no-daemon apiCompatTest apiCompat

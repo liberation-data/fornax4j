@@ -2,6 +2,7 @@ package org.fornax4j.whisper;
 
 import org.fornax4j.ModelFailedException;
 import org.fornax4j.NativeLibrary;
+import org.fornax4j.Once;
 import org.fornax4j.SpeechProbabilities;
 
 import java.lang.foreign.Arena;
@@ -28,16 +29,26 @@ import static java.lang.foreign.ValueLayout.JAVA_INT;
  * }</pre>
  */
 public final class SileroVad implements SpeechProbabilities {
-    private static final MethodHandle CREATE = WhisperModel.LIB.function("fornax_whisper_vad_create",
-            FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT));
-    private static final MethodHandle FRAME_SAMPLES = WhisperModel.LIB.function("fornax_whisper_vad_frame_samples",
-            FunctionDescriptor.of(JAVA_INT, ADDRESS));
-    private static final MethodHandle PROBS = WhisperModel.LIB.function("fornax_whisper_vad_probs",
-            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT));
-    private static final MethodHandle RESET = WhisperModel.LIB.function("fornax_whisper_vad_reset",
-            FunctionDescriptor.ofVoid(ADDRESS));
-    private static final MethodHandle DESTROY = WhisperModel.LIB.function("fornax_whisper_vad_destroy",
-            FunctionDescriptor.of(JAVA_INT, ADDRESS));
+    /**
+     * The detector's functions in libfornax_whisper, bound on first use rather than as this class initialises: a library
+     * that can't be found or loaded fails that use, not the class, and the next use tries again ({@link Once}).
+     */
+    private static final class N {
+        final NativeLibrary lib = WhisperModel.library();
+        final MethodHandle create = lib.function("fornax_whisper_vad_create",
+                FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT));
+        final MethodHandle frameSamples = lib.function("fornax_whisper_vad_frame_samples",
+                FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        final MethodHandle probs = lib.function("fornax_whisper_vad_probs",
+                FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT));
+        final MethodHandle reset = lib.function("fornax_whisper_vad_reset",
+                FunctionDescriptor.ofVoid(ADDRESS));
+        final MethodHandle destroy = lib.function("fornax_whisper_vad_destroy",
+                FunctionDescriptor.of(JAVA_INT, ADDRESS));
+    }
+    private static final Once<N> NATIVE = new Once<>(N::new);
+
+    private static N n() { return NATIVE.get(); }
 
     /**
      * What one detector holds, held against the budget with the stream it serves: its weights (under 1 MB), its graph
@@ -62,10 +73,10 @@ public final class SileroVad implements SpeechProbabilities {
      */
     public SileroVad(String modelPath) {
         try (Arena a = Arena.ofConfined()) {
-            handle = (MemorySegment) CREATE.invokeExact(NativeLibrary.cString(a, modelPath), THREADS);
+            handle = (MemorySegment) n().create.invokeExact(NativeLibrary.cString(a, modelPath), THREADS);
             if (handle.equals(MemorySegment.NULL)) throw new IllegalStateException("fornax_whisper_vad_create: " + WhisperModel.error());
-            frame = (int) FRAME_SAMPLES.invokeExact(handle);
-        } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+            frame = (int) n().frameSamples.invokeExact(handle);
+        } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         rest = new float[frame];
     }
 
@@ -95,20 +106,20 @@ public final class SileroVad implements SpeechProbabilities {
             MemorySegment in = a.allocate(JAVA_FLOAT, whole), out = a.allocate(JAVA_FLOAT, frames);
             MemorySegment.copy(rest, 0, in, JAVA_FLOAT, 0, restLength);
             MemorySegment.copy(pcm16k, 0, in, JAVA_FLOAT, (long) restLength * Float.BYTES, whole - restLength);
-            int n = (int) PROBS.invokeExact(handle, in, whole, out, frames);
+            int n = (int) n().probs.invokeExact(handle, in, whole, out, frames);
             if (n == WhisperModel.DEAD) throw new ModelFailedException("the voice detector failed (rc=" + n + "): " + WhisperModel.error());
             if (n != frames) throw new IllegalStateException("voice detection failed (rc=" + n + "): " + WhisperModel.error());
             int left = total - whole;
             System.arraycopy(pcm16k, pcm16k.length - left, rest, 0, left);
             restLength = left;
             return out.toArray(JAVA_FLOAT);
-        } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+        } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
     /** Back to where it started: the next sample is heard as a stream's first, and any part frame kept is dropped. */
     public void reset() {
         if (closed) throw new IllegalStateException("the voice detector is closed");
-        try { RESET.invokeExact(handle); } catch (Throwable t) { throw new RuntimeException(t); }
+        try { n().reset.invokeExact(handle); } catch (Throwable t) { throw new RuntimeException(t); }
         Arrays.fill(rest, 0, restLength, 0f);
         restLength = 0;
     }
@@ -118,7 +129,7 @@ public final class SileroVad implements SpeechProbabilities {
         if (closed) return;
         closed = true;
         int rc;
-        try { rc = (int) DESTROY.invokeExact(handle); } catch (Throwable t) { throw new RuntimeException(t); }
+        try { rc = (int) n().destroy.invokeExact(handle); } catch (Throwable t) { throw new RuntimeException(t); }
         if (rc != 0) throw new IllegalStateException("fornax_whisper_vad_destroy (rc=" + rc + "): " + WhisperModel.error());
     }
 }

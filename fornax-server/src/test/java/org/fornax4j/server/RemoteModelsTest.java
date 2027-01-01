@@ -38,7 +38,7 @@ class RemoteModelsTest extends ModelsContract {
 
     @Override Fornax open(LocalRuntime.Settings settings, MemoryReader machine) throws Exception {
         LocalProvider.Factory factory = (config, shared) -> {
-            var f = new ProviderEnginesTest.Fake(shared);
+            var f = new Fake(shared);
             made(f);
             return f;
         };
@@ -221,7 +221,7 @@ class RemoteModelsTest extends ModelsContract {
             assertEquals(2, detections.size(), found.body());
             for (int i = 0; i < 2; i++) {
                 var d = Json.map(detections.get(i));
-                assertEquals(ProviderEnginesTest.Fake.NAMED.get(i), d.get("label"));
+                assertEquals(Fake.NAMED.get(i), d.get("label"));
                 assertTrue(d.containsKey("score") && d.get("score") == null, found.body());
                 assertEquals(List.of(0.0, 0.0, 64.0, 48.0), d.get("box"));
             }

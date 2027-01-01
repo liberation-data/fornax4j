@@ -6,6 +6,7 @@ import org.fornax4j.Audio;
 import org.fornax4j.LocalRuntime;
 import org.fornax4j.acestep.AceStepModel;
 import org.fornax4j.acestep.AceStepProvider;
+import org.fornax4j.api.ServerDiscovery;
 import org.fornax4j.api.internal.Requests;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.HubException;
@@ -14,6 +15,7 @@ import org.fornax4j.hub.ModelFolders;
 import org.fornax4j.hub.ModelSet;
 import org.fornax4j.hub.ModelSet.Kind;
 import org.fornax4j.llama.LlamaModel.Options;
+import org.fornax4j.server.FornaxServer;
 import org.fornax4j.yue2.Yue2Model;
 import org.fornax4j.yue2.Yue2Provider;
 
@@ -26,6 +28,7 @@ import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -91,6 +94,10 @@ class CommandsTest {
         assertEquals(2, run("song", "ace-step-turbo", "folk", "--out", tmp.resolve("a.mp3").toString()));
         assertEquals(2, run("speak", "--list-voices", "hello"));
         assertEquals(2, run("speak", "hello", "--out", tmp.resolve("a.mp3").toString()));
+        for (String speed : List.of("0", "-1", "0.2", "4.5", "5", "NaN", "Infinity", "fast")) {   // before any model is fetched
+            assertEquals(2, run("speak", "hello", "--speed", speed, "--out", tmp.toString()), speed);
+            assertTrue(err.toString().contains("--speed must be"), speed + ": " + err);
+        }
         assertEquals(2, run("transcribe"));
         assertEquals(2, run("transcribe", "a.wav", "b.wav"));
         assertEquals(2, run("see"));
@@ -356,7 +363,7 @@ class CommandsTest {
             // --vad fetches the Whisper model it runs with first
             String fetched = m.kind() == Kind.VAD ? Transcribe.MODEL : m.id();
             assertTrue(said.contains("[fornax] downloading " + fetched + ": "), m.id() + ": " + said);
-            assertTrue(said.contains("HF_HUB_OFFLINE is set"), m.id() + ": " + said);
+            assertTrue(said.contains("offline(true)"), m.id() + ": " + said);
         }
         assertEquals(java.util.EnumSet.allOf(Kind.class), kinds, "a set of every kind");
         assertEquals(ran, asked, "each command asked for the supplied hub, once");
@@ -396,6 +403,42 @@ class CommandsTest {
         assertTrue(err.toString().contains("--effort is low, medium or high, not max"), err.toString());
         assertTrue(See.OPTIONS.contains("effort"));
         assertTrue(See.USAGE.contains("--effort "), See.USAGE);
+    }
+
+    /**
+     * MedGemma is asked with its catalogue frequency penalty where --frequency-penalty gives none, as in-process and on a
+     * server (#835): an explicit value wins, 0 turning it off; a model with none, and a GGUF by path, are asked as given.
+     */
+    @Test
+    void medgemmaIsAskedWithItsFrequencyPenaltyUnlessOneIsGiven() {
+        assertNull(Chat.options(Args.parse(List.of(), Chat.OPTIONS, Chat.FLAGS)).frequencyPenalty());
+        assertEquals(0.5, Chat.options(Args.parse(List.of("--frequency-penalty", "0.5"), See.OPTIONS, See.FLAGS)).frequencyPenalty());
+        assertEquals(0.3, Chat.options(Args.parse(List.of("--frequency-penalty", "0.3"), Chat.OPTIONS, Chat.FLAGS)).frequencyPenalty(),
+                "read as a double: 0.3, not a float's 0.30000001192092896");
+        assertEquals(0.3, See.options(Options.DEFAULT, "medgemma-4b", false).frequencyPenalty());
+        assertEquals(0.3, Chat.forModel(Options.DEFAULT, "medgemma-4b", false).frequencyPenalty(), "fornax chat too");
+        // a default only where the engine takes one: jitllm, which refuses --frequency-penalty, is asked with none
+        assertNull(Chat.forModel(Options.DEFAULT, "medgemma-4b", false, Chat.Engine.JITLLM).frequencyPenalty());
+        assertEquals(0.3, Chat.forModel(Options.DEFAULT, "medgemma-4b", false, Chat.Engine.LLAMA_CPP).frequencyPenalty());
+        assertEquals(0.0, See.options(Options.DEFAULT.withFrequencyPenalty(0.0), "medgemma-4b", false).frequencyPenalty(), "0 is off");
+        assertEquals(0.5, See.options(Options.DEFAULT.withFrequencyPenalty(0.5), "medgemma-4b", false).frequencyPenalty());
+        assertNull(See.options(Options.DEFAULT, "qwen3-vl-4b", false).frequencyPenalty());
+        assertNull(See.options(Options.DEFAULT, null, false).frequencyPenalty(), "a GGUF by path or reference");
+        assertTrue(See.options(Options.DEFAULT, "medgemma-4b", false).thinking(), "its thinking as given");
+        assertFalse(See.options(Options.DEFAULT.withFrequencyPenalty(0.2), "ocria-1", false).thinking());
+        assertEquals(0.2, See.options(Options.DEFAULT.withFrequencyPenalty(0.2), "ocria-1", false).frequencyPenalty(),
+                "a penalty kept with thinking turned off");
+        var e = assertThrows(Args.UsageException.class,
+                () -> Chat.options(Args.parse(List.of("--frequency-penalty", "3"), Chat.OPTIONS, Chat.FLAGS)));
+        assertTrue(e.getMessage().contains("from -2 to 2"), e.getMessage());
+        for (String bad : List.of("NaN", "Infinity", "-2.01", "x")) {   // what parseDouble reads, and what it doesn't
+            var refused = assertThrows(Args.UsageException.class,
+                    () -> Chat.options(Args.parse(List.of("--frequency-penalty", bad), Chat.OPTIONS, Chat.FLAGS)), bad);
+            assertTrue(refused.getMessage().contains("--frequency-penalty"), refused.getMessage());
+        }
+        assertEquals(-2.0, Chat.options(Args.parse(List.of("--frequency-penalty", "-2"), Chat.OPTIONS, Chat.FLAGS)).frequencyPenalty());
+        assertTrue(See.USAGE.contains("--frequency-penalty F"), See.USAGE);
+        assertTrue(Chat.USAGE.contains("--frequency-penalty F"), Chat.USAGE);
     }
 
     @Test
@@ -535,14 +578,32 @@ class CommandsTest {
         assertTrue(err.toString().contains("--port must be from 0 to 65535"), err.toString());
         assertEquals(2, run("server", "--no-download-route=yes"));
         assertTrue(err.toString().contains("--no-download-route doesn't take a value"), err.toString());
+        assertEquals(2, run("server", "--warm-up", "--port", "70000"));   // a flag too
+        assertTrue(err.toString().contains("--port must be from 0 to 65535"), err.toString());
+        assertEquals(2, run("server", "--warm-up=yes"));
+        assertTrue(err.toString().contains("--warm-up doesn't take a value"), err.toString());
+        assertEquals(2, run("server", "--no-discovery", "--port", "70000"));   // a flag too
+        assertTrue(err.toString().contains("--port must be from 0 to 65535"), err.toString());
+        assertEquals(2, run("server", "--no-discovery=yes"));
+        assertTrue(err.toString().contains("--no-discovery doesn't take a value"), err.toString());
+        assertEquals(2, run("server", "--no-full-window-cache", "--port", "70000"));   // a flag too (#1043)
+        assertTrue(err.toString().contains("--port must be from 0 to 65535"), err.toString());
+        assertEquals(2, run("server", "--no-full-window-cache=yes"));
+        assertTrue(err.toString().contains("--no-full-window-cache doesn't take a value"), err.toString());
+        assertEquals(2, run("chat", "qwen3-4b", "hi", "--no-full-window-cache=yes"));   // chat's too, before any download
+        assertTrue(err.toString().contains("--no-full-window-cache doesn't take a value"), err.toString());
+        assertTrue(Chat.USAGE.contains("--no-full-window-cache\n"), Chat.USAGE);
         assertEquals(0, run("server", "--help"));
         assertTrue(out.toString().contains("--no-download-route  refuse POST /v1/models/ID/download"), out.toString());
         assertTrue(out.toString().contains("--allow-downloads"), out.toString());
+        assertTrue(out.toString().contains("--warm-up            once the -m models"), out.toString());
         assertTrue(out.toString().contains("POST /v1/rerank              (documents scored against a query, best first: "
                 + "qwen3-reranker-0.6b, or a reranker GGUF)"), out.toString());   // the catalogue's, by name (#745)
         assertTrue(out.toString().contains("--exit-on-stdin-eof  stop when stdin ends"), out.toString());
         assertTrue(out.toString().contains("--load WHEN          on-request (default)"), out.toString());
         assertTrue(out.toString().contains("--shutdown-seconds N how long stopping"), out.toString());
+        assertTrue(out.toString().contains("--no-discovery       don't write server.json"), out.toString());
+        assertTrue(out.toString().contains("--no-full-window-cache\n"), out.toString());
         assertEquals(2, run("server", "-m"));
         assertTrue(err.toString().contains("--model needs a value"), err.toString());
         assertEquals(1, run("server", "-m", "sam2.1-tiny", "--port", "0"));   // refused before anything is downloaded
@@ -588,6 +649,8 @@ class CommandsTest {
         assertTrue(err.toString().contains("--gpu-layers is for llama.cpp"), err.toString());
         assertEquals(2, run("chat", "qwen3-4b", "hi", "--engine", "jitllm", "--effort", "low"));
         assertTrue(err.toString().contains("--effort is for llama.cpp"), err.toString());
+        assertEquals(2, run("chat", "qwen3-4b", "hi", "--engine", "jitllm", "--frequency-penalty", "0.3"));
+        assertTrue(err.toString().contains("--frequency-penalty is for llama.cpp"), err.toString());
         assertEquals(2, run("chat", "qwen3-4b", "hi", "--engine", "vllm"));
         assertTrue(err.toString().contains("--engine must be llama.cpp or jitllm, not vllm"), err.toString());
         assertEquals(1, run("chat", "qwen3-vl-4b", "hi", "--engine", "jitllm"));
@@ -644,7 +707,9 @@ class CommandsTest {
         var lines = new java.io.BufferedReader(new java.io.InputStreamReader(new java.io.PipedInputStream(o)));
         var ps = new PrintStream(err, true, StandardCharsets.UTF_8);
         var t = new Thread(() -> {
-            try { Server.run(args(Set.of("port", "api-key"), "--port", "0", "--api-key", ""), hub, new PrintStream(o, true), ps); }
+            // its own data directory: the server is left running, and would hold the shared one's lock (#939)
+            try { Server.run(args(Set.of("port", "api-key", "data-dir"), "--port", "0", "--api-key", "", "--data-dir",
+                    tmp.resolve("data").toString()), hub, new PrintStream(o, true), ps); }
             catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
         });
         t.start();
@@ -670,30 +735,42 @@ class CommandsTest {
             assertThrows(Args.UsageException.class, () -> Server.loading(args(Set.of("load"), "--load", bad)), bad);
     }
 
-    /** Each platform's place for an application's data, and {@code $XDG_DATA_HOME} only when it is a full path. */
+    /** {@code --require-plugin NAME[:POINT,...]}: repeatable, a name given again with both's points, checked as given. */
     @Test
-    void theDefaultDataDirIsThePlatformsPlaceForData() {
-        Map<String, String> none = Map.of();
-        assertEquals(Path.of("/Users/jb/Library/Application Support/fornax/server"),
-                Server.defaultDataDir("Mac OS X", none::get, "/Users/jb"));
-        assertEquals(Path.of("C:\\Users\\jb\\AppData\\Local", "fornax", "server"),
-                Server.defaultDataDir("Windows 11", Map.of("LOCALAPPDATA", "C:\\Users\\jb\\AppData\\Local")::get, "C:\\Users\\jb"));
-        assertEquals(Path.of("C:\\Users\\jb", "AppData", "Local", "fornax", "server"),
-                Server.defaultDataDir("Windows 11", none::get, "C:\\Users\\jb"));
-        assertEquals(Path.of("/home/jb/.local/share/fornax/server"), Server.defaultDataDir("Linux", none::get, "/home/jb"));
-        assertEquals(Path.of("/data/fornax/server"), Server.defaultDataDir("Linux", Map.of("XDG_DATA_HOME", "/data")::get, "/home/jb"));
-        assertEquals(Path.of("/home/jb/.local/share/fornax/server"),
-                Server.defaultDataDir("Linux", Map.of("XDG_DATA_HOME", "relative")::get, "/home/jb"), "not a full path: ignored");
+    void requirePluginTakesANameAndItsPoints() {
+        var opt = Set.of("require-plugin");
+        assertEquals(Map.of(), Server.requirePlugins(args(opt), FornaxServer.builder()), "none by default");
+        assertEquals(Map.of("rules", EnumSet.of(FornaxServer.Point.CALLER, FornaxServer.Point.DECISION,
+                        FornaxServer.Point.RECORD), "models-list", EnumSet.noneOf(FornaxServer.Point.class)),
+                Server.requirePlugins(args(opt, "--require-plugin", "rules:decision", "--require-plugin", "models-list",
+                        "--require-plugin", "rules: Caller ,record"), FornaxServer.builder()));
+        for (String bad : List.of("", ":decision", " :caller", "rules:", "rules:decision,", "rules:policy",
+                "rules:caller;record", "Rules", "rules plugin:caller"))
+            assertThrows(Args.UsageException.class, () -> Server.requirePlugins(args(opt, "--require-plugin", bad),
+                    FornaxServer.builder()), bad);
+        var e = assertThrows(Args.UsageException.class, () -> Server.requirePlugins(args(opt, "--require-plugin",
+                "rules:policy"), FornaxServer.builder()));
+        assertEquals("--require-plugin rules:policy: a point is caller, decision or record, not 'policy'", e.getMessage());
+    }
+
+    /** {@code --data-dir} wins over {@code FORNAX_DATA_DIR}; the platform's place is ServerDiscoveryTest's. */
+    @Test
+    void theDataDirOptionWinsOverFornaxDataDir() {
         assertEquals(tmp.resolve("d"), Server.dataDir(args(Set.of("data-dir"), "--data-dir", tmp.resolve("d").toString()),
                 Map.of(Server.DATA_DIR_ENV, tmp.resolve("e").toString())::get));
     }
 
-    /** {@code --data-dir}'s default is {@code FORNAX_DATA_DIR}, unless blank, and else the platform's place. */
+    /**
+     * {@code --data-dir}'s default is {@code FORNAX_DATA_DIR}, unless blank, and else the shared server's (#1261), which
+     * neither {@code XDG_DATA_HOME} nor {@code LOCALAPPDATA} moves.
+     */
     @Test
     void theDataDirDefaultsToFornaxDataDir() {
         assertEquals(tmp.resolve("e"), Server.dataDir(args(Set.of("data-dir")), Map.of(Server.DATA_DIR_ENV, tmp.resolve("e").toString())::get));
-        assertEquals(Server.defaultDataDir(System.getProperty("os.name"), System::getenv, System.getProperty("user.home")),
-                Server.dataDir(args(Set.of("data-dir")), Map.of(Server.DATA_DIR_ENV, " ")::get), "blank: none");
+        Map<String, String> env = Map.of(Server.DATA_DIR_ENV, " ", "XDG_DATA_HOME", tmp.resolve("x").toString(),
+                "LOCALAPPDATA", tmp.resolve("x").toString());
+        assertEquals(org.fornax4j.api.SharedLocations.resolve().dataDir(), Server.dataDir(args(Set.of("data-dir")), env::get),
+                "blank: none; the shared server's, whatever the env given says");
     }
 
     /**
@@ -831,6 +908,48 @@ class CommandsTest {
         }
     }
 
+    /**
+     * A second {@code fornax server} for a data directory whose server is running exits with code 3, naming it, before
+     * anything is downloaded or loaded (#939); the first one's server.json names it, and it takes the file's token as a
+     * key beside its own.
+     */
+    @Test
+    void aSecondServerForTheSameDataDirExitsWithCode3() throws Exception {
+        Path data = Files.createDirectories(tmp.resolve("data"));
+        var hub = org.fornax4j.hub.FornaxHub.builder().cacheRoot(tmp.resolve("hub")).offline(true).build();
+        var o = new java.io.PipedOutputStream();
+        var lines = new java.io.BufferedReader(new java.io.InputStreamReader(new java.io.PipedInputStream(o)));
+        var ps = new PrintStream(err, true, StandardCharsets.UTF_8);
+        Set<String> options = Set.of("port", "api-key", "data-dir");
+        var t = new Thread(() -> {
+            try { Server.run(args(options, "--port", "0", "--api-key", "sk-first", "--data-dir", data.toString()), hub,
+                    new PrintStream(o, true), ps); }
+            catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+        });
+        t.start();
+        try (var http = java.net.http.HttpClient.newHttpClient()) {
+            var url = java.net.URI.create(lines.readLine());
+            var found = ServerDiscovery.read(ServerDiscovery.file(data)).orElseThrow();
+            assertEquals(url.getPort(), found.port());
+            assertEquals(ProcessHandle.current().pid(), found.pid());
+            var health = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(found.url() + "/health"))
+                    .header("Authorization", "Bearer " + found.token().reveal()).timeout(java.time.Duration.ofSeconds(10)).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, health.statusCode(), "the token is a key: " + health.body());
+            assertFalse(err.toString(StandardCharsets.UTF_8).contains(found.token().reveal()), "the token isn't logged");
+
+            var second = new ByteArrayOutputStream();
+            var secondErr = new PrintStream(second, true, StandardCharsets.UTF_8);
+            assertEquals(Server.ALREADY_RUNNING, Main.run(new String[]{"server", "--port", "0", "--data-dir", data.toString()},
+                    () -> hub, secondErr, secondErr));
+            assertEquals("fornax server: a Fornax4j server is already running at " + found.url() + " (pid "
+                    + found.pid() + ")", second.toString(StandardCharsets.UTF_8).strip());
+        } finally {
+            t.interrupt();
+            t.join();
+        }
+    }
+
     @Test
     void aListOfVoicesIsALineEach() {
         var ps = new PrintStream(err, true, StandardCharsets.UTF_8);
@@ -839,5 +958,12 @@ class CommandsTest {
         assertEquals(List.of("a?[2Jb", "c?d"), list.toString(StandardCharsets.UTF_8).lines().toList());
         Speak.list(List.of(), "x\u001b.gguf", ps, ps);
         assertEquals("[fornax] x?.gguf has no predefined voices", err.toString(StandardCharsets.UTF_8).strip());
+    }
+
+    /** The done line says how a speed was made, and nothing at the model's own pace. */
+    @Test void speakNamesHowTheSpeedWasMade() {
+        assertEquals("", Speak.speedNote(1, org.fornax4j.api.SpeedMethod.OWN));
+        assertEquals(", speed 1.15 (the model's own pacing)", Speak.speedNote(1.15f, org.fornax4j.api.SpeedMethod.NATIVE));
+        assertEquals(", speed 0.5 (stretched)", Speak.speedNote(0.5f, org.fornax4j.api.SpeedMethod.STRETCH));
     }
 }

@@ -1,5 +1,6 @@
 package org.fornax4j.cli;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -25,6 +26,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * them: one clip, and all seven twice over (4.3 minutes), which it hears in two pieces cut at a pause. Skipped unless
  * Qwen3-ASR 0.6B is in the Hugging Face cache, with ffmpeg on the PATH and the native library built.
  */
+@Models("qwen3-asr-0.6b")
 class TranscribeIT {
     static final Weights W = Weights.QWEN3_ASR_0_6B;
     static Path narration;
@@ -47,7 +49,10 @@ class TranscribeIT {
     int run(String... argv) {
         out.reset();
         err.reset();
-        int code = Main.run(argv, new PrintStream(out, true, StandardCharsets.UTF_8), new PrintStream(err, true, StandardCharsets.UTF_8));
+        // the cache the skip check reads, not the command's own, which in this JVM is the tests' stand-in account's
+        // (org.fornax4j.hub.TestAccountHome): empty, so the model would be downloaded into it (#1281)
+        int code = Main.run(argv, org.fornax4j.hub.FornaxHub::standard, new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(err, true, StandardCharsets.UTF_8));
         System.out.print(err);
         return code;
     }

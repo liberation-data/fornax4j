@@ -34,6 +34,30 @@ class ImageTest {
     }
 
     @Test
+    void preservesGrayscalePixelIntensity() {
+        BufferedImage img = new BufferedImage(1, 1, BufferedImage.TYPE_BYTE_GRAY);
+
+        img.getRaster().setSample(0, 0, 0, 100);
+
+        Image image = Image.of(img);
+
+        byte[] expected = {100, 100, 100};
+
+        assertArrayEquals(expected, image.rgb());
+    }
+
+    @Test
+    void decodesAGreyPngAtTheLevelsItStores() throws Exception {
+        var grey = new BufferedImage(2, 1, BufferedImage.TYPE_BYTE_GRAY);
+        grey.getRaster().setSample(0, 0, 0, 100);
+        grey.getRaster().setSample(1, 0, 0, 200);
+        var png = new ByteArrayOutputStream();
+        ImageIO.write(grey, "png", png);
+
+        assertArrayEquals(new byte[] {100, 100, 100, (byte) 200, (byte) 200, (byte) 200}, Image.decode(png.toByteArray()).rgb());
+    }
+
+    @Test
     void decodesPngBytesAndFiles(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
         var png = new ByteArrayOutputStream();
         ImageIO.write(twoPixels(), "png", png);
@@ -87,6 +111,28 @@ class ImageTest {
         assertEquals(100L, Json.get(req, "max_tokens"));
         assertEquals(7L, Json.get(req, "seed"));
         assertEquals("Total?", Json.get(req, "messages", 0, "content"));
+    }
+
+    /**
+     * A frequency penalty is sent only when given, 0 included (#835): none by default, and the withers keep it; out of
+     * OpenAI's range it is refused before the engine.
+     */
+    @Test
+    void aFrequencyPenaltyIsSentOnlyWhenGiven() {
+        assertNull(Options.DEFAULT.frequencyPenalty());
+        assertNull(new Options(10, 0, 0.9f, 0.05f, 1, true, null).frequencyPenalty());   // the seven-value constructor, as before
+        assertNull(Json.get(Json.parse(ChatRequests.chat(List.of(Message.user("Hi")), Options.DEFAULT, new ArrayList<>(), new ArrayList<>())),
+                "frequency_penalty"));
+        for (double p : new double[] {0, 0.3, -1.5}) {
+            Options o = Options.DEFAULT.withFrequencyPenalty(p).withSeed(3).withMaxTokens(9).withTemperature(0).withThinking(false)
+                    .withReasoningEffort("low");
+            assertEquals(p, o.frequencyPenalty());
+            Object req = Json.parse(ChatRequests.chat(List.of(Message.user("Hi")), o, new ArrayList<>(), new ArrayList<>()));
+            assertEquals(p, ((Number) Json.get(req, "frequency_penalty")).doubleValue());
+        }
+        assertNull(Options.DEFAULT.withFrequencyPenalty(0.3).withFrequencyPenalty(null).frequencyPenalty());
+        assertThrows(IllegalArgumentException.class, () -> Options.DEFAULT.withFrequencyPenalty(2.5));
+        assertThrows(IllegalArgumentException.class, () -> Options.DEFAULT.withFrequencyPenalty(Double.NaN));
     }
 
     @Test
@@ -185,6 +231,8 @@ class ImageTest {
         assertEquals(LlamaModel.Weights.DEEPSEEK_R1_8B, LlamaModel.Weights.named("deepseek-r1-8b"));
         assertEquals(LlamaModel.Weights.DEEPSEEK_R1_32B, LlamaModel.Weights.named("deepseek-r1-32b"));
         assertFalse(LlamaModel.Weights.DEEPSEEK_R1_14B.vision());
+        assertEquals(LlamaModel.Weights.GRANITE_4_2_8B, LlamaModel.Weights.named("granite-4.2-8b"));
+        assertFalse(LlamaModel.Weights.GRANITE_4_2_8B.vision());
         assertTrue(LlamaModel.Weights.GEMMA4_26B.vision());
         assertFalse(LlamaModel.Weights.GPT_OSS_120B.vision());
         assertTrue(LlamaModel.Weights.OCRIA_1.vision());

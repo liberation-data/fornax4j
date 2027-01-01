@@ -96,9 +96,18 @@ public final class Wav {
         return (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(sample * 32768f)));
     }
 
-    /** A 16-bit PCM WAV's 44-byte header for {@code frames} frames of {@code channels}, ready for the samples. */
-    private static ByteBuffer header(int sampleRate, int channels, int frames) {
-        int data = frames * channels * 2;
+    /**
+     * A 16-bit PCM WAV's 44-byte header for {@code frames} frames of {@code channels}, ready for the samples. The data's
+     * size is worked out in a long: in an int, 2^29 stereo frames (3.1 hours at 48 kHz) and more wrap.
+     *
+     * @throws IllegalArgumentException for more samples than one array of a WAV's bytes holds
+     */
+    static ByteBuffer header(int sampleRate, int channels, int frames) {
+        long bytes = (long) frames * channels * 2;
+        if (44 + bytes > Integer.MAX_VALUE - 8)
+            throw new IllegalArgumentException(frames + " frames of " + channels + " channels are more than one WAV's bytes"
+                    + " hold");
+        int data = (int) bytes;
         ByteBuffer b = ByteBuffer.allocate(44 + data).order(ByteOrder.LITTLE_ENDIAN);
         b.put("RIFF".getBytes(StandardCharsets.US_ASCII)).putInt(36 + data).put("WAVE".getBytes(StandardCharsets.US_ASCII));
         b.put("fmt ".getBytes(StandardCharsets.US_ASCII)).putInt(16).putShort((short) 1).putShort((short) channels)

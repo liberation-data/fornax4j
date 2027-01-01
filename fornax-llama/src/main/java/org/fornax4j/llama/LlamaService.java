@@ -36,8 +36,8 @@ public final class LlamaService implements WorkerService {
         Wire.In in = new Wire.In(config);
         String gguf = in.string(), mmproj = in.string();
         Mode mode = Mode.valueOf(in.string());
-        int gpuLayers = in.integer(), contextSize = in.integer();
-        model = LlamaModel.inProcess(gguf, mmproj, mode, gpuLayers, contextSize, in.integer());
+        int gpuLayers = in.integer(), contextSize = in.integer(), slots = in.integer();
+        model = LlamaModel.inProcess(gguf, mmproj, mode, gpuLayers, contextSize, slots, in.bool());
     }
 
     /** An embed or rerank stops within its batch (#308); chat stops through its Call. */
@@ -49,14 +49,12 @@ public final class LlamaService implements WorkerService {
     @Override public byte[] call(String method, byte[] args, Call call, Consumer<byte[]> events) {
         Wire.In in = new Wire.In(args == null ? new byte[0] : args);
         return switch (method) {
-            case "info" -> new Wire.Out().bool(model.supportsVision())
-                    .integer(model.mode() == Mode.EMBED ? model.embeddingSize() : 0)
-                    .bool(model.supportsAudio()).integer(model.audioSampleRate()).toBytes();
+            case "info" -> new Info(model.supportsVision(), model.mode() == Mode.EMBED ? model.embeddingSize() : 0,
+                    model.supportsAudio(), model.audioSampleRate(), model.noGpu()).toBytes();
             case "chatJson" -> {
-                String request = in.string();
-                List<Image> images = images(in);
-                List<Audio> audio = audio(in);
-                yield utf8(model.chatJsonOn(call, request, images, audio, in.bool() ? pieces(events) : null));
+                ChatJsonCall c = ChatJsonCall.read(in);
+                yield utf8(model.chatJsonOn(call, c.caller(), c.request(), c.images(), c.audio(),
+                        c.stream() ? pieces(events) : null));
             }
             case "decide" -> {
                 String request = in.string();
@@ -92,15 +90,50 @@ public final class LlamaService implements WorkerService {
 
     // ---- the encoding, shared with LlamaModel's isolated side ----
 
-    static byte[] config(String gguf, String mmproj, Mode mode, int gpuLayers, int contextSize, int slots) {
+    static byte[] config(String gguf, String mmproj, Mode mode, int gpuLayers, int contextSize, int slots,
+                         boolean fullWindowCache) {
         return new Wire.Out().string(gguf).string(mmproj).string(mode.name()).integer(gpuLayers).integer(contextSize)
-                .integer(slots).toBytes();
+                .integer(slots).bool(fullWindowCache).toBytes();
     }
 
-    /** audio goes as mono: the parent has already mixed it down and resampled it to the model's rate. */
-    static byte[] chatJsonArgs(String request, List<Image> images, List<Audio> audio, boolean stream) {
-        Wire.Out out = new Wire.Out().string(request);
+    /**
+     * audio goes as mono: the parent has already mixed it down and resampled it to the model's rate. caller: the
+     * {@link org.fornax4j.internal.CallScope} token of who the chat is for, a random number that stands for its key in
+     * this process, which the worker compares and nothing more: its kept prompt is that caller's (#1130).
+     */
+    static byte[] chatJsonArgs(long caller, String request, List<Image> images, List<Audio> audio, boolean stream) {
+        Wire.Out out = new Wire.Out().longValue(caller).string(request);
         return audio(images(out, images), audio).bool(stream).toBytes();
+    }
+
+    /**
+     * A chat as the worker reads it ({@link #chatJsonArgs}): caller is the parent's token of who it is for, which the
+     * worker hands to the engine as it is, to compare with the caller of the chat that left the kept prompt (#1130).
+     */
+    /**
+     * What the worker's model tells its parent once loaded ({@code info}): whether it takes images, an embedding model's
+     * size (0 for any other), whether it takes audio and at what rate (-1 for none), and whether its load found no GPU
+     * and runs it on the CPU (#1436), which the parent lists as where it runs.
+     */
+    record Info(boolean vision, int embeddingSize, boolean takesAudio, int audioRate, boolean noGpu) {
+        byte[] toBytes() {
+            return new Wire.Out().bool(vision).integer(embeddingSize).bool(takesAudio).integer(audioRate).bool(noGpu)
+                    .toBytes();
+        }
+
+        static Info read(byte[] bytes) {
+            Wire.In in = new Wire.In(bytes);
+            return new Info(in.bool(), in.integer(), in.bool(), in.integer(), in.bool());
+        }
+    }
+
+    record ChatJsonCall(long caller, String request, List<Image> images, List<Audio> audio, boolean stream) {
+        static ChatJsonCall read(Wire.In in) {
+            long caller = in.longValue();
+            String request = in.string();
+            List<Image> images = LlamaService.images(in);
+            return new ChatJsonCall(caller, request, images, LlamaService.audio(in), in.bool());
+        }
     }
 
     static byte[] decideArgs(String request, List<Image> images) {
@@ -217,8 +250,8 @@ public final class LlamaService implements WorkerService {
         return images;
     }
 
-    // Options.thinking and reasoningEffort aren't sent: every chat goes to the worker as chatJson (LlamaModel.chatOn), and
-    // complete has no template to take them.
+    // Options.thinking, reasoningEffort and frequencyPenalty aren't sent: every chat goes to the worker as chatJson
+    // (LlamaModel.chatOn), which carries them, and complete ignores them.
     private static Wire.Out options(Wire.Out out, Options o) {
         return out.integer(o.maxTokens()).floatValue(o.temperature()).floatValue(o.topP()).floatValue(o.minP()).integer(o.seed());
     }

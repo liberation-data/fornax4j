@@ -1,5 +1,6 @@
 package org.fornax4j.server;
 
+import org.fornax4j.http.TestHttpServers;
 import org.fornax4j.hub.ModelFacts;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -14,22 +15,11 @@ import org.fornax4j.ModelRefusedException;
 import org.fornax4j.UnknownModelException;
 import org.fornax4j.api.Capability;
 import org.fornax4j.api.DetectRequest;
-import org.fornax4j.api.Detections;
-import org.fornax4j.api.Embeddings;
-import org.fornax4j.api.Image;
-import org.fornax4j.api.ImageMaker;
-import org.fornax4j.api.ImageRequest;
 import org.fornax4j.api.Model;
-import org.fornax4j.api.Speaker;
-import org.fornax4j.api.Speech;
 import org.fornax4j.api.Video;
-import org.fornax4j.api.VideoMaker;
-import org.fornax4j.api.VideoProgress;
 import org.fornax4j.api.VideoRequest;
 import org.fornax4j.api.internal.Requests;
 import org.fornax4j.api.spi.LocalProvider;
-import org.fornax4j.demucs.Stems;
-import org.fornax4j.demucs.internal.Separations;
 import org.fornax4j.sd.internal.ImageEdits;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.GgufHeaderTest;
@@ -37,16 +27,11 @@ import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelFolders;
 import org.fornax4j.hub.ModelSet;
 import org.fornax4j.hub.PullListener;
-import org.fornax4j.internal.JsonChat;
 import org.fornax4j.internal.LoadListener;
 import org.fornax4j.internal.Songs;
 import org.fornax4j.internal.Stopper;
 import org.fornax4j.jitllm.JitLlmProvider;
 import org.fornax4j.llama.LlamaProvider;
-import org.fornax4j.onnx.internal.ObjectDetections;
-import org.fornax4j.sd.VideoGeneration;
-import org.fornax4j.whisper.Transcript;
-import org.fornax4j.whisper.internal.Transcripts;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -61,7 +46,6 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -231,7 +215,7 @@ class ProviderEnginesTest {
         byte[] header = GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L);
         Files.write(snapshot.resolve("bge-m3-Q8_0.gguf"), header);
         // the Hub names main's commit, whose file is already here
-        var api = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var api = TestHttpServers.loopback();
         api.createContext("/", x -> {
             byte[] body = ("{\"sha\":\"" + commit + "\",\"siblings\":[{\"rfilename\":\"bge-m3-Q8_0.gguf\",\"size\":" + header.length + "}]}")
                     .getBytes(java.nio.charset.StandardCharsets.UTF_8);
@@ -248,7 +232,7 @@ class ProviderEnginesTest {
             assertTrue(logged.contains("loading " + ref + " for embeddings"), logged.toString());
             assertEquals(Capability.EMBEDDING, e.use(ref));
             assertEquals("embedding", listedKind(e, ref));
-        } finally { api.stop(0); }
+        } finally { TestHttpServers.stop(api); }
     }
 
     /** Neither a token nor where it is kept reaches whoever asks for a model, however the token is malformed. */
@@ -349,7 +333,7 @@ class ProviderEnginesTest {
     /** HF_ENDPOINT's user and password, which a Hub's failure named, aren't sent to a caller: a 404, and a 500. */
     @Test void aFailureOfTheHubDoesntSendTheEndpointsPassword() throws Exception {
         var answer = new java.util.concurrent.atomic.AtomicInteger(404);
-        var fake = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        var fake = TestHttpServers.loopback();
         fake.createContext("/", x -> { x.getResponseHeaders().set("X-Error-Code", "RepoNotFound"); x.sendResponseHeaders(answer.get(), -1); x.close(); });
         fake.start();
         String password = "pa55-in-the-endpoint";
@@ -364,7 +348,7 @@ class ProviderEnginesTest {
                 assertFalse(a.getMessage().contains(password) || a.body().toString().contains(password), a.getMessage());
             }
         } finally {
-            fake.stop(0);
+            TestHttpServers.stop(fake);
         }
     }
 
@@ -399,9 +383,9 @@ class ProviderEnginesTest {
             // and it is downloaded: here the offline hub says it can't be
             ApiError a = assertThrows(ApiError.class, () -> e.chat("qwen3-4b", "{}", false, false, null, new Stopper(), LoadListener.NONE));
             assertEquals(500, a.status);
-            assertTrue(a.getMessage().contains("HF_HUB_OFFLINE"), a.getMessage());
+            assertTrue(a.getMessage().contains("offline(true)"), a.getMessage());
             ApiError b = assertThrows(ApiError.class, () -> e.embed(REF, List.of("a")));
-            assertTrue(b.getMessage().contains("HF_HUB_OFFLINE"), b.getMessage());
+            assertTrue(b.getMessage().contains("offline(true)"), b.getMessage());
         }
     }
 
@@ -410,7 +394,7 @@ class ProviderEnginesTest {
         var server = b.build();
         int port = server.port();
         var e = assertThrows(IllegalStateException.class, server::start);
-        assertTrue(e.getMessage().contains("HF_HUB_OFFLINE"), e.getMessage());
+        assertTrue(e.getMessage().contains("offline(true)"), e.getMessage());
         FornaxServer.builder().port(port).hub(hub()).log(s -> {}).build().close();   // the port is free again
     }
 
@@ -430,10 +414,20 @@ class ProviderEnginesTest {
         assertNull(input.code);
         assertNull(input.param);
         assertEquals("bad input", input.getMessage());
+        // the model's reply the parser couldn't read: the server's failure, not the client's (#1059)
+        var unread = (ApiError) ProviderEngines.engineError(new IllegalStateException(
+                "llama chat failed (rc=18): chat: the model's reply couldn't be read in its chat format (unparsed)"));
+        assertEquals(500, unread.status);
+        assertEquals("server_error", unread.type);
+        assertEquals("model_reply_unreadable", unread.code);
+        assertNull(unread.param);
+        assertEquals("chat: the model's reply couldn't be read in its chat format (unparsed)", unread.getMessage());
         for (var other : List.of(new IllegalStateException("llama chat failed (rc=3): llama_process failed: 1"),
                 new IllegalStateException("llama chat failed (rc=0): ok"), new IllegalStateException("llama chat failed (rc=99): ?"),
                 new IllegalStateException("this Fornax is closed"), new IllegalStateException(),
-                new ModelFailedException("llama chat failed (rc=-3): the GPU device was lost")))
+                new ModelFailedException("llama chat failed (rc=-3): the GPU device was lost"),
+                // a gate's refusal, whatever its reason says: its 403, never a reply that couldn't be read (#1059)
+                new org.fornax4j.GateRefusedException(null, org.fornax4j.Gate.Kind.RUN, "llama chat failed (rc=18): no")))
             assertSame(other, ProviderEngines.engineError(other), String.valueOf(other.getMessage()));
     }
 
@@ -920,12 +914,141 @@ class ProviderEnginesTest {
         String variant = "IMAGE:flux2-klein" + LocalModels.VARIANT + "llm /models/x/enc.gguf)";
         try (var pool = new org.fornax4j.ModelPool(100, null)) {
             pool.acquire(variant, 60, () -> (AutoCloseable) () -> {}).close();
-            var refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.acquire("IMAGE:other", 60, 1,
-                    org.fornax4j.ModelPool.Admission.STRICT, () -> (AutoCloseable) () -> {}));
+            var refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold("IMAGE:other", 60, org.fornax4j.ModelPool.Admission.EXISTING));
             ApiError x = ApiError.insufficientMemory(refused);
             assertEquals(List.of("flux2-klein"), ((List<?>) x.body().get("holders")).stream()
                     .map(h -> ((Map<?, ?>) h).get("id")).toList());
             assertFalse(x.getMessage().contains("/models/x"), x.getMessage());
+        }
+    }
+
+    /** The figures of an {@code insufficient_memory} 409 that are the server's as a whole, not the model's. */
+    static final List<String> TOTALS = List.of("budget_bytes", "available_bytes", "pin_cap_bytes", "pinned_bytes");
+
+    /**
+     * A 409's {@code limit} says what refused it, always and last: {@code budget} for a load the budget hasn't room
+     * for, {@code pin_cap} for a pin past the pin cap. A client tells the two apart by it, as the totals may be left out
+     * (#1222).
+     */
+    @Test void aRefusalSaysItsLimit() {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            pool.pin("CHAT:a", 40, () -> (AutoCloseable) () -> {});
+            var budget = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
+                    () -> pool.hold("CHAT:b", 70, org.fornax4j.ModelPool.Admission.EXISTING)));
+            assertEquals(List.of("error", "needed_bytes", "available_bytes", "budget_bytes", "holders", "limit"),
+                    List.copyOf(budget.body().keySet()), "as before, and limit last");
+            assertEquals("budget", budget.body().get("limit"));
+            var pinCap = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
+                    () -> pool.pin("CHAT:c", 20, () -> (AutoCloseable) () -> {})));
+            assertEquals("pin_cap", pinCap.body().get("limit"));
+            assertEquals(50L, pinCap.body().get("pin_cap_bytes"));
+            var keys = List.copyOf(pinCap.body().keySet());
+            assertEquals("limit", keys.getLast());
+        }
+    }
+
+    /**
+     * Told to a caller that may not observe the server, a 409 has no server-wide totals, in its body or its message;
+     * it keeps what the model needs, the holders listed and the limit, and says what the holders listed would free:
+     * all of them for the budget, the pinned ones for the pin cap (#1222). Any other error is as it is.
+     */
+    @Test void aRefusalWithoutTotalsSaysWhatTheHoldersListedWouldFree() {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            pool.pin("CHAT:a", 40, () -> (AutoCloseable) () -> {});
+            pool.acquire("CHAT:b", 30, () -> (AutoCloseable) () -> {}).close();
+            var budget = ApiError.withoutTotals(ApiError.insufficientMemory(assertThrows(
+                    org.fornax4j.NoRoomException.class, () -> pool.hold("CHAT:c", 70, org.fornax4j.ModelPool.Admission.EXISTING))));
+            assertEquals(409, budget.status);
+            assertEquals("insufficient_memory", budget.code);
+            Map<String, Object> body = budget.body();
+            for (String total : TOTALS) assertFalse(body.containsKey(total), total + ": " + body);
+            assertEquals(70L, body.get("needed_bytes"));
+            assertEquals(2, ((List<?>) body.get("holders")).size(), body.toString());
+            assertEquals("budget", body.get("limit"));
+            assertEquals(70L, body.get("visible_holders_bytes"), "both holders listed");
+            String message = budget.getMessage();
+            assertFalse(message.contains("budget is free") || message.contains("of the"), message);
+            assertTrue(message.startsWith("the model needs "), message);
+
+            var pinCap = ApiError.withoutTotals(ApiError.insufficientMemory(assertThrows(
+                    org.fornax4j.NoRoomException.class, () -> pool.pin("CHAT:d", 20, () -> (AutoCloseable) () -> {}))));
+            body = pinCap.body();
+            for (String total : TOTALS) assertFalse(body.containsKey(total), total + ": " + body);
+            assertEquals("pin_cap", body.get("limit"));
+            assertEquals(40L, body.get("visible_holders_bytes"), "the pinned one alone: " + body);
+            assertFalse(pinCap.getMessage().contains("pin cap is free"), pinCap.getMessage());
+            assertTrue(pinCap.getMessage().contains("Unpin a model first"), pinCap.getMessage());
+        }
+        var other = ApiError.badRequest("no", "model");
+        assertSame(other, ApiError.withoutTotals(other));
+    }
+
+    /**
+     * The keys of an {@code insufficient_memory} 409, whole and told without the totals, each holder's too, for the
+     * budget's refusal and the pin cap's: a field added to the whole body fails it, so whoever adds one decides
+     * whether a caller that may not observe the server sees it ({@link ApiError#KEPT_WITHOUT_TOTALS}).
+     */
+    @Test void aRefusalsKeysArePinned() {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            pool.pin("CHAT:a", 40, () -> (AutoCloseable) () -> {});
+            var budget = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
+                    () -> pool.hold("CHAT:b", 70, org.fornax4j.ModelPool.Admission.EXISTING))).about("b", false);
+            var pinCap = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
+                    () -> pool.pin("CHAT:c", 20, () -> (AutoCloseable) () -> {}))).about("c", false);
+            assertEquals(List.of("error", "id", "pinned", "needed_bytes", "available_bytes", "budget_bytes", "holders",
+                    "limit"), List.copyOf(budget.body().keySet()));
+            assertEquals(List.of("error", "id", "pinned", "needed_bytes", "available_bytes", "budget_bytes", "holders",
+                    "pin_cap_bytes", "limit"), List.copyOf(pinCap.body().keySet()));
+            for (var whole : List.of(budget, pinCap)) {
+                List<?> holders = (List<?>) whole.body().get("holders");
+                assertFalse(holders.isEmpty(), whole.body().toString());
+                for (Object h : holders)
+                    assertEquals(List.of("id", "resident_bytes", "pinned", "in_use"), List.copyOf(((Map<?, ?>) h).keySet()));
+                var told = ApiError.withoutTotals(whole);
+                assertEquals(List.of("error", "id", "pinned", "needed_bytes", "holders", "limit",
+                        "visible_holders_bytes"), List.copyOf(told.body().keySet()), told.body().toString());
+                assertEquals(List.of("message", "type", "param", "code"),
+                        List.copyOf(((Map<?, ?>) told.body().get("error")).keySet()));
+                for (Object h : (List<?>) told.body().get("holders"))
+                    assertEquals(List.of("id", "resident_bytes", "pinned", "in_use"), List.copyOf(((Map<?, ?>) h).keySet()));
+            }
+        }
+    }
+
+    /**
+     * A refusal for want of memory wrapped in another exception, as work run on another thread throws it, is the 409
+     * it is, not a 500 whose message would quote the totals; told without them, it has none.
+     */
+    @Test void aWrappedRefusalIsA409() {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            var refused = assertThrows(org.fornax4j.NoRoomException.class, () -> pool.hold("CHAT:a", 170, org.fornax4j.ModelPool.Admission.EXISTING));
+            for (Throwable wrapped : List.of(new RuntimeException(refused),
+                    new java.util.concurrent.CompletionException(new IllegalStateException("load failed", refused)))) {
+                var e = ApiError.server(wrapped);
+                assertEquals(409, e.status, wrapped.toString());
+                assertEquals("insufficient_memory", e.code);
+                assertEquals(ApiError.insufficientMemory(refused).body(), e.body());
+                var told = ApiError.withoutTotals(e).body();
+                for (String total : TOTALS) assertFalse(told.containsKey(total), total + ": " + told);
+            }
+        }
+    }
+
+    /** A field a later change adds to a 409, or to a holder in it, is left out of it told without the totals. */
+    @Test void aRefusalWithoutTotalsLeavesOutAFieldItDoesntList() {
+        try (var pool = new org.fornax4j.ModelPool(100, null, 0, 50)) {
+            pool.acquire("CHAT:a", 30, () -> (AutoCloseable) () -> {}).close();
+            var whole = ApiError.insufficientMemory(assertThrows(org.fornax4j.NoRoomException.class,
+                    () -> pool.hold("CHAT:b", 90, org.fornax4j.ModelPool.Admission.EXISTING)));
+            // as a later change might add them: one to the body, one to a holder
+            whole.extra.put("free_on_device_bytes", 12L);
+            @SuppressWarnings("unchecked")
+            var holder = (Map<String, Object>) ((List<?>) whole.extra.get("holders")).getFirst();
+            holder.put("loaded_for", "bob");
+            var told = ApiError.withoutTotals(whole).body();
+            assertFalse(told.containsKey("free_on_device_bytes"), told.toString());
+            assertEquals(List.of("id", "resident_bytes", "pinned", "in_use"),
+                    List.copyOf(((Map<?, ?>) ((List<?>) told.get("holders")).getFirst()).keySet()));
         }
     }
 
@@ -1387,499 +1510,6 @@ class ProviderEnginesTest {
     // ---- the providers: one runtime, one pool, warm and close ----
 
     /**
-     * One provider for chat, embeddings, images, speech and transcription, as fornax-llama's, fornax-sd's, fornax-tts's
-     * and fornax-whisper's are four: an engine that loads nothing, and that blocks, when asked to, until close() or the
-     * request's Stopper stops it. No native library.
-     */
-    static final class Fake extends InProcessProvider implements Transcripts, JsonChat, Separations, Songs, ImageEdits,
-            ObjectDetections {
-        static final String REPLY = "{\"message\": {\"role\": \"assistant\", \"content\": \"Hi.\"}, \"finish_reason\": \"stop\"}";
-        final List<String> loaded = new CopyOnWriteArrayList<>();
-        final CountDownLatch started = new CountDownLatch(1);
-        volatile boolean block;
-        /** Thrown by the engine, or null. */
-        volatile RuntimeException failure;
-        /** Thrown by check, or null. */
-        volatile RuntimeException refusal;
-        /** Thrown by load (once past {@link #loadGate}), or null. */
-        volatile RuntimeException loadFailure;
-        /** Thrown by load, as a native library's {@link UnsatisfiedLinkError} is, or null. */
-        volatile Error loadError;
-        /** Thrown by an engine's close, or null. */
-        volatile RuntimeException closeFailure;
-        /** Thrown by an engine's close, as a native library's {@link Error} is, or null. */
-        volatile Error closeError;
-        /** Held by load until it counts down (at most 10 seconds), with {@link #loadStarted} counted down; or null. */
-        volatile CountDownLatch loadGate;
-        volatile CountDownLatch loadStarted = new CountDownLatch(1);
-        /** Thrown by checkTools, or null. */
-        volatile RuntimeException toolsRefusal;
-        /** Thrown by checkTools given the request, or null; and the request it was given last. */
-        volatile RuntimeException requestRefusal;
-        volatile String checkedRequest;
-        /** What loading a model takes besides its files, in the pool's budget: none unless a test says. */
-        volatile java.util.function.ToLongFunction<Found> extra = f -> 0;
-        /**
-         * What a chat model's KV cache takes besides that, for a load with a context of a known size, as llama.cpp's
-         * provider counts it whatever the size came from: none unless a test says.
-         */
-        volatile java.util.function.ToLongBiFunction<Found, LocalRuntime.Context> kv = (f, c) -> 0;
-        /** The context each load was given, by pool key, in order: "CHAT:qwen3-0.6b@4096". */
-        final List<String> contexts = new CopyOnWriteArrayList<>();
-        /** What a GGUF's template can do, standing in for llama.cpp's reading of it: none unless a test says. */
-        volatile java.util.function.Function<Path, Set<Capability>> template = gguf -> Set.of();
-        /** A speech model's voices, standing in for those its files say: none unless a test says. */
-        volatile java.util.function.Function<Found, List<org.fornax4j.api.Voice>> voices = f -> List.of();
-
-        @Override protected List<org.fornax4j.api.Voice> voices(Found f) { return voices.apply(f); }
-
-        /** What it runs unless a test says: every use a route here runs. */
-        static final Set<Capability> CAPABILITIES = Set.copyOf(EnumSet.of(Capability.CHAT, Capability.EMBEDDING,
-                Capability.RERANK, Capability.IMAGE, Capability.IMAGE_EDIT, Capability.SPEECH, Capability.TRANSCRIPTION,
-                Capability.STEMS, Capability.SONG, Capability.VIDEO, Capability.DETECTION));
-
-        Fake(Shared shared) { this(shared, CAPABILITIES); }
-
-        Fake(Shared shared, Set<Capability> capabilities) { super(shared, capabilities); }
-
-        /** The engines loaded, in order: a test marks one failed, as an engine whose computation failed part-way is. */
-        final List<Engine> engines = new CopyOnWriteArrayList<>();
-
-        final class Engine implements org.fornax4j.FailableModel {
-            volatile boolean stopped;
-            /** Failed part-way: the pool lends it no more, and loads the model again. */
-            volatile boolean broken;
-
-            @Override public boolean failed() { return broken; }
-
-            @Override public void close() {
-                if (closeFailure != null) throw closeFailure;
-                if (closeError != null) throw closeError;
-            }
-        }
-
-        @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
-
-        @Override protected AutoCloseable load(Found f) {
-            CountDownLatch gate = loadGate;
-            if (gate != null) {
-                loadStarted.countDown();
-                try { gate.await(10, java.util.concurrent.TimeUnit.SECONDS); }
-                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-            }
-            if (loadFailure != null) throw loadFailure;   // after the gate: a load that fails once others wait on it
-            if (loadError != null) throw loadError;
-            loaded.add(f.key());
-            Engine engine = new Engine();
-            engines.add(engine);
-            return engine;
-        }
-
-        @Override protected void stop(AutoCloseable model) { ((Engine) model).stopped = true; }
-
-        @Override protected long extraBytes(Found f) { return extra.applyAsLong(f); }
-
-        @Override protected long extraBytes(Found f, LocalRuntime.Context c) {
-            return extra.applyAsLong(f) + (f.use() == Capability.CHAT && c.size() > 0 ? kv.applyAsLong(f, c) : 0);
-        }
-
-        /** Whether a chat model takes a context size, as llama.cpp's does (and jitllm's doesn't). */
-        volatile boolean chatTakesASize = true;
-
-        /** As llama.cpp's: a chat model takes a context size of the caller's choosing, unless told otherwise. */
-        @Override protected boolean takesContextSize(Found f) { return chatTakesASize && f.use() == Capability.CHAT; }
-
-        @Override protected AutoCloseable load(Found f, LocalRuntime.Context c) {
-            AutoCloseable m = load(f);
-            contexts.add(f.key() + "@" + c.size());
-            return m;
-        }
-
-        <T> T run(Engine e, T result) {
-            started.countDown();
-            while (block && !e.stopped) LockSupport.parkNanos(1_000_000);
-            if (failure != null) throw failure;
-            return result;
-        }
-
-        /**
-         * " Hi.", in the language asked for, as Whisper says it: one segment of one word, its times ones a double holds
-         * only nearly and its text with whisper's space before it, so that a server's verbose_json and its client have to
-         * carry them as they are.
-         */
-        Transcript hi(Engine e, String language) {
-            return run(e, new Transcript(" Hi.", language, List.of(
-                    new Transcript.Segment(0.1, 0.7, " Hi.", List.of(new Transcript.Word(0.1, 0.7, " Hi.", 0.9f))))));
-        }
-
-        /** The transcripts begun: none for a request stopped before it began. */
-        final java.util.concurrent.atomic.AtomicInteger transcripts = new java.util.concurrent.atomic.AtomicInteger();
-
-        /** {@link #hi}, off the caller's thread as fornax-whisper's provider runs it ({@link #heardAsync}). */
-        @Override public CompletableFuture<Transcript> transcriptAsync(String model, Audio audio, String language,
-                String prompt, Consumer<org.fornax4j.api.Progress> progress) {
-            return heardAsync(model, audio.seconds(), progress, e -> hi(e, language));
-        }
-
-        /**
-         * What {@code work} hears on the model, off the caller's thread as the engines' providers run a transcription:
-         * {@code seconds} of audio, half of it told heard before the engine runs and the whole after, as whisper's
-         * percent and Qwen3-ASR's pieces are ({@code AudioProgress}); cancelling stops the engine.
-         */
-        <R> CompletableFuture<R> heardAsync(String model, double seconds, Consumer<org.fornax4j.api.Progress> progress,
-                java.util.function.Function<Engine, R> work) {
-            var told = new org.fornax4j.internal.AudioProgress(seconds, progress);
-            return callAsyncStopping(model, Capability.TRANSCRIPTION, told, (Engine e, CompletableFuture<R> out) -> {
-                transcripts.incrementAndGet();
-                told.heard(0.5);
-                R r = work.apply(e);
-                told.heardAll(out);
-                return r;
-            }, (r, timing) -> r);
-        }
-
-        /** Two stems, "a" the input and "b" silence, at its rate and length; empty audio refused as stems.cpp's model does. */
-        @Override public Stems stems(String model, Audio audio) {
-            return call(model, Capability.STEMS, (Engine e) -> {
-                if (audio.left().length == 0) throw new IllegalArgumentException("no audio to separate");
-                int n = audio.left().length;
-                return run(e, Stems.of(List.of("a", "b"), List.of(audio, new Audio(new float[n], new float[n], audio.sampleRate()))));
-            });
-        }
-
-        /** A second of silence but its first sample, the request's seed in hundredths (within a WAV's range for a small seed). */
-        @Override public Audio song(String model, Songs.Request r) {
-            return call(model, Capability.SONG, (Engine e) -> {
-                sung.add(r);
-                float[] l = new float[48000];
-                l[0] = r.seed() / 100f;
-                return run(e, Audio.ofMono(l, 48000));
-            });
-        }
-
-        /** The video requests a clip was made for, as the engine is given them, in order. */
-        final List<VideoRequest> filmed = new CopyOnWriteArrayList<>();
-        /** How many clips were asked of a handle's {@code videoAsync}, before any is filmed. */
-        final java.util.concurrent.atomic.AtomicInteger videoAsked = new java.util.concurrent.atomic.AtomicInteger();
-        /**
-         * Where set, a clip waits after its first step until this counts down, or it is stopped: for a test to catch it
-         * mid-run. Counted down by nothing here.
-         */
-        volatile CountDownLatch videoHold;
-        /** Counted down at each clip's first step. */
-        volatile CountDownLatch videoStepped = new CountDownLatch(1);
-        /** Counted down when a clip finds itself stopped (cancelled, or its engine stopped) between steps. */
-        final CountDownLatch videoStopped = new CountDownLatch(1);
-        /** Thrown by a clip after its first step, or null. */
-        volatile RuntimeException videoFailure;
-
-        /** An mp4's first box, {@code ftyp}, as fornax-api's client checks a clip for one: then the clip's seed. */
-        static byte[] mp4(long seed) {
-            var b = java.nio.ByteBuffer.allocate(20).putInt(12).put("ftypisom".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
-            return b.putLong(seed).array();
-        }
-
-        /**
-         * A stand-in for fornax-sd's clip: two steps a stage, in the set's recipe's stages (two for the distilled set),
-         * told as {@code progress}, stopping between steps when {@code out} is cancelled or the engine stopped; then the
-         * clip at the recipe's size ({@link VideoGeneration#clipSide}), its mp4 {@link #mp4} of its seed.
-         */
-        Video film(String model, Engine e, VideoRequest r, java.util.function.Consumer<VideoProgress> progress,
-                   CompletableFuture<Video> out) {
-            filmed.add(r);
-            boolean twoStage = VideoGeneration.defaults(ModelCatalog.require(model)).twoStage();
-            int stages = twoStage ? 2 : 1, steps = 2;
-            for (int stage = 1; stage <= stages; stage++)
-                for (int step = 1; step <= steps; step++) {
-                    stopped(e, out);
-                    progress.accept(new VideoProgress(VideoProgress.Phase.GENERATING, 0, step, steps, stage, stages,
-                            ((stage - 1) * steps + step) / (double) (stages * steps),
-                            java.time.Duration.ofSeconds(10L * (stages * steps - (stage - 1) * steps - step))));
-                    videoStepped.countDown();
-                    if (videoFailure != null) throw videoFailure;
-                    CountDownLatch hold = videoHold;
-                    while (hold != null && hold.getCount() > 0) {
-                        stopped(e, out);
-                        LockSupport.parkNanos(1_000_000);
-                    }
-                }
-            stopped(e, out);
-            progress.accept(new VideoProgress(VideoProgress.Phase.ENCODING, 0, steps, steps, stages, stages, 1));
-            long seed = r.seed() != null ? r.seed() : 0;
-            return new Video(mp4(seed), VideoGeneration.clipSide(r.width(), twoStage),
-                    VideoGeneration.clipSide(r.height(), twoStage), r.frames(), r.fps(), r.seconds(), seed, r.audio());
-        }
-
-        private void stopped(Engine e, CompletableFuture<Video> out) {
-            if (e.stopped || out != null && out.isCancelled()) {
-                videoStopped.countDown();
-                throw new java.util.concurrent.CancellationException("the clip was stopped");
-            }
-        }
-
-        /** What edit was asked: "model|the number of images|their sizes". */
-        final List<String> edited = new CopyOnWriteArrayList<>();
-        /** The requests edit was given, as the engine is: the size, n, steps, guidance and seed asked for. */
-        final List<ImageRequest> editRequests = new CopyOnWriteArrayList<>();
-        /** The requests an image handle's generate was given. */
-        final List<ImageRequest> generated = new CopyOnWriteArrayList<>();
-        /** What a draw or an edit throws on the engine's thread, if a test sets it: none, by default. */
-        volatile RuntimeException drawFailure;
-        /** The requests song was given, as the engine is. */
-        final List<Songs.Request> sung = new CopyOnWriteArrayList<>();
-        /** Why detection can't run, as ONNX Runtime's library missing is told: null, it can, unless a test says. */
-        volatile String unavailable;
-        /** What detect was asked: "model|labels". */
-        final List<String> looked = new CopyOnWriteArrayList<>();
-
-        @Override public String unavailable() { return unavailable; }
-
-        /**
-         * As fornax-onnx's, by the set's family ({@code Florence2.isFlorence2}): Grounding DINO's needs labels; Florence-2's
-         * takes none, nor a threshold or an overlap; each refusal begins with its field, as the provider's do.
-         */
-        @Override public void check(String model, DetectRequest request) {
-            var set = ModelCatalog.byName(model).orElse(null);
-            if (set == null) return;
-            if (org.fornax4j.onnx.vision.Florence2.isFlorence2(set)) {
-                if (!request.labels().isEmpty()) throw new IllegalArgumentException("labels aren't taken by " + set.title());
-                if (request.threshold() != null) throw new IllegalArgumentException("threshold isn't taken by " + set.title());
-                if (request.nmsIou() != null) throw new IllegalArgumentException("nms_iou isn't taken by " + set.title());
-            } else if (request.labels().isEmpty()) throw new IllegalArgumentException("labels is required by " + set.title());
-        }
-
-        /**
-         * As fornax-onnx's: the request checked first, as a server checks it and then for the model; then a box of the
-         * whole image for each label, the first scoring 0.9 and each after a tenth less, so best first; with no labels,
-         * the model's own ({@link #NAMED}) unscored, as Florence-2 names its finds, the first {@code maxDetections}. The
-         * image's size is read as the engine reads it, and refused in its words where it doesn't decode; a label with a
-         * '.' is refused once the model is loaded, as Grounding DINO's tokenizer refuses it.
-         */
-        @Override public Detections detect(String model, DetectRequest request, LoadListener loads) {
-            Requests.detect(request);
-            check(model, request);
-            java.awt.image.BufferedImage image;
-            try { image = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(request.image())); }
-            catch (java.io.IOException e) { image = null; }
-            if (image == null) throw new org.fornax4j.onnx.vision.Rgb.Refused("the image can't be read");
-            int w = image.getWidth(), h = image.getHeight();
-            return call(model, Capability.DETECTION, loads, (Engine e) -> {
-                if (request.labels().stream().anyMatch(l -> l.contains(".")))
-                    throw new IllegalArgumentException("a label is empty or has a '.'");
-                looked.add(model + "|" + String.join(",", request.labels()));
-                List<Detections.Detection> found = new java.util.ArrayList<>();
-                for (int i = 0; i < request.labels().size(); i++)
-                    found.add(new Detections.Detection(request.labels().get(i), (9 - i) / 10f, 0, 0, w, h));
-                if (request.labels().isEmpty())
-                    NAMED.stream().limit(request.maxDetections() == null ? NAMED.size() : request.maxDetections())
-                            .forEach(l -> found.add(new Detections.Detection(l, null, 0, 0, w, h)));
-                return run(e, new Detections(w, h, found));
-            });
-        }
-
-        /** What the fake finds with no labels, in its order: as Florence-2 names what it finds. */
-        static final List<String> NAMED = List.of("car", "person");
-
-        /** What a transcriber's handle heard: "model|samples|rate|language". */
-        final List<String> heard = new CopyOnWriteArrayList<>();
-
-        /** A 1x1 PNG: what an edit makes, a PNG as fornax-api's client reads it from a server. */
-        static final byte[] PNG = java.util.Base64.getDecoder().decode(
-                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==");
-
-        /** The n images asked for, each a 1x1 PNG ({@link #PNG}). */
-        @Override public List<Image> edit(String model, ImageRequest request, List<java.awt.image.BufferedImage> images) {
-            return call(model, Capability.IMAGE, (Engine e) -> {
-                editRequests.add(request);
-                if (drawFailure != null) throw drawFailure;
-                edited.add(model + "|" + images.size() + "|" + String.join(",", images.stream()
-                        .map(i -> i.getWidth() + "x" + i.getHeight()).toList()));
-                return run(e, java.util.Collections.nCopies(request.n(), new Image(PNG, 1, 1)));
-            });
-        }
-
-        /** {@link #edit(String, ImageRequest, List)}, off the calling thread, telling {@code progress} "Step 1 of 1" once drawn. */
-        @Override public CompletableFuture<List<Image>> editAsync(String model, ImageRequest request,
-                List<java.awt.image.BufferedImage> images, java.util.function.Consumer<org.fornax4j.api.Progress> progress) {
-            return CompletableFuture.supplyAsync(() -> {
-                List<Image> drawn = edit(model, request, images);
-                progress.accept(new org.fornax4j.api.Progress(1, 1, "Step 1 of 1"));
-                return drawn;
-            });
-        }
-
-        @Override public void check(Found f, boolean images) { if (refusal != null) throw refusal; }
-
-        @Override public void checkTools(Found f) { if (toolsRefusal != null) throw toolsRefusal; }
-
-        @Override public void checkTools(Found f, String requestJson) {
-            checkTools(f);
-            checkedRequest = requestJson;
-            if (requestRefusal != null) throw requestRefusal;
-        }
-
-        @Override public Set<Capability> templateTraits(Path gguf) { return template.apply(gguf); }
-
-        /** As llama.cpp's: a catalogue chat model has what the catalogue declares. */
-        @Override public boolean readsTemplates() { return true; }
-
-        @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop,
-                LoadListener loads) {
-            return call(model, Capability.CHAT, loads, (Engine e) -> stop.during(() -> e.stopped = true, () -> {
-                if (onContent != null) onContent.accept("Hi.");
-                return run(e, REPLY);
-            }));
-        }
-
-        @Override public Embeddings embed(String model, List<String> texts) {
-            return call(model, Capability.EMBEDDING, (Engine e) -> run(e, new Embeddings(new float[texts.size()][1], 3)));
-        }
-
-        /**
-         * Each document scores its index over 10, given last first; each pair takes the query's and the document's length
-         * in tokens, and 5 for the template around them.
-         */
-        @Override public Ranking rerank(String model, String query, List<String> documents) {
-            List<org.fornax4j.Scored> scores = new java.util.ArrayList<>();
-            int tokens = 0;
-            for (int i = documents.size() - 1; i >= 0; i--) {
-                scores.add(new org.fornax4j.Scored(i, i / 10f));
-                tokens += query.length() + documents.get(i).length() + 5;
-            }
-            int counted = tokens;
-            return call(model, Capability.RERANK, (Engine e) -> run(e, new Ranking(scores, counted)));
-        }
-
-        /**
-         * A model as fornax-api's interfaces, through the provider's own calls as the engines' handles go through theirs:
-         * its reranking, edits, songs, stems and detections by the internal interfaces' fornax-api defaults, which the engines'
-         * handles call too.
-         */
-        final class Handle extends InProcessProvider.Handle implements ImageMaker, Speaker,
-                org.fornax4j.api.Reranker, org.fornax4j.api.ImageEditor,
-                org.fornax4j.api.SongMaker, org.fornax4j.api.StemSeparator,
-                org.fornax4j.api.Transcriber, VideoMaker, org.fornax4j.api.Detector {
-            Handle(String id, Set<Capability> traits) { super(id, traits); }
-
-            @Override public Detections detect(DetectRequest request) {
-                need(Capability.DETECTION);
-                return Fake.this.detect(id(), request);
-            }
-
-            @Override public Video video(VideoRequest request) {
-                need(Capability.VIDEO);
-                Requests.video(request);
-                return call(id(), Capability.VIDEO, (Engine e) -> film(id(), e, request, p -> {}, null));
-            }
-
-            /** As fornax-sd's: checked first, then the clip off the caller's thread, its load told as LOADING. */
-            @Override public CompletableFuture<Video> videoAsync(VideoRequest request,
-                    java.util.function.Consumer<VideoProgress> progress) {
-                need(Capability.VIDEO);
-                Requests.video(request);
-                videoAsked.incrementAndGet();
-                LoadListener loads = LoadListener.of(() -> progress.accept(new VideoProgress(VideoProgress.Phase.LOADING,
-                        0, 0, 0, 1, 1, 0)), took -> {});
-                return callAsync(id(), Capability.VIDEO, loads,
-                        (Engine e, CompletableFuture<Video> out) -> film(id(), e, request, progress, out));
-            }
-
-            /**
-             * A Qwen3-ASR or LFM3-Audio set's "Hi.", with no language, as fornax-llama's handle gives it (the model
-             * doesn't say what it heard): what it was given in {@link #heard}, the language asked for included. Any other model's is its {@link #hi} as fornax-whisper's handle
-             * gives it, words and all ({@link Transcripts#transcription}).
-             */
-            @Override public org.fornax4j.api.Transcription transcribe(float[] samples, int sampleRate,
-                    String language) {
-                need(Capability.TRANSCRIPTION);
-                if (!ModelCatalog.byName(id()).map(LocalModels::textOnly).orElse(false))
-                    return Transcripts.transcription(call(id(), Capability.TRANSCRIPTION, (Engine e) -> hi(e, language)));
-                return call(id(), Capability.TRANSCRIPTION, (Engine e) -> {
-                    heard.add(id() + "|" + samples.length + "|" + sampleRate + "|" + language);
-                    return run(e, new org.fornax4j.api.Transcription("Hi.", null));
-                });
-            }
-
-            /**
-             * {@link #transcribe}, off the caller's thread as the engines' handles run it ({@link #heardAsync}). The
-             * server runs text-only sets through this.
-             */
-            @Override public CompletableFuture<org.fornax4j.api.Transcription> transcribeAsync(float[] samples,
-                    int sampleRate, String language, Consumer<org.fornax4j.api.Progress> progress) {
-                need(Capability.TRANSCRIPTION);
-                double seconds = (double) samples.length / sampleRate;
-                if (!ModelCatalog.byName(id()).map(LocalModels::textOnly).orElse(false))
-                    return heardAsync(id(), seconds, progress, e -> Transcripts.transcription(hi(e, language)));
-                return heardAsync(id(), seconds, progress, e -> {
-                    heard.add(id() + "|" + samples.length + "|" + sampleRate + "|" + language);
-                    return run(e, new org.fornax4j.api.Transcription("Hi.", null));
-                });
-            }
-
-            @Override public org.fornax4j.api.Ranking rerank(String query, List<String> documents) {
-                need(Capability.RERANK);
-                return ranking(id(), query, documents);
-            }
-
-            @Override public List<Image> edit(org.fornax4j.api.ImageEditRequest request) {
-                need(Capability.IMAGE_EDIT);
-                return Fake.this.edit(id(), request);
-            }
-
-            @Override public CompletableFuture<List<Image>> editAsync(
-                    org.fornax4j.api.ImageEditRequest request,
-                    java.util.function.Consumer<org.fornax4j.api.Progress> progress) {
-                throw new UnsupportedOperationException("the server edits through ImageEdits");
-            }
-
-            @Override public org.fornax4j.api.Song song(org.fornax4j.api.SongRequest request) {
-                need(Capability.SONG);
-                return Fake.this.song(id(), request);
-            }
-
-            @Override public CompletableFuture<org.fornax4j.api.Song> songAsync(
-                    org.fornax4j.api.SongRequest request) {
-                throw new UnsupportedOperationException("the server makes songs on its own thread");
-            }
-
-            @Override public org.fornax4j.api.Stems separate(org.fornax4j.api.Track song) {
-                need(Capability.STEMS);
-                return stems(id(), song);
-            }
-
-            @Override public List<Image> generate(ImageRequest request) {
-                need(Capability.IMAGE);
-                return call(id(), Capability.IMAGE, (Engine e) -> {
-                    generated.add(request);
-                    if (drawFailure != null) throw drawFailure;
-                    return run(e, List.of(new Image(new byte[] {1}, 1, 1)));
-                });
-            }
-
-            /**
-             * {@link #generate}, off the calling thread, telling {@code progress} "Step 1 of 1" once drawn: never before
-             * the lease, which refuses a model not loaded as the provider's does, before anything is told.
-             */
-            @Override public CompletableFuture<List<Image>> generateAsync(ImageRequest request,
-                    java.util.function.Consumer<org.fornax4j.api.Progress> progress) {
-                return CompletableFuture.supplyAsync(() -> {
-                    List<Image> drawn = generate(request);
-                    progress.accept(new org.fornax4j.api.Progress(1, 1, "Step 1 of 1"));
-                    return drawn;
-                });
-            }
-
-            @Override public Speech speak(String text, String voice, float speed) {
-                need(Capability.SPEECH);
-                return call(id(), Capability.SPEECH, (Engine e) -> {
-                    if ("nobody".equals(voice)) throw new IllegalArgumentException("kokoro has no voice nobody");
-                    return run(e, new Speech(new float[1], 24000));
-                });
-            }
-        }
-    }
-
-    /**
      * A clip whose job was deleted (or the server closed) while its set was found, which may be a download of 40 GB, is
      * never asked of the provider: else the set would be loaded, and held, for a clip no one waits for, and the next
      * clip would wait for it to be given back.
@@ -1989,6 +1619,51 @@ class ProviderEnginesTest {
     }
 
     /**
+     * {@code loaded} is the pool's: false for a name that names nothing and for a model not loaded, true while its load is
+     * under way and once it is loaded, and false again once it is unloaded.
+     */
+    @Test void loadedIsTrueWhileLoadingAndOnceLoaded() throws Exception {
+        try (var e = faked(List.of(), s -> {})) {
+            assertFalse(e.loaded("no-such-model"));
+            assertFalse(e.loaded("qwen3-0.6b"), "not loaded yet");
+            var gate = new CountDownLatch(1);
+            fake.loadGate = gate;
+            try {
+                var loading = CompletableFuture.supplyAsync(() -> e.manage("qwen3-0.6b", LocalProvider.Action.LOAD));
+                assertTrue(fake.loadStarted.await(10, TimeUnit.SECONDS));
+                assertTrue(e.loaded("qwen3-0.6b"), "loading");
+                gate.countDown();
+                loading.get(10, TimeUnit.SECONDS);
+            } finally { gate.countDown(); }
+            assertTrue(e.loaded("qwen3-0.6b"), "loaded");
+            assertFalse(e.loaded("no-such-model"));
+            e.manage("qwen3-0.6b", LocalProvider.Action.UNLOAD);
+            assertFalse(e.loaded("qwen3-0.6b"), "unloaded");
+        }
+    }
+
+    /**
+     * With a gate, a reference and a path to its file in the Hub cache share one pooled model, keyed by the name that
+     * leased it first ({@link LocalRuntime#poolKey}): {@code loaded}, {@code pinned} and the listing find it by either
+     * name.
+     */
+    @Test void underAGateTwoNamesForOneFileAreLoadedAndPinnedAlike() throws Exception {
+        String ref = "someone/Chat-GGUF:c-Q8_0.gguf";
+        String path = cachedGguf("someone/Chat-GGUF", "c-Q8_0.gguf", "general.architecture", "qwen3",
+                "tokenizer.ggml.model", "gpt2").toString();
+        try (var e = faked(List.of(), s -> {}, true)) {
+            e.runtime().gate((model, kind) -> {});
+            e.manage(ref, LocalProvider.Action.PIN, 0);
+            assertTrue(e.manage(path, LocalProvider.Action.LOAD, 0).pinned(), "listed as the pinned model it shares");
+            assertEquals(1, e.runtime().pool().entries().size(), "one pooled model: " + e.runtime().pool().entries());
+            for (String name : List.of(ref, path)) {
+                assertTrue(e.loaded(name), "loaded, by " + name);
+                assertTrue(e.pinned(name), "pinned, by " + name);
+            }
+        }
+    }
+
+    /**
      * A model that failed, still in the pool, isn't held to the size it was loaded with: a load with another size
      * loads it again with that one, as the pool would, rather than being refused for the dead model's.
      */
@@ -2063,9 +1738,242 @@ class ProviderEnginesTest {
         }
     }
 
+    /** A chat of the fake's model on a thread of {@code pool}'s, as a request's on its own. */
+    static CompletableFuture<String> chatting(java.util.concurrent.ExecutorService pool, ProviderEngines e, Stopper stop,
+                                              LoadListener loads) {
+        return CompletableFuture.supplyAsync(() -> e.chat("qwen3-0.6b", "{}", false, false, null, stop, loads), pool);
+    }
+
+    /** {@link #chatting}, at batch class ({@link org.fornax4j.api.Priority#where}): it waits for the GPU's batch turn. */
+    static CompletableFuture<String> batchChat(java.util.concurrent.ExecutorService pool, ProviderEngines e, Stopper stop) {
+        return CompletableFuture.supplyAsync(() -> org.fornax4j.api.Priority.where(org.fornax4j.api.Priority.BATCH,
+                () -> e.chat("qwen3-0.6b", "{}", false, false, null, stop, LoadListener.NONE)), pool);
+    }
+
+    /** Told when the chat waits its turn for its model ({@link LoadListener#waiting}). */
+    static LoadListener queued(CountDownLatch told) {
+        return new LoadListener.Forwarding(LoadListener.NONE) {
+            @Override public void waiting() { told.countDown(); }
+        };
+    }
+
+    /** The failure a chat ended with, waited for at most 5 seconds: one still waiting fails the test. */
+    static Throwable failure(CompletableFuture<String> chat) {
+        return assertThrows(ExecutionException.class, () -> chat.get(5, TimeUnit.SECONDS)).getCause();
+    }
+
+    /**
+     * Holds the GPU's batch turn, on a thread of {@code pool}'s, until {@code release} opens (or a minute has gone):
+     * batch work then waits for it. Returns once it holds it.
+     */
+    static void holdBatchTurn(java.util.concurrent.ExecutorService pool, CountDownLatch release) throws Exception {
+        var holding = new CountDownLatch(1);
+        pool.execute(() -> {
+            try (var t = org.fornax4j.gpu.GpuGate.of("0").enter(org.fornax4j.gpu.WorkClass.BATCH, "a test's batch work")) {
+                holding.countDown();
+                release.await(60, TimeUnit.SECONDS);   // well past any wait a test makes: a waiter leaves only if stopped
+            } catch (InterruptedException x) { Thread.currentThread().interrupt(); }
+        });
+        assertTrue(holding.await(10, TimeUnit.SECONDS));
+    }
+
+    /** Waits until the process's gate has this many batch calls waiting for the batch turn. */
+    static void awaitBatchWaiting(int n) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (org.fornax4j.gpu.GpuGate.of("0").stats().batchWaiting() != n) {
+            assertTrue(System.nanoTime() < deadline, "never " + n + " waiting: " + org.fornax4j.gpu.GpuGate.of("0").stats());
+            Thread.sleep(5);
+        }
+    }
+
+    /**
+     * A batch chat waiting for the GPU's batch turn whose client has gone leaves the queue at once, and is never run:
+     * its model is given back for the chat behind it, which runs once the turn is free (#1054).
+     */
+    @Test void aChatStoppedWhileItWaitsForTheGpuLeavesTheQueueAndIsNeverRun() throws Exception {
+        var pool = java.util.concurrent.Executors.newCachedThreadPool();
+        var release = new CountDownLatch(1);
+        try (var e = faked(List.of(), s -> {})) {
+            holdBatchTurn(pool, release);
+            Stopper gone = new Stopper();
+            var waiting = batchChat(pool, e, gone);
+            awaitBatchWaiting(1);
+            var staying = batchChat(pool, e, new Stopper());
+            gone.stop();
+            assertInstanceOf(CancellationException.class, failure(waiting), "it left the GPU's queue, the turn still held");
+            awaitBatchWaiting(1);   // the chat behind it, its model given back
+            release.countDown();
+            assertEquals(Fake.REPLY, staying.get(10, TimeUnit.SECONDS), "the chat whose client stayed runs");
+            assertEquals(1, fake.chats.get(), "the one whose client had gone never ran");
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    /**
+     * A chat waiting for a serial model in use whose client has gone is never run once its turn comes: the model is
+     * given straight back, its prompt unread, and the chat behind it runs (#1054).
+     */
+    @Test void aChatStoppedWhileItWaitsForABusyModelIsNeverRun() throws Exception {
+        var pool = java.util.concurrent.Executors.newCachedThreadPool();
+        try (var e = faked(List.of(), s -> {})) {
+            fake.block = true;
+            var first = chatting(pool, e, new Stopper(), LoadListener.NONE);
+            assertTrue(fake.started.await(10, TimeUnit.SECONDS));
+            stoppedWhileQueued(pool, e, first, 1);
+        } finally {
+            fake.block = false;
+            pool.shutdownNow();
+        }
+    }
+
+    /**
+     * The same on a model with slots, as llama.cpp's with --parallel: a chat waiting for a slot, all of them busy, whose
+     * client has gone is never run once a slot is free, and the chat behind it runs (#1054).
+     */
+    @Test void aChatStoppedWhileItWaitsForASlotIsNeverRun() throws Exception {
+        var pool = java.util.concurrent.Executors.newCachedThreadPool();
+        try (var e = faked(List.of(), s -> {})) {
+            fake.chatSlots = 2;
+            fake.block = true;
+            var first = chatting(pool, e, new Stopper(), LoadListener.NONE);
+            var second = chatting(pool, e, new Stopper(), LoadListener.NONE);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (fake.chats.get() < 2) {
+                assertTrue(System.nanoTime() < deadline, "both slots never busy");
+                Thread.sleep(5);
+            }
+            stoppedWhileQueued(pool, e, CompletableFuture.allOf(first, second).thenApply(v -> first.join()), 2);
+        } finally {
+            fake.block = false;
+            pool.shutdownNow();
+        }
+    }
+
+    /**
+     * With {@code busy} chats running and blocked, one chat whose client goes while it waits for the model, and one
+     * behind it whose client stays: once the running ones end, the one gone has never run and the other has.
+     */
+    void stoppedWhileQueued(java.util.concurrent.ExecutorService pool, ProviderEngines e, CompletableFuture<String> running,
+                            int busy) throws Exception {
+        var goneQueued = new CountDownLatch(1);
+        var stayingQueued = new CountDownLatch(1);
+        Stopper gone = new Stopper();
+        var waiting = chatting(pool, e, gone, queued(goneQueued));
+        assertTrue(goneQueued.await(10, TimeUnit.SECONDS), "it waits for the model");
+        var staying = chatting(pool, e, new Stopper(), queued(stayingQueued));
+        assertTrue(stayingQueued.await(10, TimeUnit.SECONDS));
+        gone.stop();
+        fake.block = false;
+        assertEquals(Fake.REPLY, running.get(10, TimeUnit.SECONDS));
+        assertEquals(Fake.REPLY, staying.get(10, TimeUnit.SECONDS), "the chat whose client stayed runs");
+        assertInstanceOf(CancellationException.class, failure(waiting));
+        assertEquals(busy + 1, fake.chats.get(), "the one whose client had gone never ran");
+    }
+
+    /** A chat whose client had gone before its model was leased (as it was downloaded) loads nothing for it (#1054). */
+    @Test void aChatStoppedBeforeItsModelIsLeasedLoadsNothing() throws Exception {
+        try (var e = faked(List.of(), s -> {})) {
+            Stopper gone = new Stopper();
+            gone.stop();
+            int loaded = fake.loaded.size();
+            assertThrows(CancellationException.class,
+                    () -> e.chat("qwen3-0.6b", "{}", false, false, null, gone, LoadListener.NONE));
+            assertEquals(loaded, fake.loaded.size(), "nothing loaded for it");
+            assertEquals(0, fake.chats.get(), "never run");
+        }
+    }
+
+    /**
+     * With a gate, a chat whose client had gone before its lease is decided on to run once by its provider, and leases
+     * nothing.
+     */
+    @Test void aGatedChatStoppedBeforeItsLeaseIsDecidedOnOnceAndLeasesNothing() throws Exception {
+        try (var e = faked(List.of(), s -> {})) {
+            List<org.fornax4j.Gate.Kind> runs = new java.util.concurrent.CopyOnWriteArrayList<>();
+            e.runtime().gate((model, kind) -> { if (kind == org.fornax4j.Gate.Kind.RUN) runs.add(kind); });
+            Stopper gone = new Stopper();
+            gone.stop();
+            int loaded = fake.loaded.size();
+            assertThrows(CancellationException.class, () -> fake.chatJson("qwen3-0.6b", "{}", null, gone, LoadListener.NONE));
+            assertEquals(1, runs.size(), "decided on once");
+            assertEquals(loaded, fake.loaded.size(), "nothing loaded for it");
+            assertTrue(e.runtime().pool().entries().isEmpty(), "nothing leased: " + e.runtime().pool().entries());
+            assertEquals(0, fake.chats.get(), "never run");
+        }
+    }
+
+    /**
+     * With a gate, each chat around a busy model is decided on to run once by its provider, the one whose client goes
+     * while it waits as well (its lease checked against that decision, not decided again), and that one never runs.
+     */
+    @Test void aGatedChatStoppedWhileItWaitsForABusyModelIsDecidedOnOnce() throws Exception {
+        var pool = java.util.concurrent.Executors.newCachedThreadPool();
+        try (var e = faked(List.of(), s -> {})) {
+            List<org.fornax4j.Gate.Kind> runs = new java.util.concurrent.CopyOnWriteArrayList<>();
+            e.runtime().gate((model, kind) -> { if (kind == org.fornax4j.Gate.Kind.RUN) runs.add(kind); });
+            fake.block = true;
+            var first = CompletableFuture.supplyAsync(() -> fake.chatJson("qwen3-0.6b", "{}", null, new Stopper(),
+                    LoadListener.NONE), pool);
+            assertTrue(fake.started.await(10, TimeUnit.SECONDS));
+            var queued = new CountDownLatch(1);
+            Stopper gone = new Stopper();
+            var waiting = CompletableFuture.supplyAsync(() -> fake.chatJson("qwen3-0.6b", "{}", null, gone,
+                    queued(queued)), pool);
+            assertTrue(queued.await(10, TimeUnit.SECONDS), "it waits for the model");
+            gone.stop();
+            fake.block = false;
+            assertEquals(Fake.REPLY, first.get(10, TimeUnit.SECONDS));
+            assertInstanceOf(CancellationException.class, failure(waiting));
+            assertEquals(1, fake.chats.get(), "the one whose client had gone never ran");
+            assertEquals(2, runs.size(), "each chat decided on once");
+        } finally {
+            fake.block = false;
+            pool.shutdownNow();
+        }
+    }
+
+    /**
+     * End to end: a streamed batch chat whose client hangs up while it waits for the GPU leaves the gate's queue, and
+     * is never run (#1054).
+     */
+    @Test void aStreamedChatWhoseClientHasGoneLeavesTheGpuQueue() throws Exception {
+        Sse.keepAliveMillis = 50;
+        var pool = java.util.concurrent.Executors.newCachedThreadPool();
+        var release = new CountDownLatch(1);
+        try (var e = faked(List.of(), s -> {});
+             var server = FornaxServer.builder().port(0).engines(e).log(s -> {}).build().start()) {
+            holdBatchTurn(pool, release);
+            try (var s = new java.net.Socket(java.net.InetAddress.getLoopbackAddress(), server.port())) {
+                byte[] body = "{\"model\": \"qwen3-0.6b\", \"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                var out = s.getOutputStream();
+                out.write(("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\n"
+                        + org.fornax4j.api.Priority.HEADER + ": batch\r\nContent-Type: application/json\r\nContent-Length: "
+                        + body.length + "\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                out.write(body);
+                out.flush();
+                awaitBatchWaiting(1);
+                assertTrue(s.getInputStream().read(new byte[200]) > 0, "the stream started: a keep-alive as it waits");
+            }   // and the client hangs up while the chat waits for the GPU
+            awaitBatchWaiting(0);   // the server found it gone, and it left the queue with the turn still held
+            assertTrue(org.fornax4j.gpu.GpuGate.of("0").stats().batchRunning(), "the turn still held");
+            assertEquals(0, fake.chats.get(), "not run in the turn");
+            release.countDown();
+            Thread.sleep(200);
+            assertEquals(0, fake.chats.get(), "never run");
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+            Sse.keepAliveMillis = 3_000;
+        }
+    }
+
     /**
      * The engine's chat failures reach the server with their code: a prompt longer than the context is OpenAI's
-     * context_length_exceeded, a bad schema a plain 400, any other the engine's own exception (a 500, or a 503 for a
+     * context_length_exceeded, a bad schema a plain 400, a reply the parser couldn't read a 500 with the code
+     * model_reply_unreadable, any other the engine's own exception (a 500, or a 503 for a
      * model that failed), and a client that went away the CancellationException the route answers with 499.
      */
     @Test void theEnginesChatFailuresAreTheServersErrors() throws Exception {
@@ -2082,6 +1990,10 @@ class ProviderEnginesTest {
             assertNull(schema.code);
             assertNull(schema.param);
             assertEquals("bad schema", schema.getMessage());
+            fake.failure = new IllegalStateException("llama chat failed (rc=18): chat: the model's reply couldn't be read");
+            ApiError unread = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", false, false, null, new Stopper(), LoadListener.NONE));
+            assertEquals(500, unread.status, "the model's failure, not the client's (#1059)");
+            assertEquals("model_reply_unreadable", unread.code);
             var other = new IllegalStateException("llama chat failed (rc=3): llama_process failed: 1");
             fake.failure = other;
             assertSame(other, assertThrows(IllegalStateException.class, () -> e.chat("qwen3-0.6b", "{}", false, false, null, new Stopper(), LoadListener.NONE)));
@@ -2217,6 +2129,11 @@ class ProviderEnginesTest {
             assertEquals("model", refused.param);
             assertTrue(refused.getMessage().startsWith("qwen3-reranker-0.6b is a reranker, and this server's language engine"
                     + " doesn't rerank"), refused.getMessage());
+            // an import fills the cache as a download does: refused alike, before its path is looked at
+            ApiError imported = assertThrows(ApiError.class, () -> e.importModel("Qwen3-Reranker-0.6B", dir.resolve("none.gguf")));
+            assertEquals(400, imported.status, imported.getMessage());
+            assertEquals("model", imported.param);
+            assertEquals(refused.getMessage(), imported.getMessage());
         }
     }
 
@@ -2597,6 +2514,87 @@ class ProviderEnginesTest {
         }
     }
 
+    /**
+     * --warm-up (#1001): once loaded, each model it started with runs a small request of its kind through the in-process
+     * server's own request path, logged with its time; a pinned model it started with too is run once; a song set, and an
+     * image set that only edits, get none, logged.
+     */
+    @Test void warmUpRunsASmallRequestOnEachModel() throws Exception {
+        List<String> logged = new CopyOnWriteArrayList<>();
+        downloaded("ace-step-turbo", "qwen-image-edit");
+        var started = List.of("qwen3-0.6b", "flux2-klein", "kokoro", "whisper-base.en", "ace-step-turbo", "qwen-image-edit");
+        try (var e = faked(started, logged::add)) {
+            e.warm();
+            int heard = fake.transcripts.get();
+            e.warmUp(List.of("qwen3-0.6b"), logged::add);
+            assertEquals(heard + 1, fake.transcripts.get(), "a second of silence transcribed");
+            for (String id : List.of("qwen3-0.6b", "flux2-klein", "kokoro", "whisper-base.en", "e5-embed.gguf", "scorer.gguf"))
+                assertEquals(1, logged.stream().filter(l -> l.matches("warmed up (\\S*/)?" + id.replace(".", "\\.") + " in \\d+\\.\\ds")).count(),
+                        id + " warmed up once: " + logged);
+            assertTrue(logged.contains("no warm-up for ace-step-turbo (a song's smallest request is a whole song)"), logged.toString());
+            assertTrue(logged.contains("no warm-up for qwen-image-edit (an image edit needs an image to edit)"), logged.toString());
+        }
+    }
+
+    /**
+     * The server warms up only when told (FornaxServer.Builder.warmUp), at start, before it answers: the models it starts
+     * with, and a saved pin it pins again (kokoro here, not one it was started with).
+     */
+    @Test void theServerWarmsUpWhenToldTo() throws Exception {
+        for (boolean on : List.of(false, true)) {
+            List<String> logged = new CopyOnWriteArrayList<>();
+            Path data = Files.createDirectories(dir.resolve("data-" + on));
+            SavedPins.write(data.resolve(SavedPins.FILE), Set.of("kokoro"), Map.of());
+            try (var server = FornaxServer.builder().port(0).engines(faked(List.of("qwen3-0.6b"), s -> {})).dataDir(data)
+                    .warmUp(on).log(logged::add).build().start()) {
+                for (String id : List.of("qwen3-0.6b", "kokoro"))
+                    assertEquals(on, logged.stream().anyMatch(l -> l.matches("warmed up " + id.replace(".", "\\.") + " in \\d+\\.\\ds")),
+                            id + ", warm-up " + on + ": " + logged);
+            }
+        }
+    }
+
+    /**
+     * A model the start loaded and then unloaded to make room for a later one (-m models more than the budget holds)
+     * gets no warm-up, logged: one would load it again, unloading another, and under --load explicit fail the start.
+     */
+    @Test void aWarmUpSkipsAModelTheStartUnloaded() throws Exception {
+        List<String> logged = new CopyOnWriteArrayList<>();
+        try (var e = faked(List.of("qwen3-0.6b", "kokoro"), logged::add)) {
+            fake.extra = f -> f.id().equals("qwen3-0.6b") || f.id().equals("kokoro") ? 600L << 20 : 0;
+            e.warm();
+            List<String> loads = List.copyOf(fake.loaded);
+            e.warmUp(List.of(), logged::add);
+            assertEquals(loads, fake.loaded, "nothing loaded again");
+            assertTrue(logged.contains("no warm-up for qwen3-0.6b (not loaded: the start unloaded it to make room for another)"),
+                    logged.toString());
+            assertTrue(logged.stream().anyMatch(l -> l.matches("warmed up kokoro in \\d+\\.\\ds")), logged.toString());
+        }
+    }
+
+    /** A warm-up that fails fails the start, naming the model: one that can't answer it can't answer a client. */
+    @Test void aWarmUpThatFailsNamesTheModel() throws Exception {
+        try (var e = faked(List.of("kokoro"), s -> {})) {
+            e.warm();
+            fake.failure = new IllegalStateException("the engine fell over");
+            var x = assertThrows(IllegalStateException.class,
+                    () -> e.warmUp(List.of(), s -> {}));
+            assertTrue(x.getMessage().startsWith("warming up kokoro failed: "), x.getMessage());
+            assertTrue(x.getMessage().contains("the engine fell over"), x.getMessage());
+        }
+    }
+
+    /** A warm-up that fails fails FornaxServer.start, with the model named, and closes the server (#1001). */
+    @Test void aFailingWarmUpFailsTheServersStart() throws Exception {
+        try (var e = faked(List.of("qwen3-0.6b"), s -> {})) {
+            fake.failure = new IllegalStateException("the engine fell over");
+            var x = assertThrows(RuntimeException.class,
+                    () -> FornaxServer.builder().port(0).engines(e).warmUp(true).build().start());
+            assertTrue(x.getMessage().contains("warming up qwen3-0.6b failed"), x.getMessage());
+            assertTrue(x.getMessage().contains("the engine fell over"), x.getMessage());
+        }
+    }
+
     /** What the lookup refuses at start fails as before: the HTTP error, which start() reports by its message. */
     @Test void warmFailsAsARequestWould() throws Exception {
         try (var e = faked(List.of("qwen3-0.6b"), s -> {})) {   // the language engine's check, before anything loads
@@ -2608,7 +2606,7 @@ class ProviderEnginesTest {
         try (var e = faked(List.of("qwen3-4b"), s -> {})) {   // started with it, and offline: it can't be downloaded
             ApiError x = assertThrows(ApiError.class, e::warm);
             assertEquals(500, x.status);
-            assertTrue(x.getMessage().contains("HF_HUB_OFFLINE"), x.getMessage());
+            assertTrue(x.getMessage().contains("offline(true)"), x.getMessage());
         }
         try (var e = faked(List.of(dir.resolve("no-such.bin").toString()), s -> {})) {
             assertThrows(ApiError.class, e::warm);
@@ -2904,6 +2902,59 @@ class ProviderEnginesTest {
                 return fail(id + " not as awaited after 30 s: " + (l.isPresent() ? l.get().state() : "not listed")
                         + "; downloads " + e.runtime().downloads().statuses());
             Thread.sleep(10);
+        }
+    }
+
+    /** A download's cancel goes through the runtime: a gate set on it decides on it, and its refusal stops nothing. */
+    @Test void aCancelIsDecidedOnByTheRuntimesGate() throws Exception {
+        try (var fake = new org.fornax4j.hub.FakeHub()) {
+            fake.add("test-org/Big-GGUF", "big-Q4_K_M.gguf", 2_000_000, true);
+            fake.pauseMillis = 20;
+            try (var e = engines(hub(fake), List.of(), 0, 1, PullListener.NONE, s -> {}, false)) {
+                String big = "test-org/Big-GGUF:Q4_K_M";
+                List<org.fornax4j.Gate.Kind> kinds = new java.util.concurrent.CopyOnWriteArrayList<>();
+                boolean[] cancels = {false};
+                e.runtime().gate((model, kind) -> {   // before the runtime's first call: set once
+                    kinds.add(kind);
+                    if (kind == org.fornax4j.Gate.Kind.CANCEL && !cancels[0])
+                        throw new org.fornax4j.GateRefusedException(model, kind, "no");
+                });
+                assertTrue(e.download(big).underway());
+                assertThrows(org.fornax4j.GateRefusedException.class, () -> e.cancelDownload(big));
+                assertEquals(List.of(org.fornax4j.Gate.Kind.DOWNLOAD, org.fornax4j.Gate.Kind.CANCEL),
+                        kinds.stream().filter(k -> k != org.fornax4j.Gate.Kind.INFO).toList(), "and a listing's INFO");
+                assertTrue(e.runtime().downloads().active(e.runtime().downloadId(big)).isPresent(), "not cancelled");
+                cancels[0] = true;
+                assertEquals(Engines.Status.NOT_LOADED, e.cancelDownload(big).state().status());
+            }
+        }
+    }
+
+    /**
+     * A cancel the runtime's gate can't be asked about, the Hub out of reach as it resolves what the download fetches (one
+     * the runtime has no record of), is the Hub's error, as a download's is: not a 500.
+     */
+    @Test void aCancelWithTheHubOutOfReachIsTheHubsError() throws Exception {
+        try (var fake = new org.fornax4j.hub.FakeHub()) {
+            fake.add("test-org/Big-GGUF", "big-Q4_K_M.gguf", 2_000_000, true);
+            try (var e = engines(hub(fake), List.of(), 0, 1, PullListener.NONE, s -> {}, false)) {
+                e.runtime().gate((model, kind) -> {});
+                fake.stopHub();
+                var error = assertThrows(ApiError.class, () -> e.cancelDownload("test-org/Big-GGUF:Q4_K_M"));
+                assertNotEquals(500, error.status, error.getMessage());
+            }
+        }
+    }
+
+    /** A download asked for with a gate set and the Hub out of reach is the Hub's error, as without a gate, not a 500. */
+    @Test void aDownloadWithTheHubOutOfReachIsTheHubsError() throws Exception {
+        try (var fake = new org.fornax4j.hub.FakeHub()) {
+            try (var e = engines(hub(fake), List.of(), 0, 1, PullListener.NONE, s -> {}, false)) {
+                e.runtime().gate((model, kind) -> {});
+                fake.stopHub();
+                var error = assertThrows(ApiError.class, () -> e.download("qwen3-0.6b"));
+                assertNotEquals(500, error.status, error.getMessage());
+            }
         }
     }
 

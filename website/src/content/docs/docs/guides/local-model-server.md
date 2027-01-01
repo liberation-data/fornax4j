@@ -21,7 +21,8 @@ route, field and option.
 In Studio (0.4.1 or later), open **Settings → Other apps** and turn on **Let other apps use these models**. Studio reads the setting
 when it starts, so quit Studio and open it again.
 
-![Settings → Other apps in Fornax4j Studio 0.4.1: Let other apps use these models, turned on, saying From the next start: on](/guides/studio-other-apps-switch.png)
+<img class="dark:sl-hidden" src="/guides/studio-other-apps-switch-light.webp" width="560" height="560" alt="Settings → Other apps in Fornax4j Studio 0.4.4: Let other apps use these models, turned on, saying From the next start: on" /> <!-- version-history -->
+<img class="light:sl-hidden" src="/guides/studio-other-apps-switch-dark.webp" width="560" height="560" alt="Settings → Other apps in Fornax4j Studio 0.4.4: Let other apps use these models, turned on, saying From the next start: on" /> <!-- version-history -->
 
 After the restart, Settings → Other apps shows two things:
 
@@ -31,7 +32,8 @@ After the restart, Settings → Other apps shows two things:
   makes the key and keeps it in the system keychain. **Copy key** puts it on the clipboard and never shows it. Where
   there's no keychain, Studio makes no key, says why, and its server takes only Studio's own requests.
 
-![After the restart: the address Studio's server listens on, with Copy address and Copy key](/guides/studio-other-apps-running.png)
+<img class="dark:sl-hidden" src="/guides/studio-other-apps-running-light.webp" width="560" height="560" alt="After the restart, in Fornax4j Studio 0.4.4: the address Studio's server listens on, with Copy address and Copy key" /> <!-- version-history -->
+<img class="light:sl-hidden" src="/guides/studio-other-apps-running-dark.webp" width="560" height="560" alt="After the restart, in Fornax4j Studio 0.4.4: the address Studio's server listens on, with Copy address and Copy key" /> <!-- version-history -->
 
 The examples below read both from the environment:
 
@@ -40,9 +42,9 @@ export FORNAX_URL=http://127.0.0.1:54154
 export FORNAX_KEY=...        # paste from Copy key
 ```
 
-Studio's windows keep working as before, except Video, which says "Not supported in server mode yet" while the setting
-is on. The windows and your apps share the same loaded models, so a model that Chat has loaded answers an app's request
-without loading again.
+Studio's windows keep working as before. Video makes its clip on the server as a job, as an app's `POST /v1/videos`
+does, and waits its turn behind theirs. The windows and your apps share the same loaded models, so a model that Chat
+has loaded answers an app's request without loading again.
 
 ## Models: get, load, pin
 
@@ -250,3 +252,33 @@ The setting has an environment variable that wins over it, for a launcher script
 `FORNAX_STUDIO_ENGINE=server` turns Studio's server on, and `FORNAX_STUDIO_ENGINE=studio` turns it off, whatever
 Settings says. While it's set, Settings shows the switch greyed out and says why. With `FORNAX_SERVER` set, Studio
 runs its models on that server instead and has none of its own to share.
+
+`FORNAX_STUDIO_ENGINE=shared` runs Studio's models on the
+[shared server](/docs/guides/fornax-api/#join-the-shared-server), the one `fornax server --detach` starts for every app of yours on this computer. Studio's backend finds it, or starts it
+when none runs, and it goes on running after Studio quits. Studio uses the installed `fornax` when there is one, and its
+own launcher when there isn't, named by `FORNAX_STUDIO_SERVER_COMMAND` (a full path). If the installed one is too old
+for this Studio, Studio uses its own instead and logs one line saying which one it passed over and why. If the server
+restarts, Studio joins it again through fornax-api, by the same rule as
+[any app on it](/docs/guides/fornax-api/#join-the-shared-server). A request the old token was refused for, or one that
+never reached a server, is sent again, once. A request lost after it was sent, such as a load or a chat cut off when
+the server stopped, fails with "can't reach the server" and is never sent again, so nothing runs twice. Studio's log
+has one line for each server it joins again, and its status shows the new one. A request that has to start the
+server again waits for the start as well, up to 30 seconds more, rather than fail while the server comes up. If no
+server can be joined when Studio starts, Studio starts anyway and says why in its status, and each request tries to
+join again first.
+The setting for this is on its way to Settings.
+
+With the shared server:
+
+- **Video** runs on the shared server, as a job there (`POST /v1/videos`), like any app's. Models lists the server's
+  video models, loads and pins them there, and gets them there. The Video window shows the clip's progress as before,
+  and says when it waits behind other clips. Closing the window, or stopping the clip, deletes the job, which stops
+  the server's work. A video fine-tune kept on this computer isn't listed unless the server has it. The server makes
+  each set's clip by its own recipe, so it refuses a one-pass clip from the distilled set. The same goes for a server
+  named in Settings or by `FORNAX_SERVER`. A server needs ffmpeg to make a clip: where it has none, Studio shows video
+  as off there and says "This server can't make videos: it has no ffmpeg", and loads no video model on it. Install
+  ffmpeg where the server runs.
+- **Plugins** stay with Studio's own server. `FORNAX_STUDIO_PLUGINS`, `FORNAX_STUDIO_VOICE_PLUGIN` and
+  `FORNAX_STUDIO_CORS_ORIGINS` aren't given to the shared server, and Studio's log says so when they're set.
+- **Hugging Face token.** Studio doesn't send the shared server its token. The server reads `HF_TOKEN`, then the file
+  `hf auth login` writes, when it starts, as any Hugging Face tool on this computer does.

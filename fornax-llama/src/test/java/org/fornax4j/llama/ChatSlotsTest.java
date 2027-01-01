@@ -51,6 +51,40 @@ class ChatSlotsTest {
     }
 
     /**
+     * Without a full window cache, the engine is asked for a model's KV cache with each slot's window: the slots and the
+     * setting go with the context (#1043).
+     */
+    @Test
+    void theWindowCacheSettingGoesToTheEngine(@TempDir Path dir) throws Exception {
+        Path gguf = Files.write(dir.resolve("chat.gguf"), new byte[16]);
+        var f = found(gguf.toString(), Capability.CHAT, Map.of("gguf", gguf));
+        List<String> said = new CopyOnWriteArrayList<>();
+        for (boolean full : new boolean[] {true, false}) {
+            var s = new ChatSlots(3, full, (g, tokens, sequences, fullWindow) -> {
+                said.add(tokens + "/" + sequences + (fullWindow ? " full" : " window"));
+                return fullWindow ? 10L * tokens : tokens;
+            });
+            assertEquals(full, s.fullWindowCache());
+            assertEquals(full ? 10L * 4096 * 3 : 4096 * 3, s.kvBytes(f, 3, DEFAULT));
+            assertEquals(full ? 10L * 4096 : 4096, s.kvBytes(f, 1, DEFAULT));
+        }
+        assertEquals(List.of(4096 * 3 + "/3 full", "4096/1 full", 4096 * 3 + "/3 window", "4096/1 window"), said);
+    }
+
+    /**
+     * Two slots of 4096 tokens and one of 8192 are the same context, but without a full window cache not the same KV
+     * cache (a window each): each is read and kept apart, so neither is held to the other's figure.
+     */
+    @Test
+    void theSlotsAreKeptApartWithTheSameContext(@TempDir Path dir) throws Exception {
+        Path gguf = Files.write(dir.resolve("chat.gguf"), new byte[16]);
+        var f = found(gguf.toString(), Capability.CHAT, Map.of("gguf", gguf));
+        var s = new ChatSlots(2, false, (g, tokens, sequences, full) -> (long) tokens + 1000L * sequences);
+        assertEquals(8192 + 1000L, s.kvBytes(f, 1, new LocalRuntime.Context(8192)));
+        assertEquals(8192 + 2000L, s.kvBytes(f, 2, DEFAULT), "two windows");
+    }
+
+    /**
      * The KV cache depends on the size alone: it is counted on one slot too, the default as much as a size asked for,
      * each size read once; a context of no known size (the model's own, its header not saying) is counted as none.
      */

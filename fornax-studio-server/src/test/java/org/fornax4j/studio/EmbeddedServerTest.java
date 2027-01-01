@@ -6,6 +6,9 @@ import org.junit.jupiter.api.io.TempDir;
 import org.fornax4j.Audio;
 import org.fornax4j.Budget;
 import org.fornax4j.api.Capability;
+import org.fornax4j.api.StemSeparator;
+import org.fornax4j.api.Stems;
+import org.fornax4j.api.Track;
 import org.fornax4j.api.Transcriber;
 import org.fornax4j.api.Transcription;
 import org.fornax4j.server.FornaxServer;
@@ -18,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -84,6 +88,37 @@ class EmbeddedServerTest {
         assertEquals(1, ears.heard.size(), stream);
     }
 
+    /** Splits what it is given into two silent stems, and counts the calls. */
+    static final class Splitter implements StemSeparator {
+        final CopyOnWriteArrayList<Integer> split = new CopyOnWriteArrayList<>();
+
+        @Override public String id() { return "htdemucs"; }
+
+        @Override public Set<Capability> capabilities() { return Set.of(Capability.STEMS); }
+
+        @Override public Stems separate(Track song) {
+            split.add(song.left().length);
+            var silent = new Track(new float[song.left().length], new float[song.left().length], song.sampleRate());
+            return new Stems(Map.of("vocals", silent));
+        }
+    }
+
+    /** Stems are split on the server in this backend too, in-process (fornax4j#1031): a server placement. */
+    @Test void aTrackIsSplitOnTheServersOwnModelInProcess() throws Exception {
+        var splitter = new Splitter();
+        inside = FornaxServer.builder().host("127.0.0.1").port(0).apiKey(KEY).standIn(new Ears()).standIn(splitter)
+                .log(s -> {}).build().start();
+        studio = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
+        server = new StudioServer(studio, 0, null, Pulls.standard(studio.catalog()), null,
+                Placement.hosted(URI.create("http://127.0.0.1:" + inside.port()), KEY, inside.fornax()));
+        server.start(() -> null);
+        assertEquals("server", ((Map<?, ?>) Json.object(call("GET", "/api/placement", null).body()).get("features")).get("stems"));
+        String wav = "data:audio/wav;base64," + java.util.Base64.getEncoder().encodeToString(Audio.ofMono(new float[16000], 16000).wav());
+        String stream = call("POST", "/api/stems", Json.write(Json.obj("model", "stems:htdemucs", "audio", wav))).body();
+        assertTrue(stream.contains("event: done") && stream.contains("-vocals.wav"), stream);
+        assertEquals(List.of(16000), splitter.split, stream);
+    }
+
     @Test void thePlacementSaysTheServerIsInThisBackend() throws Exception {
         serve(new Ears(), KEY);
         Map<String, Object> p = Json.object(call("GET", "/api/placement", null).body());
@@ -104,7 +139,8 @@ class EmbeddedServerTest {
         serve(new Ears(), KEY);
         Map<String, Object> p = Json.object(call("GET", "/api/placement", null).body());
         assertEquals("local", ((Map<?, ?>) p.get("features")).get("hubToken"), p.toString());
-        assertEquals("unsupported", ((Map<?, ?>) p.get("features")).get("video"), p.toString());   // only the token
+        // video goes by the server's health (fornax4j#1206): this one's only engine transcribes, so it makes none
+        assertEquals("off", ((Map<?, ?>) p.get("features")).get("video"), p.toString());
         var set = call("POST", "/api/hub/token", Json.write(Json.obj("token", "hf_fromTheApp")));
         assertEquals(200, set.statusCode(), set.body());
         assertEquals(true, Json.object(set.body()).get("tokenSet"));
@@ -121,15 +157,20 @@ class EmbeddedServerTest {
         assertThrows(IllegalArgumentException.class, () -> Placement.hosted(URI.create("https://127.0.0.1:8080"), "k", inside.fornax()));
     }
 
-    @Test void theEngineSettingIsStudioOrServerAndNotBesideAServerElsewhere() {
-        assertFalse(StudioServer.embedsServer(null, null));
-        assertFalse(StudioServer.embedsServer(" ", null));
-        assertFalse(StudioServer.embedsServer("studio", "http://example.org"));
-        assertTrue(StudioServer.embedsServer(" Server ", ""));
-        var odd = assertThrows(IllegalArgumentException.class, () -> StudioServer.embedsServer("gpu", null));
-        assertTrue(odd.getMessage().contains("studio or server"), odd.getMessage());
-        var both = assertThrows(IllegalArgumentException.class, () -> StudioServer.embedsServer("server", "http://example.org"));
-        assertFalse(both.getMessage().contains("example.org"), "the URL may hold a password: " + both.getMessage());
+    @Test void theEngineSettingIsStudioServerOrSharedAndNotBesideAServerElsewhere() {
+        assertEquals(StudioServer.Engine.STUDIO, StudioServer.engine(null, null));
+        assertEquals(StudioServer.Engine.STUDIO, StudioServer.engine(" ", null));
+        assertEquals(StudioServer.Engine.STUDIO, StudioServer.engine("studio", "http://example.org"));
+        assertEquals(StudioServer.Engine.SERVER, StudioServer.engine(" Server ", ""));
+        assertEquals(StudioServer.Engine.SHARED, StudioServer.engine("SHARED", null));
+        var odd = assertThrows(IllegalArgumentException.class, () -> StudioServer.engine("gpu", null));
+        assertTrue(odd.getMessage().contains("studio, server or shared"), odd.getMessage());
+        for (String engine : List.of("server", "shared")) {
+            var both = assertThrows(IllegalArgumentException.class,
+                    () -> StudioServer.engine(engine, "http://me:pw@example.org"));
+            assertFalse(both.getMessage().contains("example.org"), "the URL may hold a password: " + both.getMessage());
+            assertTrue(both.getMessage().contains("set one or the other"), both.getMessage());
+        }
     }
 
     @Test void theKeyIsTheAppsSecretElseOneMadeHere() {

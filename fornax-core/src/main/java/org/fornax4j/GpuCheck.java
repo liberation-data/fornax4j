@@ -1,5 +1,7 @@
 package org.fornax4j;
 
+import org.fornax4j.internal.CpuPlacement;
+
 import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
@@ -12,12 +14,16 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
@@ -29,7 +35,8 @@ import java.util.function.Predicate;
  * loads, Fornax asks the GPU runtime how many GPUs it can use, the way the engine will, and when the answer is none it
  * refuses with an error that says what to install. {@code -Dfornax.allowCpu=true} (or {@code FORNAX_ALLOW_CPU=true})
  * runs on the CPU anyway, with a loud warning. When Fornax can't tell (an unexpected error from the runtime, or a
- * device list chosen with {@code GGML_VK_VISIBLE_DEVICES}), it lets the engine decide.
+ * device list chosen with {@code GGML_VK_VISIBLE_DEVICES}), it lets the engine decide. A CPU-light model (a small
+ * embedding model or reranker) isn't refused: it loads on the CPU, saying so ({@link #requireGpuFor}, #1436).
  *
  * <p>A Vulkan build also can't load at all without the Vulkan loader ({@code libvulkan.so.1}, or {@code vulkan-1.dll}
  * on Windows); that failure gets the same advice. On Windows the GPU driver installs the loader, and with the loader
@@ -144,20 +151,103 @@ final class GpuCheck {
         return windows ? gpu.dll != null : isLinux() && gpu != Gpu.METAL;
     }
 
-    /** After the library at {@code lib} loads: refuses (or, if allowed, warns) when it is a GPU build with no GPU. */
-    static synchronized void requireGpu(Path lib) {
+    /**
+     * After the library at {@code lib} loads: refuses (or, if allowed, warns) when it is a GPU build with no GPU, with
+     * {@code shared}, the shared server's advice, said in place of the setting's ({@link #decide}); null elsewhere.
+     * Whether the CPU is allowed is read then, as {@code fornax.allowCpu} is set now, and a GPU build let run on it is
+     * recorded for the JVM's life ({@link NativesLatch#runOnCpu}).
+     */
+    static void requireGpu(Path lib, String shared) { requireGpu(lib, NativesLatch.JVM, shared); }
+
+    /** {@link #requireGpu(Path, String)}, recording a run on the CPU in {@code latch}: the JVM's, or a test's. */
+    static synchronized void requireGpu(Path lib, NativesLatch latch, String shared) {
         if (!isLinux() && !isWindows()) return;
         Gpu gpu = linksTo(lib);
         if (gpu == Gpu.NONE || !checked(gpu, isWindows()) || passed.contains(gpu)) return;
-        decide(gpu, lib.getFileName().toString(), gpus(gpu), allowCpu(), message ->
-                System.getLogger(GpuCheck.class.getName()).log(System.Logger.Level.WARNING, message));
+        OptionalInt gpus = counted(gpu);
+        // a CPU-light model's load (#1436): let in, for the load to say where it runs (requireGpuFor), not passed, so
+        // that the next model's load is decided for itself
+        if (CpuPlacement.light() && gpus.isPresent() && gpus.getAsInt() == 0) return;
+        decide(gpu, lib.getFileName().toString(), gpus, latch::runOnCpu, GpuCheck::warn, shared);
         passed.add(gpu);
+    }
+
+    /**
+     * For one model's load on the library at {@code lib}, once the library is loaded (#1436): whether {@code model}
+     * runs on the CPU for want of a GPU, as {@link #place} decides it, refusing it as {@link #decide} does where it
+     * isn't CPU-light and the CPU isn't allowed. False for a CPU build, on macOS, with a GPU, or where Fornax can't tell.
+     * {@code say} is told where a CPU-light model runs.
+     */
+    static synchronized boolean requireGpuFor(Path lib, String model, boolean cpuLight, NativesLatch latch, String shared,
+            Consumer<String> say) {
+        if (!isLinux() && !isWindows()) return false;
+        Gpu gpu = linksTo(lib);
+        if (gpu == Gpu.NONE || !checked(gpu, isWindows())) return false;
+        OptionalInt gpus = counted(gpu);
+        if (gpus.isEmpty() || gpus.getAsInt() > 0) return false;
+        if (!cpuLight && passed.contains(gpu)) return true;    // let run on the CPU as the library loaded, and said so
+        boolean onCpu = place(gpu, lib.getFileName().toString(), model, cpuLight, gpus, latch::runOnCpu, say,
+                GpuCheck::warn, shared);
+        if (!cpuLight) passed.add(gpu);
+        return onCpu;
+    }
+
+    /**
+     * Where one model's load runs, given how many usable GPUs the runtime reported (empty: it couldn't tell), and
+     * whether the model is CPU-light ({@link org.fornax4j.hub.ModelSet.Kind#cpuLight(long)}): true for the CPU. With a
+     * GPU, or where Fornax can't tell, on the GPU, saying nothing. With none, a CPU-light model on the CPU, {@code say}
+     * told "{@code model}: {@value CpuPlacement#NO_GPU}"; any other refused, or let run on the CPU with a warning, as
+     * {@link #decide} does.
+     */
+    static boolean place(Gpu gpu, String lib, String model, boolean cpuLight, OptionalInt gpus, BooleanSupplier runOnCpu,
+            Consumer<String> say, Consumer<String> warn, String shared) {
+        if (gpus.isEmpty() || gpus.getAsInt() > 0) return false;
+        if (cpuLight) {
+            say.accept(model + ": " + CpuPlacement.NO_GPU);
+            return true;
+        }
+        decide(gpu, lib, gpus, runOnCpu, warn, shared);
+        return true;
+    }
+
+    /** How many GPUs each runtime has, counted once a JVM ({@link #counter}): the answer doesn't change while it runs. */
+    private static final Map<Gpu, OptionalInt> counts = new EnumMap<>(Gpu.class);
+
+    /** What counts a runtime's GPUs: {@link #gpus}, or a test's. */
+    static Function<Gpu, OptionalInt> counter = GpuCheck::gpus;
+
+    private static OptionalInt counted(Gpu gpu) { return counts.computeIfAbsent(gpu, counter); }
+
+    /** Forgets what was counted and passed: for a test that makes up the GPUs. */
+    static synchronized void forget() {
+        counts.clear();
+        passed.clear();
+    }
+
+    private static void warn(String message) {
+        System.getLogger(GpuCheck.class.getName()).log(System.Logger.Level.WARNING, message);
     }
 
     /** Refuses (throws) or warns, given how many usable GPUs the runtime reported; empty means it couldn't tell. */
     static void decide(Gpu gpu, String lib, OptionalInt gpus, boolean allowCpu, Consumer<String> warn) {
+        decide(gpu, lib, gpus, () -> allowCpu, warn, null);
+    }
+
+    /** {@link #decide(Gpu, String, OptionalInt, BooleanSupplier, Consumer, String)}, the CPU allowed or not. */
+    static void decide(Gpu gpu, String lib, OptionalInt gpus, boolean allowCpu, Consumer<String> warn, String shared) {
+        decide(gpu, lib, gpus, () -> allowCpu, warn, shared);
+    }
+
+    /**
+     * Refuses (throws) or warns, given how many usable GPUs the runtime reported (empty: it couldn't tell); with
+     * {@code shared}, in the shared server, said in place of the variables to set: its config's keys and file (#1261);
+     * null elsewhere. {@code runOnCpu} is asked only when there is no GPU: whether the CPU is allowed, recording that a
+     * GPU build ran on it ({@link NativesLatch#runOnCpu}).
+     */
+    static void decide(Gpu gpu, String lib, OptionalInt gpus, BooleanSupplier runOnCpu, Consumer<String> warn,
+            String shared) {
         if (gpus.isEmpty() || gpus.getAsInt() > 0) return;
-        if (allowCpu) {
+        if (runOnCpu.getAsBoolean()) {
             String bar = "*".repeat(100);
             warn.accept("\n" + bar + "\n  FORNAX IS RUNNING ON THE CPU. No GPU was found for " + lib + ", which is built for "
                     + gpu.label + ".\n  Everything will be many times slower. It runs anyway because " + ALLOW_CPU
@@ -166,7 +256,8 @@ final class GpuCheck {
         }
         throw new UnsatisfiedLinkError("Fornax found no GPU for " + lib + ", which is built for " + gpu.label + ". Without "
                 + "one, it would run on the CPU, many times slower, so it won't start.\n\n" + install(gpu)
-                + "\n\nTo run on the CPU anyway, set -D" + ALLOW_CPU + "=true (or FORNAX_ALLOW_CPU=true).");
+                + "\n\n" + (shared != null ? shared
+                : "To run on the CPU anyway, set -D" + ALLOW_CPU + "=true (or FORNAX_ALLOW_CPU=true)."));
     }
 
     /** What to install, and how to check, for this runtime on this system. */

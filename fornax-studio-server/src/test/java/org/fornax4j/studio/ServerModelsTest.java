@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.fornax4j.hub.ModelCatalog;
 
 import java.net.ServerSocket;
 import java.net.URI;
@@ -123,6 +124,22 @@ class ServerModelsTest {
         assertEquals(0.0, ((Number) ((Map<String, Object>) vision.get("defaults")).get("temperature")).doubleValue());
     }
 
+    /**
+     * A served model's defaults carry its own frequency penalty where its catalogue set has one (MedGemma's, #835),
+     * which /api/chat and /api/inspect ask it with, as a chat and as a vision model; a model without one has none.
+     */
+    @SuppressWarnings("unchecked")
+    @Test void aServedModelsDefaultsCarryItsOwnFrequencyPenalty() throws Exception {
+        remote.served = Map.of("medgemma-4b", List.of("chat", "vision"), "Qwen3-0.6B", List.of("chat"));
+        for (String id : List.of("chat:medgemma-4b", "vision:medgemma-4b"))
+            assertEquals(ModelCatalog.MEDGEMMA_FREQUENCY_PENALTY, ((Map<String, Object>) listed(id).get("defaults")).get("frequencyPenalty"), id);
+        assertNull(((Map<String, Object>) listed("chat:qwen3-0.6b").get("defaults")).get("frequencyPenalty"));
+        assertEquals(ModelCatalog.MEDGEMMA_FREQUENCY_PENALTY, Catalog.chatDefaults(ModelCatalog.require("medgemma-4b")).get("frequencyPenalty"));
+        assertNull(Catalog.chatDefaults(ModelCatalog.require("qwen3-4b")).get("frequencyPenalty"));
+        assertNull(Catalog.chatDefaults(null).get("frequencyPenalty"), "a GGUF outside the catalogue");
+        assertNull(Catalog.chatDefaults().get("frequencyPenalty"));
+    }
+
     @Test void anEmbedderOutsideTheCatalogueIsListedByATitleMadeOfItsId() throws Exception {
         String bge = "ggml-org/bge-m3-Q8_0-GGUF@9eba04c5d75ba5a1595e45de734d36bef4e5cb98:bge-m3-q8_0.gguf";
         remote.served = Map.of(bge, List.of("embedding"), "Qwen3-0.6B", List.of("chat"), SERVER_ONLY, List.of("chat"));
@@ -141,6 +158,21 @@ class ServerModelsTest {
         remote.loaded.add(SERVER_ONLY);
         assertEquals(0L, ((Number) listed("chat:" + SERVER_ONLY).get("residentBytes")).longValue(),
                 "0 from a server that doesn't say, as fornax-api reads it: the page falls back to the file's size");
+    }
+
+    /** Where a loaded model runs, as the server lists it, for the page's CPU badge (#1436): null where it doesn't say. */
+    @Test void aLoadedModelIsListedWithWhereItRuns() throws Exception {
+        String bge = "ggml-org/bge-m3-Q8_0-GGUF@9eba04c5d75ba5a1595e45de734d36bef4e5cb98:bge-m3-q8_0.gguf";
+        remote.served = Map.of(bge, List.of("embedding"), "Qwen3-0.6B", List.of("chat"));
+        remote.runsOn.put(bge, "cpu");
+        remote.runsOn.put("Qwen3-0.6B", "gpu");
+        assertNull(listed("embedding:" + bge).get("runsOn"), "not loaded: not known");
+        remote.loaded.add(bge);
+        remote.loaded.add("Qwen3-0.6B");
+        assertEquals("cpu", listed("embedding:" + bge).get("runsOn"));
+        assertEquals("gpu", listed("chat:qwen3-0.6b").get("runsOn"));
+        remote.runsOn.clear();
+        assertNull(listed("chat:qwen3-0.6b").get("runsOn"), "a server from before it was listed");
     }
 
     @SuppressWarnings("unchecked")
@@ -401,6 +433,7 @@ class ServerModelsTest {
         EVERY_KIND.put("speech:kokoro", "kokoro");
         EVERY_KIND.put("transcription:whisper-base.en", "whisper-base.en");
         EVERY_KIND.put("stems:" + STEMS, STEMS);
+        EVERY_KIND.put("video:ltx-2.5-distilled", "ltx-2.5-distilled");
         EVERY_KIND.put("rerank:" + RERANKER, RERANKER);
     }
 
@@ -412,7 +445,7 @@ class ServerModelsTest {
         expected.add("chat:qwen3-0.6b");
         assertEquals(expected.stream().sorted().toList(), ids.stream().map(String::valueOf).sorted().toList(),
                 "each by its preset's id where it is one of this computer's, else the set's or the server's name;"
-                        + " no video model, which no server serves yet (#554)");
+                        + " a video model too (#1206)");
 
         // kind, capabilities in the server's spelling, and the preset's name, engine and settings
         Object[][] rows = {
@@ -425,6 +458,7 @@ class ServerModelsTest {
                         "Whisper base.en", "whisper.cpp"},
                 {"stems:" + STEMS, "stems", List.of("stems"), STEMS, "stems.cpp"},
                 {"rerank:" + RERANKER, "rerank", List.of("rerank"), RERANKER, "llama.cpp"},
+                {"video:ltx-2.5-distilled", "video", List.of("video"), "LTX-2.5 22B (recommended)", "stable-diffusion.cpp"},
         };
         for (Object[] row : rows) {
             var m = listed((String) row[0]);
@@ -450,6 +484,9 @@ class ServerModelsTest {
         assertEquals(3L, ((Map<String, Object>) listed("image:qwen-image-edit").get("defaults")).get("maxRefImages"));
         assertEquals(4L, ((Map<String, Object>) listed("image:flux2-klein").get("defaults")).get("maxRefImages"));
         assertNull(((Map<String, Object>) listed("image:qwen-image-2512").get("defaults")).get("maxRefImages"));
+        // a video preset's size and recipe, as the Video window reads them (#1206)
+        var video = (Map<String, Object>) listed("video:ltx-2.5-distilled").get("defaults");
+        assertEquals(List.of(true, true), List.of(video.get("twoStage"), video.get("cfgFixed")), video.toString());
         assertEquals(true, ((Map<String, Object>) listed("transcription:whisper-base.en").get("defaults")).get("words"));
         assertEquals(Map.of(), listed("speech:kokoro").get("defaults"));
 
@@ -505,7 +542,8 @@ class ServerModelsTest {
                     var r = call("POST", path, Json.write(Json.obj("id", id)));
                     assertEquals(409, r.statusCode(), id + " " + path + ": " + r.body());
                     var expected = Json.obj("error", "the server (" + remote.url() + "): no room", "code", c[2], "server", remote.url());
-                    if (c[2].equals(Placement.REFUSED_NO_ROOM)) expected.putAll(Json.obj("neededBytes", 9L, "availableBytes", 4L));
+                    if (c[2].equals(Placement.REFUSED_NO_ROOM))
+                        expected.putAll(Json.obj("neededBytes", 9L, "availableBytes", 4L, "limit", "budget"));
                     assertEquals(expected, Json.object(r.body()), id + " " + path);
                 }
             }
@@ -536,18 +574,17 @@ class ServerModelsTest {
         }
     }
 
-    /** A model listed as one kind isn't reached by an id of another; video, which no server serves yet, isn't an id. */
+    /** A model listed as one kind isn't reached by an id of another. */
     @Test void aModelIsManagedOnlyAsTheKindItIsListedAs() throws Exception {
         serveEveryKind();
-        for (String id : List.of("chat:kokoro", "image:kokoro", "speech:qwen3-0.6b", "rerank:qwen-image", "image:ace-step-turbo")) {
+        for (String id : List.of("chat:kokoro", "image:kokoro", "speech:qwen3-0.6b", "rerank:qwen-image", "image:ace-step-turbo",
+                "video:qwen-image", "image:ltx-2.5-distilled")) {
             for (String path : List.of("/api/models/load", "/api/models/unload")) {
                 var r = call("POST", path, Json.write(Json.obj("id", id)));
                 assertEquals(409, r.statusCode(), id + " " + path + ": " + r.body());
                 assertEquals(Placement.MODEL_NOT_SERVED, Json.object(r.body()).get("code"), id);
             }
         }
-        var r = call("POST", "/api/models/load", Json.write(Json.obj("id", "video:ltx-2.5-distilled")));
-        assertEquals(400, r.statusCode(), r.body());
         assertEquals(List.of(), remote.manages, "nothing asked of the server");
     }
 

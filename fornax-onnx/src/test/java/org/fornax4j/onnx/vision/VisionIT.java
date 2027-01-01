@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.util.List;
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -17,6 +18,7 @@ import org.fornax4j.onnx.OrtSession;
  * is counted as covering it. ONNX Runtime runs on 4 threads, as the test declares to heavy-lock. Needs ONNX Runtime and the models at their pinned commits in the Hugging Face cache; skips
  * without them.
  */
+@Models({"grounding-dino-tiny", "sam2.1-tiny"})
 class VisionIT {
 
     static GroundingDino dino;

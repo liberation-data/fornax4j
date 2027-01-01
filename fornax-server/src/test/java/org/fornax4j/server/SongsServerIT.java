@@ -1,5 +1,6 @@
 package org.fornax4j.server;
 
+import org.fornax4j.Models;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -24,6 +25,7 @@ import static org.fornax4j.Json.get;
  * it is started with ACE-Step, which loads at start, and YuE2 loads on its request. Songs are a few seconds, so each
  * takes seconds on a GPU (minutes on the CPU).
  */
+@Models("ace-step-turbo")
 class SongsServerIT {
     static final String ACE = "ace-step-turbo", YUE = "yue2";
     static final FornaxHub HUB = FornaxHub.builder().offline(true).build();
@@ -73,6 +75,7 @@ class SongsServerIT {
     }
 
     /** YuE2, loaded on its request beside ACE-Step, sings the lyrics it is given. */
+    @Models("yue2")
     @Test void yue2MakesASong() throws Exception {
         assumeTrue(downloaded(YUE), "YuE2 not downloaded: fornax pull " + YUE);
         heard(song("{\"model\": \"" + YUE + "\", \"prompt\": \"pop, female vocal, piano\", \"lyrics\": \"[verse]\\nHello there\\n\","

@@ -23,6 +23,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -43,13 +45,15 @@ class ChatStreamTest {
     @BeforeEach
     void start() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        // its handlers off the dispatcher thread, which stop joins with no timeout (#1290)
+        server.setExecutor(Executors.newCachedThreadPool(Thread.ofPlatform().daemon().factory()));
         server.createContext("/", this::handle);
         server.start();
         url = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
     }
 
     @AfterEach
-    void stop() { server.stop(0); }
+    void stop() { server.stop(0); ((ExecutorService) server.getExecutor()).shutdownNow(); }
 
     static final String CHUNK = "data: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":%s}]}\n\n";
 
@@ -775,7 +779,7 @@ class ChatStreamTest {
         var boom = new IllegalStateException("the page has gone");
         List<ChatDelta> told = new CopyOnWriteArrayList<>();
         var into = new ChatAssembly(d -> { told.add(d); throw boom; });
-        assertDoesNotThrow(into::loading);
+        assertDoesNotThrow(() -> into.loading());
         into.loaded(Duration.ofSeconds(1));   // the load goes on, but a callback that threw has stopped the reply
         assertEquals(List.of(ChatDelta.loading()), told);
         assertSame(boom, assertThrows(IllegalStateException.class, into::rethrow));
@@ -825,6 +829,33 @@ class ChatStreamTest {
             assertSame(gone, assertThrows(IllegalStateException.class, () -> server.events(stream(": fornax loading\n\n" + STREAM),
                     new ChatAssembly(d -> { throw gone; }))), "the callback's exception for the load stops the stream");
         } finally { server.close(); }
+    }
+
+    /**
+     * A load's report, as a server streams it just before its load's comment (#733): given with the LOADING delta, as
+     * it writes it; one that doesn't read is no report, and a load's comment without one is a LOADING without one.
+     */
+    @Test
+    void aServersLoadReportComesWithTheLoadingDelta() throws IOException {
+        var report = new LoadReport("qwen3-4b", List.of(new LoadReport.Unloaded("ltx-2.3", 30_000_000_000L,
+                Duration.ofMillis(21_250))), Duration.ofMillis(1_500));
+        String comment = org.fornax4j.api.internal.LoadReports.comment(report);
+        assertEquals("fornax load-report {\"model\":\"qwen3-4b\",\"expected_seconds\":1.5,\"unloaded\":[{\"id\":"
+                + "\"ltx-2.3\",\"bytes\":30000000000,\"reload_seconds\":21.25,\"expected\":null}]}", comment);
+        var server = new RemoteServer(url, null);
+        try {
+            List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+            server.events(stream(": " + comment + "\n\n: fornax loading\n\n: fornax loaded 1.500\n\n" + STREAM),
+                    new ChatAssembly(deltas::add));
+            assertEquals(List.of(ChatDelta.loading(report), ChatDelta.loaded(Duration.ofMillis(1500))), deltas.subList(0, 2));
+
+            deltas.clear();
+            server.events(stream(": fornax load-report {not json\n\n: fornax loading\n\n" + STREAM),
+                    new ChatAssembly(deltas::add));
+            assertEquals(ChatDelta.loading(), deltas.getFirst(), "a report that doesn't read is none");
+        } finally { server.close(); }
+        assertThrows(IllegalArgumentException.class,
+                () -> new ChatDelta(ChatDelta.Kind.LOADED, "", Duration.ZERO, null, null, report), "only LOADING");
     }
 
     @Test

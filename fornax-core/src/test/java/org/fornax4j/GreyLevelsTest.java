@@ -53,6 +53,16 @@ class GreyLevelsTest {
         assertArrayEquals(new byte[] {0x10, 0x20, 0x30, 0x40, 0x50, 0x60}, GreyLevels.rgb(colour));
     }
 
+    /** Grey with alpha (as ImageIO reads a grey-and-alpha PNG): the grey band as stored, the alpha band dropped. */
+    @Test void greyWithAlphaKeepsItsLevels() {
+        var cm = new ComponentColorModel(ColorSpace.getInstance(ColorSpace.CS_GRAY), true, false,
+                Transparency.TRANSLUCENT, DataBuffer.TYPE_BYTE);
+        var img = new BufferedImage(cm, cm.createCompatibleWritableRaster(1, 1), false, null);
+        img.getRaster().setSample(0, 0, 0, 100);
+        img.getRaster().setSample(0, 0, 1, 7);
+        assertArrayEquals(new byte[] {100, 100, 100}, GreyLevels.rgb(img));
+    }
+
     @Test void aColourImageHasNoGreyLevels() {
         assertNull(GreyLevels.of(new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB)));
         assertNull(GreyLevels.of(new BufferedImage(1, 1, BufferedImage.TYPE_BYTE_BINARY)));   // a palette, even of greys
