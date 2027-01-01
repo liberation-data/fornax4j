@@ -884,6 +884,87 @@ class ModelPoolTest {
         }
     }
 
+    // ---- macOS's memory pressure (#1441) ----
+
+    /** A 32 GB Mac's sysctls, as {@link MacMemory} reads them, which a test changes as it goes: 85% free, no pressure. */
+    static java.util.Map<String, Long> mac32() {
+        var sysctl = new java.util.concurrent.ConcurrentHashMap<String, Long>();
+        sysctl.put("hw.memsize", 32L << 30);
+        sysctl.put("kern.memorystatus_level", 85L);
+        sysctl.put("kern.memorystatus_vm_pressure_level", 1L);
+        return sysctl;
+    }
+
+    /** A pool on a Mac with those sysctls: the 32 GB Mac's defaults, a 21.3 GB budget and pin cap, an 8 GB floor. */
+    static ModelPool onAMac(java.util.Map<String, Long> sysctl) {
+        long g = 1L << 30;
+        return new ModelPool(213 * g / 10, null, 8 * g, 213 * g / 10,
+                new MemoryReader(new MacMemory(sysctl::get), GpuReader.UNIFIED), new Stranded());
+    }
+
+    /**
+     * While macOS says its memory is under pressure ({@code kern.memorystatus_vm_pressure_level} 2, warning, or 4,
+     * critical), no load is let in, though the level reads plenty free: a request's load, an explicit one, a pin, a
+     * request's own memory and a hold that unloads nothing alike, within the budget or over it. The refusal says why, no
+     * idle model is unloaded for it, and {@link ModelPool#room} agrees. Once the pressure is back to normal (1), the load
+     * is let in.
+     */
+    @Test
+    void aMacUnderMemoryPressureRefusesEveryLoad() {
+        long g = 1L << 30;
+        var sysctl = mac32();
+        sysctl.put("kern.memorystatus_level", 95L);   // 30.4 GB free: a 22 GB load over the budget keeps the floor
+        List<String> log = new ArrayList<>();
+        try (var pool = onAMac(sysctl)) {
+            pool.acquire("embed", 6 * g / 10, () -> new Fake("embed", log)).close();   // idle
+            for (long level : List.of(2L, 4L)) {
+                sysctl.put("kern.memorystatus_vm_pressure_level", level);
+                String said = level == 2 ? "warning" : "critical";
+                assertFalse(pool.room("qwen3-4b", 35 * g / 10).fits(), "under " + said + " pressure");
+                List<NoRoomException> refused = List.of(
+                        assertThrows(NoRoomException.class, () -> pool.acquire("qwen3-4b", 35 * g / 10,
+                                () -> new Fake("qwen3-4b", log)).close()),
+                        assertThrows(NoRoomException.class, () -> pool.acquire("big", 22 * g,
+                                () -> new Fake("big", log)).close()),   // over the budget
+                        assertThrows(NoRoomException.class, () -> pool.pin("qwen3-4b", 35 * g / 10,
+                                () -> new Fake("qwen3-4b", log))),
+                        assertThrows(NoRoomException.class, () -> pool.hold("qwen3-4b working", g)),
+                        assertThrows(NoRoomException.class, () -> pool.hold("qwen3-4b working", g,
+                                ModelPool.Admission.EXISTING)));
+                for (var e : refused) {
+                    assertTrue(e.getMessage().contains("macOS says its memory is under " + said + " pressure"),
+                            e.getMessage());
+                }
+            }
+            assertEquals(List.of("load embed"), log, "nothing is loaded, and embed isn't unloaded for the pressure");
+
+            sysctl.put("kern.memorystatus_vm_pressure_level", 1L);
+            assertTrue(pool.room("qwen3-4b", 35 * g / 10).fits());
+            assertTrue(pool.room("big", 22 * g).fits(), "over the budget, keeping the floor");
+            pool.acquire("qwen3-4b", 35 * g / 10, () -> new Fake("qwen3-4b", log)).close();
+            assertEquals(List.of("load embed", "load qwen3-4b"), log);
+        }
+    }
+
+    /**
+     * A Mac without memory pressure lets in a load within the budget that the level's free figure would refuse for the
+     * floor (#1440), read through its sysctls: 30% of 32 GB reads 9.6 GB free, and a 3.5 GB model would leave 6.1 GB,
+     * under the 8 GB floor. Where the pressure can't be read, loads go by the rest of the rule, as before.
+     */
+    @Test
+    void aMacWithoutPressureLetsInWhatTheLevelWouldRefuse() {
+        long g = 1L << 30;
+        var sysctl = mac32();
+        sysctl.put("kern.memorystatus_level", 30L);
+        List<String> log = new ArrayList<>();
+        try (var pool = onAMac(sysctl)) {
+            pool.acquire("qwen3-4b", 35 * g / 10, () -> new Fake("qwen3-4b", log)).close();
+            sysctl.remove("kern.memorystatus_vm_pressure_level");
+            pool.acquire("embed", 6 * g / 10, () -> new Fake("embed", log)).close();
+            assertEquals(List.of("load qwen3-4b", "load embed"), log);
+        }
+    }
+
     /**
      * To keep the floor, a load unloads idle unpinned models, least recently used first, as few as keep it, within the
      * budget too, and is told which; one in use never goes: with nothing idle, it is refused, nothing unloaded. A pin
