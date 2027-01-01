@@ -62,12 +62,26 @@ final class DataFiles {
      * The JSON a file holds, parsed.
      *
      * @param what what the file is, for a refusal: "a pins file"
-     * @throws NoSuchFileException      for no file
+     * @throws NoSuchFileException      for no file, a folder on its path that is a file included: JDK 22 reports that
+     *                                  (ENOTDIR) as a plain {@link FileSystemException}, JDK 25 as no file, and a
+     *                                  caller is told the same on each
      * @throws IllegalArgumentException for one over {@link #MAX_BYTES}, one that isn't JSON, or one that isn't a regular
      *                                  file: a FIFO no one writes would hold the open, and the start, for ever
      */
     static Object read(Path file, String what) throws IOException {
-        if (!Files.readAttributes(file, BasicFileAttributes.class).isRegularFile())
+        BasicFileAttributes attrs;
+        try {
+            attrs = Files.readAttributes(file, BasicFileAttributes.class);
+        } catch (NoSuchFileException e) {
+            throw e;
+        } catch (FileSystemException e) {
+            Path parent = file.toAbsolutePath().getParent();
+            if (parent == null || Files.isDirectory(parent)) throw e;
+            NoSuchFileException none = new NoSuchFileException(file.toString(), null, e.getReason());
+            none.initCause(e);
+            throw none;
+        }
+        if (!attrs.isRegularFile())
             throw new IllegalArgumentException("it " + ApiKeys.NOT_REGULAR);
         byte[] content;
         try (InputStream in = Files.newInputStream(file)) { content = in.readNBytes(MAX_BYTES + 1); }

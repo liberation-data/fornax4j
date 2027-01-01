@@ -405,7 +405,10 @@ class ClientRegistryTest {
             run.run();
         }, DataFiles::moveOver);
         r.register(app("org.example.app"));
+        // the save's failure alone: at the start no file is there, on JDK 22 (ENOTDIR, a plain FileSystemException)
+        // as on 25 (a NoSuchFileException); the CI's Java 22 job caught a second line here
         assertEquals(1, logged.size(), logged.toString());
+        assertTrue(logged.getFirst().startsWith("warning: couldn't save the client registry"), logged.toString());
         for (int i = 0; i < 5; i++) {
             later(Duration.ofSeconds(1));
             assertEquals("org.example.app", r.label(List.of("org.example.app")));
