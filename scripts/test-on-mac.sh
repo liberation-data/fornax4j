@@ -18,6 +18,11 @@
 # had to be killed 30 s later).
 # Env: FORNAX_MAC_DIR, the checkout's folder on the Mac (default ~/fornax-test/src). The engine sources and the native build
 # stay there between runs, so only the first run builds everything.
+#
+# Exit status: the tests' own (Gradle's: 0 when they passed, 1 when one failed) once the reports are back; 1 for a bad
+# argument; 2 when the Mac is missing a tool; 3 when the native build failed; 124 or 137 when FORNAX_MAC_TIMEOUT ran
+# out; 125 when the wait for the Mac's heavy-lock ran out; 4 when copying the reports back failed (ssh's or tar's
+# status), whatever the tests' status, as the reports that did arrive undercount the run.
 set -euo pipefail
 
 usage='usage: scripts/test-on-mac.sh <host> [gradle args...]'
@@ -77,5 +82,11 @@ REMOTE
 
 echo "==> test reports to $REPORTS"
 rm -rf "$REPORTS" && mkdir -p "$REPORTS"
-ssh "$HOST" "cd $RDIR && find . -path '*/build/reports/tests' -o -path '*/build/test-results' | COPYFILE_DISABLE=1 tar -cf - -T -" | tar -xf - -C "$REPORTS" || true
+# pipefail: ssh's failure counts as well as tar's, so a connection dropped partway (a cut-off archive) shows.
+copied=0
+ssh "$HOST" "cd $RDIR && find . -path '*/build/reports/tests' -o -path '*/build/test-results' | COPYFILE_DISABLE=1 tar -cf - -T -" | tar -xf - -C "$REPORTS" || copied=$?
+if [ "$copied" -ne 0 ]; then
+    echo "==> copying the test reports from $HOST failed (status $copied): the reports in $REPORTS are incomplete (the tests' status was $status)" >&2
+    exit 4
+fi
 exit $status

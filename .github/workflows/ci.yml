@@ -93,6 +93,13 @@ jobs:
           shellcheck -S warning scripts/release-manifest.sh scripts/release-manifest-test.sh
           scripts/release-manifest-test.sh
 
+      # test-on-mac.sh's exit status (#1472): the tests' own, or 4 when copying the reports back fails, against a
+      # stand-in ssh. It reaches no Mac.
+      - name: Test test-on-mac.sh
+        run: |
+          shellcheck -S warning scripts/test-on-mac.sh scripts/test-on-mac-test.sh
+          scripts/test-on-mac-test.sh
+
       # The check that fails a published jar or the CLI's distribution holding a test-only provider (#1261), against
       # jars made up here. The build runs the real one (:fornax-cli:checkPublishedJars, part of check and every publish).
       - name: Test the published jars' check
