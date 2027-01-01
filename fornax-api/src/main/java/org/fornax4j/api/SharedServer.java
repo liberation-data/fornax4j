@@ -402,6 +402,83 @@ public final class SharedServer {
         return ServerDiscovery.read(ServerDiscovery.file(dataDir(o, Environment.current())));
     }
 
+    /**
+     * The launcher a fresh start of the shared server would run now, and its version, as {@link #connect(Options)}
+     * would choose it with {@code options} were no server running (#1451): found by the same lookup
+     * ({@value #SERVER_COMMAND_ENV}, the account's install record, the install paths, the machine's record, then
+     * {@link Options.Builder#serverCommand}), and an installed launcher whose record says a version below the range
+     * passed over for the app's own as {@link Options.Builder#olderInstall} would have it. So an app joined to a server
+     * that has run since before an update can tell that another version is installed, and, when that version is in
+     * its range ({@link Options.Builder#versions}), older or newer, offer a restart: {@link #stop(Options, Stop)} once
+     * idle, then {@link #connect(Options)} (F4J-001 Rule 4.4). One outside the range would only bring back a server
+     * {@code connect} refuses. Compare with this rather than the server's {@code installed_version}, which knows
+     * neither the range nor {@code olderInstall}, and so names an install this app would pass over.
+     *
+     * <p>Nothing is run, and no server is asked: only files are read, so it is cheap enough to call at each check. A
+     * launcher with no record has a null version, rather than being run to ask it; and a launcher that
+     * {@code connect} would pass over only once it had run (one that exits 2 at {@code --detach}) isn't passed over
+     * here. {@code olderInstall}'s listener isn't told: nothing has been passed over yet. {@code options}' data
+     * directory, timeout and {@code start} aren't read.
+     *
+     * @return the launcher, its version and where it was found; empty when nothing would be started, as Fornax4j isn't
+     *         installed and the app names no launcher of its own ({@link SharedServerException.NotInstalled}), the
+     *         only install is an app's that has moved ({@link SharedServerException.InstallMoved}), or on Windows,
+     *         where starting one isn't available yet
+     * @throws IllegalStateException when the OS can't give the account's home, where the install is looked for
+     */
+    public static Optional<Installed> installed(Options options) {
+        return installed(Objects.requireNonNull(options, "options"), Environment.current());
+    }
+
+    /** {@link #installed(Options)} on the machine {@code env} says. */
+    static Optional<Installed> installed(Options o, Environment env) {
+        if (windows(env)) return Optional.empty();   // connect starts none there yet
+        try {
+            Found l = found(o.serverCommand(), env);
+            if (tooOld(l, o) != null)
+                return Optional.of(new Installed(named(o.serverCommand(), "serverCommand", List.of()), null,
+                        Installed.Source.APP));
+            return Optional.of(new Installed(l.path(), InstallRecord.shownVersion(l.version()), l.source()));
+        } catch (NotInstalled e) {   // InstallMoved too
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * The launcher a fresh start of the shared server would run ({@link #installed(Options)}).
+     *
+     * @param launcher the launcher, a full path; not for showing to others, as it may name the user's home folder
+     * @param version  the version its install record gives, stripped; null where nothing records one (an install from
+     *                 before the record, {@value SharedServer#SERVER_COMMAND_ENV}'s launcher, or the app's own), and
+     *                 where what it records isn't a version ({@link CompatibilityLine#of} reads none), as a record may
+     *                 say anything
+     * @param source   where it was found
+     */
+    public record Installed(Path launcher, String version, Source source) {
+        public Installed {
+            Objects.requireNonNull(launcher, "launcher");
+            Objects.requireNonNull(source, "source");
+        }
+
+        /** Where {@link #installed(Options)} found the launcher. */
+        public enum Source {
+            /**
+             * Fornax4j's install: the launcher the account's install record names, one at an install path
+             * ({@link SharedServer#installPaths}), or the one the machine's record names.
+             */
+            INSTALLED,
+            /** The app's own {@link Options.Builder#serverCommand}: none is installed, or the install was passed over. */
+            APP,
+            /** {@value SharedServer#SERVER_COMMAND_ENV}'s, an operator's or a test's, which comes before any other. */
+            OVERRIDE
+        }
+    }
+
+    /** Whether {@code env} is Windows', where starting the shared server isn't available yet. */
+    private static boolean windows(Environment env) {
+        return env.osName() != null && env.osName().toLowerCase(Locale.ROOT).startsWith("windows");
+    }
+
     /** {@link #connect(Options)} on the machine {@code env} says. */
     static RunningServer connect(Options o, Environment env) {
         long deadline = System.nanoTime() + o.timeout().toNanos();
@@ -410,7 +487,7 @@ public final class SharedServer {
         Optional<RunningServer> found = find(data, o.timeout(), deadline);
         if (found.isPresent()) return checked(found.get(), wanted, deadline);
         if (!o.start()) throw new NotRunning(data.toString());
-        if (env.osName() != null && env.osName().toLowerCase(Locale.ROOT).startsWith("windows"))
+        if (windows(env))
             throw new UnsupportedOperationException("starting the shared Fornax4j server isn't available on Windows "
                     + "yet, and none is running for " + data + ": start one with fornax server, then connect joins it");
         return checked(start(found(o.serverCommand(), env), o, env, data, deadline), wanted, deadline);
@@ -484,11 +561,9 @@ public final class SharedServer {
      * version after, as any is ({@link #checked}), and left running: it serves already, and is other apps' too.
      */
     static RunningServer start(Found l, Options o, Environment env, Path data, long deadline) {
-        boolean mayPass = l.installed() && o.olderInstall() != null && o.serverCommand() != null
-                && !l.path().equals(o.serverCommand().toAbsolutePath());
-        if (mayPass && l.version() != null && o.range().below(l.version()))
-            return startBundled(new OlderInstall(l.path(), l.version(), "it is version " + l.version()
-                    + ", older than " + o.range()), o, env, data, deadline);
+        OlderInstall older = tooOld(l, o);
+        if (older != null) return startBundled(older, o, env, data, deadline);
+        boolean mayPass = mayPass(l, o);
         try {
             return start(l.path(), o, env, data, deadline);
         } catch (ServerStartFailed e) {
@@ -496,6 +571,25 @@ public final class SharedServer {
             return startBundled(new OlderInstall(l.path(), l.version(), "it has no --detach (exit 2)"), o, env, data,
                     deadline);
         }
+    }
+
+    /**
+     * The installed launcher {@code l}, passed over before it runs for the app's own, when its install record says a
+     * version below {@code o}'s range and the app asked for that ({@link Options.Builder#olderInstall}); else null.
+     * What {@link #start(Found, Options, Environment, Path, long)} and {@link #installed(Options)} both decide by.
+     */
+    static OlderInstall tooOld(Found l, Options o) {
+        if (!mayPass(l, o) || l.version() == null || !o.range().below(l.version())) return null;
+        return new OlderInstall(l.path(), l.version(), "it is version " + l.version() + ", older than " + o.range());
+    }
+
+    /**
+     * Whether {@code l} may be passed over for the app's own launcher: an installed one, when the app asked for that
+     * and names a launcher of its own that isn't {@code l}.
+     */
+    private static boolean mayPass(Found l, Options o) {
+        return l.source() == Installed.Source.INSTALLED && o.olderInstall() != null && o.serverCommand() != null
+                && !l.path().equals(o.serverCommand().toAbsolutePath());
     }
 
     /** {@code older} told to the app, then the server started with the app's own launcher. */
@@ -526,31 +620,33 @@ public final class SharedServer {
     static Path launcher(Path named, Environment env) { return found(named, env).path(); }
 
     /**
-     * A launcher {@link #launcher} found: {@code installed} for the install record's, one of {@link #installPaths}
-     * or the machine's record's,
-     * with the record's {@code version} (null for none), as {@link Options.Builder#olderInstall} may pass one over; not
-     * for {@value #SERVER_COMMAND_ENV}'s or the app's own.
+     * A launcher {@link #launcher} found, and where: {@code INSTALLED} for the install record's, one of
+     * {@link #installPaths} or the machine's record's, with the record's {@code version} (null for none), as
+     * {@link Options.Builder#olderInstall} may pass one over; {@code OVERRIDE} for {@value #SERVER_COMMAND_ENV}'s and
+     * {@code APP} for the app's own, with none.
      */
-    record Found(Path path, boolean installed, String version) {}
+    record Found(Path path, Installed.Source source, String version) {}
 
     /** {@link #launcher}, saying where it was found. */
     static Found found(Path named, Environment env) {
         String fromEnv = env.get(SERVER_COMMAND_ENV);
         if (fromEnv != null) {
-            try { return new Found(named(Path.of(fromEnv), SERVER_COMMAND_ENV, List.of()), false, null); }
-            catch (InvalidPathException e) {
+            try {
+                return new Found(named(Path.of(fromEnv), SERVER_COMMAND_ENV, List.of()), Installed.Source.OVERRIDE, null);
+            } catch (InvalidPathException e) {
                 throw new NotInstalled(SERVER_COMMAND_ENV + " is no path: " + fromEnv, List.of(fromEnv));
             }
         }
         List<String> searched = new ArrayList<>(), refused = new ArrayList<>();
         List<Moved> moved = new ArrayList<>();
         Optional<InstallRecord> recorded = installRecord(env, searched, refused, moved);
-        if (recorded.isPresent()) return new Found(recorded.get().launcher(), true, recorded.get().version());
+        if (recorded.isPresent()) return new Found(recorded.get().launcher(), Installed.Source.INSTALLED,
+                recorded.get().version());
         for (Path p : installPaths(env)) {
             searched.add(p.toString());
             if (!launchable(p)) continue;
             String why = untrusted(p);
-            if (why == null) return new Found(p, true, null);
+            if (why == null) return new Found(p, Installed.Source.INSTALLED, null);
             refused.add(p + " " + why);
         }
         Path machine = env.systemRecord();
@@ -558,12 +654,13 @@ public final class SharedServer {
             searched.add(machine.toString());
             if (Files.exists(machine, LinkOption.NOFOLLOW_LINKS)) {
                 Optional<InstallRecord> r = installRecord(machine, true, refused, moved);
-                if (r.isPresent()) return new Found(r.get().launcher(), true, r.get().version());
+                if (r.isPresent()) return new Found(r.get().launcher(), Installed.Source.INSTALLED,
+                        r.get().version());
             }
         }
         String refusals = refused.isEmpty() ? "" : "; refused " + String.join("; and ", refused);
         if (named != null) {
-            try { return new Found(named(named, "serverCommand", searched), false, null); }
+            try { return new Found(named(named, "serverCommand", searched), Installed.Source.APP, null); }
             catch (NotInstalled e) {
                 throw refusals.isEmpty() ? e : new NotInstalled(e.getMessage() + refusals, e.searched());
             }

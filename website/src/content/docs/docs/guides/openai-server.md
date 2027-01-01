@@ -2034,7 +2034,8 @@ token, a client asks the server itself, sending the token (or a key) as every ro
 it:
 
 ```json
-{"version": "0.4.14", "line": "0.4", "plugins": [{"name": "echo", "version": "1.2.3"}], "installed": "unknown"}
+{"version": "0.4.14", "line": "0.4", "plugins": [{"name": "echo", "version": "1.2.3"}], "installed": "unknown",
+ "installed_version": null}
 ```
 
 `version` is the server's own, as `server.json` says it (`dev` for a build run from source outside its jar). `line` is
@@ -2048,8 +2049,23 @@ in the account's `~/.local/share/fornax`), the package manager (`dnf` or `apt`) 
 machine's record names (`/usr/share/fornax4j/install.json`, on Linux, which a package installed for all users writes;
 [#1462](https://github.com/liberation-data/fornax4j/issues/1462)), else `unknown`, rather than a guess from where its
 jars are. Installers to
-come will add other values, so read one you don't know as `unknown`. The answer has no key, token or path in it. Like `/health`
-it takes `GET` and `HEAD`; another method is a `405`.
+come will add other values, so read one you don't know as `unknown`.
+
+`installed_version` is the version a fresh start would run now: the version the install record gives for the launcher
+`fornax server --detach` would be started with, found as fornax-api's `SharedServer.connect()` finds it with its
+default options (`SharedServer.installed(options)`; [#1451](https://github.com/liberation-data/fornax4j/issues/1451)).
+It is read at each
+request, so when Fornax4j is updated while this server runs on, it says the new version while `version` still says the
+running one. When it is set, differs from `version` and is in the client's own range of versions, a client can say
+"X is installed, Y is running" and offer a restart ([F4J-001 Rule 4.4](/docs/sharing/#rule-4-4)); one outside the
+range would only bring back a server the client refuses, or, for a client that passes over an older install for a
+launcher of its own, the version running now. The server knows neither the client's range nor whether it passes
+installs over, so a client on fornax-api compares with its own `SharedServer.installed(options)` instead. It is
+`null` when nothing records a version (an install from before the record, or `FORNAX_SERVER_COMMAND`), when nothing
+is installed, on Windows (where `connect` starts none yet), for a server embedded in an app (`FornaxServer.Builder.installedVersion` sets it), when what the record
+says isn't a version, or when it couldn't be read, which never fails the request. A server from before it leaves the field out: read that as `null`.
+
+The answer has no key, token or path in it. Like `/health` it takes `GET` and `HEAD`; another method is a `405`.
 
 ### Stop it: `POST /v1/shutdown`
 

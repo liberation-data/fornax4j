@@ -1,5 +1,7 @@
 package org.fornax4j.api.internal;
 
+import org.fornax4j.api.CompatibilityLine;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -54,6 +56,16 @@ public record InstallRecord(Path launcher, String version, String installedBy, P
 
     /** A record with no {@code app}: an installer's whose launcher stays where it put it. */
     public InstallRecord(Path launcher, String version, String installedBy) { this(launcher, version, installedBy, null); }
+
+    /**
+     * A record's {@code version} as a reader may show it (#1451): stripped, or null unless {@link CompatibilityLine#of}
+     * reads it, as the record may say anything, a path or words, and an app shows what it is given. What
+     * {@code SharedServer.installed} and the server's {@code installed_version} both say; the lookup itself compares
+     * the version as recorded.
+     */
+    public static String shownVersion(String version) {
+        return CompatibilityLine.of(version).isPresent() ? version.strip() : null;
+    }
 
     /**
      * The machine's record on {@code osName}, which a package installed for all users writes: on Linux

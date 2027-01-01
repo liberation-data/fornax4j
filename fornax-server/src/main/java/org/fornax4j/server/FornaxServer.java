@@ -294,6 +294,8 @@ public final class FornaxServer implements AutoCloseable {
     private final boolean discoveryRequired;
     /** How it was installed, as {@code GET /v1/info} says it ({@link Builder#installed}). */
     private final String installed;
+    /** The version a fresh start would run, asked at each {@code GET /v1/info} ({@link Builder#installedVersion}). */
+    private final java.util.function.Supplier<String> installedVersion;
     /** What the discovery file's {@code started} is read from. */
     private final java.time.InstantSource clock;
     private final long maxBody;
@@ -343,6 +345,7 @@ public final class FornaxServer implements AutoCloseable {
         this.natives = b.natives;
         this.discoveryRequired = b.requireDiscovery;
         this.installed = b.installed;
+        this.installedVersion = b.installedVersion;
         this.clock = b.clock;
         this.underway = new Underway(b.clock);
         this.pluginAudio = new PluginAudio(log);
@@ -866,7 +869,7 @@ public final class FornaxServer implements AutoCloseable {
         // a caller the access policy doesn't let observe the server gets less of them (health)
         if (path.equals("/health")) return get ? this::health : null;
         if (path.equals("/v1/info"))
-            return get ? ex -> json(ex, 200, info(version(), plugins.list(), installed)) : null;
+            return get ? ex -> json(ex, 200, info(version(), plugins.list(), installed, installedVersion())) : null;
         if (path.equals("/v1/models")) return get ? this::models : null;
         if (path.startsWith("/v1/models/")) {
             String rest = path.substring("/v1/models/".length());
@@ -1644,13 +1647,38 @@ public final class FornaxServer implements AutoCloseable {
      *       from where its jar is, which a client would then trust. Said as {@code unknown}, not left out, so a client
      *       has one case for a server that can't say. Installers to come (#1060) will add other values, so the guide
      *       tells clients to read a value they don't know as {@code unknown}.</li>
+     *   <li>{@code installed_version}, the version a fresh start would run now, as {@link Builder#installedVersion}
+     *       answers it at each request (#1451): {@code fornax server}'s is the version the install record gives
+     *       for the launcher {@code SharedServer.installed} finds. So it changes when the install is updated while this
+     *       server runs on, and a client that sees it differ from {@code version}, and in its own range, can offer
+     *       a restart (F4J-001 Rule 4.4). It knows no client's range or {@code olderInstall}, so a client on
+     *       fornax-api compares with its own {@code SharedServer.installed} instead. Null when nothing records one,
+     *       what is recorded isn't a version, or it couldn't be read.</li>
      * </ul>
      * Behind the same checks as every route (its keys, the discovery file's token). Nothing in it is secret: no key or
      * token, and no path, which would name the user's home folder.
      */
-    static Map<String, Object> info(String version, List<Map<String, Object>> plugins, String installed) {
+    static Map<String, Object> info(String version, List<Map<String, Object>> plugins, String installed,
+                                    String installedVersion) {
         return Json.obj("version", version, "line", CompatibilityLine.of(version).orElse(null), "plugins",
-                named(plugins), "installed", installed);
+                named(plugins), "installed", installed, "installed_version", installedVersion);
+    }
+
+    /**
+     * What {@link Builder#installedVersion} answers now, for {@code GET /v1/info}; null when it says none, and when it
+     * throws, which never fails the route: a client asks it to decide whether to offer a restart, not to find a fault.
+     * Null too for an answer that isn't a version, and stripped ({@link InstallRecord#shownVersion}, as fornax-api's
+     * {@code SharedServer.installed} says it), as {@code installed} takes a word alone: the install record it comes from
+     * may say anything, and a client shows it.
+     */
+    private String installedVersion() {
+        String v;
+        try {
+            v = installedVersion.get();
+        } catch (RuntimeException e) {
+            return null;
+        }
+        return InstallRecord.shownVersion(v);
     }
 
     /** The plugins as {@code /health} lists them, each with its {@code name} and {@code version} alone: no URL. */
@@ -3418,6 +3446,7 @@ public final class FornaxServer implements AutoCloseable {
         /** The machine's name for the discovery folder; null for {@link org.fornax4j.api.ServerDiscovery#hostName()}. */
         private String discoveryHost;
         private String installed = UNKNOWN_INSTALL;
+        private java.util.function.Supplier<String> installedVersion = () -> null;
         /** What {@link #shared()} found, null for a server of its own, and the settings it was found for. */
         private Shared shared;
         private List<Object> sharedFor;
@@ -3536,6 +3565,19 @@ public final class FornaxServer implements AutoCloseable {
                 throw new IllegalArgumentException("installed must be an installer's name, such as install.sh, not "
                         + how);
             this.installed = how == null ? UNKNOWN_INSTALL : how;
+            return this;
+        }
+
+        /**
+         * The version a fresh start of the shared server would run now, as {@code GET /v1/info}'s
+         * {@code installed_version} says it (#1451): asked at each request, so that it changes when the install is
+         * updated while this server runs on. {@code fornax server} gives the version the install record says for
+         * the launcher {@code SharedServer.installed} finds, reading files only. Null from it, anything it throws,
+         * and an answer that isn't a version ({@code 0.4.16}, {@code 0.4.16-SNAPSHOT}) are said as null; the route
+         * never fails for it. It should be quick, as it is asked on the request's thread. Unset, it answers null.
+         */
+        public Builder installedVersion(java.util.function.Supplier<String> version) {
+            this.installedVersion = Objects.requireNonNull(version, "version");
             return this;
         }
 

@@ -475,6 +475,25 @@ download.
 over an installed launcher older than its range (`SharedServer.Options`' `olderInstall(...)`), and MUST then offer to
 update the install. A running server is never passed over.
 
+### An update while the server runs
+
+An update that doesn't restart the server (a package manager's, say, or an app's own install) leaves it running at the
+version it started with, so the server joined can be older than what is installed. `GET /v1/info` says both:
+`version`, the running server's, and `installed_version`, the version a fresh start would run now, read at each
+request (`null` when nothing records one; fornax-api's `SharedServer.installed(options)` gives it too, without asking
+a server).
+
+<a id="rule-4-4" href="#rule-4-4">**Rule 4.4**</a> When the installed version is set, differs from the running one and
+is in the app's own range ([Rule 4.1](#rule-4-1)), an app that shows the server's version SHOULD show both ("Fornax4j
+X is installed, Y is running") and offer a restart. An older version in the range counts; one outside it doesn't:
+the restarted server would be one the app refuses, or, for an app that passes over an older install
+([Rule 4.3](#rule-4-3)), its own launcher's again. The restart stops the server once idle ([Rule 9.2](#rule-9-2)), then joins again as any app does, which starts the installed version (fornax-api's
+`SharedServer.stop(options, Stop.whenIdle(deadline))`, then `connect`). An app on fornax-api takes the installed
+version from its own `SharedServer.installed(options)`, not from `installed_version`: that one knows neither the app's
+range nor its `olderInstall`, so it names the install even where the app would pass it over, while `installed` gives
+the app's own launcher then, with no version. `installed_version` is for an app without fornax-api, which checks it
+against its own range.
+
 ## 5. The client registry
 
 <a id="rule-5-1" href="#rule-5-1">**Rule 5.1**</a> Each app registers its name and the range of
@@ -743,6 +762,7 @@ here, its MUSTs always and its SHOULDs as RFC 2119 says.
 - [Rule 4.1](#rule-4-1): the range of versions it works with
 - [Rule 4.2](#rule-4-2): the update prompt
 - [Rule 4.3](#rule-4-3): passing over an older install
+- [Rule 4.4](#rule-4-4): an installed version in its range other than the running one
 
 **Sharing**
 
