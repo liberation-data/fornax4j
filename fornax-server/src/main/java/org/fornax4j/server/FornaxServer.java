@@ -3398,6 +3398,8 @@ public final class FornaxServer implements AutoCloseable {
         private Secret apiKey;
         private java.nio.file.Path keysFile;
         private java.nio.file.Path dataDir;
+        /** {@link #clientsFile}'s; null to keep the registry in memory alone. */
+        private java.nio.file.Path clientsFile;
         private final Set<String> cors = new LinkedHashSet<>();
         /** Null until set, or until {@link #build} works it out from the machine ({@link Budget#ofThisMachine}). */
         private Budget budget;
@@ -3504,6 +3506,11 @@ public final class FornaxServer implements AutoCloseable {
          * directory, which on some systems is in memory (tmpfs), so give one where clips are made for real.
          */
         public Builder dataDir(java.nio.file.Path dir) { this.dataDir = dir; return this; }
+
+        /**
+         * The client registry's file (F4J-001 §5, #1450). Stub.
+         */
+        public Builder clientsFile(java.nio.file.Path file) { this.clientsFile = file; return this; }
 
         /**
          * Whether clients on this machine may find the server through the discovery file in this machine's folder of

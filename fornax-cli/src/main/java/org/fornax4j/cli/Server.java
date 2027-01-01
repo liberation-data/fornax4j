@@ -469,6 +469,12 @@ final class Server {
                 .orElse(null);
     }
 
+    /** The client registry's file (#1450). Stub. */
+    static Path clientsFile(String osName, java.util.function.Supplier<String> home, Path dataDir) { return null; }
+
+    /** {@link #clientsFile(String, java.util.function.Supplier, Path)} for this machine and account. Stub. */
+    static Path clientsFile(Path dataDir) { return null; }
+
     /** The warning for a server other machines can reach that takes no key (neither --api-key nor --keys); else null. */
     static String openWarning(String host, boolean loopback, String key, String keys) {
         if (loopback || key != null && !key.isBlank() || keys != null) return null;

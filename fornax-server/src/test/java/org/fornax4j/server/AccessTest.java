@@ -4721,4 +4721,51 @@ class AccessTest {
         assertNotNull(e, "recorded");
         assertEquals(Event.Outcome.REFUSED, e.outcome(), e.actions().toString());
     }
+
+    // ---- the client label (#1450) ----
+
+    /** {@code method} on {@code path} for {@code caller}, with each {@code Fornax4j-Client} value given. */
+    private HttpResponse<String> sendLabelled(String method, String path, String json, String caller, String... labels)
+            throws Exception {
+        var r = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path))
+                .method(method, json == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(json));
+        if (json != null) r.header("Content-Type", "application/json");
+        r.header("X-Caller", caller);
+        for (String label : labels) r.header("Fornax4j-Client", label);
+        return http.send(r.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static final String CHAT_BODY = "{\"model\": \"" + CHAT + "\", \"messages\": [{\"role\": \"user\", "
+            + "\"content\": \"Hi\"}]}";
+
+    /** A registered app's id, named in its request's header, reaches the recorder as the request's Event.client. */
+    @Test void aRegisteredAppsLabelReachesTheRecord() throws Exception {
+        withRules();
+        assertEquals(200, sendLabelled("POST", "/v1/clients", "{\"id\": \"org.example.app\", \"name\": \"App\", "
+                + "\"versions\": \"0.4\"}", "alice").statusCode());
+        assertEquals(200, sendLabelled("POST", "/v1/chat/completions", CHAT_BODY, "alice", "org.example.app").statusCode());
+        Event e = recordOf("alice", 200, CHAT);
+        assertEquals("org.example.app", e.client());
+        assertEquals(200, sendLabelled("POST", "/v1/chat/completions", CHAT_BODY, "alice").statusCode());
+        assertNull(recordOf("alice", 200, CHAT).client(), "none named");
+    }
+
+    /**
+     * An id not registered, garbage, or the header sent twice gives a null client, and none of it is logged: a label is
+     * only ever a registered id.
+     */
+    @Test void anyOtherLabelGivesNoClientAndIsntLogged() throws Exception {
+        withRules();
+        sendLabelled("POST", "/v1/clients", "{\"id\": \"org.example.app\", \"name\": \"App\", \"versions\": \"0.4\"}",
+                "alice");
+        assertEquals(200, sendLabelled("POST", "/v1/chat/completions", CHAT_BODY, "alice", "org.example.unknown-mark")
+                .statusCode());
+        assertNull(recordOf("alice", 200, CHAT).client(), "not registered");
+        assertEquals(200, sendLabelled("POST", "/v1/chat/completions", CHAT_BODY, "alice", "<garbage mark>").statusCode());
+        assertNull(recordOf("alice", 200, CHAT).client(), "garbage");
+        assertEquals(200, sendLabelled("POST", "/v1/chat/completions", CHAT_BODY, "alice", "org.example.app",
+                "org.example.app").statusCode());
+        assertNull(recordOf("alice", 200, CHAT).client(), "sent twice");
+        assertFalse(String.join("\n", logged).contains("mark"), logged.toString());
+    }
 }

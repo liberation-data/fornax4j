@@ -1055,6 +1055,9 @@ public final class SharedServer {
      * every route takes it, or for a server from before that route (a 404), the version in its {@code server.json}.
      * Not asked when {@code wanted} checks nothing.
      */
+    /** Registers the app {@code o} names with {@code s} (#1450). Stub. */
+    static void register(RunningServer s, Options o, long deadline) {}
+
     static RunningServer checked(RunningServer s, VersionRange wanted, long deadline) {
         if (!wanted.checks()) return s;
         String version = version(s, deadline);
@@ -1123,6 +1126,7 @@ public final class SharedServer {
         private final Duration grace;
         private final java.util.function.Consumer<OlderInstall> olderInstall;
         private final Consumer<RunningServer> onRejoin;
+        private final String clientId, clientName;
 
         private Options(Builder b) {
             this.versions = b.versions;
@@ -1135,6 +1139,8 @@ public final class SharedServer {
             this.grace = b.grace;
             this.olderInstall = b.olderInstall;
             this.onRejoin = b.onRejoin;
+            this.clientId = b.clientId;
+            this.clientName = b.clientName;
         }
 
         /** {@code o} as it is, but for {@link #start}. */
@@ -1148,6 +1154,8 @@ public final class SharedServer {
             this.grace = o.grace;
             this.olderInstall = o.olderInstall;
             this.onRejoin = o.onRejoin;
+            this.clientId = o.clientId;
+            this.clientName = o.clientName;
         }
 
         /**
@@ -1179,6 +1187,12 @@ public final class SharedServer {
         /** What {@link Fornax#shared} tells of each server it joins again ({@link Builder#onRejoin}); never null. */
         public Consumer<RunningServer> onRejoin() { return onRejoin; }
 
+        /** The app's id, as it registers with the server ({@link Builder#client}); null for none. */
+        public String clientId() { return clientId; }
+
+        /** The app's name, as it registers with the server ({@link Builder#client}); null for none. */
+        public String clientName() { return clientName; }
+
         /**
          * The range of versions {@link SharedServer#connect} takes with these options: {@link #versions} read, or this
          * client's default ({@link Builder#versions}); never null. An app checks an installed version against it
@@ -1196,7 +1210,8 @@ public final class SharedServer {
         /** The options, the range as connect checks it: the one given, or the default for this client. */
         @Override public String toString() {
             return "SharedServer.Options[versions=" + range + ", timeout=" + timeout + ", dataDir=" + dataDir
-                    + ", serverCommand=" + serverCommand + ", start=" + start + "]";
+                    + ", serverCommand=" + serverCommand + ", start=" + start
+                    + (clientId != null ? ", client=" + clientId : "") + "]";
         }
 
         /**
@@ -1217,6 +1232,7 @@ public final class SharedServer {
             private Duration grace = EXIT_GRACE;
             private java.util.function.Consumer<OlderInstall> olderInstall;
             private Consumer<RunningServer> onRejoin = s -> {};
+            private String clientId, clientName;
 
             private Builder() {}
 
@@ -1326,6 +1342,25 @@ public final class SharedServer {
             public Builder clientVersion(String version) {
                 this.clientVersion = version;
                 this.clientVersionSet = true;
+                return this;
+            }
+
+            /**
+             * The app, as it registers with the shared server (F4J-001 Rule 5.1, #1450): {@link SharedServer#connect}
+             * registers it with its {@code id}, {@code name} and {@link #versions} range once it has joined the
+             * server, and each request its connection ({@link Fornax#shared(Options)}) sends names it in the
+             * {@code Fornax4j-Client} header. An update prompt then names the apps an update affects, and a plugin that
+             * records usage sees which app made each request. Registering is best effort: a server that refuses it, or
+             * one from before registration, is still joined, and the failure logged. The name is a label the app gives,
+             * not proof: every app on the shared server holds the same token. Both null for none, the default.
+             *
+             * @param id   the app's id, reverse-DNS ({@code org.example.app}), at most 200 characters
+             * @param name its name as the person sees it, 1 to 100 characters, with no control characters
+             * @throws IllegalArgumentException for an id or name that isn't one of these, or one of the two null
+             */
+            public Builder client(String id, String name) {
+                this.clientId = id;
+                this.clientName = name;
                 return this;
             }
 

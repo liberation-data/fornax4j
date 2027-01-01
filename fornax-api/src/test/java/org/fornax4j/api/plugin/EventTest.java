@@ -64,4 +64,16 @@ class EventTest {
         assertEquals("c2", e.call());
         assertEquals("c2", e.actions().getFirst().call());
     }
+
+    @Test
+    void theClientIsTheLastComponentAndTheOlderConstructorsHaveNone() {
+        assertEquals(null, event(TWO, null).client());
+        assertEquals(null, new Event(Caller.of("alice"), TWO, Event.Outcome.COMPLETED, 200, AT, AT, "r1").client());
+        assertEquals(null, new Event(Caller.of("alice"), TWO, Event.Outcome.COMPLETED, 200, AT, AT, "r1", null, "c2")
+                .client());
+        Event e = new Event(Caller.of("alice"), TWO, Event.Outcome.COMPLETED, 200, AT, AT, "r1", null, "r1",
+                "org.example.app");
+        assertEquals("org.example.app", e.client());
+        assertEquals("r1", e.call());
+    }
 }

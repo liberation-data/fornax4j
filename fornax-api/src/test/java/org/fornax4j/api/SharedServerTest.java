@@ -67,6 +67,12 @@ class SharedServerTest {
     final java.util.concurrent.atomic.AtomicInteger refuseModels = new java.util.concurrent.atomic.AtomicInteger();
     /** Each request the stand-in had, as "path Authorization". */
     final List<String> requests = new CopyOnWriteArrayList<>();
+    /** Each request the stand-in had, as "path Fornax4j-Client", the header's values joined by a comma (null for none). */
+    final List<String> labels = new CopyOnWriteArrayList<>();
+    /** The bodies of the stand-in's {@code POST /v1/clients}. */
+    final List<String> registrations = new CopyOnWriteArrayList<>();
+    /** What the stand-in answers {@code POST /v1/clients}: 404 by default, as a server from before registration (#1450). */
+    volatile int clientsStatus = 404;
 
     static final String TOKEN = ServerDiscoveryTest.TOKEN;
 
@@ -76,6 +82,10 @@ class SharedServerTest {
         server.createContext("/", ex -> {
             String path = ex.getRequestURI().getPath();
             requests.add(path + " " + ex.getRequestHeaders().getFirst("Authorization"));
+            var label = ex.getRequestHeaders().get("Fornax4j-Client");
+            labels.add(path + " " + (label == null ? null : String.join(",", label)));
+            if (path.equals("/v1/clients"))
+                registrations.add(ex.getRequestMethod() + " " + new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             long delay = path.equals("/health")
                     ? (slowHealth.getAndUpdate(n -> Math.max(0, n - 1)) > 0 ? SLOW_HEALTH_MILLIS : 0)
                     : path.equals("/v1/info") ? infoDelayMillis : 0;
@@ -91,6 +101,9 @@ class SharedServerTest {
             if (path.equals("/v1/info")) {
                 if (infoVersion == null) status = 404;
                 else body = "{\"version\": \"" + infoVersion + "\", \"line\": null, \"plugins\": [], \"installed\": \"unknown\"}";
+            } else if (path.equals("/v1/clients")) {
+                status = clientsStatus;
+                if (status == 200) body = "{\"id\": \"org.example.app\"}";
             } else if (path.equals("/v1/models") && refuseModels.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
                 status = 401;
             } else if (path.equals("/v1/models")) {
@@ -1910,5 +1923,103 @@ class SharedServerTest {
         assertThrows(SharedServerException.InstallMoved.class, () -> SharedServer.launcher(null, env()));
         assertEquals(Optional.empty(), SharedServer.installed(options().build(), env()));
         assertFalse(ran(studio));
+    }
+
+    // ---- registering the app (#1450) ----
+
+    /**
+     * With a client set, connect registers the app once it has attested the server, with its token, id, name and
+     * range; and the connection names it on every request.
+     */
+    @Test void connectRegistersTheAppAndTheConnectionNamesIt() throws Exception {
+        running();
+        clientsStatus = 200;
+        Options o = options().client("org.example.app", "Example App").versions("[0.4,0.6)").build();
+        assertEquals(port, SharedServer.connect(o, env()).port());
+        assertEquals(1, registrations.size(), registrations.toString());
+        Object sent = org.fornax4j.api.internal.Json.parse(registrations.getFirst().substring("POST ".length()));
+        assertEquals("org.example.app", org.fornax4j.api.internal.Json.get(sent, "id"));
+        assertEquals("Example App", org.fornax4j.api.internal.Json.get(sent, "name"));
+        assertEquals("[0.4,0.6)", org.fornax4j.api.internal.Json.get(sent, "versions"));
+        assertTrue(registrations.getFirst().startsWith("POST "), registrations.toString());
+        assertTrue(requests.contains("/v1/clients Bearer " + TOKEN), requests.toString());
+        int health = requests.indexOf(requests.stream().filter(r -> r.startsWith("/health")).findFirst().orElseThrow());
+        assertTrue(requests.indexOf("/v1/clients Bearer " + TOKEN) > health, "after the attestation: " + requests);
+
+        requests.clear();
+        labels.clear();
+        try (Fornax fornax = Fornax.shared(o)) {
+            assertEquals(List.of(), fornax.models());
+        }
+        assertTrue(labels.contains("/v1/models org.example.app"), labels.toString());
+        assertTrue(labels.stream().filter(l -> !l.startsWith("/health") && !l.startsWith("/v1/info") && !l.startsWith("/v1/clients"))
+                .allMatch(l -> l.endsWith(" org.example.app")), "every request the connection sends: " + labels);
+    }
+
+    /** The default range, where the app gives none, is the one connect checks: * for a client with no version. */
+    @Test void theRangeRegisteredIsTheOneConnectChecks() throws Exception {
+        running();
+        clientsStatus = 200;
+        infoVersion = "0.4.9";
+        SharedServer.connect(options().clientVersion("0.4.7").client("org.example.app", "App").build(), env());
+        assertEquals("[0.4.7,0.5)", org.fornax4j.api.internal.Json.get(
+                org.fornax4j.api.internal.Json.parse(registrations.getFirst().substring("POST ".length())), "versions"));
+    }
+
+    /** Without a client, nothing is registered and no request is labelled. */
+    @Test void withoutAClientNothingIsRegisteredOrLabelled() throws Exception {
+        running();
+        clientsStatus = 200;
+        try (Fornax fornax = Fornax.shared(options().build())) {
+            assertEquals(List.of(), fornax.models());
+        }
+        assertEquals(List.of(), registrations);
+        assertTrue(labels.stream().allMatch(l -> l.endsWith(" null")), labels.toString());
+    }
+
+    /** A server from before registration answers 404: it is joined all the same, and its requests still labelled. */
+    @Test void aServerWithoutTheRouteIsStillJoined() throws Exception {
+        running();
+        clientsStatus = 404;
+        Options o = options().client("org.example.app", "Example App").build();
+        assertEquals(port, SharedServer.connect(o, env()).port());
+        try (Fornax fornax = Fornax.shared(o)) {
+            assertEquals(List.of(), fornax.models());
+        }
+        assertTrue(labels.contains("/v1/models org.example.app"), labels.toString());
+    }
+
+    /** A registration the server refuses, or fails, never fails connect. */
+    @Test void aFailedRegistrationDoesntFailConnect() throws Exception {
+        running();
+        for (int status : new int[]{400, 401, 409, 500, 503}) {
+            clientsStatus = status;
+            registrations.clear();
+            assertEquals(port, SharedServer.connect(options().client("org.example.app", "App").build(), env()).port(),
+                    String.valueOf(status));
+            assertEquals(1, registrations.size(), "tried: " + status);
+        }
+        // and one that doesn't answer at all: the stand-in gone once attested
+        clientsStatus = 200;
+        var s = SharedServer.connect(options().client("org.example.app", "App").build(), env());
+        server.stop(0);
+        assertDoesNotThrow(() -> SharedServer.register(s, options().client("org.example.app", "App").build(),
+                System.nanoTime() + Duration.ofSeconds(2).toNanos()));
+    }
+
+    /** The builder checks the id and name as the server does, and takes both or neither. */
+    @Test void theClientIsCheckedAsTheServerChecksIt() {
+        assertThrows(IllegalArgumentException.class, () -> Options.builder().client("app", "App"));
+        assertThrows(IllegalArgumentException.class, () -> Options.builder().client("org.example.app", ""));
+        assertThrows(IllegalArgumentException.class, () -> Options.builder().client("org.example.app", "Bell\u0007"));
+        assertThrows(IllegalArgumentException.class, () -> Options.builder().client("org.example.app", "a".repeat(101)));
+        assertThrows(IllegalArgumentException.class, () -> Options.builder().client("org." + "a".repeat(197), "App"));
+        assertThrows(IllegalArgumentException.class, () -> Options.builder().client("org.example.app", null));
+        assertThrows(IllegalArgumentException.class, () -> Options.builder().client(null, "App"));
+        Options o = Options.builder().client("org.example.app", "App").build();
+        assertEquals("org.example.app", o.clientId());
+        assertEquals("App", o.clientName());
+        assertNull(Options.builder().client("org.example.app", "App").client(null, null).build().clientId(), "unset");
+        assertTrue(o.toString().contains("client=org.example.app"), o.toString());
     }
 }
