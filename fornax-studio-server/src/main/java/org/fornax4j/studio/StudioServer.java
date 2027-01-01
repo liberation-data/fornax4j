@@ -544,7 +544,7 @@ public final class StudioServer {
             placement.release();
             throw e;
         }
-        if (r.outcome() == SharedServer.StopResult.Outcome.COULD_NOT_STOP) placement.release();
+        if (!r.gone()) placement.release();   // it runs on: not stopped, or too old to stop (#1452)
         return r;
     }
 

@@ -691,9 +691,11 @@ server has proved it holds its `server.json`'s token, asks it to stop itself wit
 that. The server stops as at Ctrl-C and exits 0; nothing is signalled, so a login service sees a clean exit, and it is
 the same on every platform. `stop()` waits until the `server.json` no longer names that server and it no longer
 answers. It returns a `StopResult`: `STOPPED`, `NOT_RUNNING` (a `server.json` whose server doesn't prove itself is
-left as it is, and nothing is sent), or `COULD_NOT_STOP` (one too busy to prove itself, one from before
-`POST /v1/shutdown`, named with its version and pid to stop with `kill`, a refusal, one still there when the wait
-ended), with a `reason` to show, and the server's `version` once it has proved itself. Every app using the server
+left as it is, and nothing is sent), `PREDATES_STOP` (a server from before `POST /v1/shutdown`, which answers 404 and
+runs on: its `pid` and `version` are set, for the person to stop it with `kill` or update Fornax4j), or
+`COULD_NOT_STOP` (one too busy to prove itself, a refusal, one still there when the wait ended), with a `reason` to
+show, and the server's `version` once it has proved itself. Up to 0.4.14, a server from before the route was
+`COULD_NOT_STOP`, told apart by its `reason` alone. Every app using the server
 loses its models, so ask the person first; a `Fornax` from `Fornax.shared()` joins or starts a server again at its
 next request.
 
@@ -720,10 +722,39 @@ running server's and is in the range your options take (`versions(...)`, by defa
 later), say so ("X is installed, Y is running") and offer a restart: `SharedServer.stop(options,
 SharedServer.Stop.whenIdle(deadline))`, then `connect`, which starts the installed version
 ([F4J-001 Rule 4.4](/docs/sharing/#rule-4-4)). An older version in the range counts too; one outside it doesn't, as
-the restart would bring back the version running now, or a server `connect` refuses. Compare with `installed`, not
-with a running server's [`GET /v1/info`](/docs/guides/openai-server/#its-version-get-v1info) `installed_version`,
-which is for clients without fornax-api: the server knows neither your range nor your `olderInstall`, so it names an
-install you would pass over.
+the restart would bring back the version running now, or a server `connect` refuses. `options.range()` is the range
+`connect` checks, as a `VersionRange` (`contains`, `below`; `VersionRange.parse` reads one as `versions(...)` does),
+and `Version.parse` reads a version to compare, `Comparable` in SemVer's order and empty for one that can't be read
+(`dev`), so the check is `connect`'s own rule:
+
+<!-- snippet: FornaxApi#after-update -->
+```java
+import org.fornax4j.api.ServerDiscovery.RunningServer;
+import org.fornax4j.api.SharedServer;
+import org.fornax4j.api.SharedServer.StopResult;
+import org.fornax4j.api.Version;
+
+import java.time.Duration;
+
+RunningServer running = SharedServer.connect(options);
+String installed = SharedServer.installed(options).map(SharedServer.Installed::version).orElse(null);
+if (installed != null && options.range().contains(installed)   // what a restart would run, and connect takes
+        && !Version.parse(installed).equals(Version.parse(running.version()))) {
+    System.out.println(installed + " is installed, " + running.version() + " is running");
+    // the person says yes to a restart:
+    StopResult r = SharedServer.stop(options, SharedServer.Stop.whenIdle(Duration.ofMinutes(30)));
+    switch (r.outcome()) {
+        case STOPPED, NOT_RUNNING -> SharedServer.connect(options);   // starts the installed version
+        case CANNOT_STOP_WHEN_IDLE -> System.out.println("offer to restart it now");   // Stop.now()
+        case PREDATES_STOP -> System.out.println("stop it with kill " + r.pid());   // from before stop
+        case COULD_NOT_STOP -> System.out.println(r.reason());
+    }
+}
+```
+
+Compare with `installed`, not with a running server's
+[`GET /v1/info`](/docs/guides/openai-server/#its-version-get-v1info) `installed_version`, which is for clients without
+fornax-api: the server knows neither your range nor your `olderInstall`, so it names an install you would pass over.
 
 **When the shared server restarts.** Any app may stop or restart the shared server, and a restarted server has a new
 token, and may have a new port. A `Fornax` from `Fornax.shared()` joins it again, with the same options, when a

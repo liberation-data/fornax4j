@@ -61,16 +61,16 @@ class VersionRangeTest {
                 "0.4.7-beta.11", "0.4.7-rc.1", "0.4.7-rc.2", "0.4.7-rc.10", "0.4.7"};
         for (int i = 0; i < ordered.length; i++)
             for (int j = 0; j < ordered.length; j++) {
-                var a = VersionRange.Version.of(ordered[i]).orElseThrow();
-                var b = VersionRange.Version.of(ordered[j]).orElseThrow();
+                var a = Version.parse(ordered[i]).orElseThrow();
+                var b = Version.parse(ordered[j]).orElseThrow();
                 assertEquals(Integer.signum(Integer.compare(i, j)), Integer.signum(a.compareTo(b)),
                         ordered[i] + " vs " + ordered[j]);
             }
         assertTrue(in("[0.4.7-rc.9,0.5)", "0.4.7-rc.10"));
         assertFalse(in("[0.4.7-rc.2,0.5)", "0.4.7-rc.1"));
         assertTrue(in("[0.4.7-rc.2,0.5)", "0.4.7"));
-        assertEquals(0, VersionRange.Version.of("0.4.7-rc.01").orElseThrow()
-                .compareTo(VersionRange.Version.of("0.4.7-rc.1").orElseThrow()), "a leading zero doesn't count");
+        assertEquals(0, Version.parse("0.4.7-rc.01").orElseThrow()
+                .compareTo(Version.parse("0.4.7-rc.1").orElseThrow()), "a leading zero doesn't count");
     }
 
     /** [0.4,0.4] is 0.4.0 alone, a missing number being 0. */

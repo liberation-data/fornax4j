@@ -73,6 +73,14 @@ import org.fornax4j.api.SharedServer;
 
 import java.net.URI;
 // --8<-- [end:shared-connect]
+// --8<-- [start:after-update]
+import org.fornax4j.api.ServerDiscovery.RunningServer;
+import org.fornax4j.api.SharedServer;
+import org.fornax4j.api.SharedServer.StopResult;
+import org.fornax4j.api.Version;
+
+import java.time.Duration;
+// --8<-- [end:after-update]
 
 /** The snippets of website/src/content/docs/docs/guides/fornax-api.md: compiled, never run. */
 class FornaxApi {
@@ -290,6 +298,25 @@ class FornaxApi {
         String key = server.token().reveal();    // ...with this as its API key
         // --8<-- [end:shared-connect]
         System.out.println(base + " " + key.length());
+    }
+
+    void afterUpdate(SharedServer.Options options) {
+        // --8<-- [start:after-update]
+        RunningServer running = SharedServer.connect(options);
+        String installed = SharedServer.installed(options).map(SharedServer.Installed::version).orElse(null);
+        if (installed != null && options.range().contains(installed)   // what a restart would run, and connect takes
+                && !Version.parse(installed).equals(Version.parse(running.version()))) {
+            System.out.println(installed + " is installed, " + running.version() + " is running");
+            // the person says yes to a restart:
+            StopResult r = SharedServer.stop(options, SharedServer.Stop.whenIdle(Duration.ofMinutes(30)));
+            switch (r.outcome()) {
+                case STOPPED, NOT_RUNNING -> SharedServer.connect(options);   // starts the installed version
+                case CANNOT_STOP_WHEN_IDLE -> System.out.println("offer to restart it now");   // Stop.now()
+                case PREDATES_STOP -> System.out.println("stop it with kill " + r.pid());   // from before stop
+                case COULD_NOT_STOP -> System.out.println(r.reason());
+            }
+        }
+        // --8<-- [end:after-update]
     }
 
     void imageProgress(Fornax fornax) {
