@@ -65,4 +65,27 @@ class VersionTest {
         assertEquals(v("0.4"), v("0.4.0"));
         assertThrows(NullPointerException.class, () -> v("0.4.8").compareTo(null));
     }
+
+    /**
+     * For every pair: equal exactly when compareTo is 0, symmetric, and equal ones have equal hashes, so a Version
+     * works as a HashMap key and in a TreeSet alike; spellings of one version included.
+     */
+    @Test void equalsAndHashCodeAgreeWithTheOrderForEveryPair() {
+        String[] texts = {"0.4", "0.4.0", "0.4.0+b.1", "0.4.0-0", "0.4.0-00", "0.4.0-rc.1", "0.4.0-rc.01",
+                "0.4.0-rc.001+g1", "0.4.0-rc.1.0", "0.4.0-rc.10", "0.4.0-RC.1", "0.4.0-rc-1", "0.4.0-SNAPSHOT",
+                "0.4.1", "1", "1.0", "1.0.0", "1.0.0-alpha", "0.0.0", "0"};
+        for (String a : texts)
+            for (String b : texts) {
+                Version x = v(a), y = v(b);
+                assertEquals(x.compareTo(y) == 0, x.equals(y), a + " vs " + b);
+                assertEquals(x.equals(y), y.equals(x), a + " vs " + b);
+                assertEquals(Integer.signum(x.compareTo(y)), -Integer.signum(y.compareTo(x)), a + " vs " + b);
+                if (x.equals(y)) assertEquals(x.hashCode(), y.hashCode(), a + " vs " + b);
+            }
+        assertEquals(v("0.4.0-rc.1"), v("0.4.0-rc.001+g1"));
+        assertEquals(v("0.4.0-0"), v("0.4.0-00"));
+        assertNotEquals(v("0.4.0-rc.1"), v("0.4.0-rc.1.0"));
+        assertNotEquals(v("0.4.0-rc.1"), v("0.4.0-RC.1"));
+        assertNotEquals(v("0.4.0"), (Object) "0.4.0");
+    }
 }
