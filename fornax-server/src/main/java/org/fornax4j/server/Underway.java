@@ -17,7 +17,7 @@ import java.util.Map;
  * <p>A request's work is what it starts: a call, a load or pin, a download, an import, a clip. Reads aren't work, nor
  * is what ends work (an unload, a download's cancel, a clip's delete). The engines' work that no request waits on (a
  * plugin's call, a download running on, a load at start) and the clips queued are the server's to add, as
- * {@link #firstSeen} times them.
+ * {@link #all} times them.
  */
 final class Underway {
     /** One piece of work: what {@code waiting_for} calls it, its model's id (null until its request says), begun. */
@@ -80,24 +80,35 @@ final class Underway {
     synchronized Stopping stopping() { return stopping; }
 
     /**
+     * What {@link #idle} did: the stop asked for now, and whether this began it, none having been asked for, so that
+     * its caller starts the one wait. Decided under the lock, so a cancel just before can't leave a wait with no one
+     * waiting.
+     */
+    record Idle(Stopping stopping, boolean began) {}
+
+    /**
      * Begins waiting for idle, until {@code deadline} (null for none), and gives the wait: with a wait already begun,
      * the earlier of the two deadlines, as one caller's wait mustn't lengthen another's; with the stop begun, that.
      */
-    synchronized Stopping idle(Instant deadline) {
-        if (stopping == null) stopping = new Stopping(IDLE, deadline);
+    synchronized Idle idle(Instant deadline) {
+        boolean began = stopping == null;
+        if (began) stopping = new Stopping(IDLE, deadline);
         else if (stopping.idle() && deadline != null && (stopping.deadline() == null
                 || deadline.isBefore(stopping.deadline())))
             stopping = new Stopping(IDLE, deadline);
         notifyAll();
-        return stopping;
+        return new Idle(stopping, began);
     }
 
-    /** The stop begins now, waiting or not: false where it had begun already. */
-    synchronized boolean now() {
-        boolean begun = stopping != null && !stopping.idle();
+    /**
+     * The stop begins now, waiting or not, and gives the stop asked for before: null for none, so that its caller
+     * starts the close; a wait for idle, whose own thread closes the server; or one begun.
+     */
+    synchronized Stopping now() {
+        Stopping before = stopping;
         stopping = new Stopping(NOW, stopping == null ? null : stopping.deadline());
         notifyAll();
-        return !begun;
+        return before;
     }
 
     /**

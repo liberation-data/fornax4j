@@ -1097,8 +1097,7 @@ public final class FornaxServer implements AutoCloseable {
             deadline = (Instant) asked.get("deadline");
         } catch (ApiError e) { return error(ex, e); }
         if (idle) return stopWhenIdle(ex, deadline);
-        Underway.Stopping before = underway.stopping();
-        underway.now();
+        Underway.Stopping before = underway.now();
         json(ex, 202, Json.obj("status", "stopping"));
         if (before != null) {   // the wait's own thread closes it; a close begun goes on
             if (before.idle()) log.accept("stopping now, no longer waiting for idle, as asked with the discovery token "
@@ -1171,8 +1170,8 @@ public final class FornaxServer implements AutoCloseable {
      * waits for.
      */
     private int stopWhenIdle(HttpExchange ex, Instant deadline) throws IOException {
-        Underway.Stopping before = underway.stopping();
-        Underway.Stopping now = underway.idle(deadline);
+        Underway.Idle asked = underway.idle(deadline);
+        Underway.Stopping now = asked.stopping();
         if (!now.idle()) {   // the close has begun
             json(ex, 202, Json.obj("status", "stopping"));
             return 202;
@@ -1182,7 +1181,7 @@ public final class FornaxServer implements AutoCloseable {
                 "waiting_for", waiting));
         log.accept("stopping once idle" + (now.deadline() == null ? "" : ", or at " + now.deadline()) + ", as asked "
                 + "with the discovery token (POST " + SHUTDOWN_PATH + "): " + waiting.size() + " under way");
-        if (before == null) stopThread(this::stopOnceIdle).start();   // one wait: a second POST only sets its deadline
+        if (asked.began()) stopThread(this::stopOnceIdle).start();   // one wait: a second POST only sets its deadline
         return 202;
     }
 

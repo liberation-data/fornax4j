@@ -755,6 +755,7 @@ here, its MUSTs always and its SHOULDs as RFC 2119 says.
 - [Rule 7.2](#rule-7-2): work waiting for the GPU
 - [Rule 8.1](#rule-8-1): a server of its own
 - [Rule 9.1](#rule-9-1): the app's own exit
+- [Rule 9.2](#rule-9-2): stopping it once idle
 
 ## 13. Worked example
 

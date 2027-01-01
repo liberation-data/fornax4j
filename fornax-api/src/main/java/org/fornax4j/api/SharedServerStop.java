@@ -154,7 +154,8 @@ final class SharedServerStop {
 
     /**
      * {@code GET /health} of {@code s}, with the challenge and its token (which a server with API keys takes as one),
-     * as a JSON object; null where it doesn't answer in time, doesn't prove itself, or answers no JSON object.
+     * as a JSON object; null where it doesn't answer in time, doesn't prove itself, or answers no 200 with a JSON
+     * object.
      */
     static Map<String, Object> health(RunningServer s) {
         Challenge challenge = Challenge.of(s.token());
@@ -169,7 +170,8 @@ final class SharedServerStop {
             try { reply = sent.get(timeout.toNanos(), TimeUnit.NANOSECONDS); }
             catch (TimeoutException | ExecutionException e) { sent.cancel(true); return null; }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); return null; }
-            if (!challenge.answeredBy(reply)) return null;
+            // an error's JSON (a 503 while its keys file can't be read) is no answer: it says nothing of a stop
+            if (reply.statusCode() != 200 || !challenge.answeredBy(reply)) return null;
             try { return Json.map(Json.parse(reply.body())); }
             catch (RuntimeException e) { return null; }
         }

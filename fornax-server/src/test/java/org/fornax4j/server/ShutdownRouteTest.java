@@ -374,6 +374,27 @@ class ShutdownRouteTest {
         } finally { engines.holdChats.countDown(); }
     }
 
+    /**
+     * A server closed another way while a stop waits for idle (the app that embeds it closes it): the wait's thread,
+     * not a daemon, ends too, and doesn't keep the JVM.
+     */
+    @Test void aCloseElsewhereEndsTheWait() throws Exception {
+        var engines = new StubEngines();
+        engines.holdChats = new java.util.concurrent.CountDownLatch(1);
+        var s = start(builder().engines(engines));
+        try {
+            heldChat(s, engines);
+            assertEquals(202, stopWith(s, "{\"when\": \"idle\"}").statusCode());
+            var waiting = Thread.getAllStackTraces().keySet().stream()
+                    .filter(t -> t.getName().equals("fornax-server-shutdown-request")).toList();
+            assertEquals(1, waiting.size(), "one wait");
+            assertFalse(waiting.getFirst().isDaemon());
+            s.close(Duration.ofSeconds(1));
+            assertTrue(waiting.getFirst().join(Duration.ofSeconds(30)), "the wait has ended");
+            closes(s);
+        } finally { engines.holdChats.countDown(); }
+    }
+
     @Test void deleteCancelsTheWaitAndWorkIsTakenAgain() throws Exception {
         var engines = new StubEngines();
         engines.holdChats = new java.util.concurrent.CountDownLatch(1);

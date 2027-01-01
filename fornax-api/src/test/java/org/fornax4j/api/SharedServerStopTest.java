@@ -44,6 +44,8 @@ class SharedServerStopTest {
     final List<String> bodies = new CopyOnWriteArrayList<>();
     /** What the stand-in's {@code /health} answers, or null for no body (as a server from before #1449 says nothing). */
     volatile String health;
+    /** What {@code /health} answers once a stop has been asked for: 200, or an error the server may give meanwhile. */
+    volatile int healthOnceAsked = 200;
 
     @BeforeEach void dirs() throws IOException {
         Files.createDirectories(ServerDiscovery.hostDir(data()),
@@ -89,7 +91,7 @@ class SharedServerStopTest {
                 throw new IOException("dropped");
             }
             if (!(stop && how == Shutdown.DOESNT_PROVE_ITSELF)) attest(ex);
-            int status = !stop ? 200 : switch (how) {
+            int status = !stop ? (asked.isEmpty() ? 200 : healthOnceAsked) : switch (how) {
                 case STOPS, STAYS, DOESNT_PROVE_ITSELF -> 202;
                 case PREDATES -> 404;
                 case REFUSES -> 403;
@@ -283,6 +285,27 @@ class SharedServerStopTest {
         assertEquals(who(port) + " agreed to stop when idle, but its stop was cancelled (DELETE /v1/shutdown), and it "
                 + "runs on", r.reason());
         assertTrue(System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(5), "said at once");
+    }
+
+    /**
+     * An error from {@code /health} as it waits (its keys file unreadable for a moment: a 503, with an error's JSON) is
+     * no answer, not a server that runs on without a stop: it is waited for as before, and stops.
+     */
+    @Test void anErrorFromHealthMeanwhileIsNoCancel() throws Exception {
+        health = "{\"status\": \"ok\", \"stop_when_idle\": true}";
+        healthOnceAsked = 503;
+        int port = serve(Shutdown.STAYS);
+        HttpServer self = stub;
+        Thread.ofVirtual().start(() -> {   // it stops a moment later, as a server does once idle
+            try {
+                while (asked.isEmpty()) Thread.sleep(10);
+                Thread.sleep(500);
+                Files.deleteIfExists(file());
+                self.stop(0);
+            } catch (Exception e) { throw new IllegalStateException(e); }
+        });
+        StopResult r = stop(Duration.ofSeconds(10), SharedServer.Stop.whenIdle(Duration.ofMinutes(5)));
+        assertEquals(new StopResult(Outcome.STOPPED, ProcessHandle.current().pid(), "stopped " + who(port), "0.4.5"), r);
     }
 
     @Test void whenIdleTakesADeadlineAfterNow() {

@@ -71,7 +71,7 @@ its `close()` does nothing, and the server's `close` ends it.
 | `POST /v1/audio/songs` | a song from a style and lyrics, by ACE-Step or YuE2, as a base64 WAV ([below](#songs)) |
 | `POST /v1/videos`, `GET /v1/videos`, `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content`, `DELETE /v1/videos/{id}` | a clip with sound by LTX-2.5, as a job: asked for, polled, its mp4 fetched, deleted ([below](#video)) |
 | `POST /v1/detections` | boxes round the things in a PNG or JPEG: what labels name, by Grounding DINO, or with no labels what Florence-2 finds and names ([below](#detections)) |
-| `POST /v1/shutdown` | stops the server, for the token in its `server.json` alone ([below](#stop-it-post-v1shutdown)) |
+| `POST /v1/shutdown`, `DELETE /v1/shutdown` | stops the server, at once or [once idle](#stop-it-once-idle), or cancels a stop waiting for idle, for the token in its `server.json` alone ([below](#stop-it-post-v1shutdown)) |
 
 Each model in `GET /v1/models` has a `title` to show people: a language, embedding or reranking model's own name, as
 its GGUF's header gives it (`general.name`, "BGE M3"), read with the rest of the header below and kept until the file
@@ -2070,7 +2070,7 @@ anyone else in:
   none, `403` with another;
 - a server started with `--no-discovery` has no token, and refuses every request, `403`;
 - a request from a web page (one with an `Origin`, an allowed one's too) is refused, `403`, and the Host check is the
-  same as every route's. Another method than `POST` is a `405`.
+  same as every route's. Another method than `POST` or `DELETE` ([below](#stop-it-once-idle)) is a `405`.
 
 Its challenge is answered as on every route ([checking it's your server](#checking-its-your-server)). `fornax server
 stop` and fornax-api's `SharedServer.stop()` send it for you. A server from before this route answers `404`: stop that

@@ -3640,6 +3640,52 @@ class AccessTest {
                 ((Map<?, ?>) org.fornax4j.api.internal.Json.list(reduced.get("plugins")).getFirst()).keySet()));
     }
 
+    /**
+     * A stop waiting for idle (#1449) is told to every caller in {@code /health}'s {@code stopping}; what it waits for,
+     * which names other callers' models, only to one that may observe the server.
+     */
+    @Test void aStopsWaitingForIsToldOnlyToAnObserver() throws Exception {
+        var inCall = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        decide = (c, a) -> {
+            if (a.kind().equals("observe"))
+                return c.name().equals("alice") ? Decision.allow() : Decision.refuse("not an operator");
+            if (a.kind().equals("run")) {   // bob's chat, held under way
+                inCall.countDown();
+                try { release.await(10, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+            return Decision.allow();
+        };
+        Path data = dir.resolve("server");
+        start(List.of(), b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").decisionFrom("rules").recordFrom("rules").dataDir(data).discovery(true));
+        var chat = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+            try { return chatAs(CHAT, "bob"); }
+            catch (Exception e) { throw new IllegalStateException(e); }
+        });
+        try {
+            assertTrue(inCall.await(10, TimeUnit.SECONDS), "bob's chat under way");
+            String token = org.fornax4j.api.ServerDiscovery.read(org.fornax4j.api.ServerDiscovery.file(data))
+                    .orElseThrow().token().reveal();
+            var stop = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port()
+                    + FornaxServer.SHUTDOWN_PATH)).header("Authorization", "Bearer " + token)
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"when\": \"idle\"}")).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(202, stop.statusCode(), stop.body());
+            var seen = org.fornax4j.api.internal.Json.map(object(sendAs("GET", "/health", null, "alice"))
+                    .get("stopping"));
+            assertEquals(List.of("when", "deadline", "waiting_for"), List.copyOf(seen.keySet()));
+            assertEquals("chat", org.fornax4j.api.internal.Json.map(
+                    org.fornax4j.api.internal.Json.list(seen.get("waiting_for")).getFirst()).get("kind"));
+            var unseen = org.fornax4j.api.internal.Json.map(object(sendAs("GET", "/health", null, "carol"))
+                    .get("stopping"));
+            assertEquals(List.of("when", "deadline"), List.copyOf(unseen.keySet()), "nothing of what it waits for");
+            assertEquals("idle", unseen.get("when"));
+        } finally { release.countDown(); }
+        assertEquals(200, chat.get(30, TimeUnit.SECONDS).statusCode(), "bob's chat ends as it would");
+    }
+
     /** The keys of each device entry in {@code /health}, whole and reduced, with a driver and without. */
     @Test void aDeviceEntrysKeysArePinned() {
         var gpu = new org.fornax4j.llama.Devices.Device("Vulkan0", "AMD Radeon 8060S Graphics", "Vulkan",
