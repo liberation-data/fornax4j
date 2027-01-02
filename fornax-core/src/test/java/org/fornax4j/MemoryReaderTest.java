@@ -132,6 +132,7 @@ class MemoryReaderTest {
 
     /** The tests' JVMs don't read this Mac's pressure, so that no test hangs on it; all else it reads as given. */
     @Test void theTestsDontReadThisMacsPressure() {
+        assumeTrue(Boolean.getBoolean(MacMemory.IGNORE_PRESSURE), "set by Gradle's test tasks, not by an IDE's run");
         var sysctl = new java.util.HashMap<>(MOON);
         sysctl.put("kern.memorystatus_vm_pressure_level", 4L);
         var reader = new MacMemory(MacMemory.thisMacs(sysctl::get));
