@@ -51,7 +51,9 @@ import java.util.function.Supplier;
  *       {@link NoRoomException}, naming the models that hold the budget. Where free memory can't be read, the budget
  *       alone decides. On a Mac, where what reads as free may read low while a model's file is mapped
  *       ({@link Memory.Trust#MAY_READ_LOW}), the floor holds only a load over the budget: one within it is let in, with
- *       a warning in the log where the reading says it would break the floor (#1440). The budget alone is an estimate, from file sizes; the floor is what keeps the machine usable. A
+ *       a warning in the log where the reading says it would break the floor (#1440). While macOS says its memory is
+ *       under pressure ({@code kern.memorystatus_vm_pressure_level} at warning or critical), no load is let in, within
+ *       the budget or over it (#1441). The budget alone is an estimate, from file sizes; the floor is what keeps the machine usable. A
  *       budget over the machine's memory less the floor is allowed, with a warning in the log: the floor, not the
  *       budget, then refuses loads first.</li>
  *   <li>An explicit load and a pin make room as a request's load does, a pin within the pin cap besides ({@link #pin}):
@@ -436,7 +438,7 @@ public final class ModelPool implements AutoCloseable {
      * ({@link Admission#ON_DEMAND}).
      * @throws NoRoomException if, even once idle unpinned models are unloaded, it would break the free-memory floor
      *                         (within the budget or over it; on a Mac, only over it), or go over the budget where
-     *                         free memory can't be read
+     *                         free memory can't be read, or while macOS says its memory is under pressure
      */
     public <M extends AutoCloseable> Lease<M> acquire(String key, long sizeBytes, Supplier<M> loader) {
         return acquire(key, sizeBytes, 1, loader);
@@ -1132,30 +1134,38 @@ public final class ModelPool implements AutoCloseable {
                 + " so more may be free than it says");
     }
 
-    /** Why the rule ({@link #admission}) refuses a load: failed models' kept memory, or the floor. */
-    private enum Refusal { KEPT, FLOOR }
+    /**
+     * Why the rule ({@link #admission}) refuses a load: the OS's memory pressure (macOS's, at warning or past it),
+     * failed models' kept memory, or the floor.
+     */
+    private enum Refusal { PRESSURE, KEPT, FLOOR }
 
     /**
      * The rule's answer for a load: {@code refusal} null where it is let in; {@code over} whether it goes over the
-     * budget, and {@code left} what the machine would have free, for the refusal to say.
+     * budget, {@code left} what the machine would have free, and {@code pressure} the OS's memory pressure, where it
+     * says (null elsewhere), for the refusal to say.
      */
-    private record Verdict(Refusal refusal, boolean over, Left left) {}
+    private record Verdict(Refusal refusal, boolean over, Left left, Memory.Pressure pressure) {}
 
     /**
      * The one rule every load is let in by (#733): a request's, an explicit one, a pin, and a request's own memory, as
      * {@link #room} weighs them too. With {@code unloadable} bytes of idle models counted as gone, a load of
      * {@code needed} bytes keeps the machine's free-memory floor (where free memory can be read, and, on a reading that
      * may be low, only over the budget: {@link Left#keeps}), and goes over the budget only where free memory can be read
-     * and no failed model keeps memory. Nothing else weighs a load against
+     * and no failed model keeps memory. While the OS says its memory is under pressure (macOS at warning or critical:
+     * {@link Memory.Pressure#refuses}), no load is let in, within the budget or over it, and nothing is unloaded for it
+     * (#1441): the pressure, unlike the level's free figure, doesn't read low while a model's file is mapped. Nothing else weighs a load against
      * memory: the pin cap ({@link #checkPinCap}) and a lost device ({@link #refuse}) are checks of their own. Holds
      * budgetLock.
      */
     private Verdict admission(long needed, long unloadable) {
         Left left = leftAfter(needed, unloadable);
         boolean over = heldBytes() - unloadable + needed > budget;
-        Refusal no = over && stranded.bytes() > 0 ? Refusal.KEPT
+        Memory.Pressure pressure = memory.pressure().orElse(null);
+        Refusal no = pressure != null && pressure.refuses() ? Refusal.PRESSURE
+                : over && stranded.bytes() > 0 ? Refusal.KEPT
                 : over && left.bytes().isEmpty() || !left.keeps(floor, over) ? Refusal.FLOOR : null;
-        return new Verdict(no, over, left);
+        return new Verdict(no, over, left, pressure);
     }
 
     /**
@@ -1166,6 +1176,7 @@ public final class ModelPool implements AutoCloseable {
      */
     private Verdict admitOrRefuse(String key, long needed, long unloadable, Slot requester, boolean idleFree) {
         Verdict v = admission(needed, unloadable);
+        if (v.refusal() == Refusal.PRESSURE) throw pressureRefusal(key, needed, v, unloadable, requester, idleFree);
         if (v.refusal() == Refusal.KEPT) throw noRoom(key);
         if (v.refusal() == Refusal.FLOOR) throw floorRefusal(key, needed, v, unloadable, requester, idleFree);
         return v;
@@ -1304,6 +1315,17 @@ public final class ModelPool implements AutoCloseable {
         return noRoomFor(key, needed, Math.max(0, budget - heldBytes() + unloadable), why, requester, idleFree);
     }
 
+    /**
+     * The refusal of a load while the OS says its memory is under pressure ({@link Refusal#PRESSURE}): macOS is already
+     * compressing or swapping to make room, whatever its level's free figure reads.
+     */
+    private NoRoomException pressureRefusal(String key, long needed, Verdict v, long unloadable, Slot requester,
+                                            boolean idleFree) {
+        return noRoomFor(key, needed, Math.max(0, budget - heldBytes() + unloadable), ". macOS says its memory is under "
+                + v.pressure().said + " pressure: it is compressing or swapping already to make room, so no model loads"
+                + " until the pressure eases. Close programs or unload models to ease it", requester, idleFree);
+    }
+
     private NoRoomException noRoomFor(String key, long needed, long available, String why, Slot requester) {
         return noRoomFor(key, needed, available, why, requester, false);
     }
@@ -1394,7 +1416,9 @@ public final class ModelPool implements AutoCloseable {
         idle.sort(Comparator.comparing(s -> s.lastUsed));
         List<Unloaded> unloaded = new ArrayList<>();
         for (Slot s : idle) {
-            if (roomMade(needed)) break;
+            Verdict now = admission(needed, 0);
+            // pressure that rose since the load was weighed refuses it whatever more is unloaded
+            if (roomMade(now) || now.refusal() == Refusal.PRESSURE) break;
             if (!s.tryAcquireAll()) continue;  // in use: never evicted
             try {
                 long size = s.size;

@@ -81,6 +81,27 @@ final class Memory {
     }
 
     /**
+     * How hard the OS says its memory is pressed, where it says: macOS's {@code kern.memorystatus_vm_pressure_level}
+     * (1, 2, 4). Under pressure the OS is already compressing or swapping to make room, so a load would take memory it
+     * hasn't got.
+     */
+    enum Pressure {
+        /** Memory is had without squeezing anything much. */
+        NORMAL("normal"),
+        /** The OS compresses and swaps to make room: a load is refused. */
+        WARNING("warning"),
+        /** The OS is short, and kills programs to make room: a load is refused. */
+        CRITICAL("critical");
+
+        final String said;
+
+        Pressure(String said) { this.said = said; }
+
+        /** Whether a load is refused under it: at warning and past it. */
+        boolean refuses() { return this != NORMAL; }
+    }
+
+    /**
      * Graphics memory, free and in all, which a room with cards counts in. cardsFree: what of it is free on cards with memory of their own, as
      * the layers of a model are spread over those and not over a GPU beside them that has the system's. kindRead: false
      * when a GPU counts as a card only because its kind couldn't be read.

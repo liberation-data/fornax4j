@@ -19,12 +19,26 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  *
  * <p>What is free may read low ({@link Memory.Trust#MAY_READ_LOW}): Metal maps a GGUF's pages without copying them, and
  * while a model's file is mapped they count as in use, though they are given up when another program wants them.
+ * Its pressure level ({@link #pressure}) doesn't: while it is at warning or critical, no load is let in (#1441).
  *
  * @param sysctl a value by its name, or null when it can't be read
  */
 record MacMemory(Function<String, Long> sysctl) implements SystemReader {
     /** This Mac's, through sysctlbyname. */
-    MacMemory() { this(Sysctl::read); }
+    MacMemory() { this(thisMacs(Sysctl::read)); }
+
+    /**
+     * The system property Gradle's test tasks set so that this Mac's pressure isn't read: the tests' pools load made-up
+     * models, which must not be refused for what else the machine is doing. A made-up Mac's sysctls are read as given.
+     */
+    static final String IGNORE_PRESSURE = "fornax.test.ignoreMemoryPressure";
+    private static final String PRESSURE_LEVEL = "kern.memorystatus_vm_pressure_level";
+
+    /** This Mac's sysctls: {@code sysctl}'s, without the pressure level where {@link #IGNORE_PRESSURE} is set. */
+    static Function<String, Long> thisMacs(Function<String, Long> sysctl) {
+        if (!Boolean.getBoolean(IGNORE_PRESSURE)) return sysctl;
+        return name -> name.equals(PRESSURE_LEVEL) ? null : sysctl.apply(name);
+    }
 
     @Override public Optional<Reading> read() {
         Long total = sysctl.apply("hw.memsize"), level = sysctl.apply("kern.memorystatus_level"), page = sysctl.apply("hw.pagesize");
@@ -52,10 +66,26 @@ record MacMemory(Function<String, Long> sysctl) implements SystemReader {
         return mb == null || mb <= 0 ? OptionalLong.empty() : OptionalLong.of(mb << 20);
     }
 
+    /**
+     * {@code kern.memorystatus_vm_pressure_level}: 1 normal, 2 warning, 4 critical, as macOS's own memory-pressure
+     * notices go by. Unlike the level, it doesn't drop while a model's file is mapped: those pages are given up without
+     * pressure. Empty where it can't be read, or reads something else.
+     */
+    @Override public Optional<Memory.Pressure> pressure() {
+        Long level = sysctl.apply(PRESSURE_LEVEL);
+        if (level == null || level != level.intValue()) return Optional.empty();
+        return switch (level.intValue()) {
+            case 1 -> Optional.of(Memory.Pressure.NORMAL);
+            case 2 -> Optional.of(Memory.Pressure.WARNING);
+            case 4 -> Optional.of(Memory.Pressure.CRITICAL);
+            default -> Optional.empty();
+        };
+    }
+
     @Override public Memory.Trust trust() { return Memory.Trust.MAY_READ_LOW; }
 
     /** macOS's sysctlbyname. Not java.management, which the desktop app's runtime needn't have. */
-    private static final class Sysctl {
+    static final class Sysctl {
         private static final MethodHandle BY_NAME = Linker.nativeLinker().defaultLookup().find("sysctlbyname")
                 .map(f -> Linker.nativeLinker().downcallHandle(f, FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG)))
                 .orElse(null);

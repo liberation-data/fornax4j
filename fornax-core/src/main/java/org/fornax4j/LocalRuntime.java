@@ -620,7 +620,8 @@ public final class LocalRuntime implements AutoCloseable {
      * requests running on it aren't waited for. The model must be found with its files: this downloads nothing.
      *
      * @throws NoRoomException       as a request's load is refused: if, even with the idle unpinned models unloaded, it
-     *                               would break the free-memory floor, within the budget or over it (on a Mac, only over it)
+     *                               would break the free-memory floor, within the budget or over it (on a Mac, only over it),
+     *                               or at all while macOS says its memory is under pressure
      * @throws IllegalStateException for a model whose use no provider here runs
      * @throws RuntimeException      as the provider's load throws
      */

@@ -1117,7 +1117,8 @@ A model is loaded on first use (unless [`--load explicit`](#loading-only-when-to
 unloaded to make room, and a model unused for `--idle-minutes` is unloaded. Every load keeps a free-memory floor (an
 eighth of the machine's memory, or of a container's limit in one, and at least 16 GiB, but at most a quarter), within
 the budget too (on a Mac, where what reads as free may read low while a model's file is mapped, only over it: a load
-within the budget that would break the floor is let in, with a warning in the log): idle models are unloaded to keep it
+within the budget that would break the floor is let in, with a warning in the log; but while macOS says its memory is
+under pressure, at warning or critical, every load is refused): idle models are unloaded to keep it
 as they are to fit the budget. If the models in use still leave too
 little of the budget, a model goes over it while the floor holds; otherwise the request gets a `409` with code `insufficient_memory`, whose
 message says what the model needs, what is free and which models hold the rest, and whose `x-should-retry: false`
@@ -1352,8 +1353,9 @@ sized at all. `budget_bytes` is the whole budget and `available_bytes` what
 is free of it now, as an `insufficient_memory` 409 names them: the idle models that aren't pinned counted as free, as
 a load unloads them to make room, and the model's own memory too if it is loaded (as it would be unloaded before a
 load with another size). `fits` says whether a load would be let in now: past the window it isn't, else as a load is
-held (`memory_bytes` within `available_bytes`, or over the budget with the free-memory floor kept). `reason` says why one doesn't fit: `context_too_large` (past `max_context_length`) or
-`insufficient_memory`.
+held (`memory_bytes` within `available_bytes`, or over the budget with the free-memory floor kept, and never while macOS
+says its memory is under pressure). `reason` says why one doesn't fit: `context_too_large` (past `max_context_length`)
+or `insufficient_memory`.
 
 `pin_fits` says the same for a pin, by the pin's own check: a load that fits, and `memory_bytes` beside
 `pinned_bytes` (what the other pinned models hold) within `pin_cap_bytes` (the pin cap, `--pin-cap-gb`), the model's

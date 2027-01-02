@@ -65,7 +65,10 @@ Closing the pool unloads everything.
   figure it goes by when it kills a process. It may read low while a model's file is mapped, so on a Mac the floor
   holds only a load over the budget: one within the budget that the reading says would break the floor is let in, with
   a warning in the log naming the model, the free memory read and the floor, while one over the budget is refused, and
-  the refusal says the reading may be low on macOS. Where free memory can't be read, the budget alone decides: a load
+  the refusal says the reading may be low on macOS. macOS's own pressure level (`kern.memorystatus_vm_pressure_level`)
+  doesn't read low while a file is mapped: while it is at warning or critical, when macOS is already compressing or
+  swapping to make room, every load is refused, within the budget or over it, and the refusal says so. Nothing is
+  unloaded for it. Where free memory can't be read, the budget alone decides: a load
   within it is let in, one past it refused. Otherwise `acquire` throws a `NoRoomException` that says what the model needs,
   what is free and which models hold the rest, pinned ones included (`needed()`, `available()`, `budget()`,
   `floor()`, `holders()`). Nothing is unloaded for a load that is then refused, unless unloading idle models gives the
@@ -186,7 +189,7 @@ What a request makes beside its model can be held against the budget as well: `p
 while the floor holds; a `NoRoomException` naming `what` if not), and counts it until the hold is closed. Take it once the model is
 leased, so that the model isn't unloaded for its own request. `pool.hold(what, bytes, Admission.EXISTING)` unloads
 nothing, and must fit in the budget and keep the floor as things are (on a Mac, fitting in the budget is enough, as
-above): Fornax4j's calls hold that way where models load
+above, unless macOS says its memory is under pressure): Fornax4j's calls hold that way where models load
 only when told to, as unloading the models loaded for one request's memory would leave the other requests refused. Fornax4j's stem
 separation and Whisper transcription hold their decoded audio and output this way, Studio's own Whisper transcription
 too: 15 minutes of a song into four stereo stems is about 2.7 GB.
