@@ -946,6 +946,29 @@ class ModelPoolTest {
         }
     }
 
+    /** Pressure that rises while models are unloaded for a load stops the unloading: the load is refused anyway. */
+    @Test
+    void pressureRisingWhileModelsAreUnloadedStopsTheUnloading() {
+        long g = 1L << 30;
+        var sysctl = mac32();
+        List<String> log = new ArrayList<>();
+        java.util.function.Function<String, AutoCloseable> presses = name -> {
+            var model = new Fake(name, log);
+            return () -> {
+                model.close();
+                sysctl.put("kern.memorystatus_vm_pressure_level", 2L);
+            };
+        };
+        try (var pool = onAMac(sysctl)) {
+            pool.acquire("a", 10 * g, () -> presses.apply("a")).close();
+            pool.acquire("b", 10 * g, () -> presses.apply("b")).close();
+            var e = assertThrows(NoRoomException.class,
+                    () -> pool.acquire("big", 20 * g, () -> new Fake("big", log)).close());
+            assertTrue(e.getMessage().contains("under warning pressure"), e.getMessage());
+            assertEquals(List.of("load a", "load b", "close a"), log);
+        }
+    }
+
     /**
      * A Mac without memory pressure lets in a load within the budget that the level's free figure would refuse for the
      * floor (#1440), read through its sysctls: 30% of 32 GB reads 9.6 GB free, and a 3.5 GB model would leave 6.1 GB,

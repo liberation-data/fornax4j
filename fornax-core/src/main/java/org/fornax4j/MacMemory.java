@@ -25,7 +25,20 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  */
 record MacMemory(Function<String, Long> sysctl) implements SystemReader {
     /** This Mac's, through sysctlbyname. */
-    MacMemory() { this(Sysctl::read); }
+    MacMemory() { this(thisMacs(Sysctl::read)); }
+
+    /**
+     * The system property Gradle's test tasks set so that this Mac's pressure isn't read: the tests' pools load made-up
+     * models, which must not be refused for what else the machine is doing. A made-up Mac's sysctls are read as given.
+     */
+    static final String IGNORE_PRESSURE = "fornax.test.ignoreMemoryPressure";
+    private static final String PRESSURE_LEVEL = "kern.memorystatus_vm_pressure_level";
+
+    /** This Mac's sysctls: {@code sysctl}'s, without the pressure level where {@link #IGNORE_PRESSURE} is set. */
+    static Function<String, Long> thisMacs(Function<String, Long> sysctl) {
+        if (!Boolean.getBoolean(IGNORE_PRESSURE)) return sysctl;
+        return name -> name.equals(PRESSURE_LEVEL) ? null : sysctl.apply(name);
+    }
 
     @Override public Optional<Reading> read() {
         Long total = sysctl.apply("hw.memsize"), level = sysctl.apply("kern.memorystatus_level"), page = sysctl.apply("hw.pagesize");
@@ -59,7 +72,7 @@ record MacMemory(Function<String, Long> sysctl) implements SystemReader {
      * pressure. Empty where it can't be read, or reads something else.
      */
     @Override public Optional<Memory.Pressure> pressure() {
-        Long level = sysctl.apply("kern.memorystatus_vm_pressure_level");
+        Long level = sysctl.apply(PRESSURE_LEVEL);
         if (level == null || level != level.intValue()) return Optional.empty();
         return switch (level.intValue()) {
             case 1 -> Optional.of(Memory.Pressure.NORMAL);
@@ -72,7 +85,7 @@ record MacMemory(Function<String, Long> sysctl) implements SystemReader {
     @Override public Memory.Trust trust() { return Memory.Trust.MAY_READ_LOW; }
 
     /** macOS's sysctlbyname. Not java.management, which the desktop app's runtime needn't have. */
-    private static final class Sysctl {
+    static final class Sysctl {
         private static final MethodHandle BY_NAME = Linker.nativeLinker().defaultLookup().find("sysctlbyname")
                 .map(f -> Linker.nativeLinker().downcallHandle(f, FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG)))
                 .orElse(null);

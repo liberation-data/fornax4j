@@ -13,8 +13,8 @@ package org.fornax4j.api;
  *                      a size past the trained window too large for the engine to size at all
  * @param fits          whether such a load would be let in now: within the size the model was trained for, and
  *                      {@code memoryBytes} within {@code availableBytes}, or over the budget with the machine's
- *                      free-memory floor kept, as a load is let in. A model loaded now counts as unloaded: its own
- *                      memory is free for the size asked about
+ *                      free-memory floor kept, as a load is let in (never while macOS says its memory is under
+ *                      pressure). A model loaded now counts as unloaded: its own memory is free for the size asked about
  * @param budgetBytes   the whole memory budget, as an {@code insufficient_memory} refusal's {@code budget_bytes} is; -1
  *                      from a server that didn't say
  * @param availableBytes the budget free for it now, which {@code memoryBytes} is measured against (as a refusal's

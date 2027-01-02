@@ -1353,8 +1353,9 @@ sized at all. `budget_bytes` is the whole budget and `available_bytes` what
 is free of it now, as an `insufficient_memory` 409 names them: the idle models that aren't pinned counted as free, as
 a load unloads them to make room, and the model's own memory too if it is loaded (as it would be unloaded before a
 load with another size). `fits` says whether a load would be let in now: past the window it isn't, else as a load is
-held (`memory_bytes` within `available_bytes`, or over the budget with the free-memory floor kept). `reason` says why one doesn't fit: `context_too_large` (past `max_context_length`) or
-`insufficient_memory`.
+held (`memory_bytes` within `available_bytes`, or over the budget with the free-memory floor kept, and never while macOS
+says its memory is under pressure). `reason` says why one doesn't fit: `context_too_large` (past `max_context_length`)
+or `insufficient_memory`.
 
 `pin_fits` says the same for a pin, by the pin's own check: a load that fits, and `memory_bytes` beside
 `pinned_bytes` (what the other pinned models hold) within `pin_cap_bytes` (the pin cap, `--pin-cap-gb`), the model's

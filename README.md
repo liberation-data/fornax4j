@@ -294,7 +294,7 @@ costs about 15 µs a call and a microsecond a streamed token. See [Isolation](ht
 first to stay within a memory budget, optionally unloads after an idle timeout, and gives each model one user at a
 time (or as many as its slots). Pinned models stay loaded, every load keeps a free-memory floor (on a Mac, only one over
 the budget), idle models unloaded for it too, and a load that doesn't fit goes over the budget only while the floor holds; otherwise it is refused,
-saying which models hold the memory.
+saying which models hold the memory. While macOS says its memory is under pressure, every load is refused.
 
 For servers, `Dispatch` serves many models from a few worker processes: it routes each request to the worker that
 already has its model loaded, loads models on demand within one memory budget (least recently used out first), queues

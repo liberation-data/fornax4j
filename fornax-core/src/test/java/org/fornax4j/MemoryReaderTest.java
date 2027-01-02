@@ -130,13 +130,22 @@ class MemoryReaderTest {
         assertEquals(OptionalLong.empty(), MemoryCheck.most(reader));
     }
 
+    /** The tests' JVMs don't read this Mac's pressure, so that no test hangs on it; all else it reads as given. */
+    @Test void theTestsDontReadThisMacsPressure() {
+        var sysctl = new java.util.HashMap<>(MOON);
+        sysctl.put("kern.memorystatus_vm_pressure_level", 4L);
+        var reader = new MacMemory(MacMemory.thisMacs(sysctl::get));
+        assertEquals(Optional.empty(), reader.pressure());
+        assertEquals(new MacMemory(sysctl::get).read(), reader.read());
+    }
+
     /**
      * On a Mac, its reader reads the pressure level through sysctlbyname, a 4-byte value: one of the three it has. This
      * Mac's memory is only read, never changed.
      */
     @Test void aMacsReaderReadsItsPressure() {
         assumeTrue(System.getProperty("os.name").startsWith("Mac"));
-        assertTrue(new MacMemory().pressure().isPresent());
+        assertTrue(new MacMemory(MacMemory.Sysctl::read).pressure().isPresent());   // the tests' own default reads none
     }
 
     /** A Mac's reader where sysctlbyname can't be called (any machine but a Mac): it reads nothing, and refuses nothing. */

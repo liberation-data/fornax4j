@@ -1416,7 +1416,9 @@ public final class ModelPool implements AutoCloseable {
         idle.sort(Comparator.comparing(s -> s.lastUsed));
         List<Unloaded> unloaded = new ArrayList<>();
         for (Slot s : idle) {
-            if (roomMade(needed)) break;
+            Verdict now = admission(needed, 0);
+            // pressure that rose since the load was weighed refuses it whatever more is unloaded
+            if (roomMade(now) || now.refusal() == Refusal.PRESSURE) break;
             if (!s.tryAcquireAll()) continue;  // in use: never evicted
             try {
                 long size = s.size;

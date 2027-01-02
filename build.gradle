@@ -145,6 +145,8 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
         systemProperty 'fornax.library.path', nativeDir.absolutePath
         testLogging { events 'passed', 'skipped', 'failed'; showStandardStreams = true }
         environment 'FORNAX_TEST_SECRET', 'not a secret'   // what WorkerTest shows a worker isn't given
+        // a Mac under memory pressure refuses every load (#1441): the tests' made-up models aren't held to it
+        systemProperty 'fornax.test.ignoreMemoryPressure', 'true'
         // A test that hangs fails after 10 minutes, with every thread's stack, rather than running until CI's step
         // timeout cancels the job and takes the evidence with it (#1290). Tests that take longer say so with their own
         // @Timeout. -Pfornax.test.timeout='30 m' moves the default; JUnit 5.13 names the dump's switch "threaddump".
